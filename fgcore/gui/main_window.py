@@ -51,6 +51,7 @@ from fgcore.gui.widgets.autopilot_panel import LIVE_POLL_PATHS as AP_LIVE_POLL_P
 from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
 from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.console_panel import ConsolePanel
+from fgcore.gui.widgets.emitters_panel import EmittersPanel
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
@@ -59,6 +60,7 @@ from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
+from fgcore.mapping.emitters import compute_emitter_readings
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -170,6 +172,11 @@ class MainWindow(QMainWindow):
         self._logging_panel = LoggingPanel()
         self._map_panel = MapPanel()
         self._route_manager_panel = RouteManagerPanel()
+        self._emitters_panel = EmittersPanel()
+        # Cached from the marker store each time markers change
+        # (_refresh_markers) rather than re-querying the DB every telemetry
+        # sample (10 Hz) just to filter out the emitter-kind markers.
+        self._emitter_markers: list[MapMarker] = []
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
         # coupled approach - _on_sample watches telemetry for altitude AGL
@@ -293,6 +300,7 @@ class MainWindow(QMainWindow):
         panels_layout.addWidget(CollapsibleSection("Autopilot", self._autopilot_panel, start_expanded=True))
         panels_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
         panels_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
+        panels_layout.addWidget(CollapsibleSection("Emitters", self._emitters_panel))
         panels_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
         panels_layout.addWidget(CollapsibleSection("Console", self._console_panel))
         panels_layout.addStretch(1)
@@ -344,6 +352,7 @@ class MainWindow(QMainWindow):
 
         self._telemetry_panel.clear()
         self._autopilot_panel.clear_live_state()
+        self._emitters_panel.clear()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
         # time telemetry starts flowing - a fresh trail per connection is
@@ -365,6 +374,12 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.set_aircraft_position(
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
         )
+        if self._emitter_markers:
+            self._emitters_panel.refresh(
+                compute_emitter_readings(
+                    sample.latitude_deg, sample.longitude_deg, sample.heading_deg, self._emitter_markers
+                )
+            )
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
@@ -565,7 +580,9 @@ class MainWindow(QMainWindow):
     # -- map markers --------------------------------------------------------
 
     def _refresh_markers(self) -> None:
-        self._map_panel.set_markers(self._marker_store.load_all())
+        markers = self._marker_store.load_all()
+        self._map_panel.set_markers(markers)
+        self._emitter_markers = [m for m in markers if m.kind.is_emitter]
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"

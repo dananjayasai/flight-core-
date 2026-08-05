@@ -11,7 +11,12 @@ added to `TRACEABILITY.md` at the same time.
 
 ID scheme: `REQ-IF` (interface contract), `REQ-TLM` (telemetry
 interpretation), `REQ-NAV` (navigation math), `REQ-AP` (autopilot command
-logic).
+logic), `REQ-EM` (emitter range/AOA math).
+
+**REQ-EM-* is written requirements-first** (session 12), unlike the
+baseline above — the implementing function (`fgcore/mapping/emitters.py`)
+did not exist yet when these were written. This is the pattern
+`CODING_STANDARD.md` §1 expects going forward.
 
 ---
 
@@ -118,6 +123,35 @@ without independently validating or interpreting that syntax.
 
 **REQ-AP-080**: The system shall support activating/deactivating the Route
 Manager via a boolean write to its `active` property.
+
+## Emitter range/AOA math — `fgcore/mapping/emitters.py`
+
+**REQ-EM-010**: The system shall compute the range from the main
+(user-controlled) aircraft to an emitter as the great-circle distance
+between them in kilometers, using the existing `haversine_distance_km`
+(REQ-NAV-020) — no new distance formula.
+
+**REQ-EM-020**: The system shall compute the Angle of Arrival (AOA) of an
+emitter relative to the main aircraft as the initial great-circle bearing
+from the aircraft to the emitter (via `initial_bearing_deg`, REQ-NAV-010),
+expressed relative to the aircraft's own heading and normalized to the
+range −180 to +180 degrees, where 0 is directly ahead, positive is to the
+right (clockwise), and negative is to the left (counter-clockwise) — the
+same convention already used for Navigation panel heading error in
+`fgcore/gui/main_window.py::_on_sample`, applied here to emitters instead
+of a route target.
+
+**REQ-EM-030**: The system shall compute range and AOA for every marker
+whose kind is one of the four emitter kinds (`MarkerKind.EMITTER_STATIC`,
+`EMITTER_AIRBORNE`, `EMITTER_MARINE`, `EMITTER_SHIP` — see
+`fgcore/mapping/models.py`), and shall not attempt this computation for any
+other marker kind (waypoints, destinations, airports are not emitters and
+have no range/AOA meaning in this context).
+
+**REQ-EM-040**: Range and AOA shall be computed fresh from the aircraft's
+current position and heading each time it's requested (not cached from a
+prior position), since both the aircraft and — for `EMITTER_AIRBORNE` in
+particular — the emitter itself may be moving.
 
 ---
 

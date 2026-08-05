@@ -40,11 +40,12 @@ objectives.
 | Navigation math | `fgcore/mapping/geo.py` | Great-circle initial bearing and haversine distance between two geodetic points — the bearing/distance/ETA math a real navigation function would need. |
 | Telemetry interpretation | `fgcore/models/telemetry.py` | Telemetry sample structure and one derived flight parameter (coordinated-turn radius from roll angle and airspeed). |
 | Telemetry interface contract | `fgcore/protocol/telemetry_protocol.xml` | The FlightGear Generic Protocol definition — an external interface contract, not executable code, but a requirements-bearing artifact: it defines the 15-field telemetry vector this software consumes, and is coupled by hard invariant to `telemetry.py::FIELD_ORDER`. |
+| Emitter range/AOA math | `fgcore/mapping/emitters.py` | Range (great-circle distance) and Angle of Arrival of a static/airborne/marine/ship emitter relative to the main aircraft — added session 12, requirements-first (see `requirements/BASELINE_REQUIREMENTS.md`'s REQ-EM-* entries, written before this module existed). |
 
 ### 1.2 Out-of-scope components
 
 GUI widgets (`fgcore/gui/`), SQLite persistence and export
-(`fgcore/flightlog/`), performance/process metrics (`fgcore/perf/`), map
+(`fgcore/flightlog/`), map
 background/marker persistence (`fgcore/mapping/background.py`,
 `marker_store.py`), and the network transport clients themselves
 (`fgcore/network/telnet_client.py`, `udp_telemetry.py`) are development

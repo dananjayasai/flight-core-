@@ -7,6 +7,57 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 3) - Emitters tab: live range/AOA table
+
+Third piece of the emitters feature (increment 2 added the four `MarkerKind`
+values and the right-click "Add Emitter" menu, map-only) - now the readout
+side: a table showing, for every emitter added, its range and Angle of
+Arrival relative to the main aircraft, updating live each telemetry sample.
+
+Followed the DO-178C process set up in session 11 properly this time -
+requirements written *before* the implementing module, not after:
+
+- **`certification/requirements/BASELINE_REQUIREMENTS.md`** gained REQ-EM-010
+  through REQ-EM-040 (range via the existing haversine formula, AOA as
+  bearing-to-emitter relative to the aircraft's own heading normalized to
+  -180..+180 - same convention as the Navigation panel's existing heading-
+  error calc, just applied to an emitter instead of a route target;
+  computed only for the four emitter kinds; always fresh, never cached).
+  `certification/TRACEABILITY.md` and `PSAC.md` section 1.1's in-scope
+  table updated to match (also fixed a stale `fgcore/perf/` mention in
+  section 1.2 - that package was deleted in increment 1).
+- **`fgcore/mapping/emitters.py`** (new, in-scope): `compute_range_km`
+  (thin wrapper over `geo.py::haversine_distance_km`), `compute_aoa_deg`,
+  and `compute_emitter_readings` (filters a marker list down to emitter
+  kinds and computes both for each) - each function carries a `Satisfies:`
+  tag per `CODING_STANDARD.md` section 1.
+- **`fgcore/gui/widgets/emitters_panel.py`** (new): read-only table
+  (#/Type/Name/Range (km)/AOA (deg)) - adding an emitter still only
+  happens via the map's right-click menu (increment 2), this panel is
+  purely the live readout, refreshed every telemetry sample.
+- **`main_window.py` wiring**: new "Emitters" collapsible section on the
+  Panels tab. `_refresh_markers` now also caches the emitter-kind subset
+  (`_emitter_markers`) so `_on_sample` doesn't re-query the marker database
+  every telemetry tick (10 Hz) just to filter it - only recomputed when
+  markers actually change. `_disconnect` clears the table like the other
+  live panels.
+- **Verified**: known-value checks for both `compute_range_km` (1 degree of
+  longitude at the equator = ~111.19 km) and `compute_aoa_deg` (emitter due
+  north with heading 0 = 0 deg AOA; due east = +90 deg), plus an end-to-end
+  check through the real `MainWindow` wiring - add an emitter via
+  `_on_emitter_added`, confirm it lands in the `_emitter_markers` cache,
+  feed a synthetic `TelemetrySample` through `compute_emitter_readings`,
+  confirm it reaches `EmittersPanel.refresh()` (test emitter cleaned up
+  from the real database afterward, same pattern as prior increments). All
+  touched files also byte-compiled cleanly.
+
+**Still deferred**: the airborne emitter's actual Nasal-driven live control
+(so far all four emitter kinds are map-only, including airborne), the
+FlightGear launch/stop/status screen, Excel export extension, and Phase 2
+(flight patterns, offline packaging).
+
+---
+
 ## 2026-08-05 (session 12, increment 2) - Flight+FlightGear combined into one tab, Points-on-Map table removed, right-click add-waypoint/emitter, four emitter kinds, auto-activated routes
 
 Immediate follow-up to increment 1, responding to two corrections/additions

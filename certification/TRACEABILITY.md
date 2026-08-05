@@ -30,6 +30,10 @@ rather than starting from nothing.
 | REQ-AP-060 | `fgcore/autopilot/controller.py::AutopilotController.engage_kap140_altitude` | Live FlightGear check | Not Yet Verified |
 | REQ-AP-070 | `fgcore/autopilot/controller.py::AutopilotController.route_manager_input` | Requirements-based test (command passthrough) | Not Yet Verified |
 | REQ-AP-080 | `fgcore/autopilot/controller.py::AutopilotController.set_route_active` | Requirements-based test | Not Yet Verified |
+| REQ-EM-010 | `fgcore/mapping/emitters.py::compute_range_km` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-EM-020 | `fgcore/mapping/emitters.py::compute_aoa_deg` | Requirements-based test (known-value check, sign convention) | Not Yet Verified |
+| REQ-EM-030 | `fgcore/mapping/emitters.py::compute_emitter_readings` | Requirements-based test (kind filtering) | Not Yet Verified |
+| REQ-EM-040 | `fgcore/mapping/emitters.py::compute_emitter_readings` | Requirements-based test (no caching/staleness) | Not Yet Verified |
 
 ## Coverage notes
 
