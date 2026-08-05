@@ -319,6 +319,16 @@ class RouteManagerPanel(QWidget):
         self._ils_approach_btn.blockSignals(False)
         self._ils_approach_btn.setText("Flying ILS Approach..." if active else "Fly ILS Approach")
 
+    def set_route_active_ui(self, active: bool) -> None:
+        """Called by MainWindow when the route is auto-activated (e.g.
+        right-click "Add Waypoint Here" - the aircraft should head there on
+        its own, not wait for a separate manual Activate click) - keeps the
+        button's checked state honest without re-emitting activate_requested."""
+        self._activate_btn.blockSignals(True)
+        self._activate_btn.setChecked(active)
+        self._activate_btn.blockSignals(False)
+        self._activate_btn.setText("Deactivate Route" if active else "Activate Route")
+
     # -- incoming results (routed by MainWindow from AutopilotController) -----
 
     def apply_result(self, path: str, value: str) -> bool:

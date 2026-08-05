@@ -4,8 +4,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -15,8 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
-    QSplitter,
-    QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -117,28 +116,23 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
-class _FlightGearScreenPlaceholder(QWidget):
-    """Stand-in for the FlightGear launch/stop/status screen - launching
-    FlightGear as a subprocess from within FlightCore (with auto-filled
-    airport/altitude/heading/speed) is a separate, larger follow-up piece,
-    not built in this pass. This keeps the two-screen switch real and
-    functional now rather than half-wired."""
+class _FlightGearStatusStrip(QGroupBox):
+    """Compact FlightGear launch/status strip shown above the map on the
+    Flight tab - real Launch/Stop controls (subprocess, auto-filled
+    airport/altitude/heading/speed) are a separate, larger follow-up piece,
+    not built in this pass. Kept as a real (if minimal) strip rather than a
+    whole placeholder screen now that Map+FlightGear share one tab."""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__("FlightGear", parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         label = QLabel(
-            "FlightGear launch controls (Launch/Stop, auto-filled airport/"
-            "altitude/heading/speed) land here in a follow-up pass.\n\n"
-            "For now, launch FlightGear as usual (see "
-            "scripts\\Launch-FlightGear-India.ps1 or README.md) and use the "
-            "connection bar above to Connect once it's running."
+            "Launch/Stop controls land here in a follow-up pass. For now, launch FlightGear as usual "
+            "(see scripts\\Launch-FlightGear-India.ps1 or README.md) and use the connection bar above."
         )
-        label.setAlignment(Qt.AlignCenter)
         label.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.addStretch(1)
         layout.addWidget(label)
-        layout.addStretch(1)
 
 
 class MainWindow(QMainWindow):
@@ -149,10 +143,10 @@ class MainWindow(QMainWindow):
 
         self._telemetry_receiver: UdpTelemetryReceiver | None = None
         self._autopilot: AutopilotController | None = None
-        self._last_position: tuple[float, float] | None = None
-        # The current "where is it actually headed" target - set by Fly To
-        # or a Route Manager destination, cleared via the Navigation
-        # panel's Clear Target button. See _set_active_target/_on_sample.
+        # The current "where is it actually headed" target - set by a
+        # Route Manager destination or a custom point added to the route,
+        # cleared via the Navigation panel's Clear Target button. See
+        # _set_active_target/_on_sample.
         self._active_target: tuple[float, float, str] | None = None
         self._target_arrived_notified = False
 
@@ -223,11 +217,8 @@ class MainWindow(QMainWindow):
             lambda path, value: self._autopilot and self._autopilot.set_property(path, value)
         )
 
-        self._map_panel.remove_marker_requested.connect(self._on_remove_marker)
-        self._map_panel.clear_markers_requested.connect(self._on_clear_markers)
-        self._map_panel.fly_to_requested.connect(self._on_fly_to)
-        self._map_panel.add_to_route_requested.connect(self._on_add_marker_to_route)
         self._map_panel.point_added_requested.connect(self._on_point_added)
+        self._map_panel.emitter_added_requested.connect(self._on_emitter_added)
         self._map_panel.background_changed.connect(self._on_background_changed)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
@@ -259,76 +250,58 @@ class MainWindow(QMainWindow):
     # -- top-level layout ---------------------------------------------------
 
     def _build_central_widget(self) -> QWidget:
-        # Two screens (Map / FlightGear) switched via a segmented pair of
-        # buttons, replacing the old 5-tab layout - see certification/ and
-        # progress/PROGRESS_LOG.md session 12 for why. The connection bar
-        # stays pinned above both screens since connect/disconnect status
-        # is relevant regardless of which screen is showing.
-        map_screen = self._build_map_screen()
-        flightgear_screen = _FlightGearScreenPlaceholder()
-
-        self._screens = QStackedWidget()
-        self._screens.addWidget(map_screen)
-        self._screens.addWidget(flightgear_screen)
-
-        map_button = QPushButton("Map")
-        map_button.setObjectName("screenSwitchButton")
-        map_button.setCheckable(True)
-        map_button.setChecked(True)
-        flightgear_button = QPushButton("FlightGear")
-        flightgear_button.setObjectName("screenSwitchButton")
-        flightgear_button.setCheckable(True)
-
-        screen_group = QButtonGroup(self)
-        screen_group.setExclusive(True)
-        screen_group.addButton(map_button, 0)
-        screen_group.addButton(flightgear_button, 1)
-        screen_group.idClicked.connect(self._screens.setCurrentIndex)
-        self._screen_button_group = screen_group  # keep a reference alive
-
-        switcher_row = QHBoxLayout()
-        switcher_row.addWidget(map_button)
-        switcher_row.addWidget(flightgear_button)
-        switcher_row.addStretch(1)
+        # Two tabs: "Flight" (the 2D map and FlightGear controls/status
+        # together, since flying is one activity) and "Panels" (everything
+        # else - Telemetry/Autopilot/Navigation/Route Manager/Data Logging/
+        # Console - as its own collapsible-section tab, so it doesn't
+        # compete with the map+FlightGear for width). Replaces both the old
+        # 5-tab layout and this session's earlier Map/FlightGear-as-
+        # separate-screens split - see progress/PROGRESS_LOG.md session 12.
+        # The connection bar stays pinned above both tabs since connect/
+        # disconnect status is relevant regardless of which tab is active.
+        tabs = QTabWidget()
+        tabs.addTab(self._build_flight_tab(), "Flight")
+        tabs.addTab(self._build_panels_tab(), "Panels")
+        self._tabs = tabs
 
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(self._connection_bar, stretch=0)
-        layout.addLayout(switcher_row)
-        layout.addWidget(self._screens, stretch=1)
+        layout.addWidget(tabs, stretch=1)
         return central
 
-    def _build_map_screen(self) -> QWidget:
-        sidebar_widget = QWidget()
-        sidebar_layout = QVBoxLayout(sidebar_widget)
-        sidebar_layout.setContentsMargins(4, 4, 4, 4)
-        sidebar_layout.addWidget(CollapsibleSection("Telemetry", self._telemetry_panel, start_expanded=True))
-        sidebar_layout.addWidget(CollapsibleSection("Autopilot", self._autopilot_panel, start_expanded=True))
-        sidebar_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
-        sidebar_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
-        sidebar_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
-        sidebar_layout.addWidget(CollapsibleSection("Console", self._console_panel))
-        sidebar_layout.addStretch(1)
+    def _build_flight_tab(self) -> QWidget:
+        # Compact strip rather than a competing screen - the map is the
+        # main content here. Full Launch/Stop/status controls (subprocess-
+        # based, own window - see progress/PROGRESS_LOG.md session 12 on
+        # why not embedded) are a separate follow-up piece.
+        flightgear_strip = _FlightGearStatusStrip()
+        self._flightgear_strip = flightgear_strip
 
-        sidebar_scroll = QScrollArea()
-        sidebar_scroll.setWidgetResizable(True)
-        sidebar_scroll.setWidget(sidebar_widget)
-        sidebar_scroll.setMinimumWidth(380)
-        sidebar_scroll.setMaximumWidth(520)
-        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        flight_tab = QWidget()
+        layout = QVBoxLayout(flight_tab)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(flightgear_strip, stretch=0)
+        layout.addWidget(self._map_panel, stretch=1)
+        return flight_tab
 
-        splitter = QSplitter()
-        splitter.addWidget(sidebar_scroll)
-        splitter.addWidget(self._map_panel)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 900])
+    def _build_panels_tab(self) -> QWidget:
+        panels_widget = QWidget()
+        panels_layout = QVBoxLayout(panels_widget)
+        panels_layout.setContentsMargins(4, 4, 4, 4)
+        panels_layout.addWidget(CollapsibleSection("Telemetry", self._telemetry_panel, start_expanded=True))
+        panels_layout.addWidget(CollapsibleSection("Autopilot", self._autopilot_panel, start_expanded=True))
+        panels_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
+        panels_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
+        panels_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
+        panels_layout.addWidget(CollapsibleSection("Console", self._console_panel))
+        panels_layout.addStretch(1)
 
-        map_screen = QWidget()
-        map_screen_layout = QVBoxLayout(map_screen)
-        map_screen_layout.setContentsMargins(0, 0, 0, 0)
-        map_screen_layout.addWidget(splitter)
-        return map_screen
+        panels_scroll = QScrollArea()
+        panels_scroll.setWidgetResizable(True)
+        panels_scroll.setWidget(panels_widget)
+        panels_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        return panels_scroll
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -389,7 +362,6 @@ class MainWindow(QMainWindow):
     def _on_sample(self, sample: TelemetrySample) -> None:
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
-        self._last_position = (sample.latitude_deg, sample.longitude_deg)
         self._map_panel.map_view.set_aircraft_position(
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
         )
@@ -595,44 +567,35 @@ class MainWindow(QMainWindow):
     def _refresh_markers(self) -> None:
         self._map_panel.set_markers(self._marker_store.load_all())
 
-    def _on_remove_marker(self, marker_id: int) -> None:
-        self._marker_store.remove(marker_id)
-        self._refresh_markers()
-
-    def _on_clear_markers(self) -> None:
-        self._marker_store.remove_all()
-        self._refresh_markers()
-
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
-        """A custom point placed via the map's "Add Point" tool
+        """A waypoint placed via the map's right-click "Add Waypoint Here"
         (MapPanel.point_added_requested) - stored as a marker (so it
-        renders and persists like any other point) and appended to the
-        Route Manager's route via the same logic "Add to Route" already
-        uses, so "the flight should take that path" is satisfied by the
-        existing Activate Route button rather than new flight-following
-        logic."""
+        renders and persists like any other point), appended to the Route
+        Manager's route (same logic "Add to Route" used), and the route is
+        activated automatically - "the flight should respond on its own and
+        go to that waypoint" means not waiting on a separate manual
+        Activate Route click. Also tracked as the active Navigation target
+        so bearing/distance/ETA show live progress toward it."""
         self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
         self._refresh_markers()
         self._on_add_marker_to_route(lat, lon, name)
-
-    def _on_fly_to(self, lat: float, lon: float, name: str) -> None:
-        if self._last_position is None:
-            self.statusBar().showMessage("No aircraft position yet - connect and wait for telemetry first.", 6000)
-            return
-        if self._autopilot is None:
-            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
-            return
-        bearing = initial_bearing_deg(*self._last_position, lat, lon)
-        # Sets the heading bug and attempts to engage the KAP 140's HDG mode
-        # directly (see AutopilotController.engage_kap140_heading) rather
-        # than the generic HEADING_LOCK_PATH - that lock isn't necessarily
-        # read by an aircraft-specific autopilot overlay like the KAP 140 at
-        # all, which is why setting it alone didn't actually make the
-        # aircraft turn. Harmless on aircraft without a KAP 140.
-        self._autopilot.engage_kap140_heading(bearing)
-        self._autopilot_panel.display_heading_bug(bearing)
+        if self._autopilot is not None:
+            self._autopilot.set_route_active(True)
+            self._route_manager_panel.set_route_active_ui(True)
         self._set_active_target(lat, lon, name)
-        self.statusBar().showMessage(f"Heading {bearing:.0f}° toward {name} - engaging KAP 140 HDG mode", 6000)
+
+    def _on_emitter_added(self, lat: float, lon: float, kind: MarkerKind, name: str) -> None:
+        """A static/airborne/marine/ship emitter placed via the map's
+        right-click "Add Emitter" submenu (MapPanel.emitter_added_requested).
+        Stored as a marker so it renders on the map and (once the Emitters
+        tab exists - see progress/PROGRESS_LOG.md session 12's deferred
+        list) feeds the range/AOA table. EMITTER_AIRBORNE additionally gets
+        a live FlightGear presence once the companion Nasal control script
+        is built (not yet - not built this pass); for now every kind is
+        map-only, same as the other three."""
+        self._marker_store.add(MapMarker(kind=kind, name=name, lat=lat, lon=lon))
+        self._refresh_markers()
+        self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
 
     def _set_active_target(self, lat: float, lon: float, name: str) -> None:
         self._active_target = (lat, lon, name)

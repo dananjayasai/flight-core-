@@ -1,21 +1,16 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -75,29 +70,29 @@ class _MapBoundsDialog(QDialog):
 
 
 class MapPanel(QWidget):
-    remove_marker_requested = Signal(int)  # marker id
-    clear_markers_requested = Signal()
-    fly_to_requested = Signal(float, float, str)  # lat, lon, marker name
-    add_to_route_requested = Signal(float, float, str)  # lat, lon, marker name
-    # A custom point was placed via the "Add Point" click-on-map tool and
-    # named by the user - MainWindow both stores it as a marker and appends
-    # it to the Route Manager route so "the flight should take that path"
-    # (see MainWindow._on_point_added).
+    # A waypoint was placed via the map's right-click "Add Waypoint Here"
+    # and named by the user - MainWindow both stores it as a marker and
+    # appends it to the Route Manager route so "the flight should take
+    # that path" (see MainWindow._on_point_added).
     point_added_requested = Signal(float, float, str)  # lat, lon, name
+    # An emitter was placed via the map's right-click "Add Emitter" submenu
+    # - see MainWindow._on_emitter_added.
+    emitter_added_requested = Signal(float, float, object, str)  # lat, lon, MarkerKind, name
     background_changed = Signal(object)  # MapBackground, or None when cleared
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self._current_markers: list[MapMarker] = []
         # Remembers where map_view lives in map_column so fullscreen mode
         # can put it back in the same place on exit - see
         # _enter_fullscreen/_exit_fullscreen.
         self._fullscreen_host: QWidget | None = None
 
         self.map_view = MapView()
+        self.map_view.setToolTip("Right-click to add a waypoint or emitter here.")
         self.map_view.hover_position_changed.connect(self._on_hover)
-        self.map_view.point_clicked.connect(self._on_point_clicked)
+        self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
+        self.map_view.emitter_context_requested.connect(self._on_emitter_context)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")
@@ -126,14 +121,6 @@ class MapPanel(QWidget):
         self._lock_map_btn.setToolTip("Disable wheel-zoom and drag-pan, so the view can't be nudged by accident.")
         self._lock_map_btn.toggled.connect(self._on_lock_toggled)
 
-        self._add_point_btn = QPushButton("Add Point")
-        self._add_point_btn.setCheckable(True)
-        self._add_point_btn.setToolTip(
-            "Click this, then click anywhere on the map to add a named point there "
-            "and append it to the Route Manager's route."
-        )
-        self._add_point_btn.toggled.connect(self._on_add_point_toggled)
-
         self._fullscreen_btn = QPushButton("Fullscreen")
         self._fullscreen_btn.setCheckable(True)
         self._fullscreen_btn.setToolTip("Expand just the map to fill the screen. Esc or click again to exit.")
@@ -145,7 +132,6 @@ class MapPanel(QWidget):
         map_toolbar.addWidget(self._zoom_out_btn)
         map_toolbar.addWidget(self._zoom_in_btn)
         map_toolbar.addWidget(self._lock_map_btn)
-        map_toolbar.addWidget(self._add_point_btn)
         map_toolbar.addWidget(self._fullscreen_btn)
         map_toolbar.addWidget(self._load_map_btn)
         map_toolbar.addWidget(self._clear_map_btn)
@@ -175,92 +161,36 @@ class MapPanel(QWidget):
         map_column.addLayout(map_display_toggles)
         map_column.addWidget(self.map_view, stretch=1)
 
-        # -- marker list --------------------------------------------------------
+        # No side list/table of markers - removed as redundant once "Add
+        # Point" appends straight into the route and airports are found via
+        # Route Manager's picker instead of a bulk map-marker load (see
+        # progress/PROGRESS_LOG.md session 12). Markers still render on the
+        # map itself (glyphs, via map_view.set_markers below); management
+        # (remove/clear) can be revisited later if it turns out to be
+        # needed without the table.
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.addWidget(self._map_column_widget)
 
-        self._table = QTableWidget(0, 4)
-        self._table.setHorizontalHeaderLabels(["Type", "Name", "Lat", "Lon"])
-        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        # Name is the one column whose content varies wildly in length (an
-        # airport's full name vs. a short waypoint label) - it gets the
-        # stretch. Lat/Lon are always ~8 digits, Type is a handful of words;
-        # fixing those keeps Name from being squeezed to nothing while also
-        # keeping Lat/Lon from being pushed off the edge of the table.
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.Fixed)
-        header.setSectionResizeMode(3, QHeaderView.Fixed)
-        self._table.setColumnWidth(2, 80)
-        self._table.setColumnWidth(3, 80)
-
-        self._fly_to_button = QPushButton("Fly To")
-        self._fly_to_button.setToolTip(
-            "Set the heading bug toward the selected point (does not engage "
-            "the autopilot - apply Heading Hold yourself once it's pointed right)."
-        )
-        self._fly_to_button.clicked.connect(self._on_fly_to_clicked)
-        self._add_to_route_button = QPushButton("Add to Route")
-        self._add_to_route_button.setToolTip(
-            "Append the selected point to the Route Manager as a waypoint "
-            "(by ICAO if it's a loaded airport, otherwise by coordinates)."
-        )
-        self._add_to_route_button.clicked.connect(self._on_add_to_route_clicked)
-        self._remove_button = QPushButton("Remove Selected")
-        self._remove_button.clicked.connect(self._on_remove_clicked)
-        self._clear_all_button = QPushButton("Clear All")
-        self._clear_all_button.clicked.connect(self._on_clear_all_clicked)
-
-        list_buttons_row = QHBoxLayout()
-        list_buttons_row.addWidget(self._fly_to_button)
-        list_buttons_row.addWidget(self._add_to_route_button)
-        list_buttons_row.addWidget(self._remove_button)
-        list_buttons_row.addWidget(self._clear_all_button)
-
-        list_hint = QLabel(
-            'Custom points ("Add Point" above) and emitters live here. '
-            "Airports are searched and added from the Route Manager section instead."
-        )
-        list_hint.setWordWrap(True)
-        list_hint.setObjectName("hoverReadout")
-
-        list_group = QGroupBox("Points on Map")
-        list_layout = QVBoxLayout(list_group)
-        list_layout.addWidget(list_hint)
-        list_layout.addWidget(self._table)
-        list_layout.addLayout(list_buttons_row)
-
-        self._list_group = list_group
-
-        self._root_layout = QHBoxLayout(self)
-        self._root_layout.addWidget(self._map_column_widget, stretch=3)
-        self._root_layout.addWidget(list_group, stretch=1)
-
-    # -- zoom / lock / add-point / fullscreen -----------------------------------
+    # -- zoom / lock / right-click add / fullscreen -----------------------------
 
     def _on_lock_toggled(self, checked: bool) -> None:
         self.map_view.set_locked(checked)
         self._lock_map_btn.setText("Map Locked" if checked else "Lock Map")
 
-    def _on_add_point_toggled(self, checked: bool) -> None:
-        self.map_view.arm_add_point(checked)
-        self._add_point_btn.setText("Click the map..." if checked else "Add Point")
-
-    def _on_point_clicked(self, lat: float, lon: float) -> None:
-        # The click already disarmed MapView's add-point mode - reflect that
-        # in the button without re-triggering _on_add_point_toggled's own
-        # arm_add_point(True) call.
-        self._add_point_btn.blockSignals(True)
-        self._add_point_btn.setChecked(False)
-        self._add_point_btn.blockSignals(False)
-        self._add_point_btn.setText("Add Point")
-
-        name, ok = QInputDialog.getText(self, "Add Point", "Name this point:", text="Custom Point")
+    def _on_waypoint_context(self, lat: float, lon: float) -> None:
+        name, ok = QInputDialog.getText(self, "Add Waypoint", "Name this waypoint:", text="Waypoint")
         if not ok:
             return
-        name = name.strip() or "Custom Point"
+        name = name.strip() or "Waypoint"
         self.point_added_requested.emit(lat, lon, name)
+
+    def _on_emitter_context(self, lat: float, lon: float, kind) -> None:
+        name, ok = QInputDialog.getText(self, "Add Emitter", "Name this emitter:", text=kind.display_name)
+        if not ok:
+            return
+        name = name.strip() or kind.display_name
+        self.emitter_added_requested.emit(lat, lon, kind, name)
 
     def _on_fullscreen_toggled(self, checked: bool) -> None:
         if checked:
@@ -289,7 +219,7 @@ class MapPanel(QWidget):
         if self._fullscreen_host is None:
             return
         self._fullscreen_host.layout().removeWidget(self._map_column_widget)
-        self._root_layout.insertWidget(0, self._map_column_widget, 3)
+        self._root_layout.insertWidget(0, self._map_column_widget)
         self._fullscreen_host.close()
         self._fullscreen_host.deleteLater()
         self._fullscreen_host = None
@@ -349,55 +279,7 @@ class MapPanel(QWidget):
     def _on_hover(self, lat: float, lon: float) -> None:
         self._hover_label.setText(f"lat {lat:.4f}, lon {lon:.4f}")
 
-    # -- remove / clear ------------------------------------------------------------
-
-    def _on_remove_clicked(self) -> None:
-        row = self._table.currentRow()
-        if row < 0:
-            return
-        marker_id = self._table.item(row, 0).data(Qt.UserRole)
-        if marker_id is not None:
-            self.remove_marker_requested.emit(int(marker_id))
-
-    def _on_fly_to_clicked(self) -> None:
-        row = self._table.currentRow()
-        if row < 0 or row >= len(self._current_markers):
-            QMessageBox.information(self, "Fly To", "Select a point in the list first.")
-            return
-        marker = self._current_markers[row]
-        self.fly_to_requested.emit(marker.lat, marker.lon, marker.name)
-
-    def _on_add_to_route_clicked(self) -> None:
-        row = self._table.currentRow()
-        if row < 0 or row >= len(self._current_markers):
-            QMessageBox.information(self, "Add to Route", "Select a point in the list first.")
-            return
-        marker = self._current_markers[row]
-        self.add_to_route_requested.emit(marker.lat, marker.lon, marker.name)
-
-    def _on_clear_all_clicked(self) -> None:
-        if self._table.rowCount() == 0:
-            return
-        answer = QMessageBox.question(
-            self,
-            "Clear All Points",
-            f"Remove all {self._table.rowCount()} points from the map? This cannot be undone.",
-        )
-        if answer == QMessageBox.Yes:
-            self.clear_markers_requested.emit()
-
     # -- state sync (called by MainWindow after any add/remove) ------------------
 
     def set_markers(self, markers: list[MapMarker]) -> None:
-        self._current_markers = markers
         self.map_view.set_markers(markers)
-
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(len(markers))
-        for row, marker in enumerate(markers):
-            type_item = QTableWidgetItem(marker.kind.display_name)
-            type_item.setData(Qt.UserRole, marker.id)
-            self._table.setItem(row, 0, type_item)
-            self._table.setItem(row, 1, QTableWidgetItem(marker.name))
-            self._table.setItem(row, 2, QTableWidgetItem(f"{marker.lat:.5f}"))
-            self._table.setItem(row, 3, QTableWidgetItem(f"{marker.lon:.5f}"))

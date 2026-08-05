@@ -7,6 +7,79 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 2) - Flight+FlightGear combined into one tab, Points-on-Map table removed, right-click add-waypoint/emitter, four emitter kinds, auto-activated routes
+
+Immediate follow-up to increment 1, responding to two corrections/additions
+from the user right after seeing that plan: (1) FlightGear and the 2D map
+should share one screen, with everything else (Telemetry/Autopilot/
+Navigation/Route Manager/Data Logging/Console) in a separate tab, not a
+second "FlightGear" screen; (2) the "Points on Map" list/table is redundant
+and should be removed outright; (3) right-click on the map should offer
+"Add Waypoint Here" (with the aircraft responding on its own, not waiting
+for a manual Activate click) and "Add Emitter" (static/airborne/marine/
+ship, airborne user-controlled).
+
+- **Layout**: `main_window.py`'s central widget is now a real `QTabWidget`
+  with two tabs - "Flight" (a compact `_FlightGearStatusStrip` placeholder
+  above the full-width `MapPanel`, no more side-by-side split) and "Panels"
+  (the collapsible-section column, now full tab width instead of squeezed
+  into a 380-520px `QSplitter` pane). Replaces the button-pair/
+  `QStackedWidget` switcher from increment 1's first pass - reuses the
+  `QTabBar` styling `style.qss` already had (now actually in use again),
+  removing the now-dead `screenSwitchButton` CSS.
+- **"Points on Map" table removed entirely** from `MapPanel`: the
+  `QTableWidget`, Fly To/Add to Route/Remove Selected/Clear All buttons,
+  and their signals (`remove_marker_requested`, `clear_markers_requested`,
+  `fly_to_requested`, `add_to_route_requested`) are gone, along with
+  `MainWindow._on_remove_marker`/`_on_clear_markers`/`_on_fly_to`. Markers
+  still render on the map itself (`map_view.set_markers`) - only the side
+  list/management UI is gone. `MainWindow._last_position` (write-only once
+  Fly To was removed) was also cleaned up as dead state.
+- **Right-click replaces the toggle-button "Add Point" flow**: `MapView`
+  gained `contextMenuEvent` building a `QMenu` with "Add Waypoint Here" and
+  an "Add Emitter" submenu (Static/Airborne/Marine/Ship), emitting
+  `waypoint_context_requested(lat, lon)` / `emitter_context_requested(lat,
+  lon, MarkerKind)`. The old toggle-button-then-click machinery
+  (`arm_add_point`, `point_clicked`, the click-vs-drag manhattan-distance
+  threshold, the `_add_point_btn` toolbar button) was removed entirely
+  rather than kept alongside it - two ways to do the same thing was more
+  clutter than the earlier version was trying to reduce.
+- **"The flight should respond on its own"**: `MainWindow._on_point_added`
+  (now specifically the right-click "Add Waypoint Here" handler) appends
+  the waypoint to the route as before, but now also calls
+  `AutopilotController.set_route_active(True)` immediately - no separate
+  manual "Activate Route" click needed. `RouteManagerPanel` gained
+  `set_route_active_ui(bool)` (mirrors the existing
+  `set_ils_approach_active` pattern) so the Activate button's checked state
+  stays honest without re-emitting `activate_requested` and causing a
+  double-activate. The added waypoint is also set as the active Navigation
+  target, so bearing/distance/ETA track it live.
+- **Four emitter kinds**: `MarkerKind` gained `EMITTER_STATIC`,
+  `EMITTER_AIRBORNE`, `EMITTER_MARINE`, `EMITTER_SHIP` (replacing the
+  previous generic `SHIP`/`BOAT`/`EMITTER` - this app has no prior real
+  marker data to migrate, per session 11's fresh git baseline) plus an
+  `is_emitter` property. `map_view.py`'s marker color table and
+  `_draw_marker_glyph` updated for all four (airborne gets a new distinct
+  diamond/chevron glyph). `MainWindow._on_emitter_added` stores whichever
+  kind was chosen as a marker - all four are map-only for now; airborne's
+  live FlightGear presence (the Nasal-driven control from increment 1's
+  plan) is still the next piece, not built this round.
+- **Verified**: offscreen construction test rewritten for the new
+  structure - confirms the Flight/Panels tab pair, that the old Add Point
+  button/table/machinery are fully gone, `MarkerKind`'s four emitter kinds
+  and `is_emitter`, and exercises `_on_point_added`/`_on_emitter_added`
+  directly against the real `flightgear_logs.sqlite3` (test markers/target
+  cleaned up immediately after each check). All touched files also
+  byte-compiled cleanly, and a final grep swept for any leftover references
+  to everything removed this round (none found).
+
+**Still deferred, unchanged from increment 1**: the Emitters tab itself
+(range/AOA table), the airborne emitter's actual Nasal-driven live control,
+the FlightGear launch/stop/status screen, Excel export extension, and Phase
+2 (flight patterns, offline packaging).
+
+---
+
 ## 2026-08-05 (session 12, increment 1) - Two-screen GUI overhaul: collapsible sidebar, map click-to-add-point, Route Manager airport picker, Performance tab removed
 
 Responding to a large combined ask: two-screen layout (Map + FlightGear),

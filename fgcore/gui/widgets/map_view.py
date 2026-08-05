@@ -17,9 +17,18 @@ from itertools import islice
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
 from fgcore.mapping.models import MapMarker, MarkerKind
+
+# (menu label, MarkerKind) for the right-click "Add Emitter" submenu -
+# order matches how the user described the four types.
+_EMITTER_MENU_KINDS = (
+    ("Static Emitter", MarkerKind.EMITTER_STATIC),
+    ("Airborne Emitter", MarkerKind.EMITTER_AIRBORNE),
+    ("Marine Emitter", MarkerKind.EMITTER_MARINE),
+    ("Ship Emitter", MarkerKind.EMITTER_SHIP),
+)
 
 _MIN_SCALE = 4.0
 _MAX_SCALE = 4000.0
@@ -51,10 +60,11 @@ _NEUTRAL_BOUNDS = INDIA_BOUNDS
 _MARKER_COLORS = {
     MarkerKind.WAYPOINT: QColor(90, 170, 255),
     MarkerKind.DESTINATION: QColor(90, 230, 130),
-    MarkerKind.SHIP: QColor(210, 210, 230),
-    MarkerKind.BOAT: QColor(190, 150, 255),
-    MarkerKind.EMITTER: QColor(255, 90, 90),
     MarkerKind.AIRPORT: QColor(255, 200, 60),
+    MarkerKind.EMITTER_STATIC: QColor(255, 90, 90),
+    MarkerKind.EMITTER_AIRBORNE: QColor(255, 160, 60),
+    MarkerKind.EMITTER_MARINE: QColor(120, 200, 255),
+    MarkerKind.EMITTER_SHIP: QColor(190, 150, 255),
 }
 
 # Airport markers are bulk-preloaded (thousands of them, see
@@ -93,14 +103,14 @@ _AIRCRAFT_ICON = QPolygonF(
 
 class MapView(QWidget):
     hover_position_changed = Signal(float, float)
-    # Emitted on a plain left click (press+release with no drag in between)
-    # while add-point mode is armed via arm_add_point() - MapPanel prompts
-    # for a name and turns this into a MarkerStore entry + route waypoint.
-    point_clicked = Signal(float, float)
     # Escape key while this widget has focus - meaningful only while it's
     # been reparented into a fullscreen host by MapPanel; harmless no-op
     # signal otherwise (MapPanel only acts on it when actually fullscreen).
     escape_pressed = Signal()
+    # Right-click "Add Waypoint Here" / "Add Emitter" context menu - the way
+    # points get added to the map (see contextMenuEvent).
+    waypoint_context_requested = Signal(float, float)  # lat, lon
+    emitter_context_requested = Signal(float, float, object)  # lat, lon, MarkerKind
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -121,11 +131,6 @@ class MapView(QWidget):
         # nudged by an accidental scroll/drag; +/- buttons and Reset
         # View/Center on Aircraft still work, since those are deliberate.
         self._locked = False
-        # Armed by MapPanel's "Add Point" toggle - the next plain click (not
-        # a drag) reports its lat/lon via point_clicked instead of panning,
-        # then disarms itself so further clicks pan normally again.
-        self._add_point_armed = False
-        self._press_pos: QPointF | None = None
 
         # The currently active navigation target (set by "Fly To" or a
         # Route Manager destination) - drawn as a dashed line from the
@@ -240,9 +245,6 @@ class MapView(QWidget):
     def is_locked(self) -> bool:
         return self._locked
 
-    def arm_add_point(self, armed: bool = True) -> None:
-        self._add_point_armed = armed
-
     def zoom_by(self, factor: float) -> None:
         """Zooms toward the widget's current center - shared by the +/-
         buttons; wheelEvent implements the same scale change but anchored
@@ -295,11 +297,9 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            self._press_pos = event.position()
-            if not self._locked and not self._add_point_armed:
-                self._drag_anchor_pos = event.position()
-                self._drag_anchor_latlon = self._to_latlon(event.position())
+        if event.button() == Qt.LeftButton and not self._locked:
+            self._drag_anchor_pos = event.position()
+            self._drag_anchor_latlon = self._to_latlon(event.position())
 
     def mouseMoveEvent(self, event) -> None:
         lat, lon = self._to_latlon(event.position())
@@ -316,32 +316,35 @@ class MapView(QWidget):
             # _invalidate_static() forces a real rebuild once dragging stops.
             self.update()
 
-    # A click, for add-point purposes, is a press+release close enough
-    # together that it wasn't a drag - this threshold (px) tells the two
-    # apart without needing a separate click-vs-drag state machine.
-    _CLICK_MAX_DRIFT_PX = 4.0
-
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
-            was_click = (
-                self._press_pos is not None
-                and (event.position() - self._press_pos).manhattanLength() < self._CLICK_MAX_DRIFT_PX
-            )
-            if self._add_point_armed and was_click:
-                lat, lon = self._to_latlon(event.position())
-                self._add_point_armed = False
-                self.point_clicked.emit(lat, lon)
             if self._drag_anchor_pos is not None:
                 self._invalidate_static()
             self._drag_anchor_pos = None
             self._drag_anchor_latlon = None
-            self._press_pos = None
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape:
             self.escape_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        lat, lon = self._to_latlon(event.pos())
+        menu = QMenu(self)
+        add_waypoint_action = menu.addAction("Add Waypoint Here")
+        emitter_menu = menu.addMenu("Add Emitter")
+        emitter_actions = {}
+        for label, kind in _EMITTER_MENU_KINDS:
+            emitter_actions[emitter_menu.addAction(label)] = kind
+
+        chosen = menu.exec(event.globalPos())
+        if chosen is None:
+            return
+        if chosen is add_waypoint_action:
+            self.waypoint_context_requested.emit(lat, lon)
+        elif chosen in emitter_actions:
+            self.emitter_context_requested.emit(lat, lon, emitter_actions[chosen])
 
     # -- painting -------------------------------------------------------------
 
@@ -517,7 +520,7 @@ class MapView(QWidget):
                 continue
             color = _MARKER_COLORS[marker.kind]
 
-            if marker.kind is MarkerKind.EMITTER and marker.range_km:
+            if marker.kind.is_emitter and marker.range_km:
                 radius_px = (marker.range_km / _KM_PER_DEG_LAT) * self._px_per_deg_lat
                 pen = QPen(color, 1, Qt.DashLine)
                 painter.setPen(pen)
@@ -540,8 +543,8 @@ class MapView(QWidget):
             painter.drawPolygon(QPolygonF([QPointF(x, y - 7), QPointF(x + 7, y), QPointF(x, y + 7), QPointF(x - 7, y)]))
         elif kind is MarkerKind.DESTINATION:
             painter.drawPolygon(_star_polygon(x, y, 8, 3.2))
-        elif kind in (MarkerKind.SHIP, MarkerKind.BOAT):
-            half = 6 if kind is MarkerKind.BOAT else 8
+        elif kind in (MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP):
+            half = 6 if kind is MarkerKind.EMITTER_MARINE else 8
             painter.drawPolygon(
                 QPolygonF(
                     [
@@ -553,10 +556,14 @@ class MapView(QWidget):
                 )
             )
             painter.drawLine(QPointF(x, y + 5), QPointF(x, y - 9))
-        elif kind is MarkerKind.EMITTER:
+        elif kind is MarkerKind.EMITTER_STATIC:
             painter.drawEllipse(pos, 6, 6)
             painter.drawLine(QPointF(x - 9, y), QPointF(x + 9, y))
             painter.drawLine(QPointF(x, y - 9), QPointF(x, y + 9))
+        elif kind is MarkerKind.EMITTER_AIRBORNE:
+            painter.drawPolygon(
+                QPolygonF([QPointF(x, y - 8), QPointF(x + 8, y + 6), QPointF(x, y + 2), QPointF(x - 8, y + 6)])
+            )
         elif kind is MarkerKind.AIRPORT:
             painter.drawEllipse(pos, 5, 5)
             painter.setBrush(Qt.NoBrush)
