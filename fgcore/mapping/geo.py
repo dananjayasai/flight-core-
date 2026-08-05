@@ -22,3 +22,23 @@ def haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) ->
     dlambda = math.radians(lon2 - lon1)
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
     return 2 * _EARTH_RADIUS_KM * math.asin(math.sqrt(a))
+
+
+def destination_point_deg(lat1: float, lon1: float, bearing_deg: float, distance_km: float) -> tuple[float, float]:
+    """Destination point given a start point, initial bearing, and
+    great-circle distance - the direct geodetic problem, complementing
+    initial_bearing_deg/haversine_distance_km's inverse problem.
+
+    Satisfies: REQ-NAV-030
+    """
+    phi1 = math.radians(lat1)
+    lambda1 = math.radians(lon1)
+    theta = math.radians(bearing_deg)
+    delta = distance_km / _EARTH_RADIUS_KM
+
+    phi2 = math.asin(math.sin(phi1) * math.cos(delta) + math.cos(phi1) * math.sin(delta) * math.cos(theta))
+    lambda2 = lambda1 + math.atan2(
+        math.sin(theta) * math.sin(delta) * math.cos(phi1),
+        math.cos(delta) - math.sin(phi1) * math.sin(phi2),
+    )
+    return math.degrees(phi2), (math.degrees(lambda2) + 540) % 360 - 180

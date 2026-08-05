@@ -50,6 +50,13 @@ class MarkerStore:
         finally:
             conn.close()
 
+    def update_position(self, marker_id: int, lat: float, lon: float) -> None:
+        conn = database.connect(self._db_path)
+        try:
+            database.update_marker(conn, marker_id, lat, lon)
+        finally:
+            conn.close()
+
     def remove(self, marker_id: int) -> None:
         conn = database.connect(self._db_path)
         try:

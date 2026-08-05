@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.autopilot.controller import (
+    AIRBORNE_EMITTER_SLOT_COUNT,
     ALTITUDE_LOCK_PATH,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
@@ -60,12 +61,13 @@ from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
-from fgcore.mapping.emitters import compute_emitter_readings
+from fgcore.mapping.emitters import advance_airborne_position, compute_emitter_readings
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
+from fgcore.settings_store import AppSettingsStore
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Populated by running scripts/fetch_india_map.py once (needs internet on
@@ -73,6 +75,7 @@ DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlit
 # file, never touches the network for it. See _load_persisted_background.
 DEFAULT_INDIA_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "india_map.jpg"
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
+_AIRBORNE_EMITTER_TICK_INTERVAL_MS = 1000
 # "Arrived" notification threshold for the Navigation panel's target
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
@@ -177,6 +180,16 @@ class MainWindow(QMainWindow):
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
         self._emitter_markers: list[MapMarker] = []
+        self._settings_store = AppSettingsStore(DB_PATH)
+        # marker_id -> {"slot": int, "lat": float, "lon": float,
+        # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
+        # live state for airborne emitters (not persisted in MapMarker,
+        # which only stores lat/lon - see EmittersPanel's edit-dialog
+        # comment on this known limitation). Slots wrap around past
+        # AIRBORNE_EMITTER_SLOT_COUNT (8) - more than 8 concurrently live
+        # airborne emitters will share slots, a known cap.
+        self._airborne_emitter_state: dict[int, dict] = {}
+        self._next_airborne_slot = 0
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
         # coupled approach - _on_sample watches telemetry for altitude AGL
@@ -197,6 +210,16 @@ class MainWindow(QMainWindow):
         self._ap_poll_timer = QTimer(self)
         self._ap_poll_timer.setInterval(_AUTOPILOT_POLL_INTERVAL_MS)
         self._ap_poll_timer.timeout.connect(self._poll_autopilot_state)
+
+        # Dead-reckons any airborne emitter with speed > 0 forward every
+        # tick (fgcore/mapping/emitters.py::advance_airborne_position),
+        # regardless of connection state - the local marker position still
+        # advances (so the map glyph moves) even offline; the live
+        # telnet push to FlightGear only happens while connected.
+        self._airborne_emitter_timer = QTimer(self)
+        self._airborne_emitter_timer.setInterval(_AIRBORNE_EMITTER_TICK_INTERVAL_MS)
+        self._airborne_emitter_timer.timeout.connect(self._on_airborne_emitter_tick)
+        self._airborne_emitter_timer.start()
 
         # Wrapped in lambdas rather than connected directly to the bound
         # methods: self._logger lives on its own QThread that runs a manual
@@ -241,6 +264,11 @@ class MainWindow(QMainWindow):
         )
         self._route_manager_panel.refresh_requested.connect(self._on_route_refresh)
         self._route_manager_panel.ils_approach_requested.connect(self._on_ils_approach_requested)
+
+        self._emitters_panel.fg_home_path_changed.connect(self._on_fg_home_path_changed)
+        self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
+        self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
+        self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
 
         self.setCentralWidget(self._build_central_widget())
 
@@ -604,15 +632,96 @@ class MainWindow(QMainWindow):
     def _on_emitter_added(self, lat: float, lon: float, kind: MarkerKind, name: str) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
         right-click "Add Emitter" submenu (MapPanel.emitter_added_requested).
-        Stored as a marker so it renders on the map and (once the Emitters
-        tab exists - see progress/PROGRESS_LOG.md session 12's deferred
-        list) feeds the range/AOA table. EMITTER_AIRBORNE additionally gets
-        a live FlightGear presence once the companion Nasal control script
-        is built (not yet - not built this pass); for now every kind is
-        map-only, same as the other three."""
-        self._marker_store.add(MapMarker(kind=kind, name=name, lat=lat, lon=lon))
+        Stored as a marker so it renders on the map and feeds the Emitters
+        tab's range/AOA table. EMITTER_AIRBORNE additionally gets a slot in
+        the airborne-emitter live-control state (see
+        _airborne_emitter_state) so it can be moved via the Emitters tab's
+        double-click edit dialog - see AutopilotController.set_airborne_emitter_position's
+        docstring for the FlightGear-side requirement (flightcore_emitters.nas
+        installed in $FG_HOME/Nasal/) this depends on."""
+        marker = self._marker_store.add(MapMarker(kind=kind, name=name, lat=lat, lon=lon))
         self._refresh_markers()
+        if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
+            self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
+
+    def _register_airborne_emitter(
+        self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
+    ) -> None:
+        slot = self._next_airborne_slot
+        self._next_airborne_slot = (self._next_airborne_slot + 1) % AIRBORNE_EMITTER_SLOT_COUNT
+        self._airborne_emitter_state[marker_id] = {
+            "slot": slot,
+            "lat": lat,
+            "lon": lon,
+            "altitude_ft": altitude_ft,
+            "heading_deg": heading_deg,
+            "speed_kt": speed_kt,
+        }
+        if self._autopilot is not None:
+            self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
+
+    def _on_airborne_emitter_edited(
+        self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
+    ) -> None:
+        self._marker_store.update_position(marker_id, lat, lon)
+        if marker_id in self._airborne_emitter_state:
+            state = self._airborne_emitter_state[marker_id]
+            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt)
+            slot = state["slot"]
+        else:
+            self._register_airborne_emitter(marker_id, lat, lon, altitude_ft, heading_deg, speed_kt)
+            slot = self._airborne_emitter_state[marker_id]["slot"]
+        self._refresh_markers()
+        if self._autopilot is not None:
+            self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
+        self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
+
+    def _on_airborne_emitter_tick(self) -> None:
+        moved = False
+        for marker_id, state in self._airborne_emitter_state.items():
+            if state["speed_kt"] <= 0:
+                continue
+            new_lat, new_lon = advance_airborne_position(
+                state["lat"], state["lon"], state["heading_deg"], state["speed_kt"],
+                _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0,
+            )
+            state["lat"], state["lon"] = new_lat, new_lon
+            self._marker_store.update_position(marker_id, new_lat, new_lon)
+            if self._autopilot is not None:
+                self._autopilot.set_airborne_emitter_position(
+                    state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"]
+                )
+            moved = True
+        if moved:
+            self._refresh_markers()
+
+    # -- FlightGear setup (airborne emitter control script) -------------------
+
+    def _on_fg_home_path_changed(self, path: str) -> None:
+        self._settings_store.set_fg_home_path(path)
+
+    def _on_install_emitter_script_requested(self) -> None:
+        fg_home = self._settings_store.get_fg_home_path()
+        if not fg_home:
+            QMessageBox.warning(
+                self, "Install Emitter Control Script", "Set FlightGear's home directory first (see Browse above)."
+            )
+            return
+        source = Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitters.nas"
+        dest_dir = Path(fg_home) / "Nasal"
+        dest = dest_dir / "flightcore_emitters.nas"
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Install Emitter Control Script", f"Could not install to {dest}:\n{exc}")
+            return
+        QMessageBox.information(
+            self,
+            "Install Emitter Control Script",
+            f"Installed to:\n{dest}\n\nRestart FlightGear if it's already running - it loads this on startup.",
+        )
 
     def _set_active_target(self, lat: float, lon: float, name: str) -> None:
         self._active_target = (lat, lon, name)

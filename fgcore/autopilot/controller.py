@@ -134,6 +134,23 @@ _KAP140_STANDBY_STATE = 5
 _KAP140_ACTIVE_STATE = 6
 _KAP140_ACTIVATE_SETTLE_SEC = 0.4  # must exceed the 0.25s debounce in kap140-proprules.xml
 
+# Airborne emitter live control - drives fgcore/protocol/flightcore_emitters.nas
+# (installed into FlightGear's $FG_HOME/Nasal/, not FG_ROOT - see that
+# file's own header comment and certification/requirements/
+# BASELINE_REQUIREMENTS.md's REQ-EM-100..130). That script pre-allocates
+# this many slots at FlightGear startup; slot properties below are the
+# *only* thing that ever writes their /models/model[n] position, so
+# writing here is exactly equivalent to moving the model - same
+# self-owned-property technique FlightGear's own Nasal/tanker.nas uses.
+# NOT YET VERIFIED against a live FlightGear session.
+AIRBORNE_EMITTER_SLOT_COUNT = 8
+_AIRBORNE_EMITTER_BASE_PATH = "/ai/models/flightcore-emitter"
+
+
+def _airborne_emitter_path(slot: int, field: str) -> str:
+    return f"{_AIRBORNE_EMITTER_BASE_PATH}[{slot}]/{field}"
+
+
 _STOP = object()
 
 
@@ -223,6 +240,33 @@ class AutopilotController(QObject):
     def set_route_active(self, active: bool) -> None:
         self._submit(
             lambda client: client.set(ROUTE_MANAGER_ACTIVE_PATH, "1" if active else "0"), "route_active"
+        )
+
+    # -- airborne emitters ---------------------------------------------------
+
+    def set_airborne_emitter_position(
+        self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float
+    ) -> None:
+        """Moves airborne emitter slot (0..AIRBORNE_EMITTER_SLOT_COUNT-1) to
+        the given position/heading - requires flightcore_emitters.nas
+        installed in FlightGear's $FG_HOME/Nasal/ (see that file's header
+        comment). A no-op set of property writes if it isn't installed,
+        same as the KAP 140 methods on an aircraft without one."""
+        def action(client: TelnetPropertyClient):
+            client.set(_airborne_emitter_path(slot, "active"), "1")
+            client.set(_airborne_emitter_path(slot, "position/latitude-deg"), lat_deg)
+            client.set(_airborne_emitter_path(slot, "position/longitude-deg"), lon_deg)
+            client.set(_airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft)
+            client.set(_airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg)
+        self._submit(action, f"airborne_emitter_set:{slot}")
+
+    def clear_airborne_emitter(self, slot: int) -> None:
+        """Marks a slot inactive - see flightcore_emitters.nas's header
+        comment for why "inactive" just means parked at 0,0 rather than
+        the model being removed."""
+        self._submit(
+            lambda client: client.set(_airborne_emitter_path(slot, "active"), "0"),
+            f"airborne_emitter_clear:{slot}",
         )
 
     def fly_ils_approach(self, enabled: bool) -> None:

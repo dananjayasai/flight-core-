@@ -36,11 +36,12 @@ objectives.
 
 | Component | Path | Role |
 |---|---|---|
-| Autopilot command logic | `fgcore/autopilot/controller.py` | Generic FlightGear autopilot axis-mode selection (heading/altitude/speed lock and target properties) and the KAP 140 overlay-autopilot engage sequence. This is the closest analog in the repo to actual flight-control-law command logic. |
-| Navigation math | `fgcore/mapping/geo.py` | Great-circle initial bearing and haversine distance between two geodetic points — the bearing/distance/ETA math a real navigation function would need. |
+| Autopilot / emitter command logic | `fgcore/autopilot/controller.py` | Generic FlightGear autopilot axis-mode selection (heading/altitude/speed lock and target properties), the KAP 140 overlay-autopilot engage sequence, and (session 12) airborne-emitter slot position/heading control (`set_airborne_emitter_position`/`clear_airborne_emitter`) — the closest analogs in the repo to actual flight-control-law command logic. |
+| Navigation math | `fgcore/mapping/geo.py` | Great-circle initial bearing and haversine distance between two geodetic points (the inverse geodetic problem), plus (session 12) the destination-point formula given a start point/bearing/distance (the direct problem) — the bearing/distance/ETA/dead-reckoning math a real navigation function would need. |
 | Telemetry interpretation | `fgcore/models/telemetry.py` | Telemetry sample structure and one derived flight parameter (coordinated-turn radius from roll angle and airspeed). |
 | Telemetry interface contract | `fgcore/protocol/telemetry_protocol.xml` | The FlightGear Generic Protocol definition — an external interface contract, not executable code, but a requirements-bearing artifact: it defines the 15-field telemetry vector this software consumes, and is coupled by hard invariant to `telemetry.py::FIELD_ORDER`. |
-| Emitter range/AOA math | `fgcore/mapping/emitters.py` | Range (great-circle distance) and Angle of Arrival of a static/airborne/marine/ship emitter relative to the main aircraft — added session 12, requirements-first (see `requirements/BASELINE_REQUIREMENTS.md`'s REQ-EM-* entries, written before this module existed). |
+| Emitter range/AOA/dead-reckoning math | `fgcore/mapping/emitters.py` | Range (great-circle distance) and Angle of Arrival of a static/airborne/marine/ship emitter relative to the main aircraft, plus (session 12) dead-reckoning an airborne emitter's position forward by elapsed time at a constant heading/speed — added session 12, requirements-first (see `requirements/BASELINE_REQUIREMENTS.md`'s REQ-EM-* entries, written before this module existed). |
+| Airborne emitter control interface | `fgcore/protocol/flightcore_emitters.nas` | FlightGear-side Nasal script (not Python — same category as `telemetry_protocol.xml` above) that pre-allocates 8 externally-positionable model slots on startup, installed into the user's FlightGear `$FG_HOME/Nasal/` directory (a one-time step, not FG_ROOT/aircraft modification). **Not yet verified against a live FlightGear session** — see `TRACEABILITY.md`'s REQ-EM-120/130 coverage note. |
 
 ### 1.2 Out-of-scope components
 

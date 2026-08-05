@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS map_background (
     min_lon REAL NOT NULL,
     max_lon REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # turn_radius_ft is appended after the FIELD_ORDER columns rather than
@@ -168,6 +173,11 @@ def insert_markers(
     conn.commit()
 
 
+def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: float) -> None:
+    conn.execute("UPDATE map_markers SET lat = ?, lon = ? WHERE id = ?", (lat, lon, marker_id))
+    conn.commit()
+
+
 def delete_marker(conn: sqlite3.Connection, marker_id: int) -> None:
     conn.execute("DELETE FROM map_markers WHERE id = ?", (marker_id,))
     conn.commit()
@@ -218,4 +228,17 @@ def set_map_background(
 
 def clear_map_background(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM map_background WHERE id = 1")
+    conn.commit()
+
+
+def get_setting(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row is not None else None
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
     conn.commit()

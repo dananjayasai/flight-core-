@@ -9,8 +9,10 @@ reverse-documented session-11 baseline).
 
 from dataclasses import dataclass
 
-from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import destination_point_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker
+
+_KT_TO_KMH = 1.852
 
 
 def compute_range_km(aircraft_lat: float, aircraft_lon: float, emitter_lat: float, emitter_lon: float) -> float:
@@ -67,3 +69,17 @@ def compute_emitter_readings(
         aoa_deg = compute_aoa_deg(aircraft_lat, aircraft_lon, aircraft_heading_deg, marker.lat, marker.lon)
         readings.append(EmitterReading(marker=marker, range_km=range_km, aoa_deg=aoa_deg))
     return readings
+
+
+def advance_airborne_position(
+    lat: float, lon: float, heading_deg: float, speed_kt: float, elapsed_sec: float
+) -> tuple[float, float]:
+    """Dead-reckons an airborne emitter's position forward by elapsed_sec at
+    a constant heading/speed - used to actually move an EMITTER_AIRBORNE
+    marker between the user's lat/lon/heading/speed edits, rather than only
+    jumping when a value is manually changed.
+
+    Satisfies: REQ-EM-050
+    """
+    distance_km = speed_kt * _KT_TO_KMH * (elapsed_sec / 3600.0)
+    return destination_point_deg(lat, lon, heading_deg, distance_km)

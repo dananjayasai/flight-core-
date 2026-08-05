@@ -11,7 +11,7 @@ added to `TRACEABILITY.md` at the same time.
 
 ID scheme: `REQ-IF` (interface contract), `REQ-TLM` (telemetry
 interpretation), `REQ-NAV` (navigation math), `REQ-AP` (autopilot command
-logic), `REQ-EM` (emitter range/AOA math).
+logic), `REQ-EM` (emitter range/AOA math and airborne emitter live control).
 
 **REQ-EM-* is written requirements-first** (session 12), unlike the
 baseline above — the implementing function (`fgcore/mapping/emitters.py`)
@@ -69,6 +69,13 @@ formula, normalized to the range 0–360 degrees where 0 is true north.
 **REQ-NAV-020**: The system shall compute great-circle distance between two
 geodetic points in kilometers, using the haversine formula with Earth
 radius `6371.0 km`.
+
+**REQ-NAV-030** *(written requirements-first, session 12, same as REQ-EM-*
+below)*: The system shall compute a destination point given a starting
+geodetic point, an initial bearing (degrees), and a great-circle distance
+(kilometers), using the standard direct spherical geodetic formula (the
+complement of REQ-NAV-010/REQ-NAV-020's inverse-problem formulas) and the
+same Earth radius as REQ-NAV-020.
 
 ## Autopilot command logic — `fgcore/autopilot/controller.py`
 
@@ -153,6 +160,50 @@ current position and heading each time it's requested (not cached from a
 prior position), since both the aircraft and — for `EMITTER_AIRBORNE` in
 particular — the emitter itself may be moving.
 
+**REQ-EM-050**: The system shall compute an airborne emitter's advanced
+position given its current lat/lon, heading, ground speed (kt), and
+elapsed time (seconds), via REQ-NAV-030's destination-point formula with
+distance = speed_kt × 1.852 (km/h per kt) × elapsed_sec / 3600.
+
+## Airborne emitter live control — `fgcore/autopilot/controller.py` (Python side) + `fgcore/protocol/flightcore_emitters.nas` (FlightGear side)
+
+Mirrors the existing autopilot command-logic pattern (REQ-AP-*): named
+property-path constants, telnet `set()` calls, no independent validation
+of what FlightGear does with the value. The FlightGear-side half
+(`flightcore_emitters.nas`) is not Python and not itself in the DO-178C
+sense "code" in the same way — it's a requirements-bearing configuration/
+control script, the same category as `telemetry_protocol.xml`
+(REQ-IF-010..030). It has **not been tested against a live FlightGear
+session** (no live session available while writing it) — see
+`TRACEABILITY.md`'s coverage note on this, same disclosure pattern already
+used for the KAP 140 sequence (REQ-AP-040..060) and ILS coupling
+(REQ-AP-030) in the session-11 baseline.
+
+**REQ-EM-100**: The system shall provide up to 8 pre-allocated "airborne
+emitter slots", each independently identified by a slot index 0–7.
+
+**REQ-EM-110**: The system shall support writing a slot's active state,
+latitude, longitude, altitude, and true heading via telnet `set()` calls
+against a fixed, named property path per slot
+(`/ai/models/flightcore-emitter[N]/...`), mirroring the property-writing
+pattern already used for autopilot commands (REQ-AP-010).
+
+**REQ-EM-120**: The FlightGear-side script shall create, at FlightGear
+startup, one `/models/model[n]` entry per slot whose position/orientation
+property-pointers reference that slot's own `/ai/models/flightcore-emitter[N]`
+properties exclusively — no other FlightGear subsystem shall write to
+those properties, so that external telnet writes are the sole authority
+over the model's position (the same "self-owned property" technique
+FlightGear's own `Nasal/tanker.nas` uses for its refueling tankers, per
+session 12's FlightGear add-on/Nasal research).
+
+**REQ-EM-130**: The FlightGear-side script shall load automatically on
+every FlightGear startup, for any aircraft, without modifying `$FG_ROOT`
+or any aircraft file — achieved by placing the script in `$FG_HOME/Nasal/`,
+which FlightGear's own core engine (`Nasal/globals.nas`) loads
+unconditionally at startup. This requires a one-time install step (copying
+the script into the user's `$FG_HOME/Nasal/` directory), not a launch flag.
+
 ---
 
 ## Known coverage gaps in this baseline
@@ -165,3 +216,10 @@ particular — the emitter itself may be moving.
   requirement is written for the waypoint table's full contents here
   because the underlying behavior itself isn't confirmed yet. Add a
   requirement once confirmed live, not before.
+- REQ-EM-100..130 (airborne emitter live control) are, like the KAP 140
+  sequence before them, written and implemented but **not yet confirmed
+  against a live FlightGear session** — no live session was available
+  while building this. Next test: install `flightcore_emitters.nas` into
+  `$FG_HOME/Nasal/`, launch FlightGear, and confirm via the Custom
+  Property panel that `/ai/models/flightcore-emitter[0]/...` exists and
+  that writing to it actually moves a visible model.

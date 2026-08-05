@@ -34,6 +34,12 @@ rather than starting from nothing.
 | REQ-EM-020 | `fgcore/mapping/emitters.py::compute_aoa_deg` | Requirements-based test (known-value check, sign convention) | Not Yet Verified |
 | REQ-EM-030 | `fgcore/mapping/emitters.py::compute_emitter_readings` | Requirements-based test (kind filtering) | Not Yet Verified |
 | REQ-EM-040 | `fgcore/mapping/emitters.py::compute_emitter_readings` | Requirements-based test (no caching/staleness) | Not Yet Verified |
+| REQ-NAV-030 | `fgcore/mapping/geo.py::destination_point_deg` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-EM-050 | `fgcore/mapping/emitters.py::advance_airborne_position` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-EM-100 | `fgcore/autopilot/controller.py::AIRBORNE_EMITTER_SLOT_COUNT` | Review | Not Yet Verified |
+| REQ-EM-110 | `fgcore/autopilot/controller.py::AutopilotController.set_airborne_emitter_position` / `.clear_airborne_emitter` | Live FlightGear check | Not Yet Verified |
+| REQ-EM-120 | `fgcore/protocol/flightcore_emitters.nas` | Live FlightGear check (Custom Property panel) | Not Yet Verified — **no live FlightGear session available while building this, same disclosure as REQ-AP-040..060** |
+| REQ-EM-130 | `fgcore/protocol/flightcore_emitters.nas` + install flow (`fgcore/gui/widgets/flightgear_panel.py` or equivalent) | Live FlightGear check (confirm auto-load on a fresh startup) | Not Yet Verified |
 
 ## Coverage notes
 

@@ -7,6 +7,96 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 4) - Airborne emitter live control: Nasal companion script + dead-reckoning + edit dialog
+
+The piece deferred at the end of every prior increment this session: making
+`EMITTER_AIRBORNE` actually move in FlightGear instead of being a plain map
+marker like the other three emitter kinds - "the airborne should be
+controlled by the user" via lat/long/altitude/speed.
+
+**Research first** (background agent, grounded in FlightGear's own shipped
+data at `G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1`, not
+guessed): confirmed `Nasal/globals.nas` unconditionally loads and runs
+every `.nas` file under `$FG_HOME/Nasal/` on every FlightGear startup, for
+any aircraft, with **no launch flag and no FG_ROOT/aircraft modification**
+- the per-user analog of how FlightGear's own `Nasal/tanker.nas` gets
+loaded from `$FG_ROOT/Nasal/`. Read `tanker.nas` directly afterward to
+confirm the exact self-owned-property technique syntax (`getChild("model",
+i, 1)`, `.getNode("latitude-deg-prop", 1).setValue(latNode.getPath())`,
+etc.) rather than paraphrase it, then searched FlightGear's own `Models/`
+tree for a small, dependency-free model to use -
+`Models/Maritime/Misc/MarkerBuoy.xml` (13-line XML, just a `<path>` and a
+range animation, no external property dependencies that could silently
+break rendering).
+
+DO-178C requirements written first (REQ-NAV-030, REQ-EM-050,
+REQ-EM-100..130 in `certification/requirements/BASELINE_REQUIREMENTS.md`,
+rows added to `TRACEABILITY.md`, `PSAC.md` section 1.1 updated) - same
+discipline as increment 3's emitters.py.
+
+- **`fgcore/mapping/geo.py`**: new `destination_point_deg` (REQ-NAV-030) -
+  the direct geodetic problem (given start point/bearing/distance, find
+  the destination), complementing the existing inverse-problem functions.
+- **`fgcore/mapping/emitters.py`**: new `advance_airborne_position`
+  (REQ-EM-050) - dead-reckons a position forward by elapsed time at a
+  constant heading/speed, built on `destination_point_deg`.
+- **`fgcore/protocol/flightcore_emitters.nas`** (new): pre-allocates 8
+  slots at FlightGear startup, each a `/models/model[n]` entry pointed at
+  its own `/ai/models/flightcore-emitter[N]/...` properties (REQ-EM-100..120)
+  - external telnet writes to those are the only thing that ever moves the
+  model. **Not yet verified against a live FlightGear session** (REQ-EM-130)
+  - disclosed explicitly in both `BASELINE_REQUIREMENTS.md` and
+  `TRACEABILITY.md`, same pattern as the session-11 KAP 140 sequence.
+- **`fgcore/autopilot/controller.py`**: `AIRBORNE_EMITTER_SLOT_COUNT` (8),
+  `set_airborne_emitter_position`/`clear_airborne_emitter` - same
+  named-constant-property-path-plus-`_submit` pattern as every other
+  controller method.
+- **Settings + one-time install flow**: new `app_settings` table
+  (`fgcore/flightlog/database.py`) and `fgcore/settings_store.py`
+  (`AppSettingsStore`, same pattern as `MapBackgroundStore`) persist
+  FlightGear's `$FG_HOME` path - defaults to the Windows convention
+  (`%APPDATA%\flightgear.org`, already confirmed accurate via the fgfs.log
+  path cited in `progress/NOTES.md`'s session-3 root-cause writeup) but is
+  always user-editable via Browse, since installs vary machine to machine
+  - this is exactly the path-configurability question raised earlier this
+  session, now actually needed. `EmittersPanel` gained the FG_HOME field +
+  "Install Emitter Control Script" button, which copies the `.nas` file
+  into `<FG_HOME>\Nasal\`.
+- **Live control UI**: double-clicking an Airborne Emitter row in the
+  Emitters table opens a Lat/Lon/Altitude/Heading/Speed dialog. Also added
+  `MarkerStore.update_position`/`database.update_marker` (previously
+  markers could only be added/removed, never moved). `MainWindow` tracks
+  per-emitter live state (`_airborne_emitter_state`, slot/position/heading/
+  speed - not persisted in `MapMarker`, disclosed as a known v1 limitation)
+  and a new 1 Hz `_airborne_emitter_timer` dead-reckons any emitter with
+  speed > 0 forward each tick, updating both the marker store (so the map
+  glyph moves) and pushing the new position over telnet while connected.
+  Slots wrap past 8 concurrent live airborne emitters - a known,
+  documented cap, not a silent bug.
+- **Verified**: known-value and round-trip checks for
+  `destination_point_deg` (against `initial_bearing_deg`/
+  `haversine_distance_km`, the existing inverse-problem functions) and
+  `advance_airborne_position`; `AppSettingsStore` persist/restore round
+  trip (restores the real original value afterward); and a full
+  register-edit-tick flow through the real `MainWindow` wiring, confirming
+  a dead-reckoning tick actually moves the stored position (test data
+  cleaned up, same pattern as every prior increment's checks). All touched
+  files byte-compiled cleanly. The Nasal script itself obviously can't be
+  byte-compiled by Python - reviewed by hand against the confirmed
+  `tanker.nas` syntax instead.
+
+**Still not live-verified** (disclosed, not hidden): whether
+`flightcore_emitters.nas` actually loads and moves a visible model in a
+real FlightGear session - next test is exactly what
+`certification/requirements/BASELINE_REQUIREMENTS.md`'s coverage-gaps
+section says: install it, launch FlightGear, and check
+`/ai/models/flightcore-emitter[0]/...` via the Custom Property panel.
+
+**Still deferred**: the FlightGear launch/stop/status screen, Excel export
+extension, and Phase 2 (flight patterns, offline packaging).
+
+---
+
 ## 2026-08-05 (session 12, increment 3) - Emitters tab: live range/AOA table
 
 Third piece of the emitters feature (increment 2 added the four `MarkerKind`
