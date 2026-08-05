@@ -8,9 +8,12 @@ new dependency gets added.
 
 | Library | Version | Used for |
 |---|---|---|
-| **PySide6** | >=6.7 | The entire GUI - windows, widgets, the QThread-based worker model for telnet/UDP/logging so network I/O never blocks the UI, custom-painted map (`QPainter`), styling (`style.qss`). |
+| **PySide6** | >=6.7 | The entire GUI - windows, widgets, the QThread-based worker model for telnet/UDP/logging so network I/O never blocks the UI, custom-painted map (`QPainter`), right-click context menus (`QMenu`), the Route Manager's search-as-you-type airport picker (`QCompleter`), styling (`style.qss`). |
 | **openpyxl** | >=3.1 | Writing the `.xlsx` Excel export format in `fgcore/flightlog/exporters.py`. Only used there - CSV/text exports use the standard library's own `csv` module instead. |
-| **psutil** | >=5.9 | Performance tab: this app's own CPU%/memory, and FlightGear's `fgfs` process (found by name match) - `fgcore/perf/process_metrics.py`. Was already present in the venv when added, no fresh install needed. |
+
+**Removed session 12**: `psutil` (>=5.9) - was only used by the Performance
+tab (`fgcore/perf/process_metrics.py`), and both were deleted when the tab
+was removed. No longer a dependency of the running app.
 
 ## Standard library (no install needed, but doing real work)
 
@@ -24,8 +27,8 @@ new dependency gets added.
 | `gzip` | Reading FlightGear's `apt.dat.gz` airport database in `scripts/build_airport_list.py` (an offline one-time tool, not run by the app itself). |
 | `xml.parsers.expat` (via `ast`/manual validation, not runtime) | Used once, ad hoc, to verify `telemetry_protocol.xml` was valid XML after the double-hyphen bug fix - not a runtime dependency of the app. |
 | `logging` | Everything routed through the Console tab - `fgcore/gui/widgets/console_panel.py` installs a handler that captures Python logging, stdout/stderr, and uncaught exceptions. |
-| `math` | Turn radius (`fgcore/models/telemetry.py`), great-circle bearing and distance for Fly To/the Navigation panel (`fgcore/mapping/geo.py`), the map's equirectangular projection (`fgcore/gui/widgets/map_view.py`). |
-| `time` | Real round-trip timing for the Performance tab (`time.perf_counter()` in `fgcore/autopilot/controller.py`), plus the KAP 140 activation debounce wait. |
+| `math` | Turn radius (`fgcore/models/telemetry.py`), great-circle bearing and distance for the Navigation panel/Route Manager and emitter range/AOA (`fgcore/mapping/geo.py`, `fgcore/mapping/emitters.py`), the map's equirectangular projection (`fgcore/gui/widgets/map_view.py`). |
+| `time` | Real per-command round-trip timing (`time.perf_counter()` in `fgcore/autopilot/controller.py`'s `command_timed` signal - emitted for every telnet command, no current consumer since the Performance tab that used to display it was removed session 12, kept since it's free/harmless telemetry a future feature could use), plus the KAP 140 activation debounce wait (`time.sleep`). |
 | `statistics` | Only in `scripts/benchmark_telnet.py` (the standalone latency benchmark tool), not the running app. |
 | `itertools` (`islice`) | Trail decimation in `fgcore/gui/widgets/map_view.py` - pulls an evenly-spaced subset out of up to 36,000 retained trail points every `paintEvent` without first copying all of them. |
 | `urllib.request` | Only in `scripts/fetch_india_map.py` (an offline one-time tool, same category as `build_airport_list.py` - **not called by the running app**, meant to be run manually once by the user on a machine with internet). Downloads a static satellite image for India's bounding box from Esri's free World Imagery service, no API key. Already run once - `fgcore/data/india_map.jpg` exists and auto-loads on startup. |
@@ -40,9 +43,10 @@ new dependency gets added.
 ## Explicitly not used
 
 - No web framework, no HTTP client, no ORM - `sqlite3` is used directly.
-- No GPU-monitoring library (e.g. `pynvml`) - see the Performance tab's own
-  note on why (vendor-specific, not cross-platform; FlightGear's own frame
-  rate/frame time is used instead).
+- No process-monitoring library (`psutil` was removed session 12 along
+  with the Performance tab that was its only consumer) and no
+  GPU-monitoring library (e.g. `pynvml` - vendor-specific, not
+  cross-platform).
 - No `telnetlib` - removed from Python 3.13 anyway, and FlightGear's telnet
   interface only needed a small hand-rolled slice of the real protocol
   (IAC option negotiation stripping) - see `telnet_client.py`'s docstring.
