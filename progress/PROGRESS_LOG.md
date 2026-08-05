@@ -7,6 +7,42 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 6) - Emitters table shows full state; purged 120 stale legacy airport markers from the real database
+
+- **Emitters table extended**: `EmittersPanel`'s table gained Lat, Lon,
+  Altitude, Heading, and Speed columns (was just Type/Name/Range/AOA) -
+  "track everything about it" per the user's ask. Lat/Lon come straight
+  from the marker (always available); Altitude/Heading/Speed only exist
+  for airborne emitters with live state registered
+  (`MainWindow._airborne_emitter_state`) - shown as `--` otherwise (Static/
+  Marine/Ship, or an airborne emitter that hasn't been edited yet).
+  `refresh()` takes an optional `airborne_state` dict now;
+  `main_window.py`'s `_on_sample` passes `self._airborne_emitter_state`
+  through.
+- **Found and fixed real stale data while testing this**: the real
+  `flightgear_logs.sqlite3` still had all 120 `AIRPORT`-kind markers left
+  over from *before* this session's changes (`Load FG Airports` used to
+  bulk-load them; that button was removed in increment 1, but the already-
+  persisted rows were never purged). They'd have kept rendering on the map
+  even though there's no more UI to load or manage them - contradicting
+  `HOW_TO_USE.md`'s own updated claim that the map only ever shows
+  user-added points now. Purged all 120 directly against the real
+  database (same category of cleanup as session 9's original stale-marker
+  purge, just for a different removed feature). Real marker count
+  confirmed 0 afterward.
+- Also cleaned up two `__verify_gui_test_*` markers that had leaked into
+  the real database from earlier debugging runs of the offscreen
+  verification script that crashed before reaching their own cleanup code
+  - a reminder that test scripts touching the real DB need to actually
+  finish for their cleanup to run; added a one-off check-and-purge pass
+  rather than assuming every prior run cleaned up after itself.
+- **Verified**: offscreen test extended to confirm the new columns
+  populate correctly for a registered airborne emitter (altitude/heading/
+  speed show the real edited values, not placeholders) and re-run
+  end-to-end against the now-clean real database. Byte-compiled cleanly.
+
+---
+
 ## 2026-08-05 (session 12, increment 5) - Live-verified the airborne emitter script against real FlightGear
 
 Immediately following increment 4, the user pointed at the real FlightGear

@@ -406,7 +406,8 @@ class MainWindow(QMainWindow):
             self._emitters_panel.refresh(
                 compute_emitter_readings(
                     sample.latitude_deg, sample.longitude_deg, sample.heading_deg, self._emitter_markers
-                )
+                ),
+                self._airborne_emitter_state,
             )
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name = self._active_target

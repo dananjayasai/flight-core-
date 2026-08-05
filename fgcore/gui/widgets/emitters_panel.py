@@ -33,7 +33,9 @@ from PySide6.QtWidgets import (
 from fgcore.mapping.emitters import EmitterReading
 from fgcore.mapping.models import MarkerKind
 
-_TABLE_COLUMNS = ("#", "Type", "Name", "Range (km)", "AOA (deg)")
+_TABLE_COLUMNS = (
+    "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)"
+)
 
 
 class _AirborneEmitterEditDialog(QDialog):
@@ -152,8 +154,8 @@ class EmittersPanel(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        for col in range(3, len(_TABLE_COLUMNS)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
@@ -173,15 +175,28 @@ class EmittersPanel(QWidget):
 
     # -- live table -----------------------------------------------------------
 
-    def refresh(self, readings: list[EmitterReading]) -> None:
+    def refresh(self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None) -> None:
+        """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
+        "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
+        source for those three fields, since MapMarker only ever persists
+        lat/lon. Static/Marine/Ship rows (and any airborne row not yet
+        registered there) show "--" for them instead."""
+        airborne_state = airborne_state or {}
         self._readings = readings
         self._table.setRowCount(len(readings))
         for row, reading in enumerate(readings):
+            marker = reading.marker
+            state = airborne_state.get(marker.id) if marker.id is not None else None
             self._table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-            self._table.setItem(row, 1, QTableWidgetItem(reading.marker.kind.display_name))
-            self._table.setItem(row, 2, QTableWidgetItem(reading.marker.name))
-            self._table.setItem(row, 3, QTableWidgetItem(f"{reading.range_km:.2f}"))
-            self._table.setItem(row, 4, QTableWidgetItem(f"{reading.aoa_deg:+.1f}"))
+            self._table.setItem(row, 1, QTableWidgetItem(marker.kind.display_name))
+            self._table.setItem(row, 2, QTableWidgetItem(marker.name))
+            self._table.setItem(row, 3, QTableWidgetItem(f"{marker.lat:.5f}"))
+            self._table.setItem(row, 4, QTableWidgetItem(f"{marker.lon:.5f}"))
+            self._table.setItem(row, 5, QTableWidgetItem(f"{state['altitude_ft']:.0f}" if state else "--"))
+            self._table.setItem(row, 6, QTableWidgetItem(f"{state['heading_deg']:.0f}" if state else "--"))
+            self._table.setItem(row, 7, QTableWidgetItem(f"{state['speed_kt']:.0f}" if state else "--"))
+            self._table.setItem(row, 8, QTableWidgetItem(f"{reading.range_km:.2f}"))
+            self._table.setItem(row, 9, QTableWidgetItem(f"{reading.aoa_deg:+.1f}"))
 
     def clear(self) -> None:
         self._readings = []
