@@ -134,19 +134,6 @@ _KAP140_STANDBY_STATE = 5
 _KAP140_ACTIVE_STATE = 6
 _KAP140_ACTIVATE_SETTLE_SEC = 0.4  # must exceed the 0.25s debounce in kap140-proprules.xml
 
-# FlightGear's own self-reported rendering performance - core properties,
-# always available (unlike /sim/performance-monitor/subsystems/*, which
-# needs that optional monitor enabled and needs a property-tree "list
-# children" the telnet client doesn't support yet). Used by the
-# Performance tab as the practical stand-in for "GPU latency": there's no
-# simple cross-platform way to read actual GPU utilization, but frame
-# rate/frame time directly reflects whether the graphics pipeline is
-# keeping up, which is what that question is really asking.
-FG_FRAME_RATE_PATH = "/sim/frame-rate"
-FG_FRAME_RATE_WORST_PATH = "/sim/frame-rate-worst"
-FG_FRAME_LATENCY_MAX_MS_PATH = "/sim/frame-latency-max-ms"
-FG_PERF_PATHS = (FG_FRAME_RATE_PATH, FG_FRAME_RATE_WORST_PATH, FG_FRAME_LATENCY_MAX_MS_PATH)
-
 _STOP = object()
 
 

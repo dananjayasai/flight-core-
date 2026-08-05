@@ -14,8 +14,9 @@ actually edit the route.
 
 import re
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCompleter,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -46,6 +47,7 @@ from fgcore.autopilot.controller import (
     ROUTE_MANAGER_NEXT_WP_ID_PATH,
     ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
 )
+from fgcore.mapping.airports import load_major_airports
 
 _WP_ROW_RE = re.compile(r"/autopilot/route-manager/route/wp\[(\d+)\]/(id|dist|eta)")
 
@@ -73,6 +75,35 @@ class RouteManagerPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._status_labels: dict[str, QLabel] = {}
+
+        # -- airport picker (search-as-you-type; replaces the old bulk
+        # "Load FG Airports" map-marker flood - the map now only carries
+        # user-added points and emitters, and airports are found/added
+        # here by name or ICAO instead) --------------------------------------
+
+        self._airports = load_major_airports()
+        airport_labels = [a.name for a in self._airports]  # "ICAO Full Name"
+        self._airport_search = QLineEdit()
+        self._airport_search.setPlaceholderText("Search airport by name or ICAO...")
+        completer = QCompleter(airport_labels, self)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchContains)
+        self._airport_search.setCompleter(completer)
+
+        airport_add_route_btn = QPushButton("Add to Route")
+        airport_add_route_btn.clicked.connect(self._on_airport_add_to_route)
+        airport_set_dest_btn = QPushButton("Set as Destination")
+        airport_set_dest_btn.clicked.connect(self._on_airport_set_destination)
+
+        airport_row = QHBoxLayout()
+        airport_row.addWidget(self._airport_search, stretch=1)
+        airport_row.addWidget(airport_add_route_btn)
+        airport_row.addWidget(airport_set_dest_btn)
+
+        airport_group = QGroupBox(f"Airports ({len(self._airports)} loaded)")
+        airport_layout = QVBoxLayout(airport_group)
+        airport_layout.addLayout(airport_row)
+        self._airport_group = airport_group
 
         # -- departure / destination -----------------------------------------
 
@@ -219,11 +250,36 @@ class RouteManagerPanel(QWidget):
         waypoint_layout.addWidget(self._waypoint_table)
 
         layout = QVBoxLayout(self)
+        layout.addWidget(airport_group)
         layout.addLayout(top_row)
         layout.addWidget(status_group)
         layout.addWidget(waypoint_group, stretch=1)
 
     # -- outgoing actions -------------------------------------------------------
+
+    def _selected_airport_icao(self) -> str | None:
+        text = self._airport_search.text().strip()
+        if not text:
+            QMessageBox.information(self, "Airports", "Search for and select an airport first.")
+            return None
+        # Accept either the full completer entry ("VABB Mumbai...") or a
+        # bare ICAO typed directly - first token either way.
+        icao = text.split(" ", 1)[0].upper()
+        if not (icao.isalnum() and 3 <= len(icao) <= 4):
+            QMessageBox.warning(self, "Airports", f"'{text}' doesn't look like a valid airport - pick one from the search list.")
+            return None
+        return icao
+
+    def _on_airport_add_to_route(self) -> None:
+        icao = self._selected_airport_icao()
+        if icao is not None:
+            self.waypoint_command_requested.emit(icao)
+            self._airport_search.clear()
+
+    def _on_airport_set_destination(self) -> None:
+        icao = self._selected_airport_icao()
+        if icao is not None:
+            self.destination_set_requested.emit(icao, "")
 
     def _on_cruise_set(self) -> None:
         try:

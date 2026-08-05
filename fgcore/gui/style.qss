@@ -302,3 +302,39 @@ QLabel#apAxisLabel {
     color: #7fd7c4;
     font-weight: 700;
 }
+
+/* -- collapsible sections (Map screen sidebar) ------------------------------ */
+
+QToolButton#collapsibleSectionHeader {
+    background-color: #182636;
+    border: 1px solid #26364a;
+    border-radius: 5px;
+    padding: 7px 10px;
+    text-align: left;
+    font-weight: 700;
+    color: #7fd7c4;
+}
+
+QToolButton#collapsibleSectionHeader:hover {
+    background-color: #234057;
+    border-color: #4fc3d9;
+}
+
+QToolButton#collapsibleSectionHeader:checked {
+    background-color: #1b2c3d;
+    color: #eaf6ff;
+}
+
+/* -- Map/FlightGear screen switcher ------------------------------------------ */
+
+QPushButton#screenSwitchButton {
+    border-radius: 0px;
+    padding: 8px 22px;
+    font-size: 10.5pt;
+}
+
+QPushButton#screenSwitchButton:checked {
+    background-color: #2f6f8f;
+    border-color: #4fc3d9;
+    color: #ffffff;
+}

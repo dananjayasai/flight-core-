@@ -93,6 +93,14 @@ _AIRCRAFT_ICON = QPolygonF(
 
 class MapView(QWidget):
     hover_position_changed = Signal(float, float)
+    # Emitted on a plain left click (press+release with no drag in between)
+    # while add-point mode is armed via arm_add_point() - MapPanel prompts
+    # for a name and turns this into a MarkerStore entry + route waypoint.
+    point_clicked = Signal(float, float)
+    # Escape key while this widget has focus - meaningful only while it's
+    # been reparented into a fullscreen host by MapPanel; harmless no-op
+    # signal otherwise (MapPanel only acts on it when actually fullscreen).
+    escape_pressed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -109,6 +117,15 @@ class MapView(QWidget):
         self._has_aircraft = False
         self._show_aircraft_trail = True
         self._show_markers = True
+        # "Lock Map" - disables wheel-zoom and drag-pan so the view can't be
+        # nudged by an accidental scroll/drag; +/- buttons and Reset
+        # View/Center on Aircraft still work, since those are deliberate.
+        self._locked = False
+        # Armed by MapPanel's "Add Point" toggle - the next plain click (not
+        # a drag) reports its lat/lon via point_clicked instead of panning,
+        # then disarms itself so further clicks pan normally again.
+        self._add_point_armed = False
+        self._press_pos: QPointF | None = None
 
         # The currently active navigation target (set by "Fly To" or a
         # Route Manager destination) - drawn as a dashed line from the
@@ -217,6 +234,24 @@ class MapView(QWidget):
         self._center_lat, self._center_lon = self._aircraft_pos
         self._invalidate_static()
 
+    def set_locked(self, locked: bool) -> None:
+        self._locked = locked
+
+    def is_locked(self) -> bool:
+        return self._locked
+
+    def arm_add_point(self, armed: bool = True) -> None:
+        self._add_point_armed = armed
+
+    def zoom_by(self, factor: float) -> None:
+        """Zooms toward the widget's current center - shared by the +/-
+        buttons; wheelEvent implements the same scale change but anchored
+        at the cursor instead (see wheelEvent)."""
+        if self._locked:
+            return
+        self._px_per_deg_lat = max(_MIN_SCALE, min(_MAX_SCALE, self._px_per_deg_lat * factor))
+        self._invalidate_static()
+
     # -- projection ---------------------------------------------------------
 
     def _px_per_deg_lon(self) -> float:
@@ -247,6 +282,8 @@ class MapView(QWidget):
         super().resizeEvent(event)
 
     def wheelEvent(self, event) -> None:
+        if self._locked:
+            return
         anchor_lat, anchor_lon = self._to_latlon(event.position())
         factor = 1.15 if event.angleDelta().y() > 0 else (1 / 1.15)
         self._px_per_deg_lat = max(_MIN_SCALE, min(_MAX_SCALE, self._px_per_deg_lat * factor))
@@ -259,8 +296,10 @@ class MapView(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
-            self._drag_anchor_pos = event.position()
-            self._drag_anchor_latlon = self._to_latlon(event.position())
+            self._press_pos = event.position()
+            if not self._locked and not self._add_point_armed:
+                self._drag_anchor_pos = event.position()
+                self._drag_anchor_latlon = self._to_latlon(event.position())
 
     def mouseMoveEvent(self, event) -> None:
         lat, lon = self._to_latlon(event.position())
@@ -277,12 +316,32 @@ class MapView(QWidget):
             # _invalidate_static() forces a real rebuild once dragging stops.
             self.update()
 
+    # A click, for add-point purposes, is a press+release close enough
+    # together that it wasn't a drag - this threshold (px) tells the two
+    # apart without needing a separate click-vs-drag state machine.
+    _CLICK_MAX_DRIFT_PX = 4.0
+
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
+            was_click = (
+                self._press_pos is not None
+                and (event.position() - self._press_pos).manhattanLength() < self._CLICK_MAX_DRIFT_PX
+            )
+            if self._add_point_armed and was_click:
+                lat, lon = self._to_latlon(event.position())
+                self._add_point_armed = False
+                self.point_clicked.emit(lat, lon)
             if self._drag_anchor_pos is not None:
                 self._invalidate_static()
             self._drag_anchor_pos = None
             self._drag_anchor_latlon = None
+            self._press_pos = None
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.escape_pressed.emit()
+        else:
+            super().keyPressEvent(event)
 
     # -- painting -------------------------------------------------------------
 

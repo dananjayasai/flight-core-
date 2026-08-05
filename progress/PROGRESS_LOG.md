@@ -7,6 +7,123 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 1) - Two-screen GUI overhaul: collapsible sidebar, map click-to-add-point, Route Manager airport picker, Performance tab removed
+
+Responding to a large combined ask: two-screen layout (Map + FlightGear),
+collapsible panels replacing the 5-tab layout, remove the Performance tab,
+move preloaded airports out of the map into Route Manager, click-to-add
+custom map points the aircraft can actually fly to, zoom buttons/lock/
+fullscreen for the map, plus a much bigger set of asks (emitters, an
+FlightGear launcher, custom flight patterns, offline packaging) that were
+explicitly scoped into later increments/phases after research - see the
+plan context below and "Deferred" note at the end of this entry.
+
+Before implementing, three research passes (spawned as background agents)
+grounded what's actually possible/what exists today:
+- **GUI architecture**: confirmed the pre-existing structure was a 5-tab
+  `QTabWidget` with Telemetry+Autopilot+Navigation stacked in one
+  scrollable side panel; no dock widgets or collapsible sections existed
+  anywhere; the map had wheel-only zoom, no fullscreen, no click-to-add-
+  point; "Add to Route" from the marker table already worked end-to-end
+  through `AutopilotController.route_manager_input()`, which already
+  accepts `lon,lat@altitude` waypoints - confirmed this was the mechanism
+  to reuse for custom points rather than building new flight-following logic.
+- **FlightGear AI control** (for a later "emitters" feature): stock
+  AI-scenario aircraft are start-up-configured only, no live-steering
+  property interface; a real alternative exists via FlightGear's own
+  tanker Nasal script (`Nasal/tanker.nas`) pattern - deferred to a later
+  increment, not built this pass.
+- **Offline packaging**: `.venv` is 895MB with unrelated packages beyond
+  `requirements.txt`; PyInstaller packaging is doc-only, never built -
+  deferred to Phase 2.
+
+User locked in three architecture decisions before implementation: FlightGear
+launches as a subprocess with its own native window (no window embedding -
+no supporting evidence it's even possible); the airborne emitter will get
+real Nasal-driven live control when built (not a placeholder); the two-
+screen layout is Map (collapsible side panels) + FlightGear, not a slim tab
+strip.
+
+**What was actually built this increment:**
+
+- **`fgcore/gui/widgets/collapsible_section.py`** (new) - a reusable
+  `CollapsibleSection` widget (QToolButton header + hideable body), since
+  Qt has no built-in for this. Styled in `style.qss`
+  (`collapsibleSectionHeader`).
+- **Two-screen top-level layout**: `main_window.py`'s central widget is now
+  a `QStackedWidget` with two pages (Map, FlightGear) switched by a pair of
+  checkable buttons (`screenSwitchButton` style, `QButtonGroup`-exclusive),
+  with the connection bar pinned above both screens since connect/
+  disconnect status matters regardless of which screen is showing. The
+  FlightGear screen is a placeholder this increment (`_FlightGearScreenPlaceholder`)
+  - real launch/stop/status controls are a separate, larger follow-up (see
+  Deferred below) - kept honest rather than half-wiring it.
+- **Map screen sidebar**: Telemetry/Autopilot/Navigation/Route
+  Manager/Data Logging/Console are now `CollapsibleSection`-wrapped
+  entries in one scrollable column (Telemetry/Autopilot/Navigation start
+  expanded, the rest start collapsed) instead of a mix of one side panel
+  plus separate tabs - existing panel widgets themselves weren't rewritten,
+  just re-homed.
+- **Map zoom/lock/fullscreen** (`map_view.py`/`map_panel.py`): `MapView`
+  gained a shared `zoom_by(factor)` (wheelEvent now calls the same scale-
+  clamping logic as the new +/- buttons instead of duplicating it),
+  `set_locked(bool)` (disables wheel-zoom and drag-pan while active -
+  "Lock Map" toggle - deliberate actions like the +/- buttons/Reset
+  View/Center on Aircraft still work), and a fullscreen toggle
+  (`MapPanel._enter_fullscreen`/`_exit_fullscreen` reparents just
+  `map_view` + its toolbar into a frameless top-level window and back,
+  not the whole app - Esc or the button exits, via a new
+  `MapView.escape_pressed` signal).
+- **Click-to-add-point, and "the flight should take that path"**:
+  `MapView` gained a `point_clicked` signal, armed by a new "Add Point"
+  toggle button (a plain click vs. a drag is told apart by a small
+  manhattan-distance threshold between press and release). `MapPanel`
+  prompts for a name and emits `point_added_requested(lat, lon, name)` -
+  `MainWindow._on_point_added` stores it as a `MarkerKind.WAYPOINT` marker
+  and calls the *existing* `_on_add_marker_to_route` logic (no new flight-
+  following code needed - Route Manager's already-functional "Activate
+  Route" button flies the resulting path).
+- **Route Manager absorbs airports**: `RouteManagerPanel` gained a search-
+  as-you-type airport picker (`QLineEdit` + `QCompleter`, `Qt.MatchContains`,
+  backed by the existing bundled 120-airport India list) with "Add to
+  Route"/"Set as Destination" buttons, reusing the panel's existing
+  `waypoint_command_requested`/`destination_set_requested` signals - no new
+  signals needed for this part. `MapPanel`'s "Load FG Airports" button, the
+  `load_airports_requested` signal, and `MainWindow._on_load_airports` were
+  removed entirely; the map's marker table is now scoped to user-added
+  points and (future) emitters, with a hint label saying so.
+- **Performance tab removed**: `fgcore/gui/widgets/performance_panel.py`
+  and the entire `fgcore/perf/` package (`process_metrics.py`, `stats.py`)
+  deleted - nothing else referenced them. Cleaned up every call site in
+  `main_window.py`: `_perf_refresh_timer`, the `command_timed` connection,
+  `FG_PERF_PATHS` (removed from `autopilot/controller.py` entirely, both
+  the constant and the frame-rate/frame-latency property-path constants it
+  bundled - nothing else used them), `record_telemetry_arrival()`/
+  `clear_fg_perf()` call sites, `_on_perf_refresh_tick`, `_process_metrics`,
+  and the tab registration itself.
+- **Verified**: an offscreen construction test (`QT_QPA_PLATFORM=offscreen`,
+  matching prior sessions' pattern) confirmed the two-screen stack builds
+  with both pages, the new map controls exist and behave correctly
+  (`zoom_by` changes scale and is a no-op while locked, `arm_add_point`
+  arms correctly), the Route Manager airport picker loads all 120 bundled
+  airports, the Performance tab and every piece of its wiring is fully
+  gone from `MainWindow`, `CollapsibleSection` expand/collapse works, and
+  `_on_point_added` correctly writes a new marker to the real
+  `flightgear_logs.sqlite3` (test marker removed again immediately after
+  to leave real data untouched). All touched files also byte-compiled
+  cleanly (`py_compile`).
+
+**Deferred to later increments/phases** (named explicitly per the plan, not
+dropped): emitters (static/marine/ship/airborne, the airborne one needing a
+real companion Nasal script) + a new Emitters tab with range/AOA; the
+FlightGear launch/stop/status screen (subprocess-based, own window - real
+window embedding was ruled out, no supporting evidence it's possible); Excel
+export extended to markers/emitters/routes. Phase 2 (separate from this
+overhaul): custom flight patterns (figure-8/race track/circle) and offline
+PyInstaller packaging.
+
+---
+
 ## 2026-08-05 (session 11) - DO-178C Level C foundation + repo placed under git for the first time
 
 Responding to: "we have to apply do 178 and its a level c probably so" -

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication,
+    QButtonGroup,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -16,14 +16,13 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from fgcore.autopilot.controller import (
     ALTITUDE_LOCK_PATH,
-    FG_PERF_PATHS,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
     ILS_APPROACH_DECISION_HEIGHT_AGL_FT,
@@ -51,22 +50,21 @@ from fgcore.flightlog import database, exporters
 from fgcore.flightlog.logger import FlightLogger
 from fgcore.gui.widgets.autopilot_panel import LIVE_POLL_PATHS as AP_LIVE_POLL_PATHS
 from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
+from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.console_panel import ConsolePanel
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
-from fgcore.gui.widgets.performance_panel import PerformancePanel
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
-from fgcore.mapping.models import MarkerKind
+from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
-from fgcore.perf.process_metrics import ProcessMetricsReader
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Populated by running scripts/fetch_india_map.py once (needs internet on
@@ -74,7 +72,6 @@ DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlit
 # file, never touches the network for it. See _load_persisted_background.
 DEFAULT_INDIA_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "india_map.jpg"
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
-_PERF_REFRESH_INTERVAL_MS = 1000
 # "Arrived" notification threshold for the Navigation panel's target
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
@@ -105,9 +102,9 @@ class _ConnectionBar(QWidget):
         # (Preferred) lets it claim a share of any leftover vertical space
         # in the window - since none of this row's widgets actually want to
         # grow taller, that surplus just stretched the row's QLabels into
-        # a ~250px-tall gap instead of going to the map below. Fixed pins
-        # this bar to its natural single-row height no matter how tall the
-        # window gets.
+        # a ~250px-tall gap instead of going to the screen content below.
+        # Fixed pins this bar to its natural single-row height no matter
+        # how tall the window gets.
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         layout = QHBoxLayout(self)
@@ -120,14 +117,34 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
+class _FlightGearScreenPlaceholder(QWidget):
+    """Stand-in for the FlightGear launch/stop/status screen - launching
+    FlightGear as a subprocess from within FlightCore (with auto-filled
+    airport/altitude/heading/speed) is a separate, larger follow-up piece,
+    not built in this pass. This keeps the two-screen switch real and
+    functional now rather than half-wired."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        label = QLabel(
+            "FlightGear launch controls (Launch/Stop, auto-filled airport/"
+            "altitude/heading/speed) land here in a follow-up pass.\n\n"
+            "For now, launch FlightGear as usual (see "
+            "scripts\\Launch-FlightGear-India.ps1 or README.md) and use the "
+            "connection bar above to Connect once it's running."
+        )
+        label.setAlignment(Qt.AlignCenter)
+        label.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        layout.addStretch(1)
+        layout.addWidget(label)
+        layout.addStretch(1)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("FlightCore")
-        # Tall enough that Telemetry + Autopilot fit in the Flight tab's
-        # side panel without needing to scroll to reach Autopilot's bottom
-        # rows, at the default size - see telemetry_panel.py/autopilot_panel.py
-        # for the layout compaction that got this close in the first place.
         self.resize(1000, 860)
 
         self._telemetry_receiver: UdpTelemetryReceiver | None = None
@@ -140,7 +157,7 @@ class MainWindow(QMainWindow):
         self._target_arrived_notified = False
 
         # Installed before anything else constructs, so even early startup
-        # errors (e.g. a failed DB open below) land in the Console tab.
+        # errors (e.g. a failed DB open below) land in the Console section.
         self._console_panel = ConsolePanel()
         self._console_panel.install_as_global_sink()
 
@@ -158,7 +175,6 @@ class MainWindow(QMainWindow):
         self._navigation_panel = NavigationPanel()
         self._logging_panel = LoggingPanel()
         self._map_panel = MapPanel()
-        self._performance_panel = PerformancePanel()
         self._route_manager_panel = RouteManagerPanel()
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
@@ -170,7 +186,6 @@ class MainWindow(QMainWindow):
 
         self._marker_store = MarkerStore(DB_PATH)
         self._background_store = MapBackgroundStore(DB_PATH)
-        self._process_metrics = ProcessMetricsReader()
 
         # Polls FlightGear's actual autopilot state over telnet while
         # connected, so the panel reflects reality instead of only the last
@@ -181,15 +196,6 @@ class MainWindow(QMainWindow):
         self._ap_poll_timer = QTimer(self)
         self._ap_poll_timer.setInterval(_AUTOPILOT_POLL_INTERVAL_MS)
         self._ap_poll_timer.timeout.connect(self._poll_autopilot_state)
-
-        # Unlike the autopilot poll timer above, this runs continuously from
-        # startup regardless of connection state - CPU/memory and the
-        # latency-table refresh are meaningful (e.g. this app's own idle
-        # CPU use) even before Connect is ever clicked.
-        self._perf_refresh_timer = QTimer(self)
-        self._perf_refresh_timer.setInterval(_PERF_REFRESH_INTERVAL_MS)
-        self._perf_refresh_timer.timeout.connect(self._on_perf_refresh_tick)
-        self._perf_refresh_timer.start()
 
         # Wrapped in lambdas rather than connected directly to the bound
         # methods: self._logger lives on its own QThread that runs a manual
@@ -219,9 +225,9 @@ class MainWindow(QMainWindow):
 
         self._map_panel.remove_marker_requested.connect(self._on_remove_marker)
         self._map_panel.clear_markers_requested.connect(self._on_clear_markers)
-        self._map_panel.load_airports_requested.connect(self._on_load_airports)
         self._map_panel.fly_to_requested.connect(self._on_fly_to)
         self._map_panel.add_to_route_requested.connect(self._on_add_marker_to_route)
+        self._map_panel.point_added_requested.connect(self._on_point_added)
         self._map_panel.background_changed.connect(self._on_background_changed)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
@@ -238,58 +244,7 @@ class MainWindow(QMainWindow):
         self._route_manager_panel.refresh_requested.connect(self._on_route_refresh)
         self._route_manager_panel.ils_approach_requested.connect(self._on_ils_approach_requested)
 
-        side_column_widget = QWidget()
-        side_column = QVBoxLayout(side_column_widget)
-        side_column.addWidget(self._telemetry_panel)
-        side_column.addWidget(self._autopilot_panel)
-        # Fills the vertical space Telemetry+Autopilot used to leave empty
-        # below them, with the one thing "is the autopilot actually taking
-        # me where I told it to" needs: live bearing/distance/ETA to
-        # whatever Fly To or the Route Manager destination last targeted.
-        side_column.addWidget(self._navigation_panel)
-        side_column.addStretch(1)
-
-        side_scroll = QScrollArea()
-        side_scroll.setWidgetResizable(True)
-        side_scroll.setWidget(side_column_widget)
-        # Wide enough that Live Telemetry's 2-column grid (with a larger,
-        # easier-to-read value font) fits without needing to scroll
-        # sideways to see the second column's labels.
-        side_scroll.setMinimumWidth(380)
-        side_scroll.setMaximumWidth(520)
-        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-
-        splitter = QSplitter()
-        splitter.addWidget(side_scroll)
-        splitter.addWidget(self._map_panel)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 900])
-
-        flight_layout = QVBoxLayout()
-        flight_layout.addWidget(self._connection_bar, stretch=0)
-        flight_layout.addWidget(splitter, stretch=1)
-
-        flight_tab = QWidget()
-        flight_tab.setLayout(flight_layout)
-
-        # Its own tab rather than sharing the side-panel QScrollArea with
-        # Telemetry/Autopilot: those two already fill that scroll area on a
-        # typical window size, so Logging ended up needing a scroll just to
-        # reach it - a whole tab gives it room without fighting for space.
-        logging_layout = QVBoxLayout()
-        logging_layout.addWidget(self._logging_panel)
-        logging_layout.addStretch(1)
-        logging_tab = QWidget()
-        logging_tab.setLayout(logging_layout)
-
-        tabs = QTabWidget()
-        tabs.addTab(flight_tab, "Flight")
-        tabs.addTab(self._route_manager_panel, "Route Manager")
-        tabs.addTab(logging_tab, "Data Logging")
-        tabs.addTab(self._performance_panel, "Performance")
-        tabs.addTab(self._console_panel, "Console")
-        self.setCentralWidget(tabs)
+        self.setCentralWidget(self._build_central_widget())
 
         screenshot_button = QPushButton("Screenshot")
         screenshot_button.setToolTip("Save a screenshot of the whole window")
@@ -300,6 +255,80 @@ class MainWindow(QMainWindow):
         self._refresh_sessions()
         self._refresh_markers()
         self._load_persisted_background()
+
+    # -- top-level layout ---------------------------------------------------
+
+    def _build_central_widget(self) -> QWidget:
+        # Two screens (Map / FlightGear) switched via a segmented pair of
+        # buttons, replacing the old 5-tab layout - see certification/ and
+        # progress/PROGRESS_LOG.md session 12 for why. The connection bar
+        # stays pinned above both screens since connect/disconnect status
+        # is relevant regardless of which screen is showing.
+        map_screen = self._build_map_screen()
+        flightgear_screen = _FlightGearScreenPlaceholder()
+
+        self._screens = QStackedWidget()
+        self._screens.addWidget(map_screen)
+        self._screens.addWidget(flightgear_screen)
+
+        map_button = QPushButton("Map")
+        map_button.setObjectName("screenSwitchButton")
+        map_button.setCheckable(True)
+        map_button.setChecked(True)
+        flightgear_button = QPushButton("FlightGear")
+        flightgear_button.setObjectName("screenSwitchButton")
+        flightgear_button.setCheckable(True)
+
+        screen_group = QButtonGroup(self)
+        screen_group.setExclusive(True)
+        screen_group.addButton(map_button, 0)
+        screen_group.addButton(flightgear_button, 1)
+        screen_group.idClicked.connect(self._screens.setCurrentIndex)
+        self._screen_button_group = screen_group  # keep a reference alive
+
+        switcher_row = QHBoxLayout()
+        switcher_row.addWidget(map_button)
+        switcher_row.addWidget(flightgear_button)
+        switcher_row.addStretch(1)
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.addWidget(self._connection_bar, stretch=0)
+        layout.addLayout(switcher_row)
+        layout.addWidget(self._screens, stretch=1)
+        return central
+
+    def _build_map_screen(self) -> QWidget:
+        sidebar_widget = QWidget()
+        sidebar_layout = QVBoxLayout(sidebar_widget)
+        sidebar_layout.setContentsMargins(4, 4, 4, 4)
+        sidebar_layout.addWidget(CollapsibleSection("Telemetry", self._telemetry_panel, start_expanded=True))
+        sidebar_layout.addWidget(CollapsibleSection("Autopilot", self._autopilot_panel, start_expanded=True))
+        sidebar_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
+        sidebar_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
+        sidebar_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
+        sidebar_layout.addWidget(CollapsibleSection("Console", self._console_panel))
+        sidebar_layout.addStretch(1)
+
+        sidebar_scroll = QScrollArea()
+        sidebar_scroll.setWidgetResizable(True)
+        sidebar_scroll.setWidget(sidebar_widget)
+        sidebar_scroll.setMinimumWidth(380)
+        sidebar_scroll.setMaximumWidth(520)
+        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        splitter = QSplitter()
+        splitter.addWidget(sidebar_scroll)
+        splitter.addWidget(self._map_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([340, 900])
+
+        map_screen = QWidget()
+        map_screen_layout = QVBoxLayout(map_screen)
+        map_screen_layout.setContentsMargins(0, 0, 0, 0)
+        map_screen_layout.addWidget(splitter)
+        return map_screen
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -324,7 +353,6 @@ class MainWindow(QMainWindow):
         self._autopilot.error.connect(self._on_error)
         self._autopilot.connected.connect(self._on_autopilot_connected)
         self._autopilot.property_result.connect(self._on_autopilot_property_result)
-        self._autopilot.command_timed.connect(self._performance_panel.record_command_timing)
         self._autopilot.start()
 
         self._connection_bar.connect_button.setText("Disconnect")
@@ -343,7 +371,6 @@ class MainWindow(QMainWindow):
 
         self._telemetry_panel.clear()
         self._autopilot_panel.clear_live_state()
-        self._performance_panel.clear_fg_perf()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
         # time telemetry starts flowing - a fresh trail per connection is
@@ -362,7 +389,6 @@ class MainWindow(QMainWindow):
     def _on_sample(self, sample: TelemetrySample) -> None:
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
-        self._performance_panel.record_telemetry_arrival()
         self._last_position = (sample.latitude_deg, sample.longitude_deg)
         self._map_panel.map_view.set_aircraft_position(
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
@@ -466,8 +492,6 @@ class MainWindow(QMainWindow):
             return
         for path in AP_LIVE_POLL_PATHS:
             self._autopilot.get_property(path)
-        for path in FG_PERF_PATHS:
-            self._autopilot.get_property(path)
 
     def _on_autopilot_property_result(self, label: str, value: object) -> None:
         if not label.startswith("get:") or not isinstance(value, str):
@@ -475,17 +499,7 @@ class MainWindow(QMainWindow):
         path = label[len("get:") :]
         self._autopilot_panel.apply_live_value(path, value)
         self._autopilot_panel.apply_custom_result(path, value)
-        if path in FG_PERF_PATHS:
-            self._performance_panel.record_fg_perf(path, value)
         self._route_manager_panel.apply_result(path, value)
-
-    # -- performance ------------------------------------------------------------
-
-    def _on_perf_refresh_tick(self) -> None:
-        self._performance_panel.refresh_latency_table()
-        self._performance_panel.refresh_process_metrics(
-            self._process_metrics.read_own(), self._process_metrics.read_flightgear()
-        )
 
     # -- route manager ------------------------------------------------------------
 
@@ -550,12 +564,12 @@ class MainWindow(QMainWindow):
         if self._autopilot is None:
             self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
-        # Airports loaded via "Load FG Airports" are named "ICAO Full Name"
-        # (see fgcore/mapping/airports.py) - using the ICAO identifier is
-        # more meaningful to the route manager than raw coordinates when
-        # it's available. Every other marker kind just uses lon,lat (the
-        # order the route manager's own input format expects - see
-        # ROUTE_MANAGER_INPUT_PATH's comment in controller.py).
+        # Airports are named "ICAO Full Name" (see fgcore/mapping/airports.py)
+        # - using the ICAO identifier is more meaningful to the route
+        # manager than raw coordinates when it's available. Everything else
+        # (custom points, emitters) just uses lon,lat (the order the route
+        # manager's own input format expects - see ROUTE_MANAGER_INPUT_PATH's
+        # comment in controller.py).
         icao = name.split(" ", 1)[0]
         waypoint = icao if icao.isalnum() and icao.isupper() and 3 <= len(icao) <= 4 else f"{lon:.6f},{lat:.6f}"
         self._autopilot.route_manager_input(waypoint)
@@ -588,6 +602,18 @@ class MainWindow(QMainWindow):
     def _on_clear_markers(self) -> None:
         self._marker_store.remove_all()
         self._refresh_markers()
+
+    def _on_point_added(self, lat: float, lon: float, name: str) -> None:
+        """A custom point placed via the map's "Add Point" tool
+        (MapPanel.point_added_requested) - stored as a marker (so it
+        renders and persists like any other point) and appended to the
+        Route Manager's route via the same logic "Add to Route" already
+        uses, so "the flight should take that path" is satisfied by the
+        existing Activate Route button rather than new flight-following
+        logic."""
+        self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
+        self._refresh_markers()
+        self._on_add_marker_to_route(lat, lon, name)
 
     def _on_fly_to(self, lat: float, lon: float, name: str) -> None:
         if self._last_position is None:
@@ -631,21 +657,6 @@ class MainWindow(QMainWindow):
                 return marker.lat, marker.lon
         return None
 
-    def _on_load_airports(self) -> None:
-        existing_names = {m.name for m in self._marker_store.load_all() if m.kind is MarkerKind.AIRPORT}
-        airports = [a for a in load_major_airports() if a.name not in existing_names]
-        if not airports:
-            self.statusBar().showMessage("No new airports to load", 5000)
-            return
-
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            self._marker_store.add_many(airports)
-            self._refresh_markers()
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.statusBar().showMessage(f"Loaded {len(airports)} airports onto the map", 5000)
-
     # -- map background --------------------------------------------------------
 
     def _load_persisted_background(self) -> None:
@@ -678,8 +689,8 @@ class MainWindow(QMainWindow):
         if not out_path.lower().endswith(".png"):
             out_path += ".png"
 
-        # grab() rasterizes this window's own Qt content (whichever tab is
-        # active, status bar included) - it can't capture the native OS
+        # grab() rasterizes this window's own Qt content (whichever screen
+        # is active, status bar included) - it can't capture the native OS
         # title bar/borders, since those aren't part of the Qt widget tree.
         if self.grab().save(out_path, "PNG"):
             self.statusBar().showMessage(f"Screenshot saved to {out_path}", 5000)

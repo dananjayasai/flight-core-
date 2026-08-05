@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -22,6 +23,11 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.map_view import MapView
 from fgcore.mapping.background import MapBackground
 from fgcore.mapping.models import MapMarker
+
+# Wheel-zoom uses 1.15 per notch (map_view.py); the +/- buttons use a
+# slightly larger step since a button click is a single deliberate action
+# rather than a continuous scroll.
+_ZOOM_BUTTON_FACTOR = 1.3
 
 
 class _MapBoundsDialog(QDialog):
@@ -71,18 +77,28 @@ class _MapBoundsDialog(QDialog):
 class MapPanel(QWidget):
     remove_marker_requested = Signal(int)  # marker id
     clear_markers_requested = Signal()
-    load_airports_requested = Signal()
     fly_to_requested = Signal(float, float, str)  # lat, lon, marker name
     add_to_route_requested = Signal(float, float, str)  # lat, lon, marker name
+    # A custom point was placed via the "Add Point" click-on-map tool and
+    # named by the user - MainWindow both stores it as a marker and appends
+    # it to the Route Manager route so "the flight should take that path"
+    # (see MainWindow._on_point_added).
+    point_added_requested = Signal(float, float, str)  # lat, lon, name
     background_changed = Signal(object)  # MapBackground, or None when cleared
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._current_markers: list[MapMarker] = []
+        # Remembers where map_view lives in map_column so fullscreen mode
+        # can put it back in the same place on exit - see
+        # _enter_fullscreen/_exit_fullscreen.
+        self._fullscreen_host: QWidget | None = None
 
         self.map_view = MapView()
         self.map_view.hover_position_changed.connect(self._on_hover)
+        self.map_view.point_clicked.connect(self._on_point_clicked)
+        self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")
         self._hover_label.setObjectName("hoverReadout")
@@ -96,9 +112,41 @@ class MapPanel(QWidget):
         self._center_aircraft_btn = QPushButton("Center on Aircraft")
         self._center_aircraft_btn.clicked.connect(self.map_view.center_on_aircraft)
 
+        self._zoom_in_btn = QPushButton("+")
+        self._zoom_in_btn.setToolTip("Zoom in")
+        self._zoom_in_btn.setFixedWidth(32)
+        self._zoom_in_btn.clicked.connect(lambda: self.map_view.zoom_by(_ZOOM_BUTTON_FACTOR))
+        self._zoom_out_btn = QPushButton("-")
+        self._zoom_out_btn.setToolTip("Zoom out")
+        self._zoom_out_btn.setFixedWidth(32)
+        self._zoom_out_btn.clicked.connect(lambda: self.map_view.zoom_by(1 / _ZOOM_BUTTON_FACTOR))
+
+        self._lock_map_btn = QPushButton("Lock Map")
+        self._lock_map_btn.setCheckable(True)
+        self._lock_map_btn.setToolTip("Disable wheel-zoom and drag-pan, so the view can't be nudged by accident.")
+        self._lock_map_btn.toggled.connect(self._on_lock_toggled)
+
+        self._add_point_btn = QPushButton("Add Point")
+        self._add_point_btn.setCheckable(True)
+        self._add_point_btn.setToolTip(
+            "Click this, then click anywhere on the map to add a named point there "
+            "and append it to the Route Manager's route."
+        )
+        self._add_point_btn.toggled.connect(self._on_add_point_toggled)
+
+        self._fullscreen_btn = QPushButton("Fullscreen")
+        self._fullscreen_btn.setCheckable(True)
+        self._fullscreen_btn.setToolTip("Expand just the map to fill the screen. Esc or click again to exit.")
+        self._fullscreen_btn.toggled.connect(self._on_fullscreen_toggled)
+
         map_toolbar = QHBoxLayout()
         map_toolbar.addWidget(self._hover_label)
         map_toolbar.addStretch(1)
+        map_toolbar.addWidget(self._zoom_out_btn)
+        map_toolbar.addWidget(self._zoom_in_btn)
+        map_toolbar.addWidget(self._lock_map_btn)
+        map_toolbar.addWidget(self._add_point_btn)
+        map_toolbar.addWidget(self._fullscreen_btn)
         map_toolbar.addWidget(self._load_map_btn)
         map_toolbar.addWidget(self._clear_map_btn)
         map_toolbar.addWidget(self._reset_view_btn)
@@ -117,7 +165,12 @@ class MapPanel(QWidget):
         map_display_toggles.addWidget(self._show_markers_check)
         map_display_toggles.addStretch(1)
 
-        map_column = QVBoxLayout()
+        self._map_toolbar_layout = map_toolbar
+        self._map_display_toggles_layout = map_display_toggles
+
+        self._map_column_widget = QWidget()
+        map_column = QVBoxLayout(self._map_column_widget)
+        map_column.setContentsMargins(0, 0, 0, 0)
         map_column.addLayout(map_toolbar)
         map_column.addLayout(map_display_toggles)
         map_column.addWidget(self.map_view, stretch=1)
@@ -142,13 +195,6 @@ class MapPanel(QWidget):
         self._table.setColumnWidth(2, 80)
         self._table.setColumnWidth(3, 80)
 
-        self._load_airports_button = QPushButton("Load FG Airports")
-        self._load_airports_button.setToolTip(
-            "Preload major airports from FlightGear's own airport database "
-            "(see scripts/build_airport_list.py) as map markers, for testing."
-        )
-        self._load_airports_button.clicked.connect(self.load_airports_requested)
-
         self._fly_to_button = QPushButton("Fly To")
         self._fly_to_button.setToolTip(
             "Set the heading bug toward the selected point (does not engage "
@@ -172,15 +218,85 @@ class MapPanel(QWidget):
         list_buttons_row.addWidget(self._remove_button)
         list_buttons_row.addWidget(self._clear_all_button)
 
+        list_hint = QLabel(
+            'Custom points ("Add Point" above) and emitters live here. '
+            "Airports are searched and added from the Route Manager section instead."
+        )
+        list_hint.setWordWrap(True)
+        list_hint.setObjectName("hoverReadout")
+
         list_group = QGroupBox("Points on Map")
         list_layout = QVBoxLayout(list_group)
-        list_layout.addWidget(self._load_airports_button)
+        list_layout.addWidget(list_hint)
         list_layout.addWidget(self._table)
         list_layout.addLayout(list_buttons_row)
 
-        root = QHBoxLayout(self)
-        root.addLayout(map_column, stretch=3)
-        root.addWidget(list_group, stretch=1)
+        self._list_group = list_group
+
+        self._root_layout = QHBoxLayout(self)
+        self._root_layout.addWidget(self._map_column_widget, stretch=3)
+        self._root_layout.addWidget(list_group, stretch=1)
+
+    # -- zoom / lock / add-point / fullscreen -----------------------------------
+
+    def _on_lock_toggled(self, checked: bool) -> None:
+        self.map_view.set_locked(checked)
+        self._lock_map_btn.setText("Map Locked" if checked else "Lock Map")
+
+    def _on_add_point_toggled(self, checked: bool) -> None:
+        self.map_view.arm_add_point(checked)
+        self._add_point_btn.setText("Click the map..." if checked else "Add Point")
+
+    def _on_point_clicked(self, lat: float, lon: float) -> None:
+        # The click already disarmed MapView's add-point mode - reflect that
+        # in the button without re-triggering _on_add_point_toggled's own
+        # arm_add_point(True) call.
+        self._add_point_btn.blockSignals(True)
+        self._add_point_btn.setChecked(False)
+        self._add_point_btn.blockSignals(False)
+        self._add_point_btn.setText("Add Point")
+
+        name, ok = QInputDialog.getText(self, "Add Point", "Name this point:", text="Custom Point")
+        if not ok:
+            return
+        name = name.strip() or "Custom Point"
+        self.point_added_requested.emit(lat, lon, name)
+
+    def _on_fullscreen_toggled(self, checked: bool) -> None:
+        if checked:
+            self._enter_fullscreen()
+        else:
+            self._exit_fullscreen()
+
+    def _enter_fullscreen(self) -> None:
+        if self._fullscreen_host is not None:
+            return
+        self._root_layout.removeWidget(self._map_column_widget)
+        host = QWidget()
+        host.setWindowFlag(Qt.Window)
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.addWidget(self._map_column_widget)
+        self._fullscreen_host = host
+        self._fullscreen_btn.blockSignals(True)
+        self._fullscreen_btn.setChecked(True)
+        self._fullscreen_btn.blockSignals(False)
+        self._fullscreen_btn.setText("Exit Fullscreen")
+        host.showFullScreen()
+        self.map_view.setFocus()
+
+    def _exit_fullscreen(self) -> None:
+        if self._fullscreen_host is None:
+            return
+        self._fullscreen_host.layout().removeWidget(self._map_column_widget)
+        self._root_layout.insertWidget(0, self._map_column_widget, 3)
+        self._fullscreen_host.close()
+        self._fullscreen_host.deleteLater()
+        self._fullscreen_host = None
+        self._fullscreen_btn.blockSignals(True)
+        self._fullscreen_btn.setChecked(False)
+        self._fullscreen_btn.blockSignals(False)
+        self._fullscreen_btn.setText("Fullscreen")
 
     # -- map background --------------------------------------------------------
 
