@@ -34,9 +34,8 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-This installs PySide6 (the GUI), openpyxl (Excel export), and psutil
-(process CPU/memory in the Performance tab). Nothing else - see
-`LIBRARIES.md` for the full breakdown of what's used where.
+This installs PySide6 (the GUI) and openpyxl (Excel export). Nothing else
+- see `LIBRARIES.md` for the full breakdown of what's used where.
 
 ## Step 3 - Tell FlightGear about the telemetry protocol
 
@@ -104,10 +103,13 @@ Or pick a different starting airport:
 
 The `$FgfsPath`/`$FgRoot` variables at the top of that script are
 hardcoded to this machine's install paths - edit them if FlightGear gets
-reinstalled somewhere else. If you'd rather configure things manually
-through the FlightGear Launcher's UI instead, see `README.md`'s
-"Launching FlightGear" section for the exact flags to paste into
-"Additional Settings".
+reinstalled somewhere else (this script isn't GUI-configurable yet;
+launching FlightGear from within FlightCore itself, with these paths set
+through the GUI instead of edited in a script, is a planned feature not
+built yet - see `PROGRESS_LOG.md`'s deferred-items notes). If you'd rather
+configure things manually through the FlightGear Launcher's UI instead,
+see `README.md`'s "Launching FlightGear" section for the exact flags to
+paste into "Additional Settings".
 
 ## Step 6 - Run FlightCore
 
@@ -117,8 +119,43 @@ python main.py
 ```
 
 With FlightGear already running (aircraft loaded, sim not paused), click
-**Connect** in the top-left of the Flight tab. Live Telemetry should
-start updating within a second or two.
+**Connect** in the top-left of the **Flight** tab (the 2D map and
+FlightGear status live together on this tab). Live Telemetry should start
+updating within a second or two. Telemetry/Autopilot/Navigation/Route
+Manager/Emitters/Data Logging/Console all live in the **Panels** tab as
+collapsible sections, not separate tabs of their own.
+
+## Step 7 - Optional: enable airborne emitter control
+
+Right-click the map lets you add four kinds of emitter (Static/Airborne/
+Marine/Ship). Static/Marine/Ship are map markers only, no setup needed.
+**Airborne** emitters can actually move in FlightGear itself, driven live
+from FlightCore - this needs a one-time script install, since it requires
+a small FlightGear-side Nasal script:
+
+1. Open the **Panels** tab → **Emitters** section.
+2. Check the **FlightGear home ($FG_HOME)** field - it defaults to the
+   Windows convention (`%APPDATA%\flightgear.org`, e.g.
+   `C:\Users\<you>\AppData\Roaming\flightgear.org`), but every machine's
+   real FlightGear install can differ (portable installs, custom
+   `--fg-home=` flags, etc.) - use **Browse...** if the default doesn't
+   look right for this machine. This is unrelated to the `--fg-root`
+   data-folder path from Step 3; `$FG_HOME` is FlightGear's per-user
+   settings directory, not its install/data location.
+3. Click **Install Emitter Control Script**. This copies
+   `fgcore/protocol/flightcore_emitters.nas` into
+   `<FG_HOME>\Nasal\flightcore_emitters.nas` - FlightGear loads anything
+   in that folder automatically on every startup, for any aircraft, with
+   no launch flag needed (confirmed live against FlightGear 2024.1.3 -
+   see `PROGRESS_LOG.md` session 12).
+4. Restart FlightGear if it was already running when you installed the
+   script.
+5. Add an Airborne Emitter via the map's right-click menu, then
+   double-click its row in the Emitters table to set lat/lon/altitude/
+   heading/speed. Up to **8 airborne emitters** can be live-controlled at
+   once (a fixed number of pre-allocated slots in the script) - Static/
+   Marine/Ship emitters have no such limit, since they're just map
+   markers with no FlightGear-side resource behind them.
 
 ## Running across two machines
 
