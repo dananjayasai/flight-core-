@@ -36,10 +36,10 @@ rather than starting from nothing.
 | REQ-EM-040 | `fgcore/mapping/emitters.py::compute_emitter_readings` | Requirements-based test (no caching/staleness) | Not Yet Verified |
 | REQ-NAV-030 | `fgcore/mapping/geo.py::destination_point_deg` | Requirements-based test (known-value check) | Not Yet Verified |
 | REQ-EM-050 | `fgcore/mapping/emitters.py::advance_airborne_position` | Requirements-based test (known-value check) | Not Yet Verified |
-| REQ-EM-100 | `fgcore/autopilot/controller.py::AIRBORNE_EMITTER_SLOT_COUNT` | Review | Not Yet Verified |
-| REQ-EM-110 | `fgcore/autopilot/controller.py::AutopilotController.set_airborne_emitter_position` / `.clear_airborne_emitter` | Live FlightGear check | Not Yet Verified |
-| REQ-EM-120 | `fgcore/protocol/flightcore_emitters.nas` | Live FlightGear check (Custom Property panel) | Not Yet Verified — **no live FlightGear session available while building this, same disclosure as REQ-AP-040..060** |
-| REQ-EM-130 | `fgcore/protocol/flightcore_emitters.nas` + install flow (`fgcore/gui/widgets/flightgear_panel.py` or equivalent) | Live FlightGear check (confirm auto-load on a fresh startup) | Not Yet Verified |
+| REQ-EM-100 | `fgcore/autopilot/controller.py::AIRBORNE_EMITTER_SLOT_COUNT` | Review | Verified (review) |
+| REQ-EM-110 | `fgcore/autopilot/controller.py::AutopilotController.set_airborne_emitter_position` / `.clear_airborne_emitter` | Live FlightGear check | **Verified 2026-08-05** — live telnet write/read-back against real FlightGear 2024.1.3 confirmed lat/lon/altitude/heading stick exactly as written and hold steady 2s later (nothing else overwrites them) |
+| REQ-EM-120 | `fgcore/protocol/flightcore_emitters.nas` | Live FlightGear check (Custom Property panel) | **Verified 2026-08-05** — installed into real `$FG_HOME/Nasal/`, confirmed via telnet that all 8 `/ai/models/flightcore-emitter[N]` slots exist and all 8 corresponding `/models/model[n]` entries have `latitude-deg-prop`/etc. correctly pointed at their own slot (slot 0's model entry shows the path without a `[0]` suffix - confirmed to be the same node via SimGear's index-0-is-optional path convention, not a bug) |
+| REQ-EM-130 | `fgcore/protocol/flightcore_emitters.nas` + install flow (`fgcore/gui/widgets/emitters_panel.py`'s "Install Emitter Control Script" button) | Live FlightGear check (confirm auto-load on a fresh startup) | **Verified 2026-08-05** — script auto-loaded with no launch flag and no FG_ROOT/aircraft changes, exactly as designed |
 
 ## Coverage notes
 

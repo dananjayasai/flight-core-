@@ -7,6 +7,59 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-05 (session 12, increment 5) - Live-verified the airborne emitter script against real FlightGear
+
+Immediately following increment 4, the user pointed at the real FlightGear
+install (`G:\Flight gear`) and asked whether source/data access was needed
+and offered to let this actually be tested live. It was - real
+verification, not just review, closing out increment 4's biggest open item
+same session:
+
+- Installed `flightcore_emitters.nas` into the real `$FG_HOME`
+  (`C:\Users\...\AppData\Roaming\flightgear.org\Nasal\` - confirmed to
+  exist and match the location predicted from the session-3 fgfs.log path
+  already on record in `NOTES.md`).
+- Launched real FlightGear via the existing `scripts\Launch-FlightGear-India.ps1`
+  (backgrounded; confirmed the `fgfs` process genuinely running, not just
+  the launcher script exiting).
+- Connected directly over telnet (bypassing the GUI, using
+  `fgcore.network.telnet_client.TelnetPropertyClient` from a one-off
+  script) and confirmed, against the real running sim:
+  - All 8 `/ai/models/flightcore-emitter[N]` slots exist (script loaded
+    and ran correctly, no launch flag needed).
+  - Writing lat/lon/altitude/heading to slot 0 over telnet sticks exactly,
+    and holds steady 2 seconds later - nothing else in FlightGear
+    overwrites it (the core "self-owned property" claim, confirmed for
+    real rather than just by analogy to `tanker.nas`).
+  - All 8 `/models/model[n]` entries are correctly linked to their own
+    slot's position properties (`latitude-deg-prop` etc. point at the
+    right path for every slot).
+- `certification/TRACEABILITY.md`'s REQ-EM-110/120/130 rows, `PSAC.md`
+  section 1.1's `flightcore_emitters.nas` entry, and
+  `BASELINE_REQUIREMENTS.md`'s coverage-gaps note all updated from "Not
+  Yet Verified" to verified with the actual evidence, dated - this is a
+  correction to real status, not just paperwork.
+- **Two real, reusable findings written up in `NOTES.md`** while debugging
+  the verification script itself (not app bugs, but genuine gotchas worth
+  remembering):
+  - `telnet_client.py`'s `set()` 150ms drain can still be too short when
+    several `set()` calls fire back-to-back under real FlightGear load
+    (reproduced right after launch, TerraSync/weather still initializing)
+    - a `get()` immediately after can read a stray reply from an earlier
+      `set()` instead of its own answer. Not fixed in the shipped client
+      this session; flagged for whoever next writes code that fires
+      several rapid `set()`s.
+  - SimGear property paths: index `[0]` of a repeated node is optional in
+    `getPath()`'s output (`name` and `name[0]` are the same node) - a
+    naive string-equality check against the literal `[0]` form looks like
+    a missing/broken link when it isn't.
+- **Not yet confirmed**: actual visual rendering of the model in
+  FlightGear's 3D view - this pass verified the property-tree/model-link
+  layer over telnet only, not a screenshot. Worth a quick look next time
+  the aircraft is flown near a live emitter's coordinates.
+
+---
+
 ## 2026-08-05 (session 12, increment 4) - Airborne emitter live control: Nasal companion script + dead-reckoning + edit dialog
 
 The piece deferred at the end of every prior increment this session: making

@@ -216,10 +216,15 @@ the script into the user's `$FG_HOME/Nasal/` directory), not a launch flag.
   requirement is written for the waypoint table's full contents here
   because the underlying behavior itself isn't confirmed yet. Add a
   requirement once confirmed live, not before.
-- REQ-EM-100..130 (airborne emitter live control) are, like the KAP 140
-  sequence before them, written and implemented but **not yet confirmed
-  against a live FlightGear session** — no live session was available
-  while building this. Next test: install `flightcore_emitters.nas` into
-  `$FG_HOME/Nasal/`, launch FlightGear, and confirm via the Custom
-  Property panel that `/ai/models/flightcore-emitter[0]/...` exists and
-  that writing to it actually moves a visible model.
+- ~~REQ-EM-100..130 (airborne emitter live control) are, like the KAP 140
+  sequence before them, written and implemented but not yet confirmed
+  against a live FlightGear session~~ **Resolved 2026-08-05, same session**:
+  live-verified against real FlightGear 2024.1.3 - script auto-loaded from
+  `$FG_HOME/Nasal/` with no launch flag, all 8 slots created, all 8 linked
+  `/models/model[n]` entries confirmed correctly pointed at their own slot,
+  writes stick and hold steady. See `TRACEABILITY.md`'s REQ-EM-110/120/130
+  rows for the exact evidence. Not yet confirmed: actual visual rendering
+  of the model in FlightGear's 3D view (this test only confirmed the
+  property tree/model-linking layer over telnet, not a screenshot) - worth
+  a quick visual check next time FlightGear is open with the aircraft near
+  a live emitter's coordinates.

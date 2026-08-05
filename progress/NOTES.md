@@ -38,6 +38,44 @@ of delay that's *ours*, and being honest about what's left over:
   required because FlightGear's own `kap140-proprules.xml` debounces the
   AP button for 0.25s, so we wait a bit longer than that to be safe.
 
+## `set()`'s 150ms drain can still be too short under real FlightGear load
+
+Found live (session 12) while verifying the airborne emitter script: a
+burst of several `set()` calls in a row (writing lat/lon/altitude/heading
+one property at a time), immediately followed by a `get()` on one of the
+same properties, occasionally read back a stray reply from one of the
+earlier `set()`s instead of the `get()`'s real answer (e.g. reading back
+the literal text `"true"` where a float was expected) - `telnet_client.py`
+raising `ValueError` trying to parse it as a number. This didn't show up
+against `scripts/simulate_fg.py` in earlier sessions because the dev
+simulator doesn't reproduce real FlightGear's variable reply timing under
+load (this happened shortly after launch, with TerraSync and weather
+subsystems still initializing).
+
+Not fixed in `telnet_client.py` itself this session (worked around with a
+retry-with-delay loop in the one-off verification script instead, not
+shipped in the app) - flagged here as a real, reproducible edge case for
+whoever next touches `_drain_pending`'s fixed 150ms window: either a
+longer window, or (better) making `get()` itself tolerant of one stray
+non-matching reply by discarding and re-reading, would remove the
+possibility of this happening in any future feature that fires several
+`set()` calls back-to-back (the existing KAP 140/autopilot code has
+mostly avoided this so far by spacing calls out or not immediately
+reading back what it just wrote).
+
+## SimGear property paths: index `[0]` is optional in `getPath()`
+
+`getChild(name, 0, 1)` (the first indexed child of a repeated property
+name) can be addressed as either `/parent/name` or `/parent/name[0]` -
+both refer to the same node. `getPath()` on that node returns the shorter
+form without the `[0]`. Found live (session 12) verifying
+`flightcore_emitters.nas`: slot 0's linked `/models/model[0]/latitude-deg-prop`
+read back as `/ai/models/flightcore-emitter/position/latitude-deg` (no
+`[0]`), which looked like a bug in a naive string-equality check against
+the literal `flightcore-emitter[0]` form - it isn't; both strings name the
+identical property node. Worth remembering before assuming a property-path
+comparison "not matching" means something didn't get created.
+
 ## Why didn't Heading Hold actually turn the aircraft?
 
 The user's aircraft (c172p) has a **Bendix/King KAP 140** autopilot
