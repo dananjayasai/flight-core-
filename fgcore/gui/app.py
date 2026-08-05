@@ -1,0 +1,34 @@
+import sys
+from pathlib import Path
+
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
+
+from fgcore.gui.main_window import MainWindow
+
+_STYLE_PATH = Path(__file__).resolve().parent / "style.qss"
+_ICONS_DIR = Path(__file__).resolve().parent / "icons"
+_APP_ICON_PATH = _ICONS_DIR / "flightcore_logo.ico"
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    if _APP_ICON_PATH.exists():
+        app.setWindowIcon(QIcon(str(_APP_ICON_PATH)))
+    # QSS url(...) paths resolve relative to the process's current working
+    # directory, not style.qss's own location - substituting an absolute
+    # path here means icons still resolve correctly no matter where/how
+    # main.py gets launched from (a plain "python main.py" from the repo
+    # root happens to work either way, but e.g. an IDE "run" button that
+    # uses a different cwd would otherwise silently show blank icons).
+    stylesheet = _STYLE_PATH.read_text(encoding="utf-8").replace(
+        "{ICONS_DIR}", _ICONS_DIR.as_posix()
+    )
+    app.setStyleSheet(stylesheet)
+    window = MainWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

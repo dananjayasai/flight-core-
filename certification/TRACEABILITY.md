@@ -1,0 +1,48 @@
+# Traceability Matrix
+
+Requirement → source → verification status. Source requirements are defined
+in `requirements/BASELINE_REQUIREMENTS.md`. No automated test suite exists
+yet (`PSAC.md` §7 OI-6), so every row is currently "Not Yet Verified" —
+that's expected at this stage, not an error to fix in this pass. This table
+exists so verification work, whenever it starts, has a structure to fill in
+rather than starting from nothing.
+
+| Requirement | Source (file :: function) | Verification method (planned) | Status |
+|---|---|---|---|
+| REQ-IF-010 | `fgcore/protocol/telemetry_protocol.xml` (chunk list) | Review against `FIELD_ORDER` | Not Yet Verified |
+| REQ-IF-020 | `fgcore/protocol/telemetry_protocol.xml` (chunk `<type>`) | Review | Not Yet Verified |
+| REQ-IF-030 | `fgcore/protocol/telemetry_protocol.xml` + `fgcore/models/telemetry.py::FIELD_ORDER` | Review (cross-file consistency check) | Not Yet Verified |
+| REQ-TLM-010 | `fgcore/models/telemetry.py::TelemetrySample.from_csv_line` | Requirements-based test | Not Yet Verified |
+| REQ-TLM-020 | `fgcore/models/telemetry.py::TelemetrySample.from_csv_line` | Requirements-based test (malformed input) | Not Yet Verified |
+| REQ-TLM-030 | `fgcore/models/telemetry.py::TelemetrySample.from_csv_line` | Requirements-based test | Not Yet Verified |
+| REQ-TLM-040 | `fgcore/models/telemetry.py::_turn_radius_ft` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-TLM-050 | `fgcore/models/telemetry.py::_turn_radius_ft` | Requirements-based test (boundary at 1.0 deg) | Not Yet Verified |
+| REQ-TLM-060 | `fgcore/models/telemetry.py::_turn_radius_ft` | Requirements-based test (sign/direction) | Not Yet Verified |
+| REQ-NAV-010 | `fgcore/mapping/geo.py::initial_bearing_deg` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-NAV-020 | `fgcore/mapping/geo.py::haversine_distance_km` | Requirements-based test (known-value check) | Not Yet Verified |
+| REQ-AP-010 | `fgcore/autopilot/controller.py::AutopilotController.set_axis_mode` | Requirements-based test / live FlightGear check | Not Yet Verified |
+| REQ-AP-020 | `fgcore/autopilot/controller.py::AutopilotController.set_heading_bug` | Requirements-based test / live FlightGear check | Not Yet Verified |
+| REQ-AP-030 | `fgcore/autopilot/controller.py::AutopilotController.fly_ils_approach` | Live FlightGear check (per `PROGRESS_LOG.md` session 8, not yet done end-to-end) | Not Yet Verified |
+| REQ-AP-031 | `fgcore/gui/main_window.py` (out-of-scope trigger) + REQ-AP-030 | Live FlightGear check | Not Yet Verified — **also flagged as a scope-boundary gap, not just an unverified item** |
+| REQ-AP-040 | `fgcore/autopilot/controller.py::AutopilotController._kap140_activate` | Live FlightGear check (per `PROGRESS_LOG.md`, never confirmed against a live session) | Not Yet Verified |
+| REQ-AP-041 | `fgcore/autopilot/controller.py::AutopilotController._kap140_activate` | Requirements-based test (missing-property path) | Not Yet Verified |
+| REQ-AP-050 | `fgcore/autopilot/controller.py::AutopilotController.engage_kap140_heading` | Live FlightGear check | Not Yet Verified |
+| REQ-AP-060 | `fgcore/autopilot/controller.py::AutopilotController.engage_kap140_altitude` | Live FlightGear check | Not Yet Verified |
+| REQ-AP-070 | `fgcore/autopilot/controller.py::AutopilotController.route_manager_input` | Requirements-based test (command passthrough) | Not Yet Verified |
+| REQ-AP-080 | `fgcore/autopilot/controller.py::AutopilotController.set_route_active` | Requirements-based test | Not Yet Verified |
+
+## Coverage notes
+
+- Every requirement in `BASELINE_REQUIREMENTS.md` has exactly one row here.
+  If a future requirement is added without a matching row (or vice versa),
+  that's a defect in this document to fix immediately, not something to
+  defer.
+- Statement coverage (Level C's structural coverage requirement, `PSAC.md`
+  §3) is not tracked per-row here — it applies once a test suite exists and
+  will be reported at the module level in the future SVP, not fabricated
+  here in its absence.
+- REQ-AP-030/REQ-AP-040/REQ-AP-050/REQ-AP-060's "Live FlightGear check"
+  method is carried over directly from `progress/PROGRESS_LOG.md`'s own
+  "Known open items / not yet verified live" section (sessions 4 and 8) —
+  this matrix does not duplicate that investigation, it points at the same
+  real gap from the certification side.

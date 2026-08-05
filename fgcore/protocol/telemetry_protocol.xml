@@ -1,0 +1,115 @@
+<?xml version="1.0"?>
+<!--
+  FlightGear Generic Protocol definition for streaming live telemetry to the
+  Python GUI over UDP.
+
+  Install: copy this file into FlightGear's Protocol directory, e.g.
+    C:\Program Files\FlightGear 2024.1\data\Protocol\telemetry.xml
+  (the file must be named to match the "telemetry" name used on the command
+  line - see README.md)
+
+  Launch FlightGear with the "generic" flag (see README.md for the exact
+  command; this comment can't spell it out with its usual two-hyphen
+  prefix, since a literal double hyphen is not allowed to appear inside
+  an XML comment and breaks strict parsers like the one FlightGear uses).
+
+  The chunk order below MUST match fgcore/models/telemetry.py::FIELD_ORDER.
+-->
+<PropertyList>
+    <generic>
+        <output>
+            <line_separator>newline</line_separator>
+            <var_separator>,</var_separator>
+
+            <chunk>
+                <name>sim_time_sec</name>
+                <type>double</type>
+                <format>%.3f</format>
+                <node>/sim/time/elapsed-sec</node>
+            </chunk>
+            <chunk>
+                <name>latitude_deg</name>
+                <type>double</type>
+                <format>%.8f</format>
+                <node>/position/latitude-deg</node>
+            </chunk>
+            <chunk>
+                <name>longitude_deg</name>
+                <type>double</type>
+                <format>%.8f</format>
+                <node>/position/longitude-deg</node>
+            </chunk>
+            <chunk>
+                <name>altitude_ft</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/position/altitude-ft</node>
+            </chunk>
+            <chunk>
+                <name>altitude_agl_ft</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/position/altitude-agl-ft</node>
+            </chunk>
+            <chunk>
+                <name>airspeed_kt</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/velocities/airspeed-kt</node>
+            </chunk>
+            <chunk>
+                <name>groundspeed_kt</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/velocities/groundspeed-kt</node>
+            </chunk>
+            <chunk>
+                <name>vertical_speed_fps</name>
+                <type>double</type>
+                <format>%.3f</format>
+                <node>/velocities/vertical-speed-fps</node>
+            </chunk>
+            <chunk>
+                <name>heading_deg</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/orientation/heading-deg</node>
+            </chunk>
+            <chunk>
+                <name>pitch_deg</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/orientation/pitch-deg</node>
+            </chunk>
+            <chunk>
+                <name>roll_deg</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/orientation/roll-deg</node>
+            </chunk>
+            <chunk>
+                <name>throttle</name>
+                <type>double</type>
+                <format>%.3f</format>
+                <node>/controls/engines/engine[0]/throttle</node>
+            </chunk>
+            <chunk>
+                <name>rpm</name>
+                <type>double</type>
+                <format>%.1f</format>
+                <node>/engines/engine[0]/rpm</node>
+            </chunk>
+            <chunk>
+                <name>fuel_lbs</name>
+                <type>double</type>
+                <format>%.2f</format>
+                <node>/consumables/fuel/total-fuel-lbs</node>
+            </chunk>
+            <chunk>
+                <name>on_ground</name>
+                <type>int</type>
+                <node>/gear/gear[0]/wow</node>
+            </chunk>
+        </output>
+    </generic>
+</PropertyList>

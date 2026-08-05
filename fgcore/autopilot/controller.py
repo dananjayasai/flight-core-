@@ -1,0 +1,345 @@
+"""Autopilot control over FlightGear's telnet property-tree interface.
+
+Property names below match the default FlightGear autopilot (as shipped
+with the c172p and most GA aircraft, defined in
+$FG_ROOT/Aircraft/Generic/generic-autopilot.xml). If the loaded aircraft
+ships its own autopilot config with different property paths, these calls
+will silently set properties that autopilot logic doesn't read - use
+get_property()/set_property() with the aircraft's real paths instead.
+
+All telnet I/O happens on a dedicated worker thread (commands are queued
+via `submit`) so GUI button clicks never block on network round-trips.
+"""
+
+import queue
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
+
+HEADING_LOCK_PATH = "/autopilot/locks/heading"
+HEADING_BUG_PATH = "/autopilot/settings/heading-bug-deg"
+ALTITUDE_LOCK_PATH = "/autopilot/locks/altitude"
+TARGET_ALTITUDE_PATH = "/autopilot/settings/target-altitude-ft"
+TARGET_AGL_PATH = "/autopilot/settings/target-agl-ft"
+SPEED_LOCK_PATH = "/autopilot/locks/speed"
+TARGET_SPEED_PATH = "/autopilot/settings/target-speed-kt"
+TARGET_MACH_PATH = "/autopilot/settings/target-speed-mach"
+TARGET_VERTICAL_SPEED_PATH = "/autopilot/settings/vertical-speed-fpm"
+
+# Every mode below is a value the corresponding LOCK_PATH gets set to - only
+# one mode per axis can be active at a time (confirmed against FlightGear's
+# own Aircraft/Generic/generic-autopilot.xml, which is what aircraft that
+# don't ship a custom autopilot fall back to - includes the Jaguar, whose
+# own autopilot block is commented out in its Systems file). Each entry is
+# (display label, lock value, target property or None if that mode has no
+# separate numeric target). "Off" (empty lock value) is not listed here -
+# add it in the UI layer instead, since "" is the same for every axis.
+#
+# NOTE: all target properties except Pitch/FPA hold's are confirmed
+# straight from generic-autopilot.xml. Pitch Hold and FPA Hold's target
+# properties were not found by name in that file (they likely derive from
+# /autopilot/internal/target-fpm-fpa-raw internally rather than taking a
+# simple direct target-property input) - left with no target field for now;
+# if you need those specifically, use the Custom Property panel until this
+# is confirmed against a live session.
+HEADING_MODES: dict[str, tuple[str, str | None]] = {
+    "Wings Level": ("wing-leveler", None),
+    "Heading Bug": ("dg-heading-hold", HEADING_BUG_PATH),
+    "True Heading": ("true-heading-hold", HEADING_BUG_PATH),
+    "NAV1 CDI Course": ("nav1-hold", None),
+}
+ALTITUDE_MODES: dict[str, tuple[str, str | None]] = {
+    "Vertical Speed": ("vertical-speed-hold", TARGET_VERTICAL_SPEED_PATH),
+    "Pitch Hold": ("pitch-hold", None),
+    "FPA Hold": ("fpa-hold", None),
+    "Altitude Hold": ("altitude-hold", TARGET_ALTITUDE_PATH),
+    "AGL Hold": ("agl-hold", TARGET_AGL_PATH),
+    "NAV1 Glideslope": ("gs1-hold", None),
+}
+SPEED_MODES: dict[str, tuple[str, str | None]] = {
+    "Speed (Throttle)": ("speed-with-throttle", TARGET_SPEED_PATH),
+    "Speed (Pitch)": ("speed-with-pitch-trim", TARGET_SPEED_PATH),
+    "Mach (Throttle)": ("mach-with-throttle", TARGET_MACH_PATH),
+    "Mach (Pitch)": ("mach-with-pitch-trim", TARGET_MACH_PATH),
+}
+
+# Route Manager - unlike the KAP 140, this is core FlightGear, documented
+# right in the dialog's own XML comment (gui/dialogs/route-manager.xml):
+# ROUTE_MANAGER_INPUT_PATH takes a tiny command language, no Nasal or
+# dialog required:
+#   @clear             clear the route
+#   @pop               remove the first entry
+#   @deleteN           delete the Nth entry
+#   @insertN:wp        insert wp as the Nth entry
+#   wp                 append wp ("KSFO@900", "12.3,-45.6@2000", ...)
+ROUTE_MANAGER_INPUT_PATH = "/autopilot/route-manager/input"
+ROUTE_MANAGER_ACTIVE_PATH = "/autopilot/route-manager/active"
+ROUTE_MANAGER_DEPARTURE_AIRPORT_PATH = "/autopilot/route-manager/departure/airport"
+ROUTE_MANAGER_DEPARTURE_RUNWAY_PATH = "/autopilot/route-manager/departure/runway"
+ROUTE_MANAGER_DESTINATION_AIRPORT_PATH = "/autopilot/route-manager/destination/airport"
+ROUTE_MANAGER_DESTINATION_RUNWAY_PATH = "/autopilot/route-manager/destination/runway"
+ROUTE_MANAGER_CRUISE_SPEED_PATH = "/autopilot/route-manager/cruise/speed-kts"
+ROUTE_MANAGER_CRUISE_ALTITUDE_PATH = "/autopilot/route-manager/cruise/altitude-ft"
+ROUTE_MANAGER_TOTAL_DISTANCE_PATH = "/autopilot/route-manager/total-distance"
+ROUTE_MANAGER_DISTANCE_REMAINING_PATH = "/autopilot/route-manager/distance-remaining-nm"
+ROUTE_MANAGER_ETE_PATH = "/autopilot/route-manager/ete-string"
+ROUTE_MANAGER_FLIGHT_TIME_PATH = "/autopilot/route-manager/flight-time-string"
+ROUTE_MANAGER_NEXT_WP_ID_PATH = "/autopilot/route-manager/wp[0]/id"
+ROUTE_MANAGER_NEXT_WP_DIST_PATH = "/autopilot/route-manager/wp[0]/dist"
+ROUTE_MANAGER_NEXT_WP_ETA_PATH = "/autopilot/route-manager/wp[0]/eta"
+# Not confirmed against a live session - the dialog only ever reads wp[0]
+# (the next/active waypoint) as a plain property; the full list is rendered
+# in the dialog from the Nasal flightplan object directly, not properties.
+# FlightGear's route/wp[N] tree (all waypoints, not just the next one) is
+# widely documented for recent versions, so this is a reasonable bet, but
+# treat the waypoint TABLE in our Route Manager panel as best-effort until
+# checked live - wp[0] above (next waypoint only) is the confirmed part.
+ROUTE_MANAGER_ROUTE_WP_PATH_FMT = "/autopilot/route-manager/route/wp[{index}]/{field}"
+ROUTE_MANAGER_MAX_WAYPOINTS_PROBED = 30
+
+# ILS approach coupling ("Fly To" for an airport, stopping short of
+# touchdown - see fly_ils_approach()). The generic autopilot's NAV1
+# CDI Course + NAV1 Glideslope modes will fly a coupled ILS approach, but
+# have no flare/touchdown logic of their own for most aircraft - they'd
+# fly the glideslope straight into the runway. MainWindow disengages this
+# once telemetry reports altitude AGL below this floor.
+ILS_APPROACH_DECISION_HEIGHT_AGL_FT = 200.0
+
+# Bendix/King KAP 140 (bundled with FlightGear's c172p) - a stateful overlay
+# autopilot, not the plain lock-property system above. Reverse-engineered
+# from Aircraft/c172p/Models/Interior/Panel/Instruments/kap140/{kap140-dlg.xml,
+# kap140-proprules.xml}: the aileron/elevator servos are gated by derived
+# "logic/roll-active" etc. flags (see kap140-proprules.xml's <logic> blocks),
+# which require panel/state == 6 (the panel's "active", post-self-test
+# state) plus the relevant mode property, plus a few idle/false flags. There
+# was no live FlightGear session available to verify this against - if it
+# doesn't actually move the control surfaces, check panel/state and the
+# logic/*-active properties via the Custom Property panel to see which
+# precondition isn't holding.
+KAP140_STATE_PATH = "/autopilot/kap140/panel/state"
+KAP140_BUTTON_AP_PATH = "/autopilot/kap140/panel/button-ap"
+KAP140_CWS_PATH = "/autopilot/kap140/settings/cws"
+KAP140_LATERAL_MODE_PATH = "/autopilot/kap140/settings/lateral-mode"
+KAP140_FROM_HDG_PATH = "/autopilot/kap140/settings/from-hdg"
+KAP140_HDG_TIMER_PATH = "/autopilot/kap140/panel/hdg-timer"
+KAP140_VERTICAL_MODE_PATH = "/autopilot/kap140/settings/vertical-mode"
+KAP140_TARGET_ALTITUDE_PATH = "/autopilot/internal/target-altitude"
+KAP140_HDG_MODE = 2
+KAP140_ALT_MODE = 2
+_KAP140_STANDBY_STATE = 5
+_KAP140_ACTIVE_STATE = 6
+_KAP140_ACTIVATE_SETTLE_SEC = 0.4  # must exceed the 0.25s debounce in kap140-proprules.xml
+
+# FlightGear's own self-reported rendering performance - core properties,
+# always available (unlike /sim/performance-monitor/subsystems/*, which
+# needs that optional monitor enabled and needs a property-tree "list
+# children" the telnet client doesn't support yet). Used by the
+# Performance tab as the practical stand-in for "GPU latency": there's no
+# simple cross-platform way to read actual GPU utilization, but frame
+# rate/frame time directly reflects whether the graphics pipeline is
+# keeping up, which is what that question is really asking.
+FG_FRAME_RATE_PATH = "/sim/frame-rate"
+FG_FRAME_RATE_WORST_PATH = "/sim/frame-rate-worst"
+FG_FRAME_LATENCY_MAX_MS_PATH = "/sim/frame-latency-max-ms"
+FG_PERF_PATHS = (FG_FRAME_RATE_PATH, FG_FRAME_RATE_WORST_PATH, FG_FRAME_LATENCY_MAX_MS_PATH)
+
+_STOP = object()
+
+
+@dataclass
+class _Command:
+    fn: Callable[[TelnetPropertyClient], object]
+    label: str
+
+
+class AutopilotController(QObject):
+    connected = Signal()
+    disconnected = Signal()
+    error = Signal(str)
+    property_result = Signal(str, object)  # label, result
+    command_timed = Signal(str, float)  # label, elapsed seconds (real round trip)
+
+    def __init__(self, host: str, port: int, timeout: float = 3.0):
+        # No QObject parent: moveToThread() below requires this object to
+        # be parentless, since Qt won't move parented objects across threads.
+        super().__init__()
+        self._host = host
+        self._port = port
+        self._timeout = timeout
+        self._queue: "queue.Queue[_Command | object]" = queue.Queue()
+        self._thread = QThread()
+        self.moveToThread(self._thread)
+        self._thread.started.connect(self._run)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._queue.put(_STOP)
+        self._thread.quit()
+        self._thread.wait(2000)
+
+    # -- high level autopilot actions -----------------------------------------
+
+    def set_heading_bug(self, heading_deg: float) -> None:
+        """Sets only the heading bug, without touching the lock property.
+
+        Aircraft with their own autopilot overlay (e.g. the Bendix/King
+        KAP 140) run their own mode state machine on top of the shared
+        heading-bug property; forcing HEADING_LOCK_PATH directly can fight
+        that overlay for control and produce erratic behaviour (observed:
+        the aircraft turning continuously instead of leveling on the new
+        heading). Setting just the bug is always safe - it only moves the
+        heading-bug marker - and lets the aircraft's own autopilot (via its
+        real panel, or the Heading Hold row's Apply for aircraft that do
+        use the generic lock) decide whether to actually engage on it.
+        """
+        self._submit(lambda client: client.set(HEADING_BUG_PATH, heading_deg), "heading_bug")
+
+    def set_axis_mode(
+        self, lock_path: str, mode_value: str, target_path: str | None = None, target_value: float | None = None
+    ) -> None:
+        """Engages one autopilot axis mode, or disengages that axis if
+        mode_value is "". lock_path is one of HEADING_LOCK_PATH/
+        ALTITUDE_LOCK_PATH/SPEED_LOCK_PATH; mode_value/target_path normally
+        come straight from the HEADING_MODES/ALTITUDE_MODES/SPEED_MODES
+        dicts above - see AutopilotPanel for how the UI drives this.
+
+        Replaces the old fixed set_altitude_hold()/set_speed_hold()/
+        set_vertical_speed_hold() (one hardcoded mode per axis, and
+        set_vertical_speed_hold had a real bug - it wrote to
+        /autopilot/locks/vertical-speed, which doesn't exist in
+        FlightGear's actual generic autopilot; vertical-speed-hold is one
+        of several mutually-exclusive modes on ALTITUDE_LOCK_PATH, same as
+        altitude-hold/agl-hold/etc, confirmed against
+        Aircraft/Generic/generic-autopilot.xml).
+        """
+        def action(client: TelnetPropertyClient):
+            if mode_value and target_path is not None and target_value is not None:
+                client.set(target_path, target_value)
+            client.set(lock_path, mode_value)
+        self._submit(action, f"axis_mode:{lock_path}")
+
+    # -- route manager -----------------------------------------------------
+
+    def route_manager_input(self, command: str) -> None:
+        """Drives FlightGear's Route Manager via its documented property
+        command interface - see ROUTE_MANAGER_INPUT_PATH's comment for the
+        syntax. Examples: route_manager_input("KJFK@900") to append a
+        waypoint, route_manager_input("@clear") to clear the route."""
+        self._submit(lambda client: client.set(ROUTE_MANAGER_INPUT_PATH, command), f"route_input:{command}")
+
+    def set_route_active(self, active: bool) -> None:
+        self._submit(
+            lambda client: client.set(ROUTE_MANAGER_ACTIVE_PATH, "1" if active else "0"), "route_active"
+        )
+
+    def fly_ils_approach(self, enabled: bool) -> None:
+        """Couples the generic autopilot to the tuned ILS (NAV1 CDI Course
+        for lateral, NAV1 Glideslope for vertical) - engages a full coupled
+        approach. Does NOT flare or land: MainWindow watches telemetry and
+        calls this again with enabled=False once altitude AGL drops below
+        ILS_APPROACH_DECISION_HEIGHT_AGL_FT, handing control back before
+        the aircraft would otherwise fly the glideslope into the runway -
+        most aircraft (the Jaguar included) have no autoland/flare logic of
+        their own. NAV1 must already be tuned to the destination's ILS
+        frequency and course for this to do anything meaningful; this
+        method doesn't tune radios itself."""
+        def action(client: TelnetPropertyClient):
+            client.set(HEADING_LOCK_PATH, "nav1-hold" if enabled else "")
+            client.set(ALTITUDE_LOCK_PATH, "gs1-hold" if enabled else "")
+        self._submit(action, "ils_approach")
+
+    def engage_kap140_heading(self, heading_deg: float) -> None:
+        """Sets the heading bug and engages the KAP 140's HDG mode, if the
+        connected aircraft has one - a no-op set of property writes on any
+        aircraft that doesn't. See the KAP140_* constants' comment."""
+        def action(client: TelnetPropertyClient):
+            client.set(HEADING_BUG_PATH, heading_deg)
+            self._kap140_activate(client)
+            client.set(KAP140_FROM_HDG_PATH, 0)
+            client.set(KAP140_HDG_TIMER_PATH, 0)
+            client.set(KAP140_LATERAL_MODE_PATH, KAP140_HDG_MODE)
+        self._submit(action, "kap140_engage_heading")
+
+    def engage_kap140_altitude(self, altitude_ft: float) -> None:
+        """Sets the altitude target and engages the KAP 140's ALT mode, if
+        the connected aircraft has one - see engage_kap140_heading."""
+        def action(client: TelnetPropertyClient):
+            client.set(KAP140_TARGET_ALTITUDE_PATH, altitude_ft)
+            self._kap140_activate(client)
+            client.set(KAP140_VERTICAL_MODE_PATH, KAP140_ALT_MODE)
+        self._submit(action, "kap140_engage_altitude")
+
+    @staticmethod
+    def _kap140_activate(client: TelnetPropertyClient) -> None:
+        """Gets the KAP 140 panel from STBY (state 5) to ACTIVE (state 6) -
+        every mode needs this. Mirrors the real AP button: kap140-proprules.xml
+        only makes that transition once panel/button-ap holds a timestamp
+        more than 0.25 simulated seconds in the past, so this sets it to the
+        current sim time and then waits past that debounce window. On an
+        aircraft without a KAP 140 this path won't exist as a meaningful
+        property and get_float will raise, which we treat as "not this
+        aircraft" and just move on.
+        """
+        try:
+            state = client.get_float(KAP140_STATE_PATH)
+        except (TelnetError, ValueError):
+            return
+        if state == _KAP140_STANDBY_STATE:
+            try:
+                now = client.get_float("/sim/time/elapsed-sec")
+            except (TelnetError, ValueError):
+                return
+            client.set(KAP140_BUTTON_AP_PATH, now)
+            time.sleep(_KAP140_ACTIVATE_SETTLE_SEC)
+        client.set(KAP140_CWS_PATH, 0)
+
+    def set_property(self, path: str, value) -> None:
+        self._submit(lambda client: client.set(path, value), f"set:{path}")
+
+    def get_property(self, path: str) -> None:
+        """Result arrives asynchronously via property_result(label, value)."""
+        self._submit(lambda client: client.get(path), f"get:{path}")
+
+    # -- worker thread ------------------------------------------------------
+
+    def _submit(self, fn: Callable[[TelnetPropertyClient], object], label: str) -> None:
+        self._queue.put(_Command(fn, label))
+
+    def _run(self) -> None:
+        try:
+            client = TelnetPropertyClient(self._host, self._port, self._timeout)
+            client.connect()
+        except OSError as exc:
+            self.error.emit(f"Could not connect to telnet {self._host}:{self._port} - {exc}")
+            return
+
+        self.connected.emit()
+
+        while True:
+            item = self._queue.get()
+            if item is _STOP:
+                break
+            assert isinstance(item, _Command)
+            started_at = time.perf_counter()
+            try:
+                result = item.fn(client)
+                self.property_result.emit(item.label, result)
+            except (TelnetError, OSError) as exc:
+                self.error.emit(f"Autopilot command '{item.label}' failed: {exc}")
+                continue
+            # Real round-trip time for this exact command, for the
+            # Performance tab - deliberately measured here (wrapping the
+            # actual socket call) rather than estimated, so it reflects
+            # whatever really happened: network, FlightGear's own
+            # processing, and any fixed waits of our own (e.g. set()'s
+            # drain in telnet_client.py) all show up in this number.
+            self.command_timed.emit(item.label, time.perf_counter() - started_at)
+
+        client.close()
+        self.disconnected.emit()

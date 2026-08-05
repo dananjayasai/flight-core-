@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+flightgear_logs.sqlite3
+.claude/settings.local.json
+.vscode/

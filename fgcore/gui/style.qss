@@ -1,0 +1,304 @@
+/* Dark "glass cockpit" theme for FlightCore. */
+
+QWidget {
+    background-color: #0f1620;
+    color: #dce6ef;
+    font-family: "Segoe UI", "Consolas", sans-serif;
+    font-size: 10pt;
+}
+
+QMainWindow, QScrollArea, QSplitter {
+    background-color: #0f1620;
+}
+
+QGroupBox {
+    border: 1px solid #26364a;
+    border-radius: 6px;
+    margin-top: 14px;
+    padding: 10px 8px 8px 8px;
+    background-color: #131d29;
+    font-weight: 600;
+    color: #7fd7c4;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 6px;
+    color: #7fd7c4;
+}
+
+QLabel {
+    color: #cfd9e3;
+}
+
+QLabel#hoverReadout {
+    color: #7fd7c4;
+    font-family: Consolas, monospace;
+}
+
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    background-color: #0b121a;
+    border: 1px solid #2c3f54;
+    border-radius: 4px;
+    padding: 4px 6px;
+    color: #e8f1f8;
+    selection-background-color: #2f6f8f;
+}
+
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+    border: 1px solid #4fc3d9;
+}
+
+/* Default OS-native spin/dropdown arrows are light-themed and clash badly
+   against this dark theme - drawn here as plain CSS triangles instead of
+   needing new icon assets. */
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    background-color: #17222f;
+    border-left: 1px solid #2c3f54;
+    width: 16px;
+}
+
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
+    background-color: #234057;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid #9fb3c4;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #9fb3c4;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border-left: 1px solid #2c3f54;
+}
+
+QComboBox::down-arrow {
+    image: none;
+    width: 0;
+    height: 0;
+    margin-right: 6px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #9fb3c4;
+}
+
+QTableWidget::item:selected, QListWidget::item:selected {
+    background-color: #2f6f8f;
+    color: #ffffff;
+}
+
+QPushButton {
+    background-color: #1b2c3d;
+    border: 1px solid #345170;
+    border-radius: 5px;
+    padding: 6px 14px;
+    color: #e8f1f8;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background-color: #234057;
+    border-color: #4fc3d9;
+}
+
+QPushButton:pressed {
+    background-color: #14212e;
+}
+
+QPushButton:disabled {
+    color: #5b6a78;
+    border-color: #223142;
+    background-color: #131d29;
+}
+
+QTableWidget, QListWidget {
+    background-color: #0b121a;
+    alternate-background-color: #101a25;
+    gridline-color: #22303f;
+    border: 1px solid #26364a;
+    border-radius: 4px;
+}
+
+QHeaderView::section {
+    background-color: #182636;
+    color: #9fb3c4;
+    border: none;
+    border-bottom: 1px solid #2c3f54;
+    padding: 4px;
+}
+
+QScrollBar:vertical {
+    background: #0f1620;
+    width: 12px;
+}
+
+QScrollBar::handle:vertical {
+    background: #2c3f54;
+    border-radius: 5px;
+    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #4fc3d9;
+}
+
+QStatusBar {
+    background-color: #131d29;
+    color: #7fd7c4;
+    border-top: 1px solid #26364a;
+}
+
+QSplitter::handle {
+    background-color: #1b2c3d;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #0b121a;
+    border: 1px solid #2c3f54;
+    selection-background-color: #234057;
+}
+
+QScrollBar:horizontal {
+    background: #0f1620;
+    height: 12px;
+}
+
+QScrollBar::handle:horizontal {
+    background: #2c3f54;
+    border-radius: 5px;
+    min-width: 24px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: #4fc3d9;
+}
+
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: none;
+}
+
+/* -- tabs (Flight / Console) ------------------------------------------- */
+
+QTabWidget::pane {
+    border: 1px solid #26364a;
+    border-radius: 6px;
+    top: -1px;
+    background-color: #0f1620;
+}
+
+QTabBar::tab {
+    background-color: #131d29;
+    color: #8fa2b3;
+    border: 1px solid #26364a;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 18px;
+    margin-right: 2px;
+    font-weight: 600;
+}
+
+QTabBar::tab:selected {
+    background-color: #0f1620;
+    color: #7fd7c4;
+    border-color: #345170;
+}
+
+QTabBar::tab:hover:!selected {
+    color: #cfd9e3;
+    background-color: #182636;
+}
+
+/* -- dialogs / message boxes -------------------------------------------- */
+
+QDialog, QMessageBox {
+    background-color: #0f1620;
+}
+
+QMessageBox QLabel {
+    color: #dce6ef;
+}
+
+/* -- console tab ---------------------------------------------------------- */
+
+QPlainTextEdit#consoleOutput {
+    background-color: #0a1017;
+    border: 1px solid #26364a;
+    border-radius: 4px;
+    color: #9fe6c8;
+    font-family: Consolas, monospace;
+    font-size: 9.5pt;
+    padding: 6px;
+}
+
+/* -- checkboxes ------------------------------------------------------------ */
+
+QCheckBox {
+    spacing: 8px;
+    color: #dce6ef;
+    font-weight: 600;
+}
+
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1px solid #345170;
+    border-radius: 3px;
+    background-color: #0b121a;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #4fc3d9;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #2f9e78;
+    border-color: #4fd9a9;
+    image: url({ICONS_DIR}/checkbox_check.png);
+}
+
+/* -- live telemetry / autopilot readouts ------------------------------------ */
+
+QLabel#telemetryValue {
+    color: #eaf6ff;
+    font-family: Consolas, monospace;
+    font-size: 13pt;
+    font-weight: 600;
+}
+
+QLabel#telemetryTitle {
+    color: #9fb3c4;
+    font-size: 11pt;
+}
+
+QLabel#apLiveReadout {
+    color: #7fa8c9;
+    font-size: 9pt;
+    padding-left: 2px;
+}
+
+QLabel#apAxisLabel {
+    color: #7fd7c4;
+    font-weight: 700;
+}

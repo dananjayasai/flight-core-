@@ -1,0 +1,133 @@
+# Baseline Requirements — In-Scope Algorithmic Components
+
+**Status: reverse-documented.** These requirements were written by reading
+existing, already-implemented code (see `PSAC.md` §7 OI-7) — the normal
+requirements-first order (write requirement → design → code → verify) was
+not followed for this baseline, because the code predates this process. This
+is disclosed here rather than hidden. New in-scope work is expected to
+reverse this order: requirement written first, `CODING_STANDARD.md` §1's
+traceability tag added when the implementing function is written, entry
+added to `TRACEABILITY.md` at the same time.
+
+ID scheme: `REQ-IF` (interface contract), `REQ-TLM` (telemetry
+interpretation), `REQ-NAV` (navigation math), `REQ-AP` (autopilot command
+logic).
+
+---
+
+## Interface contract — `fgcore/protocol/telemetry_protocol.xml`
+
+**REQ-IF-010**: The system shall define an external telemetry interface
+consisting of exactly 15 fields, in the fixed order: `sim_time_sec`,
+`latitude_deg`, `longitude_deg`, `altitude_ft`, `altitude_agl_ft`,
+`airspeed_kt`, `groundspeed_kt`, `vertical_speed_fps`, `heading_deg`,
+`pitch_deg`, `roll_deg`, `throttle`, `rpm`, `fuel_lbs`, `on_ground`.
+
+**REQ-IF-020**: Each field shall carry an explicit type: `double` for all
+fields except `on_ground`, which is `int` (0 or 1).
+
+**REQ-IF-030**: The field order declared in this interface and the field
+order consumed by the telemetry parser (`fgcore/models/telemetry.py::FIELD_ORDER`)
+shall be kept identical — position is the only thing that ties a
+transmitted value to its meaning (the wire format carries no field names).
+
+## Telemetry interpretation — `fgcore/models/telemetry.py`
+
+**REQ-TLM-010**: The system shall parse an inbound telemetry line as
+comma-separated values matching `FIELD_ORDER` (REQ-IF-010) positionally.
+
+**REQ-TLM-020**: The system shall reject (raise `ValueError`) any inbound
+telemetry line whose field count does not equal the expected 15.
+
+**REQ-TLM-030**: All fields shall be parsed as `float`, except `on_ground`,
+which shall be parsed as an integer 0/1 and converted to `bool`.
+
+**REQ-TLM-040**: The system shall compute a derived coordinated-turn radius
+from `roll_deg` and `airspeed_kt`, using the standard formula
+`R = V^2 / (g * tan(bank))`, where `g = 32.174 ft/s^2` and airspeed is
+converted from knots to feet/second via a factor of `1.68781`.
+
+**REQ-TLM-050**: When the absolute bank angle is below `1.0` degree, turn
+radius shall be reported as undefined (`None`) rather than a
+near-infinite/unstable value, since `tan(bank)` approaches zero in that
+range.
+
+**REQ-TLM-060**: Turn radius shall be computed from the magnitude of bank
+angle only; it does not indicate turn direction (left/right).
+
+## Navigation math — `fgcore/mapping/geo.py`
+
+**REQ-NAV-010**: The system shall compute the initial great-circle bearing
+from one geodetic point to another, using the standard spherical bearing
+formula, normalized to the range 0–360 degrees where 0 is true north.
+
+**REQ-NAV-020**: The system shall compute great-circle distance between two
+geodetic points in kilometers, using the haversine formula with Earth
+radius `6371.0 km`.
+
+## Autopilot command logic — `fgcore/autopilot/controller.py`
+
+**REQ-AP-010**: The system shall support engaging exactly one mode per
+autopilot axis (heading, altitude, speed) by writing a mode value to that
+axis's lock property, optionally preceded by writing a numeric target value
+to a target property when the selected mode has one.
+
+**REQ-AP-020**: The system shall support setting the heading bug value
+independently of engaging any heading lock, so that aircraft running their
+own autopilot overlay (e.g. the Bendix/King KAP 140) are not forced into the
+generic FlightGear autopilot's heading-lock state, which has been observed
+to conflict with an overlay's own control-surface commands.
+
+**REQ-AP-030**: The system shall support coupling the generic autopilot to a
+tuned ILS approach by simultaneously engaging NAV1 CDI Course (lateral) and
+NAV1 Glideslope (vertical) lock modes, and disengaging both by clearing the
+corresponding lock properties.
+
+**REQ-AP-031** *(cross-boundary — see `TRACEABILITY.md` coverage note)*: The
+system shall automatically disengage ILS approach coupling once radio
+altitude drops below a decision height of 200 ft AGL, to prevent flying the
+glideslope into the runway on aircraft with no flare/autoland logic of their
+own. (The disengage *trigger* — watching telemetry and calling back into
+REQ-AP-030's toggle — is implemented in `fgcore/gui/main_window.py`, which is
+out of scope per `PSAC.md` §1.2; only the toggle itself, REQ-AP-030, is
+in-scope code.)
+
+**REQ-AP-040**: The system shall provide a KAP 140 panel activation sequence
+that transitions the panel from standby (state 5) to active (state 6) by
+writing the current simulation time to the panel's AP button property and
+waiting past a debounce window longer than the panel's own 0.25-second
+debounce, before any KAP 140 mode-engage command is issued.
+
+**REQ-AP-041**: If the connected aircraft has no KAP 140 (the relevant
+property read fails), the activation sequence shall be treated as a no-op
+rather than an error.
+
+**REQ-AP-050**: The system shall provide a KAP 140 heading-engage action
+that sets the heading bug, performs the activation sequence (REQ-AP-040),
+resets the FROM-heading and heading-timer properties, and sets lateral mode
+to HDG (mode value 2).
+
+**REQ-AP-060**: The system shall provide a KAP 140 altitude-engage action
+that sets the target altitude, performs the activation sequence
+(REQ-AP-040), and sets vertical mode to ALT (mode value 2).
+
+**REQ-AP-070**: The system shall provide a pass-through command interface to
+FlightGear's Route Manager accepting its native command syntax
+(`@clear`, `@pop`, `@deleteN`, `@insertN:wp`, or a bare waypoint to append),
+without independently validating or interpreting that syntax.
+
+**REQ-AP-080**: The system shall support activating/deactivating the Route
+Manager via a boolean write to its `active` property.
+
+---
+
+## Known coverage gaps in this baseline
+
+- REQ-AP-031 spans the scope boundary (§ above) — flagged, not silently
+  merged into REQ-AP-030.
+- Property-path constants in `controller.py` for Route Manager waypoint
+  table entries (`ROUTE_MANAGER_ROUTE_WP_PATH_FMT`) are explicitly marked
+  unconfirmed against live FlightGear in the source comments — no
+  requirement is written for the waypoint table's full contents here
+  because the underlying behavior itself isn't confirmed yet. Add a
+  requirement once confirmed live, not before.

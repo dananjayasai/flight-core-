@@ -1,0 +1,652 @@
+# FlightCore - Progress Log
+
+Running log of what's been built, fixed, and found during development.
+Newest entries at the top. Kept up to date automatically as work happens -
+you shouldn't need to ask for this to be updated. (Named "FlightGear Live
+Link" through session 9; renamed to FlightCore in session 10.)
+
+---
+
+## 2026-08-05 (session 11) - DO-178C Level C foundation + repo placed under git for the first time
+
+Responding to: "we have to apply do 178 and its a level c probably so" -
+real certification track, not a discipline exercise. Before writing
+anything, surfaced a hard technical fact that reshaped scope: Python/
+PySide6/Windows is not a certifiable airborne execution environment (no
+RTOS, CPython/Qt were never developed under a DO-178C process) - asked the
+user directly how FlightCore relates to the certified system. Confirmed:
+**FlightCore is ground-side prototyping/simulation tooling** - the
+DO-178C-governed deliverable is the algorithmic content inside it, captured
+as design/requirements artifacts for a future qualified reimplementation
+(C/Ada on a real RTOS), not the Python app itself.
+
+- **New `certification/` directory**, scoped (per PSAC §1.1) to four
+  in-scope algorithmic components - the actual "requirements-bearing" logic
+  as opposed to GUI/persistence plumbing:
+  - `fgcore/autopilot/controller.py` (autopilot axis-mode + KAP 140 engage
+    logic)
+  - `fgcore/mapping/geo.py` (great-circle bearing/distance)
+  - `fgcore/models/telemetry.py` (telemetry model + turn-radius derivation)
+  - `fgcore/protocol/telemetry_protocol.xml` (the 15-field telemetry
+    interface contract)
+- **`certification/PSAC.md`** - Plan for Software Aspects of Certification,
+  Level C. States the ground-tooling scope up front; states Level C as a
+  *working assumption per stakeholder direction*, explicitly flagged as
+  pending a real Functional Hazard Assessment/PSSA (a systems-safety
+  deliverable this software plan can't produce itself); names SDP/SVP/
+  SCMP/SQAP as not-yet-written companion plans rather than implying they
+  exist; carries an open-items register (7 items: DAL unconfirmed, no
+  qualified target chosen, no authority engagement, no independent SQA,
+  companion plans missing, no verification infra, baseline requirements
+  reverse-documented).
+- **`certification/CODING_STANDARD.md`** - rules for the four in-scope
+  modules only (existing code not retrofitted this pass, per earlier scope
+  decision): mandatory `Satisfies: REQ-...` traceability tags, full type
+  hints, no `eval`/`exec`/dynamic dispatch, no global mutable state, no
+  reliance on non-deterministic ordering, exceptions reserved for real I/O
+  failure (not in-band computation results), bounded function size, named
+  constants with sourced comments, external property paths kept as named
+  constants (both of the last two patterns already present in the existing
+  code - documented as the standard to continue, not a change).
+- **`certification/requirements/BASELINE_REQUIREMENTS.md`** - 20
+  requirements (REQ-IF/REQ-TLM/REQ-NAV/REQ-AP) reverse-documented from the
+  four in-scope modules' actual current behavior, explicitly labeled as
+  reverse-documented (a disclosed process deviation, not requirements-first)
+  - contrasted with new work going forward, which is expected to go
+  requirements-first per the coding standard's tag convention. Flagged
+  REQ-AP-031 (ILS decision-height auto-disengage) as a scope-boundary case:
+  the requirement's trigger logic lives in `main_window.py` (out of scope),
+  only the toggle it calls (REQ-AP-030) is in-scope code. Deliberately did
+  *not* write a requirement for the Route Manager waypoint table's full
+  contents, since the underlying behavior itself is marked unconfirmed
+  against live FlightGear in the source comments already (session 8) - a
+  requirement shouldn't get written for behavior nobody's confirmed exists
+  as described.
+- **`certification/TRACEABILITY.md`** - one row per baseline requirement
+  (source function -> planned verification method -> status), all
+  correctly "Not Yet Verified" since no test suite exists yet - this is a
+  structure to extend, not a claim of coverage. Cross-referenced against
+  this log's own "Known open items / not yet verified live" section
+  (sessions 4 and 8) instead of re-investigating the same gaps separately.
+- **Repo placed under git version control for the first time** (`git
+  init` + one baseline commit, "Rev 0" per PSAC §6) - Configuration
+  Management is one of DO-178C's five integral processes; there was no
+  baseline to reference from any of the above docs without this. Existing
+  `.gitignore` already anticipated git (excluded `.venv/`, `__pycache__/`,
+  `*.pyc`, the runtime SQLite log) - extended it to also exclude
+  `.claude/settings.local.json` (local tool-permission config, not source)
+  and `.vscode/` (local editor config) before the baseline commit, so
+  neither ends up in the CM baseline.
+- **Explicitly not done this pass** (named as open items in the PSAC, not
+  silently skipped): SDP/SVP/SCMP/SQAP, an automated test suite, statement-
+  coverage tooling (Level C's structural coverage requirement), retrofitting
+  requirements/tests for anything outside the four in-scope modules, formal
+  DAL confirmation, any actual certification-authority engagement.
+
+---
+
+## 2026-08-04 (session 10) - Renamed to FlightCore, logo, India map fetched for real, automated India launcher + TerraSync
+
+- **Renamed the app to FlightCore** (was "FlightGear Live Link"): window
+  title (`main_window.py`), `main.py`'s docstring, `style.qss`'s header
+  comment, and `README.md`'s title all updated.
+- **Logo:** `fgcore/gui/icons/flightcore_logo.png` (512x512 master) and
+  `flightcore_logo.ico` (multi-resolution - 16 through 256px - for a
+  future PyInstaller `--icon=` build, not just one scaled-up size). Built
+  with Pillow + numpy (both already present in the venv as transitive
+  deps of matplotlib/pandas - not added to requirements.txt since nothing
+  in the running app imports them, only this one-off generation script)
+  at `scratchpad/make_flightcore_logo.py`: a radial teal "core glow"
+  gradient, a compass-tick ring, and the same aircraft silhouette used
+  elsewhere in the app, supersampled 2x and downscaled for antialiasing.
+  Wired into `app.py` via `QApplication.setWindowIcon` (title bar,
+  taskbar, alt-tab). Superseded and deleted the earlier plain
+  aircraft-in-circle `app_icon.png` from session 9.
+- **India map image fetched for real:** session 9 built
+  `scripts/fetch_india_map.py` but couldn't run it (no internet in that
+  sandbox). This session, general internet access turned out to be
+  available (confirmed - the earlier NASA endpoint specifically was
+  unreachable, but `google.com` and Esri's ArcGIS REST service both
+  responded), so the script was actually run:
+  `fgcore/data/india_map.jpg` (1.1MB, real Esri World Imagery satellite
+  photo of India - Himalayas, coastline, Sri Lanka all visible) now
+  exists and is confirmed auto-loading as the map's default background on
+  startup (offscreen construction test: `_background_pixmap` loaded,
+  bounds match `INDIA_BOUNDS`). The app still never fetches this itself
+  at runtime - it only reads the local file.
+- **Automated India launcher:** `scripts\Launch-FlightGear-India.ps1` -
+  starts `fgfs.exe` already positioned at an Indian airport (VABB/Mumbai
+  by default, `-Airport` param to override) with `--enable-terrasync`
+  (real scenery downloads on demand as you fly, cached in
+  `G:\Flight gear\TerraSync`) plus the same telemetry/telnet flags
+  README.md already documented for manual entry into the FlightGear
+  Launcher. Live-tested end to end: launched for real, confirmed in
+  FlightGear's own log output -
+  `[INFO]:terrasync  Starting automatic scenery download/synchronization
+  to 'G:/Flight gear/TerraSync'` - and the aircraft (c172p) loaded and
+  initialized normally with no errors from any of the added flags.
+  `$FgfsPath`/`$FgRoot` are hardcoded to this machine's install paths at
+  the top of the script (`G:\Flight gear\folder 1\FlightGear
+  2024.1\bin\fgfs.exe` / `G:\Flight gear\FlightGear-2024.1.3-data\
+  fgdata_2024_1`) - edit them if FlightGear gets reinstalled elsewhere.
+  Does not pre-download all of India's scenery (would be tens of GB) -
+  TerraSync fetches tiles on demand as the aircraft approaches them, same
+  as it would if `--enable-terrasync` were typed into the Launcher by
+  hand.
+  README.md's "Launching FlightGear" section gained a subsection pointing
+  at this script as the recommended path, with the manual-flags version
+  kept below it for anyone who wants to add flags to their own launcher
+  profile instead.
+- **New docs:** `progress/INSTALL.md` (clean-machine setup, step by step -
+  venv, protocol file copy, the two optional one-time internet-needing
+  scripts, launching FlightGear, running FlightCore, verifying the
+  install, a note on building a future `.exe` with the new `.ico`) and
+  `progress/HOW_TO_USE.md` (every tab/button, what it does, and the
+  known limitations worth knowing about) - requested directly, kept
+  separate from `README.md` (still the technical/architecture reference)
+  and `NOTES.md` (still the investigation-log/gotchas file).
+
+---
+
+## 2026-08-04 (session 9) - India-scoped map, live navigation readout, trail/layout fixes, offline map background
+
+Prompted by: the map showing every major airport worldwide instead of just
+India, no way to tell whether the autopilot was actually flying toward a
+target, a trail that looked broken, the autopilot rows needing the
+splitter dragged wider to see Apply/the live status, and a general "make
+it feel more finished" polish ask - plus an explicit requirement that the
+running app must work with **zero network access**, confirmed mid-session
+when this sandbox turned out to have no internet at all.
+
+- **Airports scoped to India:** `scripts/build_airport_list.py` gained an
+  `--icao-prefix` filter (India's four ICAO regions are VA/VE/VI/VO - no
+  geocoding needed, ICAO's own regional prefixes already encode this).
+  Re-ran it against the user's local `apt.dat.gz`
+  (`G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1\Airports\`) to
+  regenerate `fgcore/data/major_airports.csv` with exactly 120 real Indian
+  airports instead of the previous worldwide ~5,800.
+  `map_view.py`'s default view bounds (`INDIA_BOUNDS`, now a public
+  constant) changed from the whole world to India's real extent, so the
+  map opens already framed correctly instead of zoomed out to a scale
+  where every marker overlaps.
+- **Purged stale markers:** the persisted marker database
+  (`flightgear_logs.sqlite3`) had ~2,068 markers left over from testing
+  before the India scoping existed. Removed everything not matching the
+  VA/VE/VI/VO ICAO prefixes. First attempt also used a lat/lon bounding-box
+  fallback for non-ICAO-named markers - dropped that after it let a
+  Bagram, Afghanistan marker (`OAIX`, which geographically overlaps the
+  rectangle) survive; ICAO prefix alone is authoritative since every
+  airport marker this app creates is named "ICAO ..." by
+  `fgcore/mapping/airports.py`. Final count: 120 kept, matching the CSV
+  exactly.
+  - Side note on tooling, not the app: the first purge pass called
+    `MarkerStore.remove()` once per row, and each call reopens a
+    connection via `database.connect()`, which re-runs the full schema
+    script + migration check every time - fine for occasional UI clicks,
+    but pathological for a few thousand sequential deletes (it was still
+    running 20+ minutes later). Redid it as one connection + one batched
+    `executemany()` DELETE, which finished instantly. Not a change to the
+    app itself - `MarkerStore`'s per-call-connect pattern is left as is,
+    since real usage (removing one marker at a time from the UI) never
+    hits this cost.
+- **Navigation panel (new):** `fgcore/gui/widgets/navigation_panel.py`,
+  added to the Flight tab's side panel below Autopilot. Shows live Target
+  name, Bearing to Target, Distance Remaining (nm and km), ETA, and
+  Heading Error - this is the direct answer to "how do we know it's
+  actually heading to the destination": bearing/distance/ETA are computed
+  client-side every telemetry sample from the aircraft's real position vs.
+  whatever was last targeted, not just trusted from autopilot mode state.
+  Added `haversine_distance_km` to `fgcore/mapping/geo.py` alongside the
+  existing `initial_bearing_deg`. A target is set by either "Fly To" (map
+  marker) or setting a Route Manager destination (looked up by ICAO via
+  `_lookup_airport_coords`, checking loaded markers first then the
+  bundled India airport list); "Clear Target" stops tracking. Reaching
+  within 1.5 km posts a one-time "Reached {target name}" status message.
+- **Target line on the map:** `MapView.set_active_target`/
+  `clear_active_target` draw a dashed green line + label from the aircraft
+  to the current Navigation target, redrawn every sample alongside the
+  existing trail - so "is it actually going the right way" is visible at
+  a glance, not just in the numbers. Verified live: bearing/distance/ETA/
+  heading-error all compute correctly and the line renders as expected
+  (see verification note below).
+- **Trail rendering fixed and optimized:** the trail itself was already
+  drawing correctly (confirmed by direct observation, not just code
+  reading) - the real problem was performance and a default view too
+  zoomed-out to see it meaningfully. Fixes:
+  - Retained history raised from 3,000 to 36,000 points (~1 hour at the
+    ~10Hz telemetry rate) since storage is cheap.
+  - Draw calls capped at 400 segments via decimation (evenly-spaced
+    stride, always keeping the most recent point so the trail's leading
+    edge never lags the aircraft icon) - previously every retained point
+    was drawn individually every paintEvent, which was the map's main
+    source of stutter on a long flight.
+  - The decimation itself was first written as `list(raw_points)[::stride]`,
+    which still copied all 36,000 points before throwing most away -
+    caught in review and switched to `itertools.islice` so only the
+    strided subset is ever materialized.
+  - Trail now clears on disconnect, so reconnecting doesn't draw a
+    straight line jump between the old and new session's positions.
+- **Autopilot panel width fixed:** each axis row (Heading/Altitude/Speed)
+  was one long horizontal line - label, mode dropdown, target spinbox,
+  Apply, live status - which needed more width than the side panel had,
+  forcing the splitter to be dragged wider just to see Apply/the status.
+  Rewrote `_AxisModeRow` in `autopilot_panel.py` as two lines (mode
+  dropdown on its own line, target/Apply/status below) - fits the panel's
+  normal width with nothing to drag into view. Live-verified.
+- **Offline India map background:** since this sandbox has no internet
+  access, real satellite imagery can't be fetched or bundled here. Built
+  `scripts/fetch_india_map.py` - a one-time offline tool (same pattern as
+  `build_airport_list.py`) using Esri's free World Imagery ArcGIS REST
+  export endpoint, stdlib `urllib` only - meant to be run once by the user
+  on a machine that has internet. `main_window.py`'s
+  `_load_persisted_background` now auto-loads
+  `fgcore/data/india_map.jpg` with `INDIA_BOUNDS` if that file exists and
+  no user background is already saved. **The app itself never touches the
+  network for this** - it only ever reads that local file if present.
+  Not run yet; the map will keep showing "No map loaded" until someone
+  runs the script.
+- **GUI polish:** dark-themed spin-box and combo-box dropdown arrows
+  (CSS-triangle technique, no new icon assets) replacing the default
+  OS-native light arrows that clashed with the dark theme; table
+  row-selection highlight color; a generated app icon
+  (`fgcore/gui/icons/app_icon.png`, QPainter-drawn, same technique as the
+  earlier checkbox checkmark icon) wired into the title bar/taskbar via
+  `QApplication.setWindowIcon`; Route Manager's placeholder examples
+  changed from US airports (KSFO/KLAX) to Indian ones (VABB/VIDP) to
+  match the new India focus.
+- **Code review pass:** spawned an independent review of every file
+  touched this session for bugs, signal/slot mismatches, and offline-
+  safety regressions. Result: no bugs found; one legitimate perf note
+  (the trail decimation's full-list-copy, described above) which was
+  fixed.
+- **Live verification:** ran the real app against `scripts/simulate_fg.py`
+  (which already centers on Nagpur, India). Confirmed via screenshot: the
+  India-scoped airport markers, the compact two-line autopilot rows with
+  no dragging needed, the app icon, and - after selecting a marker and
+  clicking Fly To - the dashed green target line rendering correctly on
+  the map with the Navigation panel showing live "Bearing to Target: 278
+  deg", "Distance Remaining: 515.9 nm (955.5 km)", "ETA: 137.6 min".
+  Screen-coordinate GUI automation proved unreliable in this environment
+  (a DPI-scaling mismatch between `MoveWindow`'s logical-pixel arguments
+  and `GetWindowRect`/UI Automation's physical-pixel results made early
+  click attempts land on the wrong element) - cross-checked the actual
+  Fly To/Clear Target logic deterministically instead, by constructing
+  `MainWindow` offscreen and emitting the real Qt signals directly
+  (bypassing screen coordinates entirely), which confirmed the
+  bearing/distance/ETA/heading-error math and target-line wiring are all
+  correct independent of the flaky screenshot tooling.
+
+---
+
+## 2026-08-04 (session 8) - Route Manager, full autopilot mode set, ILS approach coupling
+
+Responding to: two screenshots of FlightGear's real "Autopilot Settings"
+and "Route Manager" dialogs, asking for Route Manager in our GUI,
+auto-land on any airport, map markers that feed the route, and
+confirmation the autopilot approach generalizes past the c172p/KAP 140 to
+fighter jets (Jaguar specifically mentioned).
+
+**Grounded everything in FlightGear's actual source before writing code**
+(`Aircraft/Generic/generic-autopilot.xml`, `gui/dialogs/route-manager.xml`,
+`Nasal/route_manager.nas`, `Aircraft/Jaguar/Systems/jaguar-base.xml`):
+
+- The Autopilot Settings dialog shown *is* `generic-autopilot.xml` - the
+  default FlightGear falls back to for any aircraft that doesn't ship its
+  own autopilot. Confirmed the Jaguar is exactly this case: its own
+  autopilot block in `jaguar-base.xml` is entirely commented out. So this
+  generalizes to any aircraft without a custom autopilot, not just the
+  Jaguar - real news, not a guess.
+- **Found and fixed a real bug**: `set_vertical_speed_hold()` wrote to
+  `/autopilot/locks/vertical-speed`, which doesn't exist in the real
+  generic autopilot. Vertical Speed is actually one of six mutually
+  exclusive modes sharing `/autopilot/locks/altitude` (vertical-speed-hold/
+  pitch-hold/fpa-hold/altitude-hold/agl-hold/gs1-hold) - confirmed by
+  grepping the actual `<property>` tags in generic-autopilot.xml.
+- **Route Manager**: found `/autopilot/route-manager/input` is a
+  documented, purely property-based command interface (append/@clear/
+  @insertN:/@deleteN/@pop - literally spelled out in a comment at the top
+  of route-manager.xml) - no Nasal, no dialog dependency. Built
+  `RouteManagerPanel` (departure/destination/runway, cruise speed/altitude,
+  status readouts, waypoint entry+table, Activate) driving it entirely
+  through this and the confirmed department/destination/cruise/distance/
+  ETE/next-waypoint properties.
+- **Autoland - scoped honestly rather than overpromised**: the generic
+  autopilot's NAV1 CDI Course + NAV1 Glideslope modes will fly a coupled
+  ILS approach, but have no flare/touchdown logic for most aircraft
+  (fighters included) - unchecked, it would fly the glideslope into the
+  runway. Asked the user directly; built `fly_ils_approach()` as "couple
+  to the approach, hand control back automatically once altitude AGL drops
+  below a decision height" (`ILS_APPROACH_DECISION_HEIGHT_AGL_FT`, 200ft) -
+  `_on_sample` in main_window.py watches every telemetry sample for this
+  and disengages automatically, updating the Route Manager panel's button
+  state to match.
+- **Autopilot panel redesign**: replaced the old one-hardcoded-mode-per-
+  axis checkboxes with a dropdown per axis (Heading/Altitude/Speed) listing
+  every real mode for that axis, matching the actual dialog - verified via
+  UI Automation that the Heading dropdown's exact contents (Off/Wings
+  Level/Heading Bug/True Heading/NAV1 CDI Course) match. `AutopilotController.
+  set_axis_mode()` replaces the four old fixed set_*_hold() methods.
+- **Map -> Route integration**: "Add to Route" button next to Fly To in the
+  marker table - airports (named "ICAO Full Name" by the loader) get added
+  by ICAO identifier, everything else by lon,lat coordinates (the route
+  manager input format's expected order, not lat,lon - easy to get backwards).
+- No new dependencies - everything here is telnet property get/set/input,
+  same as everything else in the app.
+- Verified: full app construction (offscreen), the three mode dropdowns'
+  exact contents against generic-autopilot.xml, Route Manager tab and
+  Flight tab both rendering correctly with the new Autopilot layout and
+  Add to Route button, via live screenshots against the simulator.
+
+**Not yet verified against real FlightGear** (no live session this
+session): the Route Manager's full waypoint table
+(`ROUTE_MANAGER_ROUTE_WP_PATH_FMT` - only wp[0], the *next* waypoint, is
+confirmed for certain; the full per-index route/wp[N] tree is a reasonable
+bet, not confirmed), and the ILS approach's actual in-sim behavior end to
+end. Also still outstanding from session 4: the KAP 140 engage sequence.
+
+## 2026-08-04 (session 7) - GUI polish pass (real, screenshot-verified this time)
+
+Previous polish passes were mostly QSS guesses without actually looking at
+the running app. This time: launched the app, screenshotted each tab,
+fixed exactly what was visibly wrong, re-verified with another screenshot.
+
+- **Checkboxes were broken-looking**: `QCheckBox::indicator:checked` had
+  only a solid color fill, no checkmark - looked like a missing icon, not
+  an intentional toggle. Generated a real checkmark PNG
+  (`fgcore/gui/icons/checkbox_check.png`) and wired it in via QSS
+  `image: url(...)`. Had to make `app.py` substitute an absolute path for
+  a `{ICONS_DIR}` placeholder in `style.qss` first - QSS `url()` resolves
+  relative to the process's cwd, not the .qss file's location, so a
+  hardcoded relative path would silently show blank icons depending on how
+  main.py gets launched.
+- **Connection bar fields ran off the window edge**: the Host `QLineEdit`'s
+  default Expanding size policy let it claim all leftover horizontal
+  space, pushing the port fields/Connect button past the window's right
+  edge at normal widths. Capped it (`setMaximumWidth(220)`).
+- **Side panel (Telemetry+Autopilot) needed scrolling to reach the bottom
+  of Autopilot** - fixed by compacting, not by relying on an ever-taller
+  default window (that doesn't scale to smaller screens):
+  - Telemetry rewritten from one 15-row column to a 2-column grid
+    (`QGridLayout`) - halved its height.
+  - Each Autopilot hold row (checkbox/value/Apply/live-status) rewritten
+    from two stacked lines to one inline row.
+  - Custom Property's Path/Value fields combined onto one row instead of
+    two stacked form rows.
+  - Default window size bumped from 950x750 to 1000x860 on top of the
+    above (not instead of it).
+- Then asked to make Telemetry's *values* bigger/more readable, which
+  reintroduced horizontal-scroll risk in the now-2-column grid at the old
+  380px panel width - widened the side panel (max 420px -> 520px),
+  bumped `telemetryValue` to 13pt and gave row titles their own slightly
+  larger style (`telemetryTitle`, 11pt), and explicitly turned off the
+  scroll area's horizontal scrollbar (`Qt.ScrollBarAlwaysOff`) since the
+  wider panel means it's genuinely not needed rather than just hidden.
+- **Performance tab's latency table had a large dead-space gap** below its
+  3 real rows - `QTableWidget`'s sizeHint doesn't shrink-wrap to actual row
+  count by default. Fixed with an explicit `setFixedHeight()` computed
+  from the real header + row heights after population.
+- All of the above re-verified visually via screenshot after the fix, not
+  just written and assumed correct.
+
+## 2026-08-04 (session 6) - Performance tab shipped + progress log started
+
+Responding to: "make a text folder to track progress and keep it updated",
+"I need 0ms latency", "add a performance tab showing all the latencies -
+GUI<->FlightGear, CPU, GPU, whatever's needed".
+
+- Started this file. Written retrospectively for sessions 1-5 from the
+  actual current code (not purely from memory - some context had already
+  been compacted by this point), then will be kept current going forward.
+- Was upfront that literal 0ms isn't physically achievable (every socket
+  round trip costs something, even on loopback) - reframed as: eliminate
+  every bit of delay that's actually *ours* to remove, and make the real
+  numbers visible so decisions aren't guesswork.
+- **New Performance tab**, added for real (not simulated) data:
+  - `fgcore/perf/stats.py` - `RollingStats`/`StatsSnapshot`: bounded rolling
+    window (last 200 samples), reports count/last/min/mean/p95/max in ms.
+  - `AutopilotController` now times every single telnet command for real
+    (wraps the actual socket call in `_run()`, `time.perf_counter()` before
+    and after) and emits it via a new `command_timed` signal - bucketed in
+    the UI by get vs. set, which is exactly where the fixed 150ms shows up
+    live, not just in the standalone benchmark script.
+  - UDP telemetry inter-arrival time tracked the same way (delta between
+    consecutive `sample_received` deliveries).
+  - FlightGear's own self-reported `/sim/frame-rate`, `/sim/frame-rate-worst`,
+    `/sim/frame-latency-max-ms` polled alongside the existing autopilot
+    live-state poll (reuses that timer, only while connected).
+  - `fgcore/perf/process_metrics.py` (`psutil`, already present in the venv
+    - no new install needed) - this app's own CPU%/memory, plus
+    FlightGear's `fgfs` process by name match, best-effort.
+  - No GPU utilization number - there's no simple cross-platform way to
+    read that without a vendor-specific library (e.g. NVIDIA-only
+    `pynvml`). Used FlightGear's own frame rate/frame time instead, labeled
+    explicitly in the tab as the practical stand-in, since that's what
+    "is the graphics pipeline keeping up" actually cashes out to.
+  - Latency table refreshes every 1s regardless of connection state (so
+    e.g. this app's idle CPU is visible before ever clicking Connect); FG
+    perf properties only poll while connected.
+- Verified via an offscreen construction test: tab builds, `RollingStats`
+  computes correctly (count/min/mean/p95/max), `ProcessMetricsReader` finds
+  this app's own process and correctly reports "not found" for fgfs when
+  FlightGear isn't running.
+- **Not yet visually verified live** (no FlightGear running this session) -
+  next time it's open, check the Performance tab renders sensibly and the
+  numbers move.
+
+## 2026-08-04 (session 5) - Latency investigation + Performance tab
+
+**Context:** asked whether raw sockets would be faster than telnet, and for
+precise latency numbers to base testing decisions on.
+
+- Clarified: `telnet_client.py` already opens a plain TCP socket directly
+  (`socket.create_connection`) - "telnet" is just FlightGear's name for this
+  line-based property protocol, not the OS telnet client. There's no
+  transport to swap out.
+- Found a **real, deterministic delay in our own code**:
+  `TelnetPropertyClient.set()` always waits a fixed 150ms
+  (`_drain_pending(quiet_for=0.15)`) after every set, regardless of how fast
+  FlightGear responds. `get()` has no such padding.
+- Built `scripts/benchmark_telnet.py` - measures real get()/set() round-trip
+  time using the actual production `TelnetPropertyClient` class.
+- While validating the benchmark against `scripts/simulate_fg.py`, found and
+  fixed an unrelated bug in the fake server: it didn't strip the telnet IAC
+  negotiation-reply bytes our client sends back, which corrupted the next
+  line it tried to read and silently dropped it (no reply, which looked
+  exactly like a timeout). This only affected the dev simulator, not real
+  FlightGear (whose real telnet server handles this correctly) - but it was
+  breaking the benchmark tool, so fixed it (`_strip_incoming_iac` in
+  `scripts/simulate_fg.py`).
+- Benchmark results against the (now-fixed) simulator: `get()` ~0.1ms,
+  `set()` ~155ms (matches the 150ms drain prediction almost exactly).
+- **Not yet measured against real FlightGear** - the simulator's `get()`
+  number isn't representative (no real per-frame processing on FlightGear's
+  side). Run `python scripts/benchmark_telnet.py 127.0.0.1 5501 30` with
+  FlightGear running to get that.
+- Told the user directly: literal 0ms latency isn't physically achievable
+  (any socket round trip costs something, even on loopback) - framed the
+  goal instead as removing every bit of *artificial* delay we control and
+  showing exactly where real time is actually going.
+- In progress: a Performance tab surfacing telnet round-trip latency (get
+  vs. set, separately), UDP telemetry inter-arrival jitter, and our own
+  process's CPU/memory - see below for what's actually feasible re: "GPU
+  latency" (there's no simple cross-platform way to read GPU usage without
+  a vendor-specific library; FlightGear's own self-reported frame rate/frame
+  time is the meaningful equivalent for "is FlightGear's rendering keeping
+  up" and is what we're using instead).
+
+## 2026-08-04 (session 4) - Aircraft icon + Fly To autopilot conflict
+
+- Replaced the placeholder dart/triangle aircraft glyph on the map with a
+  proper top-down airplane silhouette (`_AIRCRAFT_ICON` in `map_view.py`).
+- **Fixed a real bug:** Fly To was calling `set_heading_hold()`, which
+  force-writes the *generic* FlightGear autopilot lock
+  (`/autopilot/locks/heading`). On aircraft running an overlay autopilot
+  (the user's c172p has a KAP 140 - see below), that generic lock isn't
+  necessarily what the aircraft's control loops actually read, or worse, can
+  conflict with the overlay's own state machine for control of the same
+  surfaces - this was the cause of the aircraft turning continuously
+  instead of leveling on the commanded heading.
+- Added `AutopilotController.set_heading_bug()` (bug only, no lock write)
+  and `AutopilotPanel.display_heading_bug()` (UI reflects the value without
+  implying a hold engaged). Fly To now uses these.
+- Later in the same session: added `AutopilotController.engage_kap140_heading()`
+  / `engage_kap140_altitude()` - a real attempt at driving the KAP 140's own
+  state machine (panel/state -> ACTIVE, lateral-mode/vertical-mode, the
+  button-ap debounce timing) reverse-engineered from
+  `Aircraft/c172p/Models/Interior/Panel/Instruments/kap140/{kap140-dlg.xml,
+  kap140-proprules.xml}` in the user's FlightGear data. **Not yet confirmed
+  against a live FlightGear session** - needs the user to test and report
+  back which precondition (if any) isn't holding, checked via the Custom
+  Property panel (`/autopilot/kap140/panel/state`,
+  `/autopilot/internal/logic/*-active`).
+- Heading Hold / Altitude Hold "Apply" now fires both the generic lock set
+  *and* the KAP 140 engage sequence unconditionally - harmless (just extra
+  property writes) on aircraft without a KAP 140.
+
+## 2026-08-04 (session 3) - Real FlightGear connectivity: root-caused and fixed
+
+**The big one.** User reported telemetry never showing and "nothing working
+at all" with real FlightGear (simulator-based testing had worked throughout
+development). Root-caused precisely using the user's own FlightGear log
+(`%APPDATA%\flightgear.org\fgfs.log`):
+
+```
+Unable to load the protocol configuration file: not well-formed (invalid token)
+at .../Protocol/telemetry.xml, line 12, column 6
+```
+
+**Root cause:** `fgcore/protocol/telemetry_protocol.xml`'s header comment
+contained the literal launch flag `--generic=socket,out,...` - but a double
+hyphen (`--`) is illegal anywhere inside an XML comment per the XML spec.
+FlightGear's strict parser (expat) rejected the entire file, so the UDP
+generic-protocol channel was never created - FlightGear never sent a single
+telemetry packet. That's also why the aircraft never appeared on the map
+(same root cause, not a separate bug) and why our app never logged a bind
+or parse error (there was nothing to receive at all).
+
+**Fixed:** reworded the comment to avoid any `--` sequence, verified with
+Python's expat parser, and copied the corrected file directly into the
+user's live FlightGear install
+(`G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1\Protocol\telemetry.xml`).
+User confirmed telemetry works after restarting FlightGear.
+
+**Also investigated (same session):** the aircraft's Bendix/King KAP 140
+autopilot showing "FAIL" on its panel. Traced through
+`kap140-proprules.xml`'s `bad-condition` logic to the real cause: the panel
+only completes its self-test once `/autopilot/kap140/powered` is true,
+which needs the aircraft's battery/avionics master on - a cold-and-dark
+start leaves it permanently failed, unrelated to our app. Found that
+`Aircraft/c172p/Nasal/c172p.nas` auto-runs the aircraft's full startup
+sequence (battery/alternator/avionics/magnetos/engine) automatically
+whenever FlightGear starts airborne (`/sim/presets/onground` false) - so
+added `--altitude=3000 --vc=100 --heading=270` to the README's recommended
+launch flags, which sidesteps the whole problem by never starting cold in
+the first place.
+
+## 2026-08-04 (session 2) - GUI overhaul, performance, turn radius, Fly To
+
+Responding to: "make it more professional", "map is laggy", "select an
+airport and fly to it", "make live data more readable", "add turning
+radius, recorded and live and in export formats".
+
+- **Map performance fix:** the map was redrawing all markers (up to 5,807
+  once airports are loaded) on every single telemetry tick (10Hz). Now
+  caches the static layer (background/graticule/markers) as a `QPixmap`,
+  only rebuilt on pan/zoom/marker changes; trail/aircraft/scale bar redraw
+  every tick since they're cheap and do change. Dragging translates the
+  cached pixmap instead of re-rendering it.
+- **Turn radius:** added as a computed field on `TelemetrySample`
+  (`R = V^2 / (g * tan(bank))`, from roll + airspeed) - shown live, added a
+  DB column with an automatic migration for the existing database, and
+  added to all three export formats (CSV/Excel/Text).
+- **Fly To (v1):** added `fgcore/mapping/geo.py` (great-circle bearing),
+  wired a "Fly To" button in the marker table. (Superseded in session 4 -
+  see above - by the discovery that force-engaging the generic lock
+  conflicts with overlay autopilots.)
+- **GUI polish:** styled the (then-new) tabs, dialogs, checkboxes,
+  scrollbars, and console output, which were previously unstyled default Qt
+  widgets clashing with the app's dark theme. Bolded/monospaced the live
+  telemetry values for readability.
+- **Layout bug fix:** the connection bar (Host/ports/Connect row) was
+  stretching to claim a share of leftover vertical space in tall windows
+  (a plain `QWidget`'s default size policy is `Preferred`, not `Fixed`),
+  leaving big dead gaps above and below it. Pinned it to `Fixed` vertical
+  policy and made the flight-tab layout's stretch factors explicit.
+- Marker table column widths fixed (Lat/Lon were being pushed off the
+  right edge of the window; Name now gets the stretch instead).
+
+## 2026-08-03/04 (session 1) - Initial feature build-out
+
+Responding to the original ask: read/write real autopilot settings, a
+console/log tab, map marker toggles, preloaded test coordinates, tabs
+instead of one long scrolling panel.
+
+- **Airport preload:** `scripts/build_airport_list.py` parses FlightGear's
+  own `apt.dat` (X-Plane 1000 format) offline, filtering to land airports
+  with a hard-surface runway >= 1500m (~5,807 for the user's install).
+  Output bundled as `fgcore/data/major_airports.csv`, loaded via
+  `fgcore/mapping/airports.py`. Added `AIRPORT` marker kind, viewport
+  culling + zoom-gated labels in `map_view.py` so thousands of markers
+  don't tank performance or turn into unreadable text soup when zoomed out.
+- **Map panel:** removed the old manual add-point form (no longer needed
+  once airports could be bulk-loaded); added "Load FG Airports", "Clear
+  All" (with confirmation), and later "Aircraft & Trail" / "Points on Map"
+  visibility toggle checkboxes.
+- **Console tab:** captures Python logging output, stdout/stderr, and
+  uncaught exceptions into a persistent, scrollable log - so errors that
+  used to only flash in the status bar for a few seconds are now visible
+  and kept.
+- **Data Logging tab:** split out of the side-panel scroll area into its
+  own tab (was making the sidebar require scrolling just to reach it).
+- **Autopilot live-state polling:** each hold row now shows what
+  FlightGear's autopilot is *actually* doing (polled every second over
+  telnet), not just the last command sent.
+- **Custom Property panel:** raw get/set against any FlightGear property
+  path - the escape hatch for anything without a dedicated control, and
+  useful for diagnosing exactly what an aircraft-specific autopilot
+  actually reads/writes.
+- **Whole-window screenshot button** in the status bar.
+- Simulator (`scripts/simulate_fg.py`) made stateful for autopilot
+  properties (tracks set values, replies to get with them) so the live
+  autopilot polling has something real to reflect during dev testing
+  without needing FlightGear running.
+
+---
+
+## Known open items / not yet verified live
+
+- `engage_kap140_heading`/`engage_kap140_altitude` (session 4) reverse-
+  engineered from FlightGear's own XML/property-rule files, but never
+  confirmed against a running FlightGear session actually moving the
+  control surfaces. Next test: watch `/autopilot/kap140/panel/state` and
+  the `/autopilot/internal/logic/*-active` properties via Custom Property
+  right after Fly To / Apply.
+- Real-FlightGear `get()` telnet latency not yet measured (only the
+  simulator's near-zero number exists so far) - run
+  `scripts/benchmark_telnet.py` against real FlightGear.
+- The `_drain_pending` 150ms fixed wait in every `set()` call is a
+  candidate for shortening (e.g. to ~20-30ms) once we've confirmed no real
+  FlightGear version replies late enough for that to matter - not changed
+  yet, pending a decision.
+- **New:** Performance tab (session 6) not yet seen running against a live
+  FlightGear session - only offscreen-construction tested so far. Check
+  next session that the numbers look sane and update.
+- **New:** possible future addition - the deeper per-subsystem FlightGear
+  timing breakdown (`/sim/performance-monitor/subsystems/*`, ms-precision
+  per internal subsystem) needs a property-tree "list children" capability
+  (telnet's `ls` command) that `TelnetPropertyClient` doesn't support yet.
+  Not built this session; flagged here in case it's wanted later.
+- ~~`scripts/fetch_india_map.py` hasn't actually been run yet~~ **Resolved
+  session 10:** internet turned out to be reachable after all: script ran
+  for real, `fgcore/data/india_map.jpg` exists and auto-loads.
+- **New (session 9):** Navigation panel's target-to-destination lookup for
+  a Route Manager destination (`_lookup_airport_coords`) only checks
+  loaded markers and the bundled 120-airport India CSV - an ICAO not in
+  either (e.g. typo, or a real airport below the >=1500m hard-runway
+  cutoff `build_airport_list.py` filters on) won't get a target line or
+  live readout, just a status-bar note that it can't be tracked. Not a
+  bug, just a coverage limit worth knowing about.
+- **New (session 9):** the Route Manager's full waypoint table and ILS
+  approach coupling (both session 8) are still unverified against a real
+  FlightGear session - no live FlightGear was available this session
+  either, only the simulator.

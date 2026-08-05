@@ -1,0 +1,314 @@
+"""Route Manager: drives FlightGear's own built-in route manager via its
+documented property-based command interface - no Nasal, no dialog, no
+custom flight-plan engine of our own. See controller.py's ROUTE_MANAGER_*
+constants for the exact property paths and the append/@clear/@insertN:/
+@deleteN/@pop command language.
+
+The full multi-waypoint table is best-effort (see controller.py's note on
+ROUTE_MANAGER_ROUTE_WP_PATH_FMT) - refreshed on demand via the Refresh
+button rather than continuously polled, both because it's not confirmed
+live yet and because probing ~10 waypoints x 3 fields on every tick would
+be a lot of telnet traffic for something that only changes when you
+actually edit the route.
+"""
+
+import re
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fgcore.autopilot.controller import (
+    ROUTE_MANAGER_ACTIVE_PATH,
+    ROUTE_MANAGER_CRUISE_ALTITUDE_PATH,
+    ROUTE_MANAGER_CRUISE_SPEED_PATH,
+    ROUTE_MANAGER_DEPARTURE_AIRPORT_PATH,
+    ROUTE_MANAGER_DEPARTURE_RUNWAY_PATH,
+    ROUTE_MANAGER_DESTINATION_AIRPORT_PATH,
+    ROUTE_MANAGER_DESTINATION_RUNWAY_PATH,
+    ROUTE_MANAGER_DISTANCE_REMAINING_PATH,
+    ROUTE_MANAGER_ETE_PATH,
+    ROUTE_MANAGER_FLIGHT_TIME_PATH,
+    ROUTE_MANAGER_NEXT_WP_DIST_PATH,
+    ROUTE_MANAGER_NEXT_WP_ETA_PATH,
+    ROUTE_MANAGER_NEXT_WP_ID_PATH,
+    ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
+)
+
+_WP_ROW_RE = re.compile(r"/autopilot/route-manager/route/wp\[(\d+)\]/(id|dist|eta)")
+
+_STATUS_LABEL_PATHS = {
+    ROUTE_MANAGER_TOTAL_DISTANCE_PATH: "total_distance",
+    ROUTE_MANAGER_DISTANCE_REMAINING_PATH: "distance_remaining",
+    ROUTE_MANAGER_ETE_PATH: "ete",
+    ROUTE_MANAGER_FLIGHT_TIME_PATH: "flight_time",
+    ROUTE_MANAGER_NEXT_WP_ID_PATH: "next_id",
+    ROUTE_MANAGER_NEXT_WP_DIST_PATH: "next_dist",
+    ROUTE_MANAGER_NEXT_WP_ETA_PATH: "next_eta",
+    ROUTE_MANAGER_ACTIVE_PATH: "active",
+}
+
+
+class RouteManagerPanel(QWidget):
+    departure_set_requested = Signal(str, str)  # airport, runway
+    destination_set_requested = Signal(str, str)  # airport, runway
+    cruise_set_requested = Signal(float, float)  # speed-kt, altitude-ft
+    waypoint_command_requested = Signal(str)  # raw command, see module docstring
+    activate_requested = Signal(bool)
+    ils_approach_requested = Signal(bool)
+    refresh_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._status_labels: dict[str, QLabel] = {}
+
+        # -- departure / destination -----------------------------------------
+
+        self._departure_airport = QLineEdit()
+        self._departure_airport.setPlaceholderText("VABB")
+        self._departure_runway = QLineEdit()
+        self._departure_runway.setPlaceholderText("27")
+        departure_set_btn = QPushButton("Set")
+        departure_set_btn.clicked.connect(
+            lambda: self.departure_set_requested.emit(
+                self._departure_airport.text().strip(), self._departure_runway.text().strip()
+            )
+        )
+        departure_row = QHBoxLayout()
+        departure_row.addWidget(QLabel("Airport:"))
+        departure_row.addWidget(self._departure_airport)
+        departure_row.addWidget(QLabel("Rwy:"))
+        departure_row.addWidget(self._departure_runway)
+        departure_row.addWidget(departure_set_btn)
+        departure_group = QGroupBox("Departure")
+        departure_group.setLayout(departure_row)
+
+        self._destination_airport = QLineEdit()
+        self._destination_airport.setPlaceholderText("VIDP")
+        self._destination_runway = QLineEdit()
+        self._destination_runway.setPlaceholderText("29")
+        destination_set_btn = QPushButton("Set")
+        destination_set_btn.clicked.connect(
+            lambda: self.destination_set_requested.emit(
+                self._destination_airport.text().strip(), self._destination_runway.text().strip()
+            )
+        )
+        destination_row = QHBoxLayout()
+        destination_row.addWidget(QLabel("Airport:"))
+        destination_row.addWidget(self._destination_airport)
+        destination_row.addWidget(QLabel("Rwy:"))
+        destination_row.addWidget(self._destination_runway)
+        destination_row.addWidget(destination_set_btn)
+        destination_group = QGroupBox("Destination")
+        destination_group.setLayout(destination_row)
+
+        # -- cruise -------------------------------------------------------------
+
+        self._cruise_speed = QLineEdit()
+        self._cruise_speed.setPlaceholderText("kt")
+        self._cruise_altitude = QLineEdit()
+        self._cruise_altitude.setPlaceholderText("ft")
+        cruise_set_btn = QPushButton("Set")
+        cruise_set_btn.clicked.connect(self._on_cruise_set)
+        cruise_row = QHBoxLayout()
+        cruise_row.addWidget(QLabel("Speed (kt):"))
+        cruise_row.addWidget(self._cruise_speed)
+        cruise_row.addWidget(QLabel("Altitude (ft):"))
+        cruise_row.addWidget(self._cruise_altitude)
+        cruise_row.addWidget(cruise_set_btn)
+        cruise_group = QGroupBox("Cruise")
+        cruise_group.setLayout(cruise_row)
+
+        top_row = QHBoxLayout()
+        top_row.addWidget(departure_group)
+        top_row.addWidget(destination_group)
+        top_row.addWidget(cruise_group)
+
+        # -- status ---------------------------------------------------------------
+
+        status_form = QFormLayout()
+        for key, label_text in (
+            ("total_distance", "Total distance:"),
+            ("distance_remaining", "Distance remaining:"),
+            ("ete", "ETE:"),
+            ("flight_time", "Flight time:"),
+            ("next_id", "Next waypoint:"),
+            ("next_dist", "Next waypoint distance:"),
+            ("next_eta", "Next waypoint ETA:"),
+            ("active", "Route active:"),
+        ):
+            value_label = QLabel("--")
+            value_label.setObjectName("telemetryValue")
+            self._status_labels[key] = value_label
+            status_form.addRow(label_text, value_label)
+
+        refresh_btn = QPushButton("Refresh Status")
+        refresh_btn.clicked.connect(self.refresh_requested)
+        self._activate_btn = QPushButton("Activate Route")
+        self._activate_btn.setCheckable(True)
+        self._activate_btn.toggled.connect(self._on_activate_toggled)
+        self._ils_approach_btn = QPushButton("Fly ILS Approach")
+        self._ils_approach_btn.setCheckable(True)
+        self._ils_approach_btn.setToolTip(
+            "Couples the autopilot to the tuned ILS (NAV1 course + glideslope) toward the "
+            "destination. Does NOT flare or land - hands control back automatically once "
+            "altitude AGL drops below the decision height (see status bar/Console for exactly "
+            "when). NAV1 must already be tuned to the destination's ILS frequency/course; most "
+            "aircraft (fighters included) have no autoland logic of their own."
+        )
+        self._ils_approach_btn.toggled.connect(self._on_ils_approach_toggled)
+
+        status_buttons_row = QHBoxLayout()
+        status_buttons_row.addWidget(refresh_btn)
+        status_buttons_row.addWidget(self._activate_btn)
+        status_buttons_row.addWidget(self._ils_approach_btn)
+        status_buttons_row.addStretch(1)
+
+        status_group = QGroupBox("Route Status")
+        status_layout = QVBoxLayout(status_group)
+        status_layout.addLayout(status_form)
+        status_layout.addLayout(status_buttons_row)
+
+        # -- waypoint entry + table -------------------------------------------
+
+        self._waypoint_input = QLineEdit()
+        self._waypoint_input.setPlaceholderText('e.g. "VABB@900" or "72.3,19.1@2000" - see tooltip')
+        self._waypoint_input.setToolTip(
+            "Format: airport|fix|nav|lon,lat with optional @alt, e.g. \"VABB@900\".\n"
+            "Lon,lat can be signed, NSEW, or degrees/minutes.\n"
+            "Any location can be offset by a radial/distance in nm, e.g. DCS/45/10."
+        )
+        add_btn = QPushButton("Add")
+        add_btn.clicked.connect(self._on_add_waypoint)
+        clear_btn = QPushButton("Clear All")
+        clear_btn.clicked.connect(self._on_clear_all)
+        remove_first_btn = QPushButton("Remove First")
+        remove_first_btn.clicked.connect(lambda: self.waypoint_command_requested.emit("@pop"))
+
+        waypoint_entry_row = QHBoxLayout()
+        waypoint_entry_row.addWidget(QLabel("Waypoint:"))
+        waypoint_entry_row.addWidget(self._waypoint_input, stretch=1)
+        waypoint_entry_row.addWidget(add_btn)
+        waypoint_entry_row.addWidget(remove_first_btn)
+        waypoint_entry_row.addWidget(clear_btn)
+
+        self._waypoint_table = QTableWidget(0, 3)
+        self._waypoint_table.setHorizontalHeaderLabels(["#", "Waypoint", "Dist (nm)"])
+        self._waypoint_table.verticalHeader().setVisible(False)
+        self._waypoint_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        header = self._waypoint_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+
+        waypoint_group = QGroupBox("Waypoints (best-effort table - see Refresh Status)")
+        waypoint_layout = QVBoxLayout(waypoint_group)
+        waypoint_layout.addLayout(waypoint_entry_row)
+        waypoint_layout.addWidget(self._waypoint_table)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(top_row)
+        layout.addWidget(status_group)
+        layout.addWidget(waypoint_group, stretch=1)
+
+    # -- outgoing actions -------------------------------------------------------
+
+    def _on_cruise_set(self) -> None:
+        try:
+            speed = float(self._cruise_speed.text().strip() or 0)
+            altitude = float(self._cruise_altitude.text().strip() or 0)
+        except ValueError:
+            QMessageBox.warning(self, "Set Cruise", "Speed and altitude must be numbers.")
+            return
+        self.cruise_set_requested.emit(speed, altitude)
+
+    def _on_add_waypoint(self) -> None:
+        text = self._waypoint_input.text().strip()
+        if not text:
+            return
+        self.waypoint_command_requested.emit(text)
+        self._waypoint_input.clear()
+
+    def _on_clear_all(self) -> None:
+        answer = QMessageBox.question(self, "Clear Route", "Clear the entire route? This cannot be undone.")
+        if answer == QMessageBox.Yes:
+            self.waypoint_command_requested.emit("@clear")
+
+    def _on_activate_toggled(self, checked: bool) -> None:
+        self._activate_btn.setText("Deactivate Route" if checked else "Activate Route")
+        self.activate_requested.emit(checked)
+
+    def _on_ils_approach_toggled(self, checked: bool) -> None:
+        self._ils_approach_btn.setText("Flying ILS Approach..." if checked else "Fly ILS Approach")
+        self.ils_approach_requested.emit(checked)
+
+    def set_ils_approach_active(self, active: bool) -> None:
+        """Called by MainWindow when the approach engages/disengages,
+        including the automatic decision-height disengage - keeps the
+        button's checked state honest without re-emitting the request."""
+        self._ils_approach_btn.blockSignals(True)
+        self._ils_approach_btn.setChecked(active)
+        self._ils_approach_btn.blockSignals(False)
+        self._ils_approach_btn.setText("Flying ILS Approach..." if active else "Fly ILS Approach")
+
+    # -- incoming results (routed by MainWindow from AutopilotController) -----
+
+    def apply_result(self, path: str, value: str) -> bool:
+        """Returns True if this path belonged to the route manager (so
+        MainWindow knows not to also try routing it elsewhere)."""
+        status_key = _STATUS_LABEL_PATHS.get(path)
+        if status_key is not None:
+            self._status_labels[status_key].setText(value if value.strip() else "--")
+            return True
+
+        wp_match = _WP_ROW_RE.match(path)
+        if wp_match is not None:
+            row_index, field = int(wp_match.group(1)), wp_match.group(2)
+            self._set_waypoint_cell(row_index, field, value)
+            return True
+
+        if path == ROUTE_MANAGER_DEPARTURE_AIRPORT_PATH:
+            self._departure_airport.setText(value)
+            return True
+        if path == ROUTE_MANAGER_DEPARTURE_RUNWAY_PATH:
+            self._departure_runway.setText(value)
+            return True
+        if path == ROUTE_MANAGER_DESTINATION_AIRPORT_PATH:
+            self._destination_airport.setText(value)
+            return True
+        if path == ROUTE_MANAGER_DESTINATION_RUNWAY_PATH:
+            self._destination_runway.setText(value)
+            return True
+        if path == ROUTE_MANAGER_CRUISE_SPEED_PATH:
+            self._cruise_speed.setText(value)
+            return True
+        if path == ROUTE_MANAGER_CRUISE_ALTITUDE_PATH:
+            self._cruise_altitude.setText(value)
+            return True
+        return False
+
+    def _set_waypoint_cell(self, row_index: int, field: str, value: str) -> None:
+        if not value.strip():
+            return
+        while self._waypoint_table.rowCount() <= row_index:
+            new_row = self._waypoint_table.rowCount()
+            self._waypoint_table.insertRow(new_row)
+            self._waypoint_table.setItem(new_row, 0, QTableWidgetItem(str(new_row + 1)))
+        col = {"id": 1, "dist": 2}.get(field)
+        if col is not None:
+            self._waypoint_table.setItem(row_index, col, QTableWidgetItem(value))
+
+    def clear_waypoint_table(self) -> None:
+        self._waypoint_table.setRowCount(0)

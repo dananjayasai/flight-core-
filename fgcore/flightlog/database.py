@@ -1,0 +1,221 @@
+"""SQLite schema and low-level access for flight logging.
+
+This module is plain sqlite3 with no Qt dependency, kept separate from
+logger.py (which wraps it in a background QThread writer) so the schema
+and queries can be reasoned about/tested on their own.
+"""
+
+import sqlite3
+from pathlib import Path
+
+from fgcore.models.telemetry import FIELD_ORDER, TelemetrySample
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    ended_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    wall_time REAL NOT NULL,
+    sim_time_sec REAL,
+    latitude_deg REAL,
+    longitude_deg REAL,
+    altitude_ft REAL,
+    altitude_agl_ft REAL,
+    airspeed_kt REAL,
+    groundspeed_kt REAL,
+    vertical_speed_fps REAL,
+    heading_deg REAL,
+    pitch_deg REAL,
+    roll_deg REAL,
+    throttle REAL,
+    rpm REAL,
+    fuel_lbs REAL,
+    on_ground INTEGER,
+    turn_radius_ft REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_samples_session ON telemetry_samples(session_id);
+
+CREATE TABLE IF NOT EXISTS map_markers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    range_km REAL
+);
+
+CREATE TABLE IF NOT EXISTS map_background (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    image_path TEXT NOT NULL,
+    min_lat REAL NOT NULL,
+    max_lat REAL NOT NULL,
+    min_lon REAL NOT NULL,
+    max_lon REAL NOT NULL
+);
+"""
+
+# turn_radius_ft is appended after the FIELD_ORDER columns rather than
+# folded into FIELD_ORDER itself: FIELD_ORDER mirrors FlightGear's Generic
+# Protocol chunk list 1:1 (see models/telemetry.py), and turn_radius_ft
+# isn't part of that wire format - it's computed client-side.
+_INSERT_SAMPLE_SQL = (
+    "INSERT INTO telemetry_samples (session_id, wall_time, "
+    + ", ".join(FIELD_ORDER)
+    + ", turn_radius_ft) VALUES (?, ?, "
+    + ", ".join("?" for _ in FIELD_ORDER)
+    + ", ?)"
+)
+
+
+def connect(db_path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(SCHEMA_SQL)
+    _migrate(conn)
+    conn.commit()
+    return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Adds columns introduced after a database may already have been
+    created, since CREATE TABLE IF NOT EXISTS doesn't alter an existing
+    table's columns."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(telemetry_samples)")}
+    if "turn_radius_ft" not in columns:
+        conn.execute("ALTER TABLE telemetry_samples ADD COLUMN turn_radius_ft REAL")
+
+
+def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
+    cur = conn.execute(
+        "INSERT INTO sessions (name, started_at, ended_at) VALUES (?, ?, NULL)",
+        (name, started_at),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def end_session(conn: sqlite3.Connection, session_id: int, ended_at: float) -> None:
+    conn.execute(
+        "UPDATE sessions SET ended_at = ? WHERE id = ?", (ended_at, session_id)
+    )
+    conn.commit()
+
+
+def insert_samples(
+    conn: sqlite3.Connection, session_id: int, samples: list[TelemetrySample]
+) -> None:
+    if not samples:
+        return
+    rows = [
+        (
+            session_id,
+            sample.received_at,
+            *(getattr(sample, field) for field in FIELD_ORDER),
+            sample.turn_radius_ft,
+        )
+        for sample in samples
+    ]
+    conn.executemany(_INSERT_SAMPLE_SQL, rows)
+    conn.commit()
+
+
+def list_sessions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT id, name, started_at, ended_at FROM sessions ORDER BY started_at DESC"
+    ).fetchall()
+
+
+def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT * FROM telemetry_samples WHERE session_id = ? ORDER BY wall_time",
+        (session_id,),
+    ).fetchall()
+
+
+def insert_marker(
+    conn: sqlite3.Connection, kind: str, name: str, lat: float, lon: float, range_km: float | None
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km) VALUES (?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def insert_markers(
+    conn: sqlite3.Connection, rows: list[tuple[str, str, float, float, float | None]]
+) -> None:
+    """Bulk insert of (kind, name, lat, lon, range_km) tuples in one transaction.
+
+    Used for preloading thousands of airport markers at once - insert_marker()'s
+    per-call commit() would mean thousands of individual transactions.
+    """
+    if not rows:
+        return
+    conn.executemany(
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+
+
+def delete_marker(conn: sqlite3.Connection, marker_id: int) -> None:
+    conn.execute("DELETE FROM map_markers WHERE id = ?", (marker_id,))
+    conn.commit()
+
+
+def delete_all_markers(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM map_markers")
+    conn.commit()
+
+
+def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT id, kind, name, lat, lon, range_km FROM map_markers ORDER BY id"
+    ).fetchall()
+
+
+def get_map_background(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT image_path, min_lat, max_lat, min_lon, max_lon FROM map_background WHERE id = 1"
+    ).fetchone()
+
+
+def set_map_background(
+    conn: sqlite3.Connection,
+    image_path: str,
+    min_lat: float,
+    max_lat: float,
+    min_lon: float,
+    max_lon: float,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO map_background (id, image_path, min_lat, max_lat, min_lon, max_lon)
+        VALUES (1, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            image_path = excluded.image_path,
+            min_lat = excluded.min_lat,
+            max_lat = excluded.max_lat,
+            min_lon = excluded.min_lon,
+            max_lon = excluded.max_lon
+        """,
+        (image_path, min_lat, max_lat, min_lon, max_lon),
+    )
+    conn.commit()
+
+
+def clear_map_background(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM map_background WHERE id = 1")
+    conn.commit()
