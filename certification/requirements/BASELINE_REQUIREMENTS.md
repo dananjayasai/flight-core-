@@ -165,6 +165,41 @@ position given its current lat/lon, heading, ground speed (kt), and
 elapsed time (seconds), via REQ-NAV-030's destination-point formula with
 distance = speed_kt × 1.852 (km/h per kt) × elapsed_sec / 3600.
 
+**REQ-EM-060**: The system shall advance an airborne emitter one tick
+along a list of waypoints by: computing the initial bearing (REQ-NAV-010)
+from its current position to the current target waypoint; dead-reckoning
+one step along that bearing (REQ-EM-050); and, once within a configurable
+arrival threshold (great-circle distance, REQ-NAV-020) of the target
+waypoint, advancing to the next waypoint in the list. If the route is
+configured to repeat, advancing past the last waypoint shall wrap to the
+first; if not, the emitter shall hold at the last waypoint and the advance
+function shall report that the final waypoint has been reached. An empty
+waypoint list shall be a no-op (position unchanged).
+
+**REQ-EM-070**: The system shall generate a set of waypoints approximating
+a circle of a given radius (km) around a given center point, evenly spaced
+by bearing, for use as an airborne emitter route (REQ-EM-060) - i.e. a
+"circle" flight pattern is represented purely as generated waypoints, not
+a separate flight mode.
+
+**REQ-EM-080**: The system shall generate a set of waypoints approximating
+a racetrack pattern (two straight legs of a given length, joined by two
+semicircular turns of a given radius, at a given center point and
+orientation) around a given center point, for use as an airborne emitter
+route (REQ-EM-060).
+
+**REQ-EM-090**: The system shall generate a set of waypoints approximating
+a figure-eight pattern (two tangent circular loops of a given radius,
+traced in opposite rotational directions so the flown path crosses through
+their shared point) around a given center point and orientation, for use
+as an airborne emitter route (REQ-EM-060).
+
+Note on REQ-EM-070/080/090: all three are approximations built from
+straight-line dead reckoning between generated waypoints (REQ-EM-060/050),
+the same as every other route in this app - not continuous-arc flight.
+Waypoint density controls how smooth the flown path reads; this is a
+disclosed design choice, not an unstated limitation.
+
 ## Airborne emitter live control — `fgcore/autopilot/controller.py` (Python side) + `fgcore/protocol/flightcore_emitters.nas` (FlightGear side)
 
 Mirrors the existing autopilot command-logic pattern (REQ-AP-*): named
@@ -195,7 +230,14 @@ properties exclusively — no other FlightGear subsystem shall write to
 those properties, so that external telnet writes are the sole authority
 over the model's position (the same "self-owned property" technique
 FlightGear's own `Nasal/tanker.nas` uses for its refueling tankers, per
-session 12's FlightGear add-on/Nasal research).
+session 12's FlightGear add-on/Nasal research). Creating the entry shall
+also trigger FlightGear's model manager to actually instantiate it into
+the 3D scene (a create-then-remove of a `load` child node on the model
+entry, mirroring `Nasal/tanker.nas`'s own equivalent step exactly) — real
+bug found live session 13: setting the `path`/`*-deg-prop` properties
+alone does not trigger instantiation on its own; the model entry existed
+correctly in the property tree the whole time (confirmed via telnet
+readback) but nothing was ever rendered until this trigger was added.
 
 **REQ-EM-130**: The FlightGear-side script shall load automatically on
 every FlightGear startup, for any aircraft, without modifying `$FG_ROOT`

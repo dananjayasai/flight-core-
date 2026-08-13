@@ -26,8 +26,14 @@
 # the model's own range animation hides it past 15km) until FlightCore
 # writes real coordinates to it.
 #
-# NOT YET VERIFIED against a live FlightGear session - see
-# certification/TRACEABILITY.md's coverage note on REQ-EM-120/130.
+# Property-tree/model-link layer verified live 2026-08-05 (session 12).
+# Visual rendering tested live 2026-08-14 (session 13) and found NOT
+# working - see the "load" node comment below for the real bug found and
+# fixed. The fix itself has been installed and run against real
+# FlightGear, but a clean screenshot confirming the model is now visible
+# wasn't obtained before that session's testing time ran out - see
+# certification/TRACEABILITY.md's REQ-EM-120 note. Next real FlightGear
+# session: confirm visually.
 
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 8;
 # A small, dependency-free model shipped with stock FlightGear data
@@ -63,6 +69,19 @@ var flightcore_init_emitters = func {
         model_node.getNode("longitude-deg-prop", 1).setValue(lon_node.getPath());
         model_node.getNode("elevation-ft-prop", 1).setValue(alt_node.getPath());
         model_node.getNode("heading-deg-prop", 1).setValue(hdg_node.getPath());
+        # REAL BUG, found and fixed by live-testing (session 13): setting
+        # path/*-prop siblings alone does NOT make FlightGear's model
+        # manager actually instantiate the model into the 3D scene -
+        # confirmed live, the property tree held correct values the whole
+        # time but nothing ever rendered. tanker.nas (this script's own
+        # stated reference - see the header comment) does one more thing
+        # right after setting these same properties: create a "load" child
+        # node, then immediately remove it. That create-then-remove is
+        # what actually triggers the model manager's listener to notice
+        # and load the new /models/model[n] entry - a real, documented
+        # FlightGear internal quirk, not obvious from the property schema
+        # alone. Missing this line is why the model was invisible.
+        model_node.getNode("load", 1).remove();
     }
 };
 

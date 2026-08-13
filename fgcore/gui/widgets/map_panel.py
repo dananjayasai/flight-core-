@@ -79,6 +79,9 @@ class MapPanel(QWidget):
     # - see MainWindow._on_emitter_added.
     emitter_added_requested = Signal(float, float, object, str)  # lat, lon, MarkerKind, name
     background_changed = Signal(object)  # MapBackground, or None when cleared
+    # Right-click directly on a marker and choose "Remove" - see
+    # MapView.marker_remove_requested's docstring/contextMenuEvent.
+    marker_remove_requested = Signal(int)  # marker id
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,6 +96,7 @@ class MapPanel(QWidget):
         self.map_view.hover_position_changed.connect(self._on_hover)
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
         self.map_view.emitter_context_requested.connect(self._on_emitter_context)
+        self.map_view.marker_remove_requested.connect(self.marker_remove_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")
@@ -277,9 +281,16 @@ class MapPanel(QWidget):
     # -- map interaction --------------------------------------------------------
 
     def _on_hover(self, lat: float, lon: float) -> None:
-        self._hover_label.setText(f"lat {lat:.4f}, lon {lon:.4f}")
+        # 6 decimals (~11cm) matches the precision used everywhere else
+        # coordinates are shown/edited (the Emitters table, route waypoint
+        # editing) - this was the one place still at 4 decimals (~11m),
+        # a real inconsistency found and fixed session 13.
+        self._hover_label.setText(f"lat {lat:.6f}, lon {lon:.6f}")
 
     # -- state sync (called by MainWindow after any add/remove) ------------------
 
     def set_markers(self, markers: list[MapMarker]) -> None:
         self.map_view.set_markers(markers)
+
+    def set_tile_cache_dir(self, path: str | None) -> None:
+        self.map_view.set_tile_cache_dir(path)

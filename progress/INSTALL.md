@@ -28,7 +28,7 @@ or copy it to wherever you want it to live, e.g. `F:\FlightCore\`.
 ## Step 2 - Python environment
 
 ```powershell
-cd "F:\Python files saves\FlightGear Saves\V1"
+cd "d:\Project jaitra\FlightGear Saves\Flight Core V2"
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -52,7 +52,7 @@ Find `<your FlightGear data folder>` from the FlightGear Launcher's
 "Settings" screen (it's whatever `--fg-root` points at), e.g.:
 
 ```
-G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1\Protocol\telemetry.xml
+D:\Project jaitra\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1\Protocol\telemetry.xml
 ```
 
 You only need to redo this if you reinstall/upgrade FlightGear to a

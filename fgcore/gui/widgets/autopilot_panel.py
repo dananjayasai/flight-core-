@@ -191,6 +191,12 @@ class AutopilotPanel(QGroupBox):
         self.custom_set_requested.emit(path, value)
         self._custom_result_label.setText(f"Sent: set {path} {value}")
 
+    def set_custom_path(self, path: str) -> None:
+        """Loads a path (e.g. from PropertyTreePanel double-click) into the
+        Custom Property Path field, ready for Get/Set - doesn't touch the
+        Value field or fire a query itself."""
+        self._custom_path_edit.setText(path)
+
     def apply_custom_result(self, path: str, value: str) -> None:
         if path == self._custom_query_path:
             self._custom_result_label.setText(f"{path} = {value}")

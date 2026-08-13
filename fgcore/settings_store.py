@@ -1,7 +1,9 @@
-"""Persists small user-editable app settings (currently just FlightGear's
-$FG_HOME path, needed to install fgcore/protocol/flightcore_emitters.nas)
-to the same SQLite database everything else already uses - same pattern as
-MapBackgroundStore."""
+"""Persists small user-editable app settings (FlightGear's $FG_HOME path,
+needed to install fgcore/protocol/flightcore_emitters.nas; and the
+fgfs.exe/FG_ROOT/TerraSync paths + default airport used by the in-GUI
+FlightGear launcher, fgcore/launcher/flightgear_launcher.py) to the same
+SQLite database everything else already uses - same pattern throughout,
+one key/value pair per setting in the generic app_settings table."""
 
 import os
 from pathlib import Path
@@ -17,7 +19,15 @@ from fgcore.flightlog import database
 # of this settings store).
 DEFAULT_FG_HOME_GUESS = str(Path(os.environ.get("APPDATA", "")) / "flightgear.org") if os.environ.get("APPDATA") else ""
 
+# scripts/Launch-FlightGear-India.ps1's own default - kept as this store's
+# default too so the GUI launcher behaves the same way out of the box.
+DEFAULT_AIRPORT_GUESS = "VABB"
+
 _FG_HOME_KEY = "fg_home_path"
+_FGFS_EXE_PATH_KEY = "fgfs_exe_path"
+_FG_ROOT_PATH_KEY = "fg_root_path"
+_TERRASYNC_DIR_PATH_KEY = "terrasync_dir_path"
+_DEFAULT_AIRPORT_KEY = "default_airport"
 
 
 class AppSettingsStore:
@@ -25,16 +35,47 @@ class AppSettingsStore:
         self._db_path = db_path
 
     def get_fg_home_path(self) -> str:
-        conn = database.connect(self._db_path)
-        try:
-            value = database.get_setting(conn, _FG_HOME_KEY)
-        finally:
-            conn.close()
-        return value if value else DEFAULT_FG_HOME_GUESS
+        return self._get(_FG_HOME_KEY) or DEFAULT_FG_HOME_GUESS
 
     def set_fg_home_path(self, path: str) -> None:
+        self._set(_FG_HOME_KEY, path)
+
+    def get_fgfs_exe_path(self) -> str:
+        return self._get(_FGFS_EXE_PATH_KEY) or ""
+
+    def set_fgfs_exe_path(self, path: str) -> None:
+        self._set(_FGFS_EXE_PATH_KEY, path)
+
+    def get_fg_root_path(self) -> str:
+        return self._get(_FG_ROOT_PATH_KEY) or ""
+
+    def set_fg_root_path(self, path: str) -> None:
+        self._set(_FG_ROOT_PATH_KEY, path)
+
+    def get_terrasync_dir_path(self) -> str:
+        return self._get(_TERRASYNC_DIR_PATH_KEY) or ""
+
+    def set_terrasync_dir_path(self, path: str) -> None:
+        self._set(_TERRASYNC_DIR_PATH_KEY, path)
+
+    def get_default_airport(self) -> str:
+        return self._get(_DEFAULT_AIRPORT_KEY) or DEFAULT_AIRPORT_GUESS
+
+    def set_default_airport(self, icao: str) -> None:
+        self._set(_DEFAULT_AIRPORT_KEY, icao)
+
+    # -- generic key/value plumbing --------------------------------------------
+
+    def _get(self, key: str) -> str | None:
         conn = database.connect(self._db_path)
         try:
-            database.set_setting(conn, _FG_HOME_KEY, path)
+            return database.get_setting(conn, key)
+        finally:
+            conn.close()
+
+    def _set(self, key: str, value: str) -> None:
+        conn = database.connect(self._db_path)
+        try:
+            database.set_setting(conn, key, value)
         finally:
             conn.close()

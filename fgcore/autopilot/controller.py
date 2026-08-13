@@ -337,6 +337,13 @@ class AutopilotController(QObject):
         """Result arrives asynchronously via property_result(label, value)."""
         self._submit(lambda client: client.get(path), f"get:{path}")
 
+    def list_property_children(self, path: str) -> None:
+        """Lists path's direct children (PropertyTreePanel's lazy-expand).
+        Result arrives asynchronously via property_result("ls:{path}",
+        list[PropertyNode]) - same label-prefix routing convention as
+        get_property's "get:" prefix, see MainWindow._on_autopilot_property_result."""
+        self._submit(lambda client: client.list_children(path), f"ls:{path}")
+
     # -- worker thread ------------------------------------------------------
 
     def _submit(self, fn: Callable[[TelnetPropertyClient], object], label: str) -> None:

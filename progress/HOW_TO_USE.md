@@ -29,34 +29,77 @@ draw a line jumping between the old and new session's positions).
 - **Flight** - FlightGear status plus the full 2D map. This is where
   you fly.
 - **Panels** - everything else (Telemetry, Autopilot, Navigation, Route
-  Manager, Emitters, Data Logging, Console), each its own collapsible
+  Manager, Emitters, Property Tree, Data Logging, Console), each its own
+  collapsible
   section - click a section's header to expand/collapse it. Telemetry/
   Autopilot/Navigation start expanded; the rest start collapsed.
 
 ## The Flight tab
 
-### FlightGear status
+### FlightGear launch/stop
 
-Currently just a short note - launching FlightGear from inside FlightCore
-itself (with auto-filled airport/altitude/heading/speed) is a planned
-feature, not built yet. For now, launch FlightGear the normal way (the
-launcher script or your own setup) and use the connection bar above.
+Launches `fgfs.exe` directly as its own subprocess/window (not embedded -
+same as running it by hand, just one click instead of typing flags) with
+the same telemetry/telnet/TerraSync/airborne-start flags
+`Launch-FlightGear-India.ps1` uses.
+
+1. Set **fgfs.exe** and **FG_ROOT** (the data folder) via Browse - these
+   persist across restarts, same as the Emitters section's FG_HOME field.
+   **TerraSync scenery cache** is optional (created automatically if set).
+2. Set the **Airport** (ICAO, defaults to `VABB`).
+3. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
+   it to close (falls back to a forced kill after 5 seconds if it doesn't).
+4. Once FlightGear finishes loading, use the connection bar above as
+   usual - launching doesn't auto-connect FlightCore's own telemetry/telnet
+   link.
+
+The old `scripts\Launch-FlightGear-India.ps1` still works too, if you'd
+rather launch from a terminal.
+
+### Map / FlightGear View toggle
+
+Below the FlightGear launch controls, two buttons - **Map** and
+**FlightGear View** - switch the same screen area between the 2D map and
+FlightGear's own live 3D view, embedded directly inside FlightCore's
+window (not a separate window). Only one shows at a time - Qt itself
+doesn't allow drawing anything on top of an embedded window, so this is a
+toggle rather than a side-by-side split. Once FlightGear finishes loading
+after **Launch FlightGear**, the toggle switches to **FlightGear View**
+automatically. If FlightGear stops or crashes, that pane shows a
+placeholder ("FlightGear is not running...") instead of a dead/black area
+- switch back to **Map** any time, launching/stopping doesn't affect it.
 
 ### The map
 
-- Shows a real satellite photo of India by default
-  (`fgcore/data/india_map.jpg`, if `scripts\fetch_india_map.py` has been
-  run) - **Load Map...**/**Clear Map** let you swap in any other image.
+- **Real high-resolution world imagery** (session 13): run
+  `python scripts\fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11`
+  (or `--region world`, or your own `--min-lat`/`--max-lat`/`--min-lon`/
+  `--max-lon` + zoom range) once, with internet - it prints an estimate and
+  asks for confirmation before downloading anything. FlightCore auto-uses
+  the cache (`fgcore/data/tile_cache/`) on startup if present, same
+  zero-configuration pattern as the old India-only image. Missing tiles
+  for an area just show blank with a hint to run the script for that
+  region - not an error. **Load Map...**/**Clear Map** still let you load
+  a single custom image instead (takes priority over the tile cache while
+  loaded).
 - **Right-click anywhere on the map** for:
   - **Add Waypoint Here** - names the point, adds it as a marker, appends
     it to the Route Manager's route, and activates the route
     automatically - the aircraft heads there on its own, no separate
-    "Activate Route" click needed.
+    "Activate Route" click needed. Adding a second (or third, ...)
+    waypoint while the aircraft is still flying toward an earlier one
+    doesn't jump the Navigation panel to the new one - it queues, and the
+    panel automatically advances to each one in the order you added them,
+    as each is actually reached.
   - **Add Emitter** submenu - **Static**, **Airborne**, **Marine**, or
     **Ship**. All four show up as map markers and in the Emitters section
     (Panels tab) with live range/Angle of Arrival relative to your
     aircraft. **Airborne** additionally supports live position control -
     see "Emitters" below and `INSTALL.md` Step 7 for the one-time setup.
+- **Right-click directly on an existing marker** to **Remove** it - deletes
+  it from the map immediately (no confirmation prompt). For an airborne
+  emitter, this also frees its FlightGear slot and closes its control
+  dialog if one's open, so nothing keeps controlling a marker that's gone.
 - **+ / -** buttons zoom (same as mouse wheel, which still works too,
   anchored at the cursor either way).
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
@@ -169,13 +212,48 @@ this section is the live readout plus (for Airborne) the control point.
   (Angle of Arrival, degrees relative to your aircraft's nose - 0 = dead
   ahead, positive = right, negative = left) - updates every telemetry
   sample.
-- **Double-click an Airborne Emitter row** to open its control dialog:
-  Latitude, Longitude, Altitude, Heading, Speed. Speed > 0 moves it
-  continuously along the current heading, updated once a second. Up to
-  **8 airborne emitters** can be live-controlled at once (a fixed number
-  of pre-allocated slots in the FlightGear-side script) - add a 9th and
-  it shares a slot with an earlier one, a known limit. Static/Marine/Ship
-  emitters have no such limit.
+- **Double-click an Airborne Emitter row** to open its control dialog -
+  stays open and keeps updating live, doesn't block the rest of the app:
+  - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
+    before. Speed > 0 moves it continuously along the current heading.
+    Applying here clears any active route (manual control always wins).
+  - **Route**: fly a list of waypoints instead of a straight line - **Add
+    Waypoint** (uses the Manual section's current lat/lon/altitude),
+    **Remove Selected**, **Clear Route**, or **Generate...** for a preset
+    **Circle**, **Racetrack**, or **Figure-8** pattern (each asks for its
+    own dimensions - radius, or leg length/width, or loop radius - centered
+    wherever you like). Set a **Speed**, choose **Repeat Route** (loops
+    forever) or not (stops at the last waypoint), then **Start Route** /
+    **Stop Route**.
+  - **Live**: position/heading/speed and, while a route is active, which
+    waypoint it's headed to and the distance remaining - updates every
+    second the dialog stays open.
+
+  Up to **8 airborne emitters** can be live-controlled at once (a fixed
+  number of pre-allocated slots in the FlightGear-side script) - add a 9th
+  and it shares a slot with an earlier one, a known limit. Static/Marine/
+  Ship emitters have no such limit. Routes aren't remembered across app
+  restarts (same as manual altitude/heading/speed already weren't).
+- **Active Routes**: every airborne emitter currently flying a route, at a
+  glance - name, waypoint progress, speed, repeat, distance to next
+  waypoint - without opening each one's control dialog. Double-click a
+  row to open/raise that emitter's dialog.
+
+### Property Tree
+
+Browses FlightGear's live property tree directly (the same `ls` telnet
+command the Custom Property panel's Get/Set uses `get`/`set` for) - for
+finding or verifying a property path without digging through FlightGear's
+own XML source files by hand.
+
+- Expand `/` and drill down - each node fetches its children the first
+  time you expand it (collapsing and re-expanding does **not** refetch;
+  use **Refresh Selected** for that).
+- **Double-click a leaf** to load its path into the Autopilot section's
+  Custom Property **Path** field, ready for Get/Set.
+- Confirmed live against real FlightGear 2024.1.3 (session 13) - see
+  `NOTES.md` for the exact reply format and two telnet client bugs found
+  and fixed while testing it.
 
 ### Data Logging
 
@@ -211,6 +289,5 @@ on screen as a PNG.
 - Airborne emitters' altitude/heading/speed aren't remembered between app
   restarts (only their last position is) - you'll need to re-enter those
   after relaunching FlightCore if you want one moving again.
-- No FlightGear launch/stop screen yet - see "FlightGear status" above.
 - No Excel export yet for markers/emitters/routes - only logged telemetry
   sessions export.

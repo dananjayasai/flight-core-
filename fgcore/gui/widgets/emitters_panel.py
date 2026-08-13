@@ -7,12 +7,20 @@ happens on the map (see map_view.py's contextMenuEvent), not here.
 Also hosts the one-time "install the airborne emitter control script into
 FlightGear" flow (fgcore/protocol/flightcore_emitters.nas -> the user's
 FlightGear $FG_HOME/Nasal/ folder - see that file's own header comment)
-and, for airborne emitters specifically, a double-click edit dialog for
-live lat/lon/altitude/heading/speed control.
+and, for airborne emitters specifically, a double-click control dialog:
+manual lat/lon/altitude/heading/speed, a waypoint-route mode (custom
+points or a generated circle/racetrack/figure-8 pattern - see
+fgcore/mapping/emitters.py's advance_along_route/generate_*_waypoints),
+and a live readout that keeps updating while the dialog stays open
+(non-modal, unlike a typical Qt dialog) - the "can also be viewed" half of
+what was asked for.
 """
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -23,76 +31,295 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from fgcore.mapping.emitters import EmitterReading
-from fgcore.mapping.models import MarkerKind
+from fgcore.mapping.emitters import (
+    EmitterReading,
+    generate_circle_waypoints,
+    generate_figure8_waypoints,
+    generate_racetrack_waypoints,
+)
+from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.models import MapMarker, MarkerKind
 
 _TABLE_COLUMNS = (
     "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)"
 )
+_ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
+_ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
 
 
-class _AirborneEmitterEditDialog(QDialog):
-    """Lat/Lon/Altitude/Heading/Speed for one airborne emitter - the
-    fields the user asked to be able to control it with."""
+class _PatternGeneratorDialog(QDialog):
+    """Small picker for the three preset patterns - each is just a
+    dimension form that calls the matching fgcore.mapping.emitters
+    generate_*_waypoints function; the result is plain waypoints, same as
+    anything typed into the route table by hand."""
 
-    def __init__(self, name: str, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float, parent=None):
+    def __init__(self, center_lat: float, center_lon: float, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Control Airborne Emitter - {name}")
+        self.setWindowTitle("Generate Pattern")
 
-        self.lat_spin = QDoubleSpinBox()
-        self.lat_spin.setRange(-90.0, 90.0)
-        self.lat_spin.setDecimals(6)
-        self.lat_spin.setValue(lat)
-        self.lon_spin = QDoubleSpinBox()
-        self.lon_spin.setRange(-180.0, 180.0)
-        self.lon_spin.setDecimals(6)
-        self.lon_spin.setValue(lon)
-        self.altitude_spin = QDoubleSpinBox()
-        self.altitude_spin.setRange(0.0, 60000.0)
-        self.altitude_spin.setDecimals(0)
-        self.altitude_spin.setValue(altitude_ft)
-        self.heading_spin = QDoubleSpinBox()
-        self.heading_spin.setRange(0.0, 359.9)
-        self.heading_spin.setDecimals(1)
-        self.heading_spin.setValue(heading_deg)
-        self.speed_spin = QDoubleSpinBox()
-        self.speed_spin.setRange(0.0, 2000.0)
-        self.speed_spin.setDecimals(0)
-        self.speed_spin.setValue(speed_kt)
+        self._kind_combo = QComboBox()
+        self._kind_combo.addItems(["Circle", "Racetrack", "Figure-8"])
+        self._kind_combo.currentIndexChanged.connect(self._on_kind_changed)
 
-        form = QFormLayout()
-        form.addRow("Latitude (deg):", self.lat_spin)
-        form.addRow("Longitude (deg):", self.lon_spin)
-        form.addRow("Altitude (ft):", self.altitude_spin)
-        form.addRow("Heading (deg):", self.heading_spin)
-        form.addRow("Speed (kt):", self.speed_spin)
+        def spin(minimum, maximum, decimals, value):
+            s = QDoubleSpinBox()
+            s.setRange(minimum, maximum)
+            s.setDecimals(decimals)
+            s.setValue(value)
+            return s
+
+        # Shared center - defaults to the emitter's current position, but
+        # editable so a pattern can be centered anywhere.
+        self._center_lat_spin = spin(-90.0, 90.0, 6, center_lat)
+        self._center_lon_spin = spin(-180.0, 180.0, 6, center_lon)
+
+        self._circle_radius_spin = spin(0.1, 500.0, 2, 5.0)
+
+        self._racetrack_orientation_spin = spin(0.0, 359.9, 1, 0.0)
+        self._racetrack_length_spin = spin(0.1, 500.0, 2, 10.0)
+        self._racetrack_width_spin = spin(0.1, 200.0, 2, 4.0)
+
+        self._figure8_orientation_spin = spin(0.0, 359.9, 1, 0.0)
+        self._figure8_radius_spin = spin(0.1, 200.0, 2, 3.0)
+
+        circle_form = QFormLayout()
+        circle_form.addRow("Radius (km):", self._circle_radius_spin)
+        circle_page = QWidget()
+        circle_page.setLayout(circle_form)
+
+        racetrack_form = QFormLayout()
+        racetrack_form.addRow("Orientation (deg):", self._racetrack_orientation_spin)
+        racetrack_form.addRow("Leg length (km):", self._racetrack_length_spin)
+        racetrack_form.addRow("Width (km):", self._racetrack_width_spin)
+        racetrack_page = QWidget()
+        racetrack_page.setLayout(racetrack_form)
+
+        figure8_form = QFormLayout()
+        figure8_form.addRow("Orientation (deg):", self._figure8_orientation_spin)
+        figure8_form.addRow("Loop radius (km):", self._figure8_radius_spin)
+        figure8_page = QWidget()
+        figure8_page.setLayout(figure8_form)
+
+        self._param_stack = QStackedWidget()
+        self._param_stack.addWidget(circle_page)
+        self._param_stack.addWidget(racetrack_page)
+        self._param_stack.addWidget(figure8_page)
+
+        center_form = QFormLayout()
+        center_form.addRow("Center latitude (deg):", self._center_lat_spin)
+        center_form.addRow("Center longitude (deg):", self._center_lon_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(
-            QLabel("Speed > 0 moves it continuously along the current heading, updated live.")
-        )
+        layout.addWidget(QLabel("Pattern:"))
+        layout.addWidget(self._kind_combo)
+        layout.addLayout(center_form)
+        layout.addWidget(self._param_stack)
         layout.addWidget(buttons)
 
-    def values(self) -> tuple[float, float, float, float, float]:
-        return (
-            self.lat_spin.value(),
-            self.lon_spin.value(),
-            self.altitude_spin.value(),
-            self.heading_spin.value(),
-            self.speed_spin.value(),
+    def _on_kind_changed(self, index: int) -> None:
+        self._param_stack.setCurrentIndex(index)
+
+    def generate(self) -> list[tuple[float, float]]:
+        """Only meaningful after exec() returns QDialog.Accepted."""
+        center_lat = self._center_lat_spin.value()
+        center_lon = self._center_lon_spin.value()
+        kind = self._kind_combo.currentText()
+        if kind == "Circle":
+            return generate_circle_waypoints(center_lat, center_lon, self._circle_radius_spin.value())
+        if kind == "Racetrack":
+            return generate_racetrack_waypoints(
+                center_lat, center_lon,
+                self._racetrack_orientation_spin.value(),
+                self._racetrack_length_spin.value(),
+                self._racetrack_width_spin.value(),
+            )
+        return generate_figure8_waypoints(
+            center_lat, center_lon,
+            self._figure8_orientation_spin.value(),
+            self._figure8_radius_spin.value(),
         )
+
+
+class AirborneEmitterControlDialog(QDialog):
+    """Manual position/heading/speed control (unchanged from the old
+    _AirborneEmitterEditDialog this replaces) plus a waypoint-route mode
+    and a live readout - non-modal (show(), not exec()) so it can stay
+    open and keep updating while the emitter moves, instead of blocking
+    until closed like a typical Qt dialog."""
+
+    manual_applied = Signal(int, float, float, float, float, float)  # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
+    route_set = Signal(int, list, bool, float)  # marker_id, waypoints, repeat, speed_kt
+    route_start_requested = Signal(int)
+    route_stop_requested = Signal(int)
+
+    def __init__(self, marker_id: int, name: str, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float, parent=None):
+        super().__init__(parent)
+        self.marker_id = marker_id
+        self.setWindowTitle(f"Control Airborne Emitter - {name}")
+        # Non-modal (see class docstring) - without this, closing the
+        # window (vs. some explicit "done" action that doesn't exist here)
+        # would leave a hidden-but-alive QDialog behind indefinitely.
+        self.setAttribute(Qt.WA_DeleteOnClose)
+
+        # -- Manual position/heading/speed (same fields/behavior as before) --
+        def spin(minimum, maximum, decimals, value):
+            s = QDoubleSpinBox()
+            s.setRange(minimum, maximum)
+            s.setDecimals(decimals)
+            s.setValue(value)
+            return s
+
+        self.lat_spin = spin(-90.0, 90.0, 6, lat)
+        self.lon_spin = spin(-180.0, 180.0, 6, lon)
+        self.altitude_spin = spin(0.0, 60000.0, 0, altitude_ft)
+        self.heading_spin = spin(0.0, 359.9, 1, heading_deg)
+        self.speed_spin = spin(0.0, 2000.0, 0, speed_kt)
+        apply_manual_btn = QPushButton("Apply Manual Position")
+        apply_manual_btn.setToolTip("Speed > 0 moves it continuously along the current heading. Clears any active route.")
+        apply_manual_btn.clicked.connect(self._on_apply_manual)
+
+        manual_form = QFormLayout()
+        manual_form.addRow("Latitude (deg):", self.lat_spin)
+        manual_form.addRow("Longitude (deg):", self.lon_spin)
+        manual_form.addRow("Altitude (ft):", self.altitude_spin)
+        manual_form.addRow("Heading (deg):", self.heading_spin)
+        manual_form.addRow("Speed (kt):", self.speed_spin)
+        manual_group = QGroupBox("Manual")
+        manual_layout = QVBoxLayout(manual_group)
+        manual_layout.addLayout(manual_form)
+        manual_layout.addWidget(apply_manual_btn)
+
+        # -- Route: custom waypoints, or a generated preset pattern ---------
+        self._route_table = QTableWidget(0, len(_ROUTE_TABLE_COLUMNS))
+        self._route_table.setHorizontalHeaderLabels(_ROUTE_TABLE_COLUMNS)
+        self._route_table.verticalHeader().setVisible(False)
+        self._route_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        add_wp_btn = QPushButton("Add Waypoint")
+        add_wp_btn.clicked.connect(self._on_add_waypoint)
+        remove_wp_btn = QPushButton("Remove Selected")
+        remove_wp_btn.clicked.connect(self._on_remove_waypoint)
+        clear_wp_btn = QPushButton("Clear Route")
+        clear_wp_btn.clicked.connect(lambda: self._route_table.setRowCount(0))
+        generate_btn = QPushButton("Generate...")
+        generate_btn.clicked.connect(self._on_generate_pattern)
+
+        route_buttons_row = QHBoxLayout()
+        route_buttons_row.addWidget(add_wp_btn)
+        route_buttons_row.addWidget(remove_wp_btn)
+        route_buttons_row.addWidget(clear_wp_btn)
+        route_buttons_row.addWidget(generate_btn)
+
+        self.route_speed_spin = spin(0.0, 2000.0, 0, max(speed_kt, 80.0))
+        self.repeat_checkbox = QCheckBox("Repeat Route")
+        self.repeat_checkbox.setChecked(True)
+        start_route_btn = QPushButton("Start Route")
+        start_route_btn.clicked.connect(self._on_start_route)
+        stop_route_btn = QPushButton("Stop Route")
+        stop_route_btn.clicked.connect(lambda: self.route_stop_requested.emit(self.marker_id))
+
+        route_controls_row = QHBoxLayout()
+        route_controls_row.addWidget(QLabel("Speed (kt):"))
+        route_controls_row.addWidget(self.route_speed_spin)
+        route_controls_row.addWidget(self.repeat_checkbox)
+        route_controls_row.addWidget(start_route_btn)
+        route_controls_row.addWidget(stop_route_btn)
+
+        route_group = QGroupBox("Route (custom waypoints or a generated pattern)")
+        route_layout = QVBoxLayout(route_group)
+        route_layout.addLayout(route_buttons_row)
+        route_layout.addWidget(self._route_table)
+        route_layout.addLayout(route_controls_row)
+
+        # -- Live readout - kept current by MainWindow calling update_live() --
+        self._live_label = QLabel("--")
+        self._live_label.setWordWrap(True)
+        self._live_label.setObjectName("apLiveReadout")
+        live_group = QGroupBox("Live")
+        live_layout = QVBoxLayout(live_group)
+        live_layout.addWidget(self._live_label)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(manual_group)
+        layout.addWidget(route_group)
+        layout.addWidget(live_group)
+
+    # -- manual -----------------------------------------------------------------
+
+    def _on_apply_manual(self) -> None:
+        self.manual_applied.emit(
+            self.marker_id, self.lat_spin.value(), self.lon_spin.value(),
+            self.altitude_spin.value(), self.heading_spin.value(), self.speed_spin.value(),
+        )
+
+    # -- route --------------------------------------------------------------------
+
+    def _on_add_waypoint(self) -> None:
+        row = self._route_table.rowCount()
+        self._route_table.insertRow(row)
+        self._route_table.setItem(row, 0, QTableWidgetItem(f"{self.lat_spin.value():.6f}"))
+        self._route_table.setItem(row, 1, QTableWidgetItem(f"{self.lon_spin.value():.6f}"))
+        self._route_table.setItem(row, 2, QTableWidgetItem(f"{self.altitude_spin.value():.0f}"))
+
+    def _on_remove_waypoint(self) -> None:
+        for index in sorted({idx.row() for idx in self._route_table.selectedIndexes()}, reverse=True):
+            self._route_table.removeRow(index)
+
+    def _on_generate_pattern(self) -> None:
+        dialog = _PatternGeneratorDialog(self.lat_spin.value(), self.lon_spin.value(), self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        waypoints = dialog.generate()
+        if self._route_table.rowCount() > 0:
+            confirm = QMessageBox.question(
+                self, "Generate Pattern", "This replaces the current route table. Continue?"
+            )
+            if confirm != QMessageBox.Yes:
+                return
+        self._route_table.setRowCount(0)
+        for lat, lon in waypoints:
+            row = self._route_table.rowCount()
+            self._route_table.insertRow(row)
+            self._route_table.setItem(row, 0, QTableWidgetItem(f"{lat:.6f}"))
+            self._route_table.setItem(row, 1, QTableWidgetItem(f"{lon:.6f}"))
+            self._route_table.setItem(row, 2, QTableWidgetItem(f"{self.altitude_spin.value():.0f}"))
+
+    def _on_start_route(self) -> None:
+        waypoints = []
+        for row in range(self._route_table.rowCount()):
+            lat = float(self._route_table.item(row, 0).text())
+            lon = float(self._route_table.item(row, 1).text())
+            waypoints.append((lat, lon))
+        if not waypoints:
+            QMessageBox.warning(self, "Start Route", "Add at least one waypoint, or use Generate... first.")
+            return
+        self.route_set.emit(self.marker_id, waypoints, self.repeat_checkbox.isChecked(), self.route_speed_spin.value())
+        self.route_start_requested.emit(self.marker_id)
+
+    # -- live readout -------------------------------------------------------------
+
+    def update_live(
+        self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+        route_index: int | None, route_len: int, distance_to_next_km: float | None,
+    ) -> None:
+        text = f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
+        if route_len:
+            text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
+            if distance_to_next_km is not None:
+                text += f" - {distance_to_next_km:.2f} km to next"
+        self._live_label.setText(text)
 
 
 class EmittersPanel(QWidget):
@@ -100,11 +327,21 @@ class EmittersPanel(QWidget):
     install_script_requested = Signal()
     # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
     airborne_emitter_edited = Signal(int, float, float, float, float, float)
+    # marker_id, waypoints, repeat, speed_kt
+    airborne_route_set = Signal(int, list, bool, float)
+    airborne_route_start = Signal(int)
+    airborne_route_stop = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._readings: list[EmitterReading] = []
+        self._airborne_state: dict[int, dict] = {}
+        self._active_routes: list[dict] = []
+        # marker_id -> the currently-open AirborneEmitterControlDialog for
+        # it, if any - push_live_update() looks a dialog up here rather
+        # than MainWindow needing to track dialog instances itself.
+        self._open_control_dialogs: dict[int, AirborneEmitterControlDialog] = {}
 
         # -- FlightGear setup (needed once, for the airborne emitter
         # script) --------------------------------------------------------
@@ -157,10 +394,34 @@ class EmittersPanel(QWidget):
         for col in range(3, len(_TABLE_COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
+        # -- "select all the custom flights being added" - every airborne
+        # emitter currently flying a route, at a glance, without opening
+        # each one's control dialog individually (session 13). Double-click
+        # a row to open/raise that emitter's dialog, same as the main table.
+        active_routes_hint = QLabel("Every airborne emitter currently flying a route (custom waypoints or a generated pattern). Double-click to control.")
+        active_routes_hint.setWordWrap(True)
+        active_routes_hint.setObjectName("hoverReadout")
+        self._active_routes_table = QTableWidget(0, len(_ACTIVE_ROUTES_COLUMNS))
+        self._active_routes_table.setHorizontalHeaderLabels(_ACTIVE_ROUTES_COLUMNS)
+        self._active_routes_table.verticalHeader().setVisible(False)
+        self._active_routes_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._active_routes_table.setSelectionMode(QTableWidget.NoSelection)
+        self._active_routes_table.cellDoubleClicked.connect(self._on_active_route_row_double_clicked)
+        active_header = self._active_routes_table.horizontalHeader()
+        active_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in range(1, len(_ACTIVE_ROUTES_COLUMNS)):
+            active_header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+
+        active_routes_group = QGroupBox("Active Routes")
+        active_routes_layout = QVBoxLayout(active_routes_group)
+        active_routes_layout.addWidget(active_routes_hint)
+        active_routes_layout.addWidget(self._active_routes_table)
+
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
         layout.addWidget(self._hint)
         layout.addWidget(self._table)
+        layout.addWidget(active_routes_group)
 
     # -- FlightGear setup ---------------------------------------------------
 
@@ -180,8 +441,12 @@ class EmittersPanel(QWidget):
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
         source for those three fields, since MapMarker only ever persists
         lat/lon. Static/Marine/Ship rows (and any airborne row not yet
-        registered there) show "--" for them instead."""
+        registered there) show "--" for them instead. Kept as
+        self._airborne_state too, so _on_row_double_clicked can open the
+        control dialog pre-filled with the real last-known values instead
+        of placeholder defaults."""
         airborne_state = airborne_state or {}
+        self._airborne_state = airborne_state
         self._readings = readings
         self._table.setRowCount(len(readings))
         for row, reading in enumerate(readings):
@@ -205,16 +470,84 @@ class EmittersPanel(QWidget):
     def _on_row_double_clicked(self, row: int, _column: int) -> None:
         if row < 0 or row >= len(self._readings):
             return
-        reading = self._readings[row]
-        marker = reading.marker
+        marker = self._readings[row].marker
         if marker.kind is not MarkerKind.EMITTER_AIRBORNE or marker.id is None:
             return
-        # Altitude/heading/speed aren't stored on MapMarker (only
-        # lat/lon persist) - the dialog always opens with sensible
-        # defaults rather than the last-set live values. Known v1
-        # limitation, not a correctness issue: re-entering all five
-        # values each edit is a minor inconvenience, not silent data loss.
-        dialog = _AirborneEmitterEditDialog(marker.name, marker.lat, marker.lon, 3000.0, 0.0, 0.0, self)
-        if dialog.exec() == QDialog.Accepted:
-            lat, lon, altitude_ft, heading_deg, speed_kt = dialog.values()
-            self.airborne_emitter_edited.emit(marker.id, lat, lon, altitude_ft, heading_deg, speed_kt)
+        self._open_control_dialog(marker)
+
+    def _open_control_dialog(self, marker: MapMarker) -> None:
+        """Opens marker's live control dialog, or raises it if already
+        open - shared by double-clicking a row in the main table above and
+        double-clicking a row in the Active Routes table below, so there's
+        one dialog per emitter no matter which table you got to it from."""
+        existing = self._open_control_dialogs.get(marker.id)
+        if existing is not None:
+            existing.raise_()
+            existing.activateWindow()
+            return
+
+        # Pre-fill from the real last-known state when available (not
+        # persisted in MapMarker, only tracked live - see
+        # MainWindow._airborne_emitter_state) - falls back to sensible
+        # defaults only for an emitter that's never been registered yet.
+        state = self._airborne_state.get(marker.id)
+        altitude_ft = state["altitude_ft"] if state else 3000.0
+        heading_deg = state["heading_deg"] if state else 0.0
+        speed_kt = state["speed_kt"] if state else 0.0
+
+        dialog = AirborneEmitterControlDialog(marker.id, marker.name, marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, self)
+        dialog.manual_applied.connect(self.airborne_emitter_edited)
+        dialog.route_set.connect(self.airborne_route_set)
+        dialog.route_start_requested.connect(self.airborne_route_start)
+        dialog.route_stop_requested.connect(self.airborne_route_stop)
+        dialog.destroyed.connect(lambda: self._open_control_dialogs.pop(marker.id, None))
+        self._open_control_dialogs[marker.id] = dialog
+        dialog.show()
+
+    def _on_active_route_row_double_clicked(self, row: int, _column: int) -> None:
+        if row < 0 or row >= len(self._active_routes):
+            return
+        marker_id = self._active_routes[row]["marker_id"]
+        marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
+        if marker is not None:
+            self._open_control_dialog(marker)
+
+    def refresh_active_routes(self, active_routes: list[dict]) -> None:
+        """"Select all the custom flights being added" - a live, at-a-
+        glance list of every airborne emitter currently flying a route
+        (custom waypoints or a generated pattern), without needing to open
+        each one's control dialog individually. active_routes is a list of
+        {"marker_id", "name", "route_index", "route_len", "speed_kt",
+        "repeat", "distance_to_next_km"} dicts, rebuilt by MainWindow every
+        airborne-emitter tick (1Hz) - empty when nothing's currently on an
+        active route."""
+        self._active_routes = active_routes
+        self._active_routes_table.setRowCount(len(active_routes))
+        for row, entry in enumerate(active_routes):
+            self._active_routes_table.setItem(row, 0, QTableWidgetItem(entry["name"]))
+            self._active_routes_table.setItem(
+                row, 1, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}")
+            )
+            self._active_routes_table.setItem(row, 2, QTableWidgetItem(f"{entry['speed_kt']:.0f}"))
+            self._active_routes_table.setItem(row, 3, QTableWidgetItem("Yes" if entry["repeat"] else "No"))
+            distance = entry["distance_to_next_km"]
+            self._active_routes_table.setItem(row, 4, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+
+    def close_control_dialog(self, marker_id: int) -> None:
+        """Closes the live control dialog for marker_id if one's open -
+        called when that emitter is removed from the map, so its dialog
+        doesn't linger controlling something that no longer exists."""
+        dialog = self._open_control_dialogs.get(marker_id)
+        if dialog is not None:
+            dialog.close()
+
+    def push_live_update(
+        self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+        route_index: int | None, route_len: int, distance_to_next_km: float | None,
+    ) -> None:
+        """No-ops if no control dialog is currently open for marker_id -
+        called unconditionally by MainWindow every airborne-emitter tick,
+        cheaper than MainWindow needing to know whether a dialog exists."""
+        dialog = self._open_control_dialogs.get(marker_id)
+        if dialog is not None:
+            dialog.update_live(lat, lon, altitude_ft, heading_deg, speed_kt, route_index, route_len, distance_to_next_km)

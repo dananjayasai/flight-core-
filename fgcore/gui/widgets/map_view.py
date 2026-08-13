@@ -1,12 +1,16 @@
-"""Custom-painted 2D map widget with a user-loadable background image.
+"""Custom-painted 2D map widget - either a real high-resolution world tile
+cache (fgcore/data/tile_cache/, fetched offline via
+scripts/fetch_map_tiles.py) or a user-loadable single background image via
+MapView.set_background_image(), whichever was set most recently.
 
-No online map tiles are fetched. Instead, the background is whatever
-raster image the user loads via MapView.set_background_image(), placed
-according to the geographic bounds (lat/lon of its edges) the user
-supplies. Everything else (flight path trail, aircraft icon, markers,
-range rings, graticule) is drawn with QPainter on top, using a simple
-equirectangular projection with a cosine latitude correction so shapes
-don't look stretched east-west.
+Projection is Web Mercator (session 13; replaced the previous plate-carrée
+projection) - the same projection every standard XYZ tile provider (Esri,
+Google, Bing, OSM) publishes imagery in, so tiles render pixel-accurate
+instead of visibly warped. See fgcore/mapping/web_mercator.py for the
+actual math. Everything else (flight path trail, aircraft icon, markers,
+range rings, graticule) is drawn with QPainter on top, positioned via
+_to_pixel/_to_latlon exactly as before - the projection swap didn't touch
+any of that code, since it was already isolated behind those two methods.
 
 Mouse wheel zooms toward the cursor; left-drag pans.
 """
@@ -14,11 +18,13 @@ Mouse wheel zooms toward the cursor; left-drag pans.
 import math
 from collections import deque
 from itertools import islice
+from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QMenu, QWidget
 
+from fgcore.mapping import web_mercator
 from fgcore.mapping.models import MapMarker, MarkerKind
 
 # (menu label, MarkerKind) for the right-click "Add Emitter" submenu -
@@ -30,8 +36,13 @@ _EMITTER_MENU_KINDS = (
     ("Ship Emitter", MarkerKind.EMITTER_SHIP),
 )
 
-_MIN_SCALE = 4.0
-_MAX_SCALE = 4000.0
+# Continuous zoom level (see fgcore/mapping/web_mercator.py) - not "pixels
+# per degree" anymore now that the projection is Web Mercator. 2 is a
+# whole-continent overview; 19 is a practical ceiling for real imagery
+# availability (Esri's own stated max is 23, but very few areas actually
+# have data that dense - easy constant to raise later).
+_MIN_ZOOM = 2.0
+_MAX_ZOOM = 19.0
 # At the ~10 Hz telemetry rate, this covers a full hour of flight - cheap to
 # retain (a deque of (lat, lon) tuples), unlike the cost of drawing that many
 # segments (see _TRAIL_MAX_SEGMENTS below, which handles that separately).
@@ -44,7 +55,6 @@ _TRAIL_MAXLEN = 36000
 # sample to look smooth) while capping draw calls regardless of flight
 # length.
 _TRAIL_MAX_SEGMENTS = 400
-_KM_PER_DEG_LAT = 111.0
 
 # Used only until the user loads a custom map image: this app's airport
 # preload (fgcore/data/major_airports.csv) and default test flights are
@@ -69,12 +79,27 @@ _MARKER_COLORS = {
 
 # Airport markers are bulk-preloaded (thousands of them, see
 # fgcore/mapping/airports.py) - only label them once zoomed in enough that
-# they're not on top of each other, otherwise the map is unreadable text soup.
-_AIRPORT_LABEL_MIN_PX_PER_DEG_LAT = 120.0
+# they're not on top of each other, otherwise the map is unreadable text
+# soup. Re-tuned for the Web Mercator zoom scale (session 13) - roughly
+# "regional/city level," not an exact equivalent of the old px-per-degree
+# threshold, since there isn't one.
+_AIRPORT_LABEL_MIN_ZOOM = 7.0
 
 # Margin (px) added around the widget rect for the offscreen-marker cull, so
 # a marker's glyph/label doesn't visibly pop in right at the viewport edge.
 _CULL_MARGIN_PX = 40.0
+
+# How close (in pixels) a right-click has to land to an existing marker's
+# glyph to offer "Remove" for it, instead of the usual "Add Waypoint Here"/
+# "Add Emitter" menu - generous enough to hit reliably without needing
+# pixel-perfect aim, small enough not to shadow nearby-but-different points.
+_MARKER_HIT_RADIUS_PX = 14.0
+
+# Labels the main aircraft "SUT" (System Under Test) on the map so it reads
+# distinctly from the airborne emitters' own glyphs/labels at a glance,
+# rather than needing color/shape alone to tell them apart - user's own
+# term for the aircraft this app is actually flying/logging.
+_MAIN_AIRCRAFT_LABEL = "SUT"
 
 # Top-down airplane silhouette (nose at -Y, matches heading 0 = up) drawn at
 # the aircraft's position/heading - fuselage, swept wings, tail with a
@@ -111,6 +136,9 @@ class MapView(QWidget):
     # points get added to the map (see contextMenuEvent).
     waypoint_context_requested = Signal(float, float)  # lat, lon
     emitter_context_requested = Signal(float, float, object)  # lat, lon, MarkerKind
+    # Right-click directly on an existing marker offers "Remove" instead -
+    # see contextMenuEvent's marker hit-test.
+    marker_remove_requested = Signal(int)  # marker id
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -141,8 +169,18 @@ class MapView(QWidget):
 
         self._center_lat = (_NEUTRAL_BOUNDS["min_lat"] + _NEUTRAL_BOUNDS["max_lat"]) / 2
         self._center_lon = (_NEUTRAL_BOUNDS["min_lon"] + _NEUTRAL_BOUNDS["max_lon"]) / 2
-        self._px_per_deg_lat = 20.0
+        self._zoom = 5.0
         self._fitted_once = False
+
+        # World tile cache (fgcore/data/tile_cache/{z}/{x}/{y}.jpg, fetched
+        # offline via scripts/fetch_map_tiles.py) - mutually exclusive with
+        # a custom single-image background, whichever was set most
+        # recently wins (see set_tile_cache_dir/set_background_image).
+        # _tile_pixmap_cache is in-memory only (cleared on cache-dir change),
+        # separate from the on-disk cache - avoids re-reading the same
+        # tile file from disk every static-layer rebuild.
+        self._tile_cache_dir: str | None = None
+        self._tile_pixmap_cache: dict[tuple[int, int, int], QPixmap | None] = {}
 
         self._drag_anchor_pos: QPointF | None = None
         self._drag_anchor_latlon: tuple[float, float] | None = None
@@ -157,7 +195,7 @@ class MapView(QWidget):
         self._static_pixmap: QPixmap | None = None
         self._static_dirty = True
         self._static_render_center = (self._center_lat, self._center_lon)
-        self._static_render_scale = self._px_per_deg_lat
+        self._static_render_zoom = self._zoom
 
     # -- public API -------------------------------------------------------------
 
@@ -172,12 +210,29 @@ class MapView(QWidget):
             raise ValueError(f"Could not load image as a map background: {image_path}")
         self._background_pixmap = pixmap
         self._background_bounds = bounds
+        self._tile_cache_dir = None
         self.reset_view()
 
     def clear_background_image(self) -> None:
         self._background_pixmap = None
         self._background_bounds = None
         self.reset_view()
+
+    def set_tile_cache_dir(self, path: str | None) -> None:
+        """Enables (or disables, if None) rendering from a world tile
+        cache fetched by scripts/fetch_map_tiles.py - mutually exclusive
+        with a custom single-image background (set_background_image),
+        whichever was called most recently wins, same precedence that
+        already existed between load/clear for the single-image case.
+        Missing tiles just render as a blank placeholder, not an error -
+        the cache is expected to be partial (only whatever area/zoom range
+        was actually fetched)."""
+        self._tile_cache_dir = path
+        self._tile_pixmap_cache = {}
+        if path is not None:
+            self._background_pixmap = None
+            self._background_bounds = None
+        self._invalidate_static()
 
     def _invalidate_static(self) -> None:
         self._static_dirty = True
@@ -218,18 +273,26 @@ class MapView(QWidget):
 
     def reset_view(self) -> None:
         b = self._background_bounds or _NEUTRAL_BOUNDS
-        lat_span = b["max_lat"] - b["min_lat"]
-        lon_span = b["max_lon"] - b["min_lon"]
         self._center_lat = (b["min_lat"] + b["max_lat"]) / 2
         self._center_lon = (b["min_lon"] + b["max_lon"]) / 2
 
+        # Solve for the zoom level that fits b's Mercator pixel span into
+        # the widget (with margin) - projected at an arbitrary reference
+        # zoom first since Mercator's pixel-per-degree isn't constant, then
+        # converted to an absolute zoom via the scale factor needed
+        # (2**zoom scaling means a size ratio converts to a zoom delta via
+        # log2). Any reference_zoom value gives the same answer.
         margin = 0.9
         w = max(self.width(), 1)
         h = max(self.height(), 1)
-        scale_for_height = (h * margin) / lat_span
-        cos_factor = max(0.15, math.cos(math.radians(self._center_lat)))
-        scale_for_width = (w * margin) / (lon_span * cos_factor)
-        self._px_per_deg_lat = max(_MIN_SCALE, min(_MAX_SCALE, min(scale_for_height, scale_for_width)))
+        reference_zoom = 10.0
+        x0, y0 = web_mercator.lonlat_to_world_px(b["min_lon"], b["max_lat"], reference_zoom)
+        x1, y1 = web_mercator.lonlat_to_world_px(b["max_lon"], b["min_lat"], reference_zoom)
+        span_w = max(x1 - x0, 1e-6)
+        span_h = max(y1 - y0, 1e-6)
+        zoom_for_width = reference_zoom + math.log2((w * margin) / span_w)
+        zoom_for_height = reference_zoom + math.log2((h * margin) / span_h)
+        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, min(zoom_for_width, zoom_for_height)))
         self._fitted_once = True
         self._invalidate_static()
 
@@ -248,39 +311,72 @@ class MapView(QWidget):
     def zoom_by(self, factor: float) -> None:
         """Zooms toward the widget's current center - shared by the +/-
         buttons; wheelEvent implements the same scale change but anchored
-        at the cursor instead (see wheelEvent)."""
+        at the cursor instead (see wheelEvent). factor is a size-ratio
+        (e.g. 1.3 = 30% bigger), same public meaning as before the Web
+        Mercator switch - converted internally to a zoom-level delta via
+        log2, since Mercator's world size scales as 2**zoom."""
         if self._locked:
             return
-        self._px_per_deg_lat = max(_MIN_SCALE, min(_MAX_SCALE, self._px_per_deg_lat * factor))
+        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, self._zoom + math.log2(factor)))
         self._invalidate_static()
 
     # -- projection ---------------------------------------------------------
 
-    def _px_per_deg_lon(self) -> float:
-        return self._px_per_deg_lat * max(0.15, math.cos(math.radians(self._center_lat)))
+    def _center_world_px(self) -> tuple[float, float]:
+        return web_mercator.lonlat_to_world_px(self._center_lon, self._center_lat, self._zoom)
 
     def _to_pixel(self, lat: float, lon: float) -> QPointF:
-        scale_x = self._px_per_deg_lon()
-        px = self.width() / 2 + (lon - self._center_lon) * scale_x
-        py = self.height() / 2 - (lat - self._center_lat) * self._px_per_deg_lat
-        return QPointF(px, py)
+        center_x, center_y = self._center_world_px()
+        x, y = web_mercator.lonlat_to_world_px(lon, lat, self._zoom)
+        return QPointF(self.width() / 2 + (x - center_x), self.height() / 2 + (y - center_y))
 
     def _to_latlon(self, point: QPointF) -> tuple[float, float]:
-        scale_x = self._px_per_deg_lon()
-        lon = self._center_lon + (point.x() - self.width() / 2) / scale_x
-        lat = self._center_lat - (point.y() - self.height() / 2) / self._px_per_deg_lat
+        center_x, center_y = self._center_world_px()
+        world_x = center_x + (point.x() - self.width() / 2)
+        world_y = center_y + (point.y() - self.height() / 2)
+        lon, lat = web_mercator.world_px_to_lonlat(world_x, world_y, self._zoom)
         return lat, lon
+
+    def _recenter_so_anchor_stays_at(self, screen_point: QPointF, anchor_lat: float, anchor_lon: float) -> None:
+        """Adjusts _center_lat/_center_lon so that anchor_lat/anchor_lon
+        keeps projecting to screen_point after a zoom or pan change - the
+        shared algebra behind wheel-zoom-toward-cursor and drag-panning."""
+        anchor_x, anchor_y = web_mercator.lonlat_to_world_px(anchor_lon, anchor_lat, self._zoom)
+        center_x = anchor_x - (screen_point.x() - self.width() / 2)
+        center_y = anchor_y - (screen_point.y() - self.height() / 2)
+        self._center_lon, self._center_lat = web_mercator.world_px_to_lonlat(center_x, center_y, self._zoom)
 
     # -- Qt events ------------------------------------------------------------
 
     def showEvent(self, event) -> None:
         if not self._fitted_once:
-            self.reset_view()
+            # Real bug (found session 13 during a live GUI review): calling
+            # reset_view() synchronously here computes the auto-fit zoom
+            # from whatever size the widget reports *during this event* -
+            # which on first show is often an intermediate pre-layout size,
+            # not the window's actual final size (e.g. a 1200x950 window
+            # resize followed by show() was observed landing here at
+            # 640x480 first). Since reset_view() latches _fitted_once=True
+            # so it never re-fits later (preserving the user's own zoom
+            # across ordinary resizes), a wrong first-size zoom used to
+            # stick permanently - concretely, it could round to a zoom
+            # level with no fetched tiles even though the correct zoom for
+            # the final window size had tiles cached, showing a spurious
+            # "No cached tiles" message. Deferred one event-loop turn via
+            # QTimer.singleShot(0, ...) so layout has settled to the real
+            # size by the time reset_view() actually runs.
+            QTimer.singleShot(0, self._fit_on_first_show)
         super().showEvent(event)
+
+    def _fit_on_first_show(self) -> None:
+        if not self._fitted_once:
+            self.reset_view()
+            self._invalidate_static()
+            self.update()
 
     def resizeEvent(self, event) -> None:
         if not self._fitted_once:
-            self.reset_view()
+            QTimer.singleShot(0, self._fit_on_first_show)
         super().resizeEvent(event)
 
     def wheelEvent(self, event) -> None:
@@ -288,12 +384,8 @@ class MapView(QWidget):
             return
         anchor_lat, anchor_lon = self._to_latlon(event.position())
         factor = 1.15 if event.angleDelta().y() > 0 else (1 / 1.15)
-        self._px_per_deg_lat = max(_MIN_SCALE, min(_MAX_SCALE, self._px_per_deg_lat * factor))
-
-        scale_x = self._px_per_deg_lon()
-        cx, cy = event.position().x(), event.position().y()
-        self._center_lon = anchor_lon - (cx - self.width() / 2) / scale_x
-        self._center_lat = anchor_lat - (self.height() / 2 - cy) / self._px_per_deg_lat
+        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, self._zoom + math.log2(factor)))
+        self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
@@ -307,9 +399,7 @@ class MapView(QWidget):
 
         if self._drag_anchor_pos is not None and (event.buttons() & Qt.LeftButton):
             anchor_lat, anchor_lon = self._drag_anchor_latlon
-            scale_x = self._px_per_deg_lon()
-            self._center_lon = anchor_lon - (event.position().x() - self.width() / 2) / scale_x
-            self._center_lat = anchor_lat - (self.height() / 2 - event.position().y()) / self._px_per_deg_lat
+            self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
             # Scale is unchanged during a pan, so paintEvent can cheaply
             # translate the existing static-layer cache instead of
             # rebuilding it (thousands of markers) on every mouse-move -
@@ -329,9 +419,30 @@ class MapView(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def _marker_at(self, pos: QPointF) -> MapMarker | None:
+        """Closest marker to pos within _MARKER_HIT_RADIUS_PX, if any -
+        used by contextMenuEvent to offer "Remove" when right-clicking
+        directly on a marker instead of empty map space."""
+        closest: MapMarker | None = None
+        closest_dist = _MARKER_HIT_RADIUS_PX
+        for marker in self._markers:
+            marker_pos = self._to_pixel(marker.lat, marker.lon)
+            dist = math.hypot(marker_pos.x() - pos.x(), marker_pos.y() - pos.y())
+            if dist <= closest_dist:
+                closest = marker
+                closest_dist = dist
+        return closest
+
     def contextMenuEvent(self, event) -> None:
         lat, lon = self._to_latlon(event.pos())
+        marker = self._marker_at(event.pos())
         menu = QMenu(self)
+
+        remove_action = None
+        if marker is not None and marker.id is not None:
+            remove_action = menu.addAction(f'Remove "{marker.name}"')
+            menu.addSeparator()
+
         add_waypoint_action = menu.addAction("Add Waypoint Here")
         emitter_menu = menu.addMenu("Add Emitter")
         emitter_actions = {}
@@ -341,7 +452,9 @@ class MapView(QWidget):
         chosen = menu.exec(event.globalPos())
         if chosen is None:
             return
-        if chosen is add_waypoint_action:
+        if chosen is remove_action:
+            self.marker_remove_requested.emit(marker.id)
+        elif chosen is add_waypoint_action:
             self.waypoint_context_requested.emit(lat, lon)
         elif chosen in emitter_actions:
             self.emitter_context_requested.emit(lat, lon, emitter_actions[chosen])
@@ -356,19 +469,20 @@ class MapView(QWidget):
             self._static_dirty
             or self._static_pixmap is None
             or self._static_pixmap.size() != self.size()
-            or self._static_render_scale != self._px_per_deg_lat
+            or self._static_render_zoom != self._zoom
         )
         if needs_rebuild:
             self._rebuild_static_layer()
             painter.drawPixmap(0, 0, self._static_pixmap)
         else:
-            # Pure pan since the cache was rendered (scale unchanged): shift
+            # Pure pan since the cache was rendered (zoom unchanged): shift
             # the cached image by the pixel delta instead of re-rendering
-            # every marker. Corrected by a full rebuild once dragging stops.
+            # every marker/tile. Corrected by a full rebuild once dragging
+            # stops.
             render_lat, render_lon = self._static_render_center
-            dx = -(self._center_lon - render_lon) * self._px_per_deg_lon()
-            dy = (self._center_lat - render_lat) * self._px_per_deg_lat
-            painter.drawPixmap(QPointF(dx, dy), self._static_pixmap)
+            render_x, render_y = web_mercator.lonlat_to_world_px(render_lon, render_lat, self._zoom)
+            center_x, center_y = self._center_world_px()
+            painter.drawPixmap(QPointF(render_x - center_x, render_y - center_y), self._static_pixmap)
 
         if self._show_aircraft_trail:
             self._paint_trail(painter)
@@ -381,7 +495,10 @@ class MapView(QWidget):
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
         self._paint_background(painter)
-        self._paint_background_image(painter)
+        if self._tile_cache_dir is not None:
+            self._paint_tiles(painter)
+        else:
+            self._paint_background_image(painter)
         self._paint_graticule(painter)
         if self._show_markers:
             self._paint_markers(painter)
@@ -389,7 +506,7 @@ class MapView(QWidget):
 
         self._static_pixmap = pixmap
         self._static_render_center = (self._center_lat, self._center_lon)
-        self._static_render_scale = self._px_per_deg_lat
+        self._static_render_zoom = self._zoom
         self._static_dirty = False
 
     def _paint_background(self, painter: QPainter) -> None:
@@ -406,8 +523,20 @@ class MapView(QWidget):
         font.setPointSize(7)
         painter.setFont(font)
 
-        # iterate a lat/lon grid every 5 degrees, sized to whatever map is loaded
-        b = self._background_bounds or _NEUTRAL_BOUNDS
+        # iterate a lat/lon grid every 5 degrees, sized to whatever map is
+        # loaded - with a custom single-image background, sized to its own
+        # bounds as before; in world-tile mode (no fixed bounds), sized to
+        # the current viewport instead, so the grid doesn't just vanish
+        # once panned away from _NEUTRAL_BOUNDS's fixed India region.
+        if self._background_bounds is not None:
+            b = self._background_bounds
+        else:
+            top_lat, left_lon = self._to_latlon(QPointF(0, 0))
+            bottom_lat, right_lon = self._to_latlon(QPointF(self.width(), self.height()))
+            b = {
+                "min_lat": min(top_lat, bottom_lat), "max_lat": max(top_lat, bottom_lat),
+                "min_lon": min(left_lon, right_lon), "max_lon": max(left_lon, right_lon),
+            }
         lat_start = int(math.floor(b["min_lat"] / 5) * 5)
         lat_end = int(math.ceil(b["max_lat"] / 5) * 5)
         lon_start = int(math.floor(b["min_lon"] / 5) * 5)
@@ -432,12 +561,67 @@ class MapView(QWidget):
         target = QRectF(top_left, bottom_right)
         painter.drawPixmap(target, self._background_pixmap, QRectF(self._background_pixmap.rect()))
 
-    def _paint_no_map_message(self, painter: QPainter) -> None:
+    def _paint_no_map_message(self, painter: QPainter, message: str | None = None) -> None:
         painter.setPen(QPen(QColor(255, 255, 255, 140)))
         font = QFont()
         font.setPointSize(11)
         painter.setFont(font)
-        painter.drawText(self.rect(), Qt.AlignCenter, "No map loaded.\nUse \"Load Map...\" to add a custom map image.")
+        painter.drawText(
+            self.rect(), Qt.AlignCenter,
+            message or "No map loaded.\nUse \"Load Map...\" to add a custom map image.",
+        )
+
+    def _paint_tiles(self, painter: QPainter) -> None:
+        """Draws whatever world tile imagery is cached on disk
+        (fgcore/data/tile_cache/, fetched offline by
+        scripts/fetch_map_tiles.py) covering the current viewport -
+        missing tiles just leave that area blank (with a hint message if
+        NONE of the visible area has been fetched yet) rather than erroring,
+        since the cache is expected to only cover whatever area/zoom range
+        the user actually ran the fetch script for."""
+        zoom = int(round(max(0.0, min(19.0, self._zoom))))
+        top_left_lat, top_left_lon = self._to_latlon(QPointF(0, 0))
+        bottom_right_lat, bottom_right_lon = self._to_latlon(QPointF(self.width(), self.height()))
+        tile_x0, tile_y0 = web_mercator.lonlat_to_tile(top_left_lon, top_left_lat, zoom)
+        tile_x1, tile_y1 = web_mercator.lonlat_to_tile(bottom_right_lon, bottom_right_lat, zoom)
+        x0, x1 = sorted((tile_x0, tile_x1))
+        y0, y1 = sorted((tile_y0, tile_y1))
+
+        found_any = False
+        for tx in range(x0, x1 + 1):
+            for ty in range(y0, y1 + 1):
+                pixmap = self._load_tile_pixmap(zoom, tx, ty)
+                if pixmap is None:
+                    continue
+                found_any = True
+                min_lon, min_lat, max_lon, max_lat = web_mercator.tile_bounds(tx, ty, zoom)
+                top_left = self._to_pixel(max_lat, min_lon)
+                bottom_right = self._to_pixel(min_lat, max_lon)
+                painter.drawPixmap(QRectF(top_left, bottom_right), pixmap, QRectF(pixmap.rect()))
+
+        if not found_any:
+            self._paint_no_map_message(
+                painter,
+                "No cached tiles for this area/zoom.\n"
+                "Run scripts\\fetch_map_tiles.py to download this region.",
+            )
+
+    def _load_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
+        key = (zoom, tile_x, tile_y)
+        if key in self._tile_pixmap_cache:
+            return self._tile_pixmap_cache[key]
+        path = Path(self._tile_cache_dir) / str(zoom) / str(tile_x) / f"{tile_y}.jpg"
+        pixmap = QPixmap(str(path)) if path.is_file() else None
+        if pixmap is not None and pixmap.isNull():
+            pixmap = None
+        # Caches misses too (None), not just hits - avoids re-statting the
+        # same missing tile from disk every static-layer rebuild. Cleared
+        # by set_tile_cache_dir(), so a fetch_map_tiles.py run completed
+        # while FlightCore is already open needs a cache-dir toggle (or
+        # restart) to pick up newly-downloaded tiles - a known, minor gap,
+        # not worth extra invalidation complexity for.
+        self._tile_pixmap_cache[key] = pixmap
+        return pixmap
 
     def _paint_trail(self, painter: QPainter) -> None:
         raw_points = self._trail
@@ -486,6 +670,15 @@ class MapView(QWidget):
         painter.drawPolygon(_AIRCRAFT_ICON)
         painter.restore()
 
+        # Drawn after restore() (unrotated, in absolute coordinates) so the
+        # label stays upright regardless of heading - same as marker labels.
+        font = QFont()
+        font.setPointSize(8)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor(255, 255, 255)))
+        painter.drawText(pos + QPointF(11, -11), _MAIN_AIRCRAFT_LABEL)
+
     def _paint_target_line(self, painter: QPainter) -> None:
         if self._target_pos is None or not self._has_aircraft:
             return
@@ -521,7 +714,14 @@ class MapView(QWidget):
             color = _MARKER_COLORS[marker.kind]
 
             if marker.kind.is_emitter and marker.range_km:
-                radius_px = (marker.range_km / _KM_PER_DEG_LAT) * self._px_per_deg_lat
+                # Approximation: uses the view's center latitude for local
+                # scale rather than each marker's own latitude (Web
+                # Mercator's scale varies by latitude) - same class of
+                # approximation the previous plate-carrée projection also
+                # made (one global scale for the whole visible map), kept
+                # for simplicity since a marker far in latitude from the
+                # view center is an edge case, not the common one.
+                radius_px = (marker.range_km * 1000.0) / web_mercator.meters_per_pixel(self._center_lat, self._zoom)
                 pen = QPen(color, 1, Qt.DashLine)
                 painter.setPen(pen)
                 painter.setBrush(Qt.NoBrush)
@@ -531,7 +731,7 @@ class MapView(QWidget):
             painter.setBrush(QBrush(color))
             self._draw_marker_glyph(painter, marker.kind, pos)
 
-            if marker.kind is MarkerKind.AIRPORT and self._px_per_deg_lat < _AIRPORT_LABEL_MIN_PX_PER_DEG_LAT:
+            if marker.kind is MarkerKind.AIRPORT and self._zoom < _AIRPORT_LABEL_MIN_ZOOM:
                 continue
             painter.setPen(QPen(QColor(230, 230, 230)))
             painter.drawText(pos + QPointF(9, 4), marker.name)
@@ -570,8 +770,12 @@ class MapView(QWidget):
             painter.drawEllipse(pos, 8, 8)
 
     def _paint_scale_bar(self, painter: QPainter) -> None:
+        # Web Mercator's scale genuinely varies with latitude (unlike the
+        # previous plate-carrée projection, which was constant everywhere)
+        # - meters_per_pixel is evaluated at the view's own center latitude.
         bar_km = 100.0
-        bar_px = (bar_km / _KM_PER_DEG_LAT) * self._px_per_deg_lat
+        meters_per_px = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
+        bar_px = (bar_km * 1000.0) / meters_per_px
         margin = 16
         y = self.height() - margin
         x0 = margin

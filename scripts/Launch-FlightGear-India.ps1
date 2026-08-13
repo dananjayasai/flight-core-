@@ -29,11 +29,11 @@ param(
 )
 
 # ---- Edit these two if your install paths differ ---------------------
-$FgfsPath = "G:\Flight gear\folder 1\FlightGear 2024.1\bin\fgfs.exe"
-$FgRoot = "G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1"
+$FgfsPath = "D:\Project jaitra\Flight gear\folder 1\FlightGear 2024.1\bin\fgfs.exe"
+$FgRoot = "D:\Project jaitra\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1"
 # TerraSync's own download folder - kept outside fg-root's Scenery/ so a
 # future fg-root upgrade/reinstall doesn't wipe downloaded scenery.
-$TerraSyncDir = "G:\Flight gear\TerraSync"
+$TerraSyncDir = "D:\Project jaitra\Flight gear\TerraSync"
 # -----------------------------------------------------------------------
 
 if (-not (Test-Path $FgfsPath)) {

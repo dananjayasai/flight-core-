@@ -63,6 +63,20 @@ possibility of this happening in any future feature that fires several
 mostly avoided this so far by spacing calls out or not immediately
 reading back what it just wrote).
 
+**Update, session 13**: found (while building the property-tree browser)
+that `_drain_pending()` was never actually discarding what it drained -
+`_text_buffer` just kept accumulating it, silently prepended onto the
+next real reply. Fixed by clearing `_text_buffer` after every drain (see
+the `ls` entry below for the full writeup) - this may well have been the
+actual root cause of the stray-reply symptom described above, not just a
+window-length problem. Re-tested the exact "set() then immediate get()"
+scenario against real FlightGear after the fix and it came back clean.
+Not re-confirmed under the original heavier-load conditions (right after
+launch, TerraSync/weather still initializing) that this entry was
+originally found under, so the 150ms window itself is left as-is rather
+than declared fully resolved - but the mechanism this entry blamed is now
+understood more precisely.
+
 ## SimGear property paths: index `[0]` is optional in `getPath()`
 
 `getChild(name, 0, 1)` (the first indexed child of a repeated property
@@ -129,14 +143,244 @@ run its own full startup sequence (`state_manager()`) automatically,
 powering everything on and starting the engine, so the KAP 140 passes its
 self-test without any manual switch-flipping in the cockpit.
 
+## Why the map switched from plate-carrée to Web Mercator (session 13)
+
+The map's original projection (`_to_pixel`/`_to_latlon` in `map_view.py`,
+sessions 1-12) was plain equirectangular/plate-carrée with a cosine-
+latitude correction - simple, and fine for a single manually-bounded
+custom image (India, in this app's case). It breaks down for real map
+imagery: every standard tile provider (Esri, Google, Bing, OSM) publishes
+imagery in Web Mercator, because that's the projection the imagery is
+actually captured/tiled in at the source. Drawing those tiles under a
+different projection would visibly warp them - increasingly so away from
+the equator. Asked for "highest precision" world imagery that stays
+accurate everywhere, the only real answer was switching the projection to
+match, not fetching more single images.
+
+The good news, confirmed by reading the whole file before touching
+anything: everything downstream of the projection (markers, aircraft
+icon, trail, target line, graticule, hit-testing) was already isolated
+behind exactly two methods, `_to_pixel`/`_to_latlon` - keeping their
+signatures identical meant the swap didn't touch any of that code. Only
+the projection math itself, `reset_view`/`zoom_by` (reworked from "pixels
+per degree" to a continuous zoom level, since Mercator's scale isn't
+constant), and the scale bar needed real changes. See
+`fgcore/mapping/web_mercator.py` for the actual formulas.
+
+**Real thing worth remembering**: this sandbox turned out to have
+internet access this session (checked directly, not assumed) - so the
+new tile-fetch script and the tile-rendering code were both actually
+live-verified with real downloaded imagery (58 real tiles fetched,
+loaded, and confirmed rendering correctly via an offscreen screenshot),
+not left as "untestable here" the way earlier sessions' network-dependent
+features (`fetch_india_map.py`, `flightcore_emitters.nas`) sometimes had
+to be until a later session confirmed connectivity. Worth checking for
+real internet access before assuming a network-dependent feature can't be
+verified this session.
+
+## FlightGear won't instantiate a dynamically-added `/models/model[n]` model just because its properties are set (session 13)
+
+Found live-testing whether the airborne emitter model actually renders:
+it didn't, despite the property tree being completely correct (`active`,
+lat/lon/altitude all wrote and read back exactly as written, confirmed
+repeatedly). Root cause: setting `path`, `latitude-deg-prop`, etc. on a
+`/models/model[n]` node is not, by itself, enough to make FlightGear's
+model manager notice the new entry and actually load/instantiate it into
+the 3D scene - those are just plain property writes, and the model
+manager doesn't poll the whole `/models` subtree looking for changes.
+
+The actual trigger, confirmed by reading FlightGear's own
+`Nasal/tanker.nas` (which `flightcore_emitters.nas` was already modeled
+on, but had missed this one line): create a `load` child node on the
+model entry, then immediately remove it -
+`model_node.getNode("load", 1).remove();`. That specific create-then-
+remove cycle is what the model manager's listener actually watches for.
+Nothing about this is discoverable from the property schema alone (there's
+no documentation node explaining `load`'s purpose) - only from reading a
+real working reference implementation line by line, which is exactly why
+this project's own convention has been to ground new Nasal work in
+FlightGear's actual shipped scripts rather than guessing at the API from
+first principles.
+
+**Verification status**: the fix (adding this line to
+`flightcore_emitters.nas`) is installed and was relaunched against real
+FlightGear, but a clean screenshot proving the model now actually renders
+wasn't obtained before this session's testing time ran out - camera-aiming
+via remote telnet control (no local screen access) made getting a
+model into frame genuinely difficult, independent of whether the fix
+itself works. Next real session: place an emitter close to the aircraft
+and just look.
+
+## Modal QMessageBox/QDialog calls hang forever under offscreen/non-interactive testing (session 13)
+
+Found writing the airborne-route verification script: calling a code path
+that pops a real `QMessageBox.warning()` (or any `.exec()`-based modal)
+from a non-interactive test - no real user, `QT_QPA_PLATFORM=offscreen` or
+not - blocks the process indefinitely, since nothing will ever click it
+closed. Not a bug in the app (the modal is the correct real behavior for
+an actual user) - a test-writing gotcha: when a function under test can
+show a modal dialog, either avoid the specific input that triggers it, or
+mock the dialog class before calling. Cost one hung background process
+this session (killed manually); worth remembering before writing the next
+test that exercises a guard clause backed by a modal.
+
+## Why FlightGear embedding was wrongly "ruled out," and why it isn't (session 13)
+
+Session 12's research pass concluded real window embedding "was ruled out
+(no supporting evidence it's even possible)" - written into planning docs
+as settled fact and repeated as such until this session, when the user
+asked directly again and it got a real, focused re-investigation instead
+of a repeated answer. **The old conclusion was wrong**: `QWindow.fromWinId()`
++ `QWidget.createWindowContainer()` is Qt's own documented mechanism for
+wrapping "windows created outside of Qt, either manually using native code
+or via some other framework" - not a hack, and there's real working prior
+art (a foreign GPU-rendering desktop app, DaVinci Resolve, embedded into
+PyQt5 the same way). See `fgcore/launcher/window_embed.py` and
+`fgcore/gui/widgets/flightgear_view_container.py` for what got built.
+
+**Why session 12 likely missed this**: that research was scoped around
+whether FlightGear *itself* had an embedding-friendly API (it doesn't -
+it's an unrelated OpenSceneGraph-rendered native window), not whether
+Qt's own foreign-window-embedding mechanism could be pointed at
+*any* native HWND regardless of what created it. The right question
+wasn't "does FlightGear support embedding" but "does Qt support embedding
+an arbitrary foreign window" - a generic capability, not something
+FlightGear needs to cooperate with. Worth remembering next time a "ruled
+out" conclusion is about to be repeated rather than re-checked: check
+whether the original research asked the right question, not just whether
+it found an answer.
+
+**Real constraint that came out of this, confirmed from Qt's own docs**:
+nothing in the host app can be drawn on top of an embedded foreign window
+once it's created. This is why the FlightGear view and the 2D map are a
+toggle (only one full-size view at a time), not a side-by-side split -
+the user's own choice once this tradeoff was explained.
+
+## Background test scripts have exited with code 127 after fully succeeding, repeatedly (session 13)
+
+Multiple one-off verification scripts this session (`gui_review.py`, the
+offscreen `verify_phase1.py`/`verify_embed.py` runs, and the live embed
+test) printed every expected success line - including a final "ALL CHECKS
+PASSED" / "READY_FOR_SCREENSHOT" marker - and then the process reported
+exit code 127 anyway, sometimes with the actual window/process gone
+afterward (the live embed test's window disappeared this way, though the
+`fgfs.exe` child it had spawned survived independently). Not narrowed down
+to a root cause this session - plausibly something in how this sandbox's
+system Python 3.14 (not the project's intended 3.13, see the `.venv` entry
+below) tears down a `QApplication`/`PySide6` process combined with how the
+Bash tool's background-process wrapper reports exit codes, but that's a
+guess, not confirmed. Practical impact so far: harmless for scripts whose
+useful output prints before exit (the offscreen test suites), but cost one
+screenshot-based visual confirmation this session (the live embed test)
+since the window was already gone by the time a screenshot could be taken
+afterward. Worth root-causing properly if it keeps costing verification
+attempts, but not urgent enough to block on this session.
+
+## The bundled `.venv` points at a different user account/path (session 13)
+
+`.venv\pyvenv.cfg` records `home = C:\Users\Dananjaya S 777\AppData\Local\...
+\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0` and `command = ... -m
+venv F:\Python files saves\FlightGear Saves\V1\.venv` - neither that user
+folder nor that drive/path exist on this machine (current user is `drrad`,
+project lives under `d:\Project jaitra\...\Flight Core V2`). The project was
+evidently copied from another machine/account without recreating the venv,
+so `.venv\Scripts\python.exe`'s embedded shim can't resolve its base
+interpreter and fails immediately (`did not find executable at ...`) - not a
+FlightCore bug, a stale/orphaned venv. `pip`/other Scripts/*.exe shims are
+almost certainly equally broken.
+
+**Workaround used for one-off verification this session** (not a fix, and
+not something to rely on long-term): the system had Python 3.14 available
+via the `py` launcher but no 3.13; pointed `PYTHONPATH` at
+`.venv\Lib\site-packages` directly (bypassing the venv's own broken
+python.exe) and ran the system Python against those packages -
+PySide6 6.11 imported and ran fine despite the 3.13-vs-3.14 mismatch in
+this case, though that's not guaranteed for every package/version
+combination. **Real fix, not done this session** (would need explicit
+sign-off before deleting/rebuilding anything): recreate `.venv` from
+`requirements.txt` with whatever Python is actually installed on this
+machine (`python -m venv .venv`, matching `INSTALL.md`'s setup steps).
+
+## `ls`'s real reply format, and two real telnet client bugs found live-testing it (session 13)
+
+Written up as "not yet confirmed" earlier this session, then actually
+tested against real FlightGear 2024.1.3 the same session once the user
+supplied this machine's real install paths. **Real format, confirmed**:
+leaf lines are `name[idx] =\t'value'\t(type)` (tabs around the value, not
+spaces - `\s` in the existing regexes already matches tabs, so no regex
+change was needed); container lines are just `name[idx]/`, no `{N}`
+child-count suffix ever observed (the regex still accepts one
+defensively). **New finding, not previously documented anywhere**: every
+single reply - `get`, `set`, and `ls` alike - is followed by a `/> `
+prompt with **no trailing newline**, which `_read_line()`/`_read_multiline()`
+never consumed (they stop at the last `\n`), so it was always left
+dangling in `_text_buffer` to glue onto the front of whatever the *next*
+command read as its own reply.
+
+Live-testing surfaced two real bugs in `telnet_client.py`, both now fixed:
+
+1. **`_read_multiline()`'s first-byte wait was wrong.** It set the socket
+   timeout to `quiet_for` (0.2s) for every `recv()` call, including the
+   very first one - if FlightGear's reply hadn't started arriving within
+   that 0.2s window (which happened on every single `list_children()`
+   call in this session's first real test - `ls` returned 0 nodes for
+   every path, even though a raw socket probe proved FlightGear was
+   replying correctly, just not within 0.2s of the local `send()` call
+   returning), the method gave up and returned nothing - and the *actual*
+   reply, still in flight, then sat unread in the OS socket buffer to
+   corrupt the next command's read. Fixed: now waits up to the full
+   connection timeout for the first byte (same budget `_read_line()`
+   gets), and only treats a `quiet_for` gap as "reply's done" once data
+   has actually started arriving.
+2. **`_drain_pending()` never actually discarded anything.** Despite the
+   name (and the docstring's stated intent - "drain the banner so it
+   doesn't corrupt the next read"), it called `_feed()`, which appends
+   decoded text straight into `_text_buffer` - so a real banner, or a
+   stray `set()` reply, would have stayed there indefinitely, silently
+   prepended onto the next real `get`/`set`/`ls` call's reply. This was
+   invisible in practice mostly because `get()`'s `_VALUE_RE.search()`
+   tolerates leading garbage (searches anywhere in the line rather than
+   anchoring at the start) - but `list_children()`'s leaf/container
+   regexes anchor with `.match()`, so this would have broken the *first*
+   node of nearly every `ls` reply. Fixed: `_text_buffer` is now
+   explicitly cleared after every drain. This may also be the real root
+   cause (or at least a contributor to) the "`set()`'s 150ms drain can
+   still be too short" entry above - re-tested that exact scenario (`set`
+   immediately followed by `get` on the same path) against real
+   FlightGear after this fix and got a clean, correct value back.
+
+**Verification method**: launched real FlightGear directly via
+`build_launch_args()` (the same function `FlightGearLauncher` uses) against
+this machine's real install, connected over telnet with a plain script
+(bypassing the GUI), and round-tripped `ls`/`get`/`set` calls directly -
+same "connect for real, not just review" discipline as session 12
+increment 5's emitter verification.
+
 ## FlightGear paths on this machine (for reference)
 
-- **Program:** `G:\Flight gear\folder 1\FlightGear 2024.1\bin` (this
-  install has no bundled data folder - it only works pointed at the
-  separate data folder below via `--fg-root` / the launcher's root field)
-- **Data (FG_ROOT):** `G:\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1`
+**Updated session 13**: the install moved from `G:\Flight gear\...` (all
+prior sessions) to `D:\Project jaitra\Flight gear\...` - the `G:` drive no
+longer exists on this machine at all (confirmed, not assumed). User
+supplied the new paths directly. Every hardcoded reference to the old
+`G:\Flight gear\...` paths (`scripts\Launch-FlightGear-India.ps1`,
+`README.md`, `INSTALL.md`) was updated to match this session; `PROGRESS_LOG.md`'s
+older dated entries were deliberately left saying `G:\...` since those are
+a historical record of what was true *then*, not a living reference (this
+section is the living one).
+
+- **Program:** `D:\Project jaitra\Flight gear\folder 1\FlightGear 2024.1\bin`
+  (confirmed `fgfs.exe` present; this install has no bundled data folder -
+  it only works pointed at the separate data folder below via `--fg-root`
+  / the launcher's root field)
+- **Data (FG_ROOT):** `D:\Project jaitra\Flight gear\FlightGear-2024.1.3-data\fgdata_2024_1`
+  (confirmed populated - `Aircraft/`, `Airports/`, etc. all present)
+- **TerraSync cache:** `D:\Project jaitra\Flight gear\TerraSync` (session 13's
+  new default, matching the old `G:\...\TerraSync` convention - created
+  automatically on first launch if missing)
 - **FlightGear's own logs:** `%APPDATA%\flightgear.org\fgfs.log` (current)
-  and `fgfs_0.log` through `fgfs_10.log` (rotated older sessions)
+  and `fgfs_0.log` through `fgfs_10.log` (rotated older sessions) -
+  unaffected by the install moving, since $FG_HOME is a separate,
+  per-user-profile location from the program/data folders above.
 - **Launcher settings:** `%APPDATA%\flightgear.org\FlightGear\FlightGear_2024.1.ini`
   (this is where the configured `--fg-root` and extra launch flags actually
   live - useful to check directly if something launched isn't behaving as

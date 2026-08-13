@@ -92,7 +92,7 @@ scenery downloads automatically as you fly:
   finish downloading in the background. This needs internet on the
   machine running FlightGear; FlightCore itself never touches the
   network.
-- Downloaded scenery is cached in `G:\Flight gear\TerraSync` (created
+- Downloaded scenery is cached in `D:\Project jaitra\Flight gear\TerraSync` (created
   automatically) so it doesn't re-download on later flights.
 - The `$FgfsPath`/`$FgRoot` variables at the top of the script point at
   this machine's install - edit them if you reinstall FlightGear
@@ -153,27 +153,32 @@ main.py                        entry point
 
 ## Live map
 
-The map panel is a custom-painted 2D map with no built-in map data and
-no online map tiles. Instead, you load your own map image:
+The map panel is a custom-painted 2D map using a real Web Mercator
+projection (session 13 - same projection every standard map tile provider
+uses), so real high-resolution world imagery renders pixel-accurate. The
+app itself still never touches the network at runtime - imagery is
+fetched once, offline, by a separate script:
 
-- **Load Map...** opens a file picker for any image (PNG/JPG/BMP), then
-  asks for the lat/lon of the image's top, bottom, left, and right
-  edges so it can be placed and projected correctly. **Clear Map**
-  removes it. The loaded image and its bounds persist in
-  `flightgear_logs.sqlite3` (table `map_background`) across restarts.
-- A live flight-path trail and heading-oriented aircraft icon, driven by
-  the same telemetry stream as the instrument readouts.
+- **`scripts\fetch_map_tiles.py`** downloads real high-resolution satellite/
+  aerial tiles for a region and zoom range you choose (`--region india`,
+  `--region world`, or explicit `--min-lat`/etc. + `--min-zoom`/`--max-zoom`),
+  caching them under `fgcore/data/tile_cache/`. It prints an exact tile-
+  count/storage estimate and asks for confirmation first - "the whole
+  world at maximum precision" isn't practically downloadable, so fetch
+  what you actually need. If that cache exists when FlightCore starts, it's
+  used automatically - no configuration needed.
+- Alternatively, **Load Map...** opens a file picker for any single image
+  (PNG/JPG/BMP) with manually-entered edge coordinates - still supported,
+  and takes precedence over the tile cache if loaded. **Clear Map** falls
+  back to the tile cache (if present) or the bundled India image.
+- A live flight-path trail and heading-oriented aircraft icon (labeled
+  "SUT"), driven by the same telemetry stream as the instrument readouts.
 - Mouse wheel to zoom (toward the cursor), left-drag to pan, **Reset
   View** to fit the loaded map's bounds again, **Center on Aircraft**
   to recenter on the current position.
-- **Load FG Airports** preloads major airports (hard-surface runway
-  >= 1500m) from FlightGear's own airport database as map markers, for
-  testing without having to place points by hand - see
-  `scripts/build_airport_list.py` for how the bundled list
-  (`fgcore/data/major_airports.csv`) is generated from `apt.dat`.
-  **Remove Selected** removes one point, **Clear All** wipes every
-  point on the map. Points persist in `flightgear_logs.sqlite3` (table
-  `map_markers`) across restarts.
+- Right-click anywhere to add a waypoint or emitter; right-click directly
+  on an existing marker to **Remove** it. Points persist in
+  `flightgear_logs.sqlite3` (table `map_markers`) across restarts.
 
 ## Testing without FlightGear
 

@@ -20,6 +20,7 @@ stream.
 import re
 import socket
 import time
+from dataclasses import dataclass
 
 _IAC = 0xFF
 _DONT = 0xFE
@@ -30,6 +31,32 @@ _SB = 0xFA
 _SE = 0xF0
 
 _VALUE_RE = re.compile(r"=\s*'([^']*)'")
+
+# `ls`'s per-line reply format - CONFIRMED live (session 13) against real
+# FlightGear 2024.1.3 over telnet, not just reverse-engineered from source.
+# Leaf: "name[idx] =\t'value'\t(type)" (tabs, not spaces, around the value -
+# \s below already matches both). Container: "name[idx]/", no "{N}"
+# child-count suffix observed in practice, but the pattern still accepts
+# one defensively in case another FlightGear version emits it.
+_LS_LEAF_RE = re.compile(r"^(?P<name>\S+?)\s*=\s*'(?P<value>.*)'\s*\([^()]*\)\s*$")
+_LS_CONTAINER_RE = re.compile(r"^(?P<name>\S+?)/?\s*(?:\{\d+\})?/?\s*$")
+
+# Every reply (get/set/ls alike) is followed by a "/> " prompt with NO
+# trailing newline - confirmed live (session 13). Since _read_line()/
+# _read_multiline() only ever consume up through the last "\n", this
+# prompt is always left dangling in _text_buffer for whatever command
+# runs next; stripped explicitly wherever it'd otherwise corrupt parsing
+# (list_children's regexes anchor at the start of the line).
+_PROMPT = "/> "
+
+
+@dataclass(frozen=True)
+class PropertyNode:
+    """One line of an `ls` reply - a child of the path that was listed."""
+
+    name: str
+    is_leaf: bool
+    value: str | None
 
 
 class TelnetError(RuntimeError):
@@ -93,6 +120,34 @@ class TelnetPropertyClient:
         # best-effort drain so a stray reply doesn't corrupt the next read.
         self._drain_pending()
 
+    def list_children(self, path: str) -> list["PropertyNode"]:
+        """Lists path's direct children (FlightGear's `ls` command) - unlike
+        get()/set(), the reply is multiple lines with no explicit
+        end-of-reply marker, so this reads a quiet window instead of one
+        line (same technique as _drain_pending, just keeping the text
+        instead of discarding it). See _LS_LEAF_RE/_LS_CONTAINER_RE's
+        comment: the exact reply format is NOT YET CONFIRMED against a
+        live FlightGear session - any line matching neither pattern is
+        kept as an unparsed leaf rather than silently dropped, so nothing
+        this doesn't understand yet just disappears.
+        """
+        self._send(f"ls {path}")
+        nodes: list[PropertyNode] = []
+        for line in self._read_multiline():
+            line = line.strip()
+            if not line:
+                continue
+            leaf_match = _LS_LEAF_RE.match(line)
+            if leaf_match:
+                nodes.append(PropertyNode(name=leaf_match.group("name"), is_leaf=True, value=leaf_match.group("value")))
+                continue
+            container_match = _LS_CONTAINER_RE.match(line)
+            if container_match:
+                nodes.append(PropertyNode(name=container_match.group("name"), is_leaf=False, value=None))
+                continue
+            nodes.append(PropertyNode(name=line, is_leaf=True, value=None))
+        return nodes
+
     # -- wire-level helpers -----------------------------------------------------
 
     def _send(self, line: str) -> None:
@@ -101,6 +156,16 @@ class TelnetPropertyClient:
         self._sock.sendall((line + "\r\n").encode("ascii"))
 
     def _drain_pending(self, quiet_for: float = 0.15) -> None:
+        """Reads and discards whatever's waiting within a quiet window -
+        used to eat FlightGear's welcome banner (connect()) and any stray
+        reply after set() (most FlightGear versions don't reply to set at
+        all). Genuinely discards: _feed() still has to run (it's what
+        answers IAC option-negotiation sequences that arrive during this
+        window), but the resulting text is thrown away afterward rather
+        than left in _text_buffer - found live (session 13) that it
+        wasn't being discarded at all, just silently prepended onto
+        whatever the next real get()/set()/list_children() call read as
+        its own reply."""
         assert self._sock is not None
         self._sock.settimeout(quiet_for)
         try:
@@ -113,6 +178,59 @@ class TelnetPropertyClient:
             pass
         finally:
             self._sock.settimeout(self._timeout)
+        self._text_buffer = bytearray()
+
+    def _read_multiline(self, quiet_for: float = 0.2) -> list[str]:
+        """Like _drain_pending, but returns the decoded lines instead of
+        discarding them - for replies like `ls` that span multiple lines
+        with no explicit terminator, only a gap once FlightGear stops
+        sending more.
+
+        Waits up to the full connection timeout for the FIRST byte to
+        arrive (same budget _read_line() gets) - found live (session 13)
+        that treating quiet_for as the timeout for the *first* recv() too
+        was wrong: if FlightGear's reply hadn't started arriving yet by
+        then, this returned empty every time even though the reply showed
+        up a moment later, still unread, corrupting whatever command ran
+        next. quiet_for only governs the gap *between* chunks once data
+        has actually started coming in - that's what signals "reply's
+        over", since ls has no explicit end marker.
+        """
+        assert self._sock is not None
+        deadline = time.monotonic() + self._timeout
+        got_any = False
+        self._sock.settimeout(quiet_for)
+        try:
+            while True:
+                try:
+                    chunk = self._sock.recv(4096)
+                except socket.timeout:
+                    if got_any or time.monotonic() > deadline:
+                        break
+                    continue
+                if not chunk:
+                    break
+                got_any = True
+                self._feed(chunk)
+        finally:
+            self._sock.settimeout(self._timeout)
+
+        lines: list[str] = []
+        while b"\n" in self._text_buffer:
+            line, _, rest = self._text_buffer.partition(b"\n")
+            self._text_buffer = bytearray(rest)
+            text = line.decode("ascii", errors="replace").rstrip("\r")
+            if text.startswith(_PROMPT):
+                text = text[len(_PROMPT):]
+            if text:
+                lines.append(text)
+        # Whatever's left has no trailing newline yet - normally just this
+        # reply's own dangling "/> " prompt (FlightGear never newline-
+        # terminates it). Discard it here rather than leaving it to glue
+        # onto the front of the next command's first line.
+        if bytes(self._text_buffer) == _PROMPT.encode("ascii"):
+            self._text_buffer = bytearray()
+        return lines
 
     def _read_line(self) -> str:
         deadline = time.monotonic() + self._timeout
@@ -123,7 +241,10 @@ class TelnetPropertyClient:
 
         line, _, rest = self._text_buffer.partition(b"\n")
         self._text_buffer = bytearray(rest)
-        return line.decode("ascii", errors="replace").rstrip("\r")
+        text = line.decode("ascii", errors="replace").rstrip("\r")
+        if text.startswith(_PROMPT):
+            text = text[len(_PROMPT):]
+        return text
 
     def _recv_more(self) -> None:
         assert self._sock is not None

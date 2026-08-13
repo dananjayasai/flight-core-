@@ -4,8 +4,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -53,15 +54,19 @@ from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
 from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.console_panel import ConsolePanel
 from fgcore.gui.widgets.emitters_panel import EmittersPanel
+from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
+from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
+from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
+from fgcore.launcher.flightgear_launcher import FlightGearLauncher
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
-from fgcore.mapping.emitters import advance_airborne_position, compute_emitter_readings
+from fgcore.mapping.emitters import advance_airborne_position, advance_along_route, compute_emitter_readings
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -74,6 +79,12 @@ DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlit
 # whatever machine runs it) - the app itself only ever reads this local
 # file, never touches the network for it. See _load_persisted_background.
 DEFAULT_INDIA_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "india_map.jpg"
+# Populated by running scripts/fetch_map_tiles.py (needs internet on
+# whatever machine runs it, same offline-app/one-time-online-script split
+# as india_map.jpg above) - real high-resolution world imagery, Web
+# Mercator XYZ tiles. Auto-detected the same way: present with content ->
+# used automatically, no user action needed. See _load_persisted_background.
+DEFAULT_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile_cache"
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
 _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 1000
 # "Arrived" notification threshold for the Navigation panel's target
@@ -121,25 +132,6 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
-class _FlightGearStatusStrip(QGroupBox):
-    """Compact FlightGear launch/status strip shown above the map on the
-    Flight tab - real Launch/Stop controls (subprocess, auto-filled
-    airport/altitude/heading/speed) are a separate, larger follow-up piece,
-    not built in this pass. Kept as a real (if minimal) strip rather than a
-    whole placeholder screen now that Map+FlightGear share one tab."""
-
-    def __init__(self, parent=None):
-        super().__init__("FlightGear", parent)
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        label = QLabel(
-            "Launch/Stop controls land here in a follow-up pass. For now, launch FlightGear as usual "
-            "(see scripts\\Launch-FlightGear-India.ps1 or README.md) and use the connection bar above."
-        )
-        label.setWordWrap(True)
-        layout = QVBoxLayout(self)
-        layout.addWidget(label)
-
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -154,6 +146,20 @@ class MainWindow(QMainWindow):
         # _set_active_target/_on_sample.
         self._active_target: tuple[float, float, str] | None = None
         self._target_arrived_notified = False
+        # Waypoints added via the map's right-click "Add Waypoint Here"
+        # while a target is already active queue up here (lat, lon, name)
+        # instead of immediately overwriting _active_target - real gap
+        # found and fixed session 13: adding waypoint 2 used to jump the
+        # Navigation panel's bearing/distance/ETA straight to waypoint 2
+        # even though the aircraft (and FlightGear's own route manager,
+        # which every added waypoint is also appended to regardless of
+        # this queue) was still genuinely flying toward waypoint 1 first.
+        # _on_sample advances through this queue automatically on arrival
+        # at the current target, same "reach one, advance to the next"
+        # pattern as the airborne emitter route-following built earlier
+        # this session (advance_along_route) - just driven by real
+        # telemetry instead of dead reckoning.
+        self._waypoint_queue: list[tuple[float, float, str]] = []
 
         # Installed before anything else constructs, so even early startup
         # errors (e.g. a failed DB open below) land in the Console section.
@@ -176,6 +182,10 @@ class MainWindow(QMainWindow):
         self._map_panel = MapPanel()
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
+        self._flightgear_launcher_panel = FlightGearLauncherPanel()
+        self._flightgear_launcher = FlightGearLauncher(self)
+        self._flightgear_view_container = FlightGearViewContainer()
+        self._property_tree_panel = PropertyTreePanel()
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
@@ -249,6 +259,7 @@ class MainWindow(QMainWindow):
 
         self._map_panel.point_added_requested.connect(self._on_point_added)
         self._map_panel.emitter_added_requested.connect(self._on_emitter_added)
+        self._map_panel.marker_remove_requested.connect(self._on_marker_remove_requested)
         self._map_panel.background_changed.connect(self._on_background_changed)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
@@ -268,7 +279,34 @@ class MainWindow(QMainWindow):
         self._emitters_panel.fg_home_path_changed.connect(self._on_fg_home_path_changed)
         self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
         self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
+        self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
+        self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
+        self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
+
+        self._flightgear_launcher_panel.fgfs_path_changed.connect(self._settings_store.set_fgfs_exe_path)
+        self._flightgear_launcher_panel.fg_root_path_changed.connect(self._settings_store.set_fg_root_path)
+        self._flightgear_launcher_panel.terrasync_dir_path_changed.connect(
+            self._settings_store.set_terrasync_dir_path
+        )
+        self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
+        self._flightgear_launcher_panel.launch_requested.connect(self._on_flightgear_launch_requested)
+        self._flightgear_launcher_panel.stop_requested.connect(self._flightgear_launcher.stop)
+        self._flightgear_launcher_panel.set_fgfs_path(self._settings_store.get_fgfs_exe_path())
+        self._flightgear_launcher_panel.set_fg_root_path(self._settings_store.get_fg_root_path())
+        self._flightgear_launcher_panel.set_terrasync_dir_path(self._settings_store.get_terrasync_dir_path())
+        self._flightgear_launcher_panel.set_airport(self._settings_store.get_default_airport())
+        self._flightgear_launcher.status_changed.connect(self._flightgear_launcher_panel.set_status)
+        self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
+        self._flightgear_launcher.process_error.connect(self._on_error)
+        self._flightgear_launcher.render_window_found.connect(self._on_flightgear_render_window_found)
+
+        self._property_tree_panel.children_requested.connect(
+            lambda path: self._autopilot and self._autopilot.list_property_children(path)
+        )
+        self._property_tree_panel.leaf_double_clicked.connect(
+            lambda path, _value: self._autopilot_panel.set_custom_path(path)
+        )
 
         self.setCentralWidget(self._build_central_widget())
 
@@ -306,18 +344,44 @@ class MainWindow(QMainWindow):
         return central
 
     def _build_flight_tab(self) -> QWidget:
-        # Compact strip rather than a competing screen - the map is the
-        # main content here. Full Launch/Stop/status controls (subprocess-
-        # based, own window - see progress/PROGRESS_LOG.md session 12 on
-        # why not embedded) are a separate follow-up piece.
-        flightgear_strip = _FlightGearStatusStrip()
-        self._flightgear_strip = flightgear_strip
+        # Launch/Stop/status controls pinned above both sub-views, same as
+        # the connection bar staying pinned above both top-level tabs -
+        # they matter regardless of which one is showing.
+        self._flightgear_launcher_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+        # Map and the embedded FlightGear view can't both be visible at
+        # once - Qt's createWindowContainer docs are explicit that nothing
+        # can be drawn on top of an embedded foreign window, so this is a
+        # toggle between two full-size views rather than a split, per the
+        # user's own choice when this was raised. Same exclusive-checkable-
+        # button-pair pattern this file's own history already used for its
+        # session-12-increment-1 two-screen layout.
+        self._map_view_button = QPushButton("Map")
+        self._map_view_button.setCheckable(True)
+        self._map_view_button.setChecked(True)
+        self._flightgear_view_button = QPushButton("FlightGear View")
+        self._flightgear_view_button.setCheckable(True)
+        view_button_group = QButtonGroup(self)
+        view_button_group.setExclusive(True)
+        view_button_group.addButton(self._map_view_button)
+        view_button_group.addButton(self._flightgear_view_button)
+        view_button_group.buttonToggled.connect(self._on_view_toggle_changed)
+
+        toggle_row = QHBoxLayout()
+        toggle_row.addWidget(self._map_view_button)
+        toggle_row.addWidget(self._flightgear_view_button)
+        toggle_row.addStretch(1)
+
+        self._flight_view_stack = QStackedWidget()
+        self._flight_view_stack.addWidget(self._map_panel)
+        self._flight_view_stack.addWidget(self._flightgear_view_container)
 
         flight_tab = QWidget()
         layout = QVBoxLayout(flight_tab)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(flightgear_strip, stretch=0)
-        layout.addWidget(self._map_panel, stretch=1)
+        layout.addWidget(self._flightgear_launcher_panel, stretch=0)
+        layout.addLayout(toggle_row)
+        layout.addWidget(self._flight_view_stack, stretch=1)
         return flight_tab
 
     def _build_panels_tab(self) -> QWidget:
@@ -329,6 +393,7 @@ class MainWindow(QMainWindow):
         panels_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
         panels_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
         panels_layout.addWidget(CollapsibleSection("Emitters", self._emitters_panel))
+        panels_layout.addWidget(CollapsibleSection("Property Tree", self._property_tree_panel))
         panels_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
         panels_layout.addWidget(CollapsibleSection("Console", self._console_panel))
         panels_layout.addStretch(1)
@@ -381,6 +446,7 @@ class MainWindow(QMainWindow):
         self._telemetry_panel.clear()
         self._autopilot_panel.clear_live_state()
         self._emitters_panel.clear()
+        self._property_tree_panel.reset_root()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
         # time telemetry starts flowing - a fresh trail per connection is
@@ -422,6 +488,13 @@ class MainWindow(QMainWindow):
             if distance_km <= _TARGET_ARRIVAL_THRESHOLD_KM and not self._target_arrived_notified:
                 self._target_arrived_notified = True
                 self.statusBar().showMessage(f"Reached {tgt_name} - within {distance_km * 1000:.0f} m", 8000)
+                if self._waypoint_queue:
+                    # More waypoints were added while this one was still
+                    # being flown to - advance tracking to the next one in
+                    # the order they were added, same as FlightGear's own
+                    # route manager (every waypoint was already appended
+                    # to its route regardless of this queue) is doing.
+                    self._set_active_target(*self._waypoint_queue.pop(0))
         if self._ils_approach_active and sample.altitude_agl_ft <= ILS_APPROACH_DECISION_HEIGHT_AGL_FT:
             # Safety floor - see AutopilotController.fly_ils_approach's
             # docstring: the generic autopilot has no flare/touchdown logic
@@ -502,6 +575,17 @@ class MainWindow(QMainWindow):
     def _on_autopilot_connected(self) -> None:
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         self._ap_poll_timer.start()
+        # Real gap found and fixed session 13: airborne emitters registered
+        # (or moved) while disconnected were never pushed to FlightGear -
+        # _on_airborne_emitter_tick only pushes emitters with speed_kt > 0,
+        # so a stationary one placed offline would silently never reach
+        # FlightGear even after connecting later. Push every currently-
+        # registered emitter's real position here, once, right as the
+        # connection comes up - covers both moving and parked emitters.
+        for state in self._airborne_emitter_state.values():
+            self._autopilot.set_airborne_emitter_position(
+                state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"]
+            )
 
     def _poll_autopilot_state(self) -> None:
         if self._autopilot is None:
@@ -510,6 +594,10 @@ class MainWindow(QMainWindow):
             self._autopilot.get_property(path)
 
     def _on_autopilot_property_result(self, label: str, value: object) -> None:
+        if label.startswith("ls:"):
+            if isinstance(value, list):
+                self._property_tree_panel.apply_children(label[len("ls:") :], value)
+            return
         if not label.startswith("get:") or not isinstance(value, str):
             return
         path = label[len("get:") :]
@@ -621,14 +709,38 @@ class MainWindow(QMainWindow):
         activated automatically - "the flight should respond on its own and
         go to that waypoint" means not waiting on a separate manual
         Activate Route click. Also tracked as the active Navigation target
-        so bearing/distance/ETA show live progress toward it."""
+        so bearing/distance/ETA show live progress toward it. Adding a
+        second (or third, ...) waypoint while one's already active queues
+        it (self._waypoint_queue) instead of jumping the Navigation panel
+        straight to it - _on_sample advances through the queue in order as
+        each one is actually reached, so the displayed bearing/distance/
+        ETA always matches what the aircraft is really flying toward."""
         self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
         self._refresh_markers()
         self._on_add_marker_to_route(lat, lon, name)
         if self._autopilot is not None:
             self._autopilot.set_route_active(True)
             self._route_manager_panel.set_route_active_ui(True)
-        self._set_active_target(lat, lon, name)
+        if self._active_target is None:
+            self._set_active_target(lat, lon, name)
+        else:
+            self._waypoint_queue.append((lat, lon, name))
+
+    def _on_marker_remove_requested(self, marker_id: int) -> None:
+        """Right-click a marker on the map, choose "Remove" - see
+        MapView.contextMenuEvent's marker hit-test. Handles plain markers
+        (waypoints/destinations/static/marine/ship emitters - just a DB
+        delete) and airborne emitters specifically (also frees its
+        FlightGear slot and closes its live control dialog, if open, so
+        nothing keeps pointing at a marker that no longer exists)."""
+        state = self._airborne_emitter_state.pop(marker_id, None)
+        if state is not None:
+            self._emitters_panel.close_control_dialog(marker_id)
+            if self._autopilot is not None:
+                self._autopilot.clear_airborne_emitter(state["slot"])
+        self._marker_store.remove(marker_id)
+        self._refresh_markers()
+        self.statusBar().showMessage("Removed marker", 5000)
 
     def _on_emitter_added(self, lat: float, lon: float, kind: MarkerKind, name: str) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
@@ -658,6 +770,13 @@ class MainWindow(QMainWindow):
             "altitude_ft": altitude_ft,
             "heading_deg": heading_deg,
             "speed_kt": speed_kt,
+            # Route mode (fgcore/mapping/emitters.py::advance_along_route) -
+            # route is None until EmittersPanel.airborne_route_set fires;
+            # manual control (_on_airborne_emitter_edited) always clears it,
+            # since direct user input overrides automation immediately.
+            "route": None,
+            "route_index": 0,
+            "route_repeat": True,
         }
         if self._autopilot is not None:
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
@@ -668,7 +787,7 @@ class MainWindow(QMainWindow):
         self._marker_store.update_position(marker_id, lat, lon)
         if marker_id in self._airborne_emitter_state:
             state = self._airborne_emitter_state[marker_id]
-            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt)
+            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt, route=None)
             slot = state["slot"]
         else:
             self._register_airborne_emitter(marker_id, lat, lon, altitude_ft, heading_deg, speed_kt)
@@ -678,15 +797,45 @@ class MainWindow(QMainWindow):
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
         self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
 
+    def _on_airborne_route_set(self, marker_id: int, waypoints: list, repeat: bool, speed_kt: float) -> None:
+        if marker_id not in self._airborne_emitter_state:
+            return
+        state = self._airborne_emitter_state[marker_id]
+        state.update(route=waypoints, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt)
+        self.statusBar().showMessage(f"Route set - {len(waypoints)} waypoint(s), click Start Route to fly it", 5000)
+
+    def _on_airborne_route_start(self, marker_id: int) -> None:
+        state = self._airborne_emitter_state.get(marker_id)
+        if state is None or not state.get("route"):
+            return
+        state["speed_kt"] = state.get("route_speed_kt", 80.0)
+
+    def _on_airborne_route_stop(self, marker_id: int) -> None:
+        state = self._airborne_emitter_state.get(marker_id)
+        if state is not None:
+            state["speed_kt"] = 0.0
+
     def _on_airborne_emitter_tick(self) -> None:
         moved = False
+        active_routes = []
+        marker_names = {m.id: m.name for m in self._emitter_markers}
         for marker_id, state in self._airborne_emitter_state.items():
             if state["speed_kt"] <= 0:
                 continue
-            new_lat, new_lon = advance_airborne_position(
-                state["lat"], state["lon"], state["heading_deg"], state["speed_kt"],
-                _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0,
-            )
+            elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
+            if state.get("route"):
+                new_lat, new_lon, new_heading, new_index, reached_final = advance_along_route(
+                    state["lat"], state["lon"], state["route"], state["route_index"],
+                    state["speed_kt"], elapsed_sec, repeat=state["route_repeat"],
+                )
+                state["route_index"] = new_index
+                state["heading_deg"] = new_heading
+                if reached_final:
+                    state["speed_kt"] = 0.0
+            else:
+                new_lat, new_lon = advance_airborne_position(
+                    state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], elapsed_sec,
+                )
             state["lat"], state["lon"] = new_lat, new_lon
             self._marker_store.update_position(marker_id, new_lat, new_lon)
             if self._autopilot is not None:
@@ -694,6 +843,25 @@ class MainWindow(QMainWindow):
                     state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"]
                 )
             moved = True
+            route = state.get("route")
+            distance_to_next_km = None
+            if route:
+                target_lat, target_lon = route[state["route_index"]]
+                distance_to_next_km = haversine_distance_km(new_lat, new_lon, target_lat, target_lon)
+                active_routes.append({
+                    "marker_id": marker_id,
+                    "name": marker_names.get(marker_id, f"Emitter {marker_id}"),
+                    "route_index": state["route_index"],
+                    "route_len": len(route),
+                    "speed_kt": state["speed_kt"],
+                    "repeat": state["route_repeat"],
+                    "distance_to_next_km": distance_to_next_km,
+                })
+            self._emitters_panel.push_live_update(
+                marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],
+                state["route_index"] if route else None, len(route) if route else 0, distance_to_next_km,
+            )
+        self._emitters_panel.refresh_active_routes(active_routes)
         if moved:
             self._refresh_markers()
 
@@ -724,6 +892,58 @@ class MainWindow(QMainWindow):
             f"Installed to:\n{dest}\n\nRestart FlightGear if it's already running - it loads this on startup.",
         )
 
+    # -- FlightGear launch/stop -------------------------------------------------
+
+    def _on_flightgear_launch_requested(self) -> None:
+        fgfs_path = self._flightgear_launcher_panel.fgfs_path()
+        fg_root = self._flightgear_launcher_panel.fg_root_path()
+        terrasync_dir = self._flightgear_launcher_panel.terrasync_dir_path()
+        airport = self._flightgear_launcher_panel.airport() or self._settings_store.get_default_airport()
+        if not fgfs_path or not fg_root:
+            QMessageBox.warning(
+                self, "Launch FlightGear", "Set fgfs.exe and the FG_ROOT data folder first (see Browse above)."
+            )
+            return
+        # Same checks scripts\Launch-FlightGear-India.ps1 does (Test-Path)
+        # before launching - fails fast with a specific message instead of
+        # a generic QProcess "FailedToStart" once launch() is already
+        # under way.
+        if not Path(fgfs_path).is_file():
+            QMessageBox.warning(self, "Launch FlightGear", f"fgfs.exe not found at:\n{fgfs_path}")
+            return
+        if not Path(fg_root).is_dir():
+            QMessageBox.warning(self, "Launch FlightGear", f"FG_ROOT data folder not found at:\n{fg_root}")
+            return
+        if terrasync_dir:
+            try:
+                Path(terrasync_dir).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                QMessageBox.critical(self, "Launch FlightGear", f"Could not create TerraSync folder {terrasync_dir}:\n{exc}")
+                return
+        self._flightgear_launcher.launch(fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS)
+
+    def _on_flightgear_render_window_found(self, hwnd: int) -> None:
+        self._flightgear_view_container.set_render_window(hwnd)
+        # "we should be able to see it working live" reads as wanting this
+        # to just appear once ready, not require a manual extra click -
+        # setChecked(True) here also drives the stack switch via
+        # _on_view_toggle_changed (connected to the button group, not this
+        # button specifically).
+        self._flightgear_view_button.setChecked(True)
+
+    def _on_flightgear_status_changed(self, status: str) -> None:
+        if status not in ("Running", "Starting"):
+            self._flightgear_view_container.clear()
+
+    def _on_view_toggle_changed(self, button, checked: bool) -> None:
+        if not checked:
+            return
+        if button is self._map_view_button:
+            self._flight_view_stack.setCurrentWidget(self._map_panel)
+        elif button is self._flightgear_view_button:
+            self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
+            self._flightgear_view_container.activate()
+
     def _set_active_target(self, lat: float, lon: float, name: str) -> None:
         self._active_target = (lat, lon, name)
         self._target_arrived_notified = False
@@ -732,6 +952,7 @@ class MainWindow(QMainWindow):
 
     def _on_clear_target(self) -> None:
         self._active_target = None
+        self._waypoint_queue = []
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
 
@@ -756,10 +977,20 @@ class MainWindow(QMainWindow):
                 self._background_store.clear()
             return
 
-        # No user-chosen background yet - fall back to the bundled India
-        # satellite image if scripts/fetch_india_map.py has been run
-        # (that script needs internet; the app itself doesn't - it just
-        # reads whatever local file that produced, if anything).
+        # No user-chosen custom image - prefer the real-world tile cache
+        # (scripts/fetch_map_tiles.py, session 13) if it's been fetched,
+        # since that's real high-resolution imagery covering wherever it
+        # was fetched for, not just India. Checking just the top-level zoom
+        # subdirectories exist is enough to know there's *something* cached,
+        # without an expensive recursive scan of every tile file at startup.
+        if DEFAULT_TILE_CACHE_DIR.is_dir() and next(DEFAULT_TILE_CACHE_DIR.iterdir(), None) is not None:
+            self._map_panel.set_tile_cache_dir(str(DEFAULT_TILE_CACHE_DIR))
+            return
+
+        # Falls back to the older bundled India satellite image if
+        # scripts/fetch_india_map.py has been run instead. Both scripts
+        # need internet; the app itself never does - it only reads
+        # whichever local file(s) those scripts produced, if any.
         if DEFAULT_INDIA_MAP_PATH.exists():
             self._map_panel.load_background(MapBackground(image_path=str(DEFAULT_INDIA_MAP_PATH), **INDIA_BOUNDS))
 
