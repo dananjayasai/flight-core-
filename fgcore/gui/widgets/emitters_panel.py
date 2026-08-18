@@ -508,6 +508,15 @@ class EmittersPanel(QWidget):
         if row < 0 or row >= len(self._active_routes):
             return
         marker_id = self._active_routes[row]["marker_id"]
+        self.open_control_dialog_for_marker(marker_id)
+
+    def open_control_dialog_for_marker(self, marker_id: int) -> None:
+        """Public entry point for opening/raising marker_id's live control
+        dialog from outside this panel - used by PatternsPanel (session 15)
+        so double-clicking a row there reaches the same one-dialog-per-
+        emitter behavior as double-clicking a row in either table above,
+        without PatternsPanel needing its own copy of the dialog-opening
+        logic or direct access to this panel's private state."""
         marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
         if marker is not None:
             self._open_control_dialog(marker)

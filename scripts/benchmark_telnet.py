@@ -3,10 +3,12 @@ FlightGear (or scripts/simulate_fg.py) instance - uses the actual production
 client class, not a reimplementation, so the numbers reflect what the app
 really experiences.
 
-Reports get() and set() timing separately: get() is a true network/FlightGear
-round trip, while set() additionally includes TelnetPropertyClient's fixed
-150ms drain wait (see telnet_client.py's _drain_pending) - so don't be
-surprised set() comes back ~150ms slower per call almost no matter what.
+Reports get() and set() timing separately - both are true network/
+FlightGear round trips. set() also drains FlightGear's dangling "/> "
+prompt afterward (see telnet_client.py's _drain_pending) but that now
+returns as soon as the prompt arrives rather than waiting out a fixed
+window, so it should track get()'s timing closely rather than running
+a fixed amount slower.
 
 Usage:
     python scripts/benchmark_telnet.py [host] [port] [iterations]
@@ -72,8 +74,6 @@ def main() -> int:
     print()
     print(f"set('{_SET_PATH}', ...)  x{iterations}:")
     print(f"  {_stats_ms(set_times)}")
-    print("  (expect this ~150ms higher than get() - that's the fixed")
-    print("   drain wait in TelnetPropertyClient._drain_pending, not FlightGear)")
     return 0
 
 

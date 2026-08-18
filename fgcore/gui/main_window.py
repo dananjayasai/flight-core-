@@ -60,13 +60,21 @@ from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
+from fgcore.gui.widgets.patterns_panel import PatternsPanel
 from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
-from fgcore.launcher.flightgear_launcher import FlightGearLauncher
+from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
-from fgcore.mapping.emitters import advance_airborne_position, advance_along_route, compute_emitter_readings
+from fgcore.mapping.emitters import (
+    advance_airborne_position,
+    advance_along_route,
+    compute_emitter_readings,
+    generate_circle_waypoints,
+    generate_figure8_waypoints,
+    generate_racetrack_waypoints,
+)
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -112,6 +120,7 @@ class _ConnectionBar(QWidget):
         self.telnet_port_spin.setRange(1, 65535)
         self.telnet_port_spin.setValue(DEFAULT_SETTINGS.telnet_port)
         self.connect_button = QPushButton("Connect")
+        self.connect_button.setObjectName("primaryButton")
 
         # Without this, a plain QWidget's default vertical size policy
         # (Preferred) lets it claim a share of any leftover vertical space
@@ -182,6 +191,7 @@ class MainWindow(QMainWindow):
         self._map_panel = MapPanel()
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
+        self._patterns_panel = PatternsPanel()
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._flightgear_launcher = FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
@@ -200,6 +210,10 @@ class MainWindow(QMainWindow):
         # airborne emitters will share slots, a known cap.
         self._airborne_emitter_state: dict[int, dict] = {}
         self._next_airborne_slot = 0
+        # Last-known main-aircraft lat/lon, or None before any telemetry has
+        # arrived - lets PatternsPanel's "Use Aircraft Position" button read
+        # a live value without subscribing to the telemetry stream itself.
+        self._last_aircraft_position: tuple[float, float] | None = None
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
         # coupled approach - _on_sample watches telemetry for altitude AGL
@@ -284,18 +298,32 @@ class MainWindow(QMainWindow):
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
 
+        self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
+        self._patterns_panel.open_control_dialog_requested.connect(self._emitters_panel.open_control_dialog_for_marker)
+        self._patterns_panel.set_aircraft_position_provider(lambda: self._last_aircraft_position)
+
         self._flightgear_launcher_panel.fgfs_path_changed.connect(self._settings_store.set_fgfs_exe_path)
         self._flightgear_launcher_panel.fg_root_path_changed.connect(self._settings_store.set_fg_root_path)
+        # Re-scan for aircraft whenever either search path changes, so the
+        # picker reflects reality instead of going stale the moment FG_ROOT
+        # or the custom folder is edited.
+        self._flightgear_launcher_panel.fg_root_path_changed.connect(lambda _path: self._refresh_available_aircraft())
         self._flightgear_launcher_panel.terrasync_dir_path_changed.connect(
             self._settings_store.set_terrasync_dir_path
         )
         self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
+        self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
+        self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
+        self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
+        self._flightgear_launcher_panel.refresh_aircraft_requested.connect(self._refresh_available_aircraft)
         self._flightgear_launcher_panel.launch_requested.connect(self._on_flightgear_launch_requested)
         self._flightgear_launcher_panel.stop_requested.connect(self._flightgear_launcher.stop)
         self._flightgear_launcher_panel.set_fgfs_path(self._settings_store.get_fgfs_exe_path())
         self._flightgear_launcher_panel.set_fg_root_path(self._settings_store.get_fg_root_path())
         self._flightgear_launcher_panel.set_terrasync_dir_path(self._settings_store.get_terrasync_dir_path())
         self._flightgear_launcher_panel.set_airport(self._settings_store.get_default_airport())
+        self._flightgear_launcher_panel.set_custom_aircraft_dir(self._settings_store.get_custom_aircraft_dir())
+        self._refresh_available_aircraft()
         self._flightgear_launcher.status_changed.connect(self._flightgear_launcher_panel.set_status)
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
         self._flightgear_launcher.process_error.connect(self._on_error)
@@ -357,9 +385,11 @@ class MainWindow(QMainWindow):
         # button-pair pattern this file's own history already used for its
         # session-12-increment-1 two-screen layout.
         self._map_view_button = QPushButton("Map")
+        self._map_view_button.setObjectName("screenSwitchButton")
         self._map_view_button.setCheckable(True)
         self._map_view_button.setChecked(True)
         self._flightgear_view_button = QPushButton("FlightGear View")
+        self._flightgear_view_button.setObjectName("screenSwitchButton")
         self._flightgear_view_button.setCheckable(True)
         view_button_group = QButtonGroup(self)
         view_button_group.setExclusive(True)
@@ -393,6 +423,7 @@ class MainWindow(QMainWindow):
         panels_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
         panels_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
         panels_layout.addWidget(CollapsibleSection("Emitters", self._emitters_panel))
+        panels_layout.addWidget(CollapsibleSection("Patterns", self._patterns_panel))
         panels_layout.addWidget(CollapsibleSection("Property Tree", self._property_tree_panel))
         panels_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
         panels_layout.addWidget(CollapsibleSection("Console", self._console_panel))
@@ -446,6 +477,7 @@ class MainWindow(QMainWindow):
         self._telemetry_panel.clear()
         self._autopilot_panel.clear_live_state()
         self._emitters_panel.clear()
+        self._last_aircraft_position = None
         self._property_tree_panel.reset_root()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
@@ -463,6 +495,7 @@ class MainWindow(QMainWindow):
     # -- telemetry / logging --------------------------------------------------
 
     def _on_sample(self, sample: TelemetrySample) -> None:
+        self._last_aircraft_position = (sample.latitude_deg, sample.longitude_deg)
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
         self._map_panel.map_view.set_aircraft_position(
@@ -781,6 +814,61 @@ class MainWindow(QMainWindow):
         if self._autopilot is not None:
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
 
+    def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
+        """A pattern started from the Patterns tab (session 15) -
+        PatternsPanel.pattern_start_requested. Creates a brand-new airborne
+        emitter at params["center_lat"]/["center_lon"] and immediately
+        flies the matching fgcore.mapping.emitters.generate_*_waypoints()
+        route - one click instead of the previous place-emitter, open-
+        dialog, click-Generate flow. Tags the emitter's state with the
+        pattern's kind/dimensions (pattern_kind_label/center/dims_text) so
+        _on_airborne_emitter_tick can show it in the Patterns tab's own
+        live table, independent of any other pattern or manually driven
+        emitter - a route built by hand in the Emitters tab's dialog has no
+        single defining shape, so it's never tagged and never appears
+        there."""
+        center_lat = params["center_lat"]
+        center_lon = params["center_lon"]
+        altitude_ft = params["altitude_ft"]
+        speed_kt = params["speed_kt"]
+        repeat = params["repeat"]
+
+        if kind == "circle":
+            kind_label = "Circle"
+            diameter_km = params["diameter_km"]
+            waypoints = generate_circle_waypoints(center_lat, center_lon, diameter_km / 2.0)
+            dims_text = f"Diameter {diameter_km:.2f} km"
+        elif kind == "racetrack":
+            kind_label = "Racetrack"
+            length_km = params["length_km"]
+            diameter_km = params["diameter_km"]
+            waypoints = generate_racetrack_waypoints(
+                center_lat, center_lon, params["orientation_deg"], length_km, diameter_km
+            )
+            dims_text = f"Length {length_km:.2f} km x Diameter {diameter_km:.2f} km"
+        else:
+            kind_label = "Figure-8"
+            loop_diameter_km = params["loop_diameter_km"]
+            waypoints = generate_figure8_waypoints(
+                center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0
+            )
+            dims_text = f"Loop diameter {loop_diameter_km:.2f} km"
+
+        marker = self._marker_store.add(
+            MapMarker(kind=MarkerKind.EMITTER_AIRBORNE, name=f"{kind_label} Pattern", lat=center_lat, lon=center_lon)
+        )
+        self._refresh_markers()
+        if marker.id is None:
+            return
+        self._register_airborne_emitter(marker.id, center_lat, center_lon, altitude_ft, heading_deg=0.0, speed_kt=0.0)
+        state = self._airborne_emitter_state[marker.id]
+        state.update(
+            route=waypoints, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt, speed_kt=speed_kt,
+            pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
+            pattern_dims_text=dims_text,
+        )
+        self.statusBar().showMessage(f"Started {kind_label} pattern - {len(waypoints)} waypoint(s)", 5000)
+
     def _on_airborne_emitter_edited(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
     ) -> None:
@@ -818,6 +906,7 @@ class MainWindow(QMainWindow):
     def _on_airborne_emitter_tick(self) -> None:
         moved = False
         active_routes = []
+        active_patterns = []
         marker_names = {m.id: m.name for m in self._emitter_markers}
         for marker_id, state in self._airborne_emitter_state.items():
             if state["speed_kt"] <= 0:
@@ -857,11 +946,31 @@ class MainWindow(QMainWindow):
                     "repeat": state["route_repeat"],
                     "distance_to_next_km": distance_to_next_km,
                 })
+                # Only routes started from the Patterns tab carry this
+                # metadata (see _on_pattern_start_requested) - a route
+                # built by hand in the Emitters tab's control dialog has no
+                # single defining "kind", so it stays out of this list
+                # rather than showing up with blank dimensions.
+                if state.get("pattern_kind_label"):
+                    active_patterns.append({
+                        "marker_id": marker_id,
+                        "name": marker_names.get(marker_id, f"Emitter {marker_id}"),
+                        "kind_label": state["pattern_kind_label"],
+                        "center_lat": state["pattern_center_lat"],
+                        "center_lon": state["pattern_center_lon"],
+                        "altitude_ft": state["altitude_ft"],
+                        "dimensions_text": state["pattern_dims_text"],
+                        "speed_kt": state["speed_kt"],
+                        "route_index": state["route_index"],
+                        "route_len": len(route),
+                        "distance_to_next_km": distance_to_next_km,
+                    })
             self._emitters_panel.push_live_update(
                 marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],
                 state["route_index"] if route else None, len(route) if route else 0, distance_to_next_km,
             )
         self._emitters_panel.refresh_active_routes(active_routes)
+        self._patterns_panel.refresh_active_patterns(active_patterns)
         if moved:
             self._refresh_markers()
 
@@ -894,11 +1003,26 @@ class MainWindow(QMainWindow):
 
     # -- FlightGear launch/stop -------------------------------------------------
 
+    def _refresh_available_aircraft(self) -> None:
+        """Re-scans FG_ROOT/the custom aircraft folder for *-set.xml files
+        and repopulates the launcher panel's picker - called on startup and
+        whenever either path changes (see the wiring above). Preserves
+        whatever's currently selected in the combo (falls back to the
+        persisted setting only the very first time, before the combo has
+        ever been populated) rather than resetting to blank on every scan."""
+        fg_root = self._flightgear_launcher_panel.fg_root_path()
+        custom_dir = self._flightgear_launcher_panel.custom_aircraft_dir()
+        aircraft_ids = discover_aircraft(fg_root, custom_dir)
+        selected = self._flightgear_launcher_panel.aircraft() or self._settings_store.get_aircraft_id()
+        self._flightgear_launcher_panel.set_available_aircraft(aircraft_ids, selected)
+
     def _on_flightgear_launch_requested(self) -> None:
         fgfs_path = self._flightgear_launcher_panel.fgfs_path()
         fg_root = self._flightgear_launcher_panel.fg_root_path()
         terrasync_dir = self._flightgear_launcher_panel.terrasync_dir_path()
         airport = self._flightgear_launcher_panel.airport() or self._settings_store.get_default_airport()
+        aircraft = self._flightgear_launcher_panel.aircraft()
+        aircraft_dir = self._flightgear_launcher_panel.custom_aircraft_dir()
         if not fgfs_path or not fg_root:
             QMessageBox.warning(
                 self, "Launch FlightGear", "Set fgfs.exe and the FG_ROOT data folder first (see Browse above)."
@@ -920,7 +1044,9 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 QMessageBox.critical(self, "Launch FlightGear", f"Could not create TerraSync folder {terrasync_dir}:\n{exc}")
                 return
-        self._flightgear_launcher.launch(fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS)
+        self._flightgear_launcher.launch(
+            fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir
+        )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
         self._flightgear_view_container.set_render_window(hwnd)

@@ -14,6 +14,7 @@ launched; the actual embedding lives in the two files above.
 """
 
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
@@ -48,11 +49,41 @@ _RENDER_WINDOW_POLL_INTERVAL_MS = 1000
 _RENDER_WINDOW_POLL_TIMEOUT_SEC = 90.0
 
 
+# Every *-set.xml under an aircraft's own folder is a launchable variant
+# (e.g. Aircraft/c172p/ has c172p-set.xml, c172p-float-set.xml, ...) - the
+# aircraft id --aircraft= wants is that filename with "-set.xml" stripped.
+_AIRCRAFT_SET_SUFFIX = "-set.xml"
+
+
+def discover_aircraft(fg_root: str, extra_dir: str = "") -> list[str]:
+    """Scans <fg_root>/Aircraft/*/*-set.xml (mirroring how FlightGear's own
+    launcher finds aircraft) plus, if given, a second folder in the same
+    <extra_dir>/*/*-set.xml layout - so a custom/downloaded aircraft
+    dropped outside FG_ROOT (extra_dir passed to fgfs.exe as
+    --fg-aircraft=, which appends rather than replaces the search path)
+    shows up in the picker too, not just whatever ships with FG_ROOT.
+    Pure/side-effect-free path scan, so it's directly testable and safe to
+    call from the GUI thread. Returns sorted, de-duplicated aircraft ids;
+    empty list (not an error) if fg_root doesn't exist yet."""
+    ids: set[str] = set()
+    for base in (fg_root, extra_dir):
+        if not base:
+            continue
+        aircraft_dir = Path(base) / "Aircraft" if Path(base).name != "Aircraft" else Path(base)
+        if not aircraft_dir.is_dir():
+            continue
+        for set_xml in aircraft_dir.glob("*/*-set.xml"):
+            ids.add(set_xml.name[: -len(_AIRCRAFT_SET_SUFFIX)])
+    return sorted(ids)
+
+
 def build_launch_args(
     fg_root: str,
     airport: str,
     terrasync_dir: str,
     connection: ConnectionSettings,
+    aircraft: str = "",
+    aircraft_dir: str = "",
     altitude_ft: float = DEFAULT_START_ALTITUDE_FT,
     vc_kt: float = DEFAULT_START_SPEED_KT,
     heading_deg: float = DEFAULT_START_HEADING_DEG,
@@ -66,8 +97,16 @@ def build_launch_args(
     airborne-start flags. No --launcher flag is ever added (never was) -
     per window_embed.py's docstring, that's what makes FlightGear skip its
     own separate Qt launcher screen and go straight to the one render
-    window we actually want to find, given --airport is always supplied."""
-    return [
+    window we actually want to find, given --airport is always supplied.
+
+    aircraft is omitted (not defaulted to c172p here) when blank, so
+    FlightGear falls back to its own last-used-aircraft behavior exactly as
+    it did before this flag existed - only pass one once the GUI's picker
+    actually has a selection. aircraft_dir, when given, is passed as
+    --fg-aircraft= (FlightGear appends it to the aircraft search path
+    rather than replacing FG_ROOT's own Aircraft/ folder), letting a
+    custom/downloaded aircraft installed outside FG_ROOT actually launch."""
+    args = [
         f"--fg-root={fg_root}",
         f"--airport={airport}",
         "--enable-terrasync",
@@ -80,6 +119,11 @@ def build_launch_args(
         f"--heading={heading_deg}",
         f"--geometry={geometry}",
     ]
+    if aircraft_dir:
+        args.append(f"--fg-aircraft={aircraft_dir}")
+    if aircraft:
+        args.append(f"--aircraft={aircraft}")
+    return args
 
 
 class FlightGearLauncher(QObject):
@@ -115,13 +159,17 @@ class FlightGearLauncher(QObject):
         airport: str,
         terrasync_dir: str,
         connection: ConnectionSettings,
+        aircraft: str = "",
+        aircraft_dir: str = "",
         altitude_ft: float = DEFAULT_START_ALTITUDE_FT,
         vc_kt: float = DEFAULT_START_SPEED_KT,
         heading_deg: float = DEFAULT_START_HEADING_DEG,
     ) -> None:
         if self.is_running:
             return
-        args = build_launch_args(fg_root, airport, terrasync_dir, connection, altitude_ft, vc_kt, heading_deg)
+        args = build_launch_args(
+            fg_root, airport, terrasync_dir, connection, aircraft, aircraft_dir, altitude_ft, vc_kt, heading_deg
+        )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)
 

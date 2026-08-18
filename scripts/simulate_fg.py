@@ -130,12 +130,15 @@ def run_fake_telnet_server(stop_event: threading.Event) -> None:
                 if text.startswith("get "):
                     path = text[4:]
                     value = _ap_properties.get(path, "42")
-                    conn.sendall(f"{path} = '{value}' (double)\r\n".encode("ascii"))
+                    conn.sendall(f"{path} = '{value}' (double)\r\n/> ".encode("ascii"))
                 elif text.startswith("set "):
                     path, _sep, value = text[4:].partition(" ")
                     if path in _ap_properties:
                         _ap_properties[path] = value.strip()
-                    # No reply sent, matching real FlightGear behaviour.
+                    # No value line for set, but real FlightGear still
+                    # sends the dangling "/> " prompt afterward - see
+                    # telnet_client.py's _PROMPT comment.
+                    conn.sendall(b"/> ")
         conn.close()
 
     srv.close()

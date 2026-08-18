@@ -29,17 +29,28 @@
 # Property-tree/model-link layer verified live 2026-08-05 (session 12).
 # Visual rendering tested live 2026-08-14 (session 13) and found NOT
 # working - see the "load" node comment below for the real bug found and
-# fixed. The fix itself has been installed and run against real
-# FlightGear, but a clean screenshot confirming the model is now visible
-# wasn't obtained before that session's testing time ran out - see
-# certification/TRACEABILITY.md's REQ-EM-120 note. Next real FlightGear
-# session: confirm visually.
+# fixed. The fix itself was installed and run against real FlightGear, but
+# a clean screenshot confirming the model is now visible wasn't obtained
+# before that session's testing time ran out.
+#
+# Session 15: while chasing the still-open visibility confirmation, found
+# the model itself was also a poor pick even once the "load" fix landed -
+# Models/Maritime/Misc/MarkerBuoy.xml is a small ocean marker buoy, not an
+# aircraft silhouette, so even a working render would have looked like an
+# unfamiliar dot rather than something recognizable as "the airborne
+# emitter (aircraft)" that the app's own naming and this file's own header
+# call it. Swapped to Models/Aircraft/F-15-lowpoly.xml - also stock
+# FlightGear data (so it's just as portable across installs as the buoy
+# was, no aircraft add-on dependency), but an actual low-poly aircraft
+# shape built for exactly this kind of use (distant/AI traffic). Its own
+# animations (elevator/aileron rotation, gear select) reference properties
+# relative to this model's own node (e.g. surface-positions/elevator-pos-
+# norm) that this script never sets - they simply stay at their default of
+# 0, which reads as neutral control surfaces and gear retracted, both
+# reasonable for something meant to look like it's cruising.
 
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 8;
-# A small, dependency-free model shipped with stock FlightGear data
-# (Models/Maritime/Misc/MarkerBuoy.xml - just a <path> and a <range>
-# animation, no external property dependencies to go wrong).
-var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Maritime/Misc/MarkerBuoy.xml";
+var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
 var flightcore_init_emitters = func {
     for (var i = 0; i < FLIGHTCORE_EMITTER_SLOT_COUNT; i += 1) {

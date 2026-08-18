@@ -20,7 +20,9 @@ class LoggingPanel(QGroupBox):
     export_requested = Signal(int, str, str)  # session_id, format ("csv"/"excel"/"text"), out_path
 
     def __init__(self, parent=None):
-        super().__init__("Data Logging", parent)
+        # No title here - the enclosing CollapsibleSection header already
+        # shows "Data Logging"; a QGroupBox title would just duplicate it.
+        super().__init__(parent)
 
         self._session_name = QLineEdit()
         self._session_name.setPlaceholderText("Session name (e.g. KSFO-KLAX)")

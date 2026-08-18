@@ -23,7 +23,9 @@ _ROWS = (
 
 class TelemetryPanel(QGroupBox):
     def __init__(self, parent=None):
-        super().__init__("Live Telemetry", parent)
+        # No title here - the enclosing CollapsibleSection header already
+        # shows "Telemetry"; a QGroupBox title would just duplicate it.
+        super().__init__(parent)
         # Two side-by-side label/value columns instead of one long column -
         # this is the single biggest thing making the Flight tab's side
         # panel (Telemetry + Autopilot) need a scrollbar to reach the

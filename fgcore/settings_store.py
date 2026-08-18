@@ -28,6 +28,8 @@ _FGFS_EXE_PATH_KEY = "fgfs_exe_path"
 _FG_ROOT_PATH_KEY = "fg_root_path"
 _TERRASYNC_DIR_PATH_KEY = "terrasync_dir_path"
 _DEFAULT_AIRPORT_KEY = "default_airport"
+_AIRCRAFT_ID_KEY = "aircraft_id"
+_CUSTOM_AIRCRAFT_DIR_KEY = "custom_aircraft_dir_path"
 
 
 class AppSettingsStore:
@@ -63,6 +65,18 @@ class AppSettingsStore:
 
     def set_default_airport(self, icao: str) -> None:
         self._set(_DEFAULT_AIRPORT_KEY, icao)
+
+    def get_aircraft_id(self) -> str:
+        return self._get(_AIRCRAFT_ID_KEY) or ""
+
+    def set_aircraft_id(self, aircraft_id: str) -> None:
+        self._set(_AIRCRAFT_ID_KEY, aircraft_id)
+
+    def get_custom_aircraft_dir(self) -> str:
+        return self._get(_CUSTOM_AIRCRAFT_DIR_KEY) or ""
+
+    def set_custom_aircraft_dir(self, path: str) -> None:
+        self._set(_CUSTOM_AIRCRAFT_DIR_KEY, path)
 
     # -- generic key/value plumbing --------------------------------------------
 

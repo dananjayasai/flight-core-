@@ -15,7 +15,9 @@ class NavigationPanel(QGroupBox):
     clear_target_clicked = Signal()
 
     def __init__(self, parent=None):
-        super().__init__("Navigation", parent)
+        # No title here - the enclosing CollapsibleSection header already
+        # shows "Navigation"; a QGroupBox title would just duplicate it.
+        super().__init__(parent)
 
         self._target_label = QLabel("None set")
         self._target_label.setObjectName("telemetryValue")

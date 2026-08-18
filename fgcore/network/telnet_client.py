@@ -156,26 +156,62 @@ class TelnetPropertyClient:
         self._sock.sendall((line + "\r\n").encode("ascii"))
 
     def _drain_pending(self, quiet_for: float = 0.15) -> None:
-        """Reads and discards whatever's waiting within a quiet window -
-        used to eat FlightGear's welcome banner (connect()) and any stray
-        reply after set() (most FlightGear versions don't reply to set at
-        all). Genuinely discards: _feed() still has to run (it's what
-        answers IAC option-negotiation sequences that arrive during this
-        window), but the resulting text is thrown away afterward rather
-        than left in _text_buffer - found live (session 13) that it
-        wasn't being discarded at all, just silently prepended onto
-        whatever the next real get()/set()/list_children() call read as
-        its own reply."""
+        """Reads and discards whatever's waiting - used to eat FlightGear's
+        welcome banner (connect()) and any stray reply after set() (most
+        FlightGear versions don't send a value line for set, but per the
+        module-level _PROMPT comment they still send the dangling "/> "
+        prompt afterward, confirmed live for get/set/ls alike). Genuinely
+        discards: _feed() still has to run (it's what answers IAC
+        option-negotiation sequences that arrive during this window), but
+        the resulting text is thrown away afterward rather than left in
+        _text_buffer.
+
+        Stops as soon as newly-received data makes the buffer end with that
+        prompt - the same definitive terminator _read_line()/
+        _read_multiline() already rely on - rather than guessing the
+        reply's finished from a quiet gap. Deliberately only checks the
+        terminator *after* receiving a chunk this call, never before: a
+        dangling prompt from the *previous* command is routinely still
+        sitting unconsumed in _text_buffer when this runs (see the
+        module-level _PROMPT comment), and checking on entry mistook that
+        stale leftover for this call's own reply already being complete -
+        returning instantly without draining anything and leaving the
+        real reply to corrupt the next read. Found by writing a
+        verification test for the fix below, not live.
+
+        Previously this used a flat quiet_for timeout for every recv(),
+        including the first one: found live (session 12/13, see
+        progress/NOTES.md "set()'s 150ms drain can still be too short
+        under real FlightGear load") that under real FlightGear load a
+        stray reply could still be in flight when that fixed window
+        elapsed, so drain gave up early and left it sitting in the socket
+        to corrupt the next command's read. Same first-byte-vs-gap timeout
+        split as _read_multiline fixes it here too: wait up to the full
+        connection timeout for the first byte, then only quiet_for between
+        chunks - and if a terminating prompt never shows up at all (e.g.
+        scripts/simulate_fg.py's fake telnet server doesn't emit one), a
+        quiet_for gap still ends the wait so this can't hang for no
+        reason.
+        """
         assert self._sock is not None
+        prompt = _PROMPT.encode("ascii")
+        deadline = time.monotonic() + self._timeout
+        got_any = False
         self._sock.settimeout(quiet_for)
         try:
             while True:
-                chunk = self._sock.recv(4096)
+                try:
+                    chunk = self._sock.recv(4096)
+                except socket.timeout:
+                    if got_any or time.monotonic() > deadline:
+                        break
+                    continue
                 if not chunk:
                     break
+                got_any = True
                 self._feed(chunk)
-        except socket.timeout:
-            pass
+                if bytes(self._text_buffer).endswith(prompt):
+                    break
         finally:
             self._sock.settimeout(self._timeout)
         self._text_buffer = bytearray()

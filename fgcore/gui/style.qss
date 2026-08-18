@@ -129,6 +129,32 @@ QPushButton:disabled {
     background-color: #131d29;
 }
 
+/* -- primary actions (Connect, Launch FlightGear, Start Pattern) ------------
+   Everything else uses the plain QPushButton style above; these are the
+   one or two buttons per screen that actually start something, so they get
+   the theme's accent fill instead of blending in with every other button. */
+
+QPushButton#primaryButton {
+    background-color: #1f6e8c;
+    border: 1px solid #4fc3d9;
+    color: #ffffff;
+}
+
+QPushButton#primaryButton:hover {
+    background-color: #2a86a8;
+    border-color: #7fe0f2;
+}
+
+QPushButton#primaryButton:pressed {
+    background-color: #185870;
+}
+
+QPushButton#primaryButton:disabled {
+    background-color: #16222c;
+    border-color: #2c3f54;
+    color: #5b6a78;
+}
+
 QTableWidget, QListWidget {
     background-color: #0b121a;
     alternate-background-color: #101a25;
@@ -296,6 +322,29 @@ QLabel#apLiveReadout {
     color: #7fa8c9;
     font-size: 9pt;
     padding-left: 2px;
+}
+
+/* -- status text (FlightGear launcher, connection state) -------------------
+   Color-coded like a cockpit annunciator instead of plain text, so
+   Running/Connected vs Error vs Starting is readable at a glance rather
+   than needing to read the actual word. Set dynamically via
+   setProperty("status", ...) + polish() (see FlightGearLauncherPanel.
+   set_status) since the state is only known at runtime, not styleable from
+   static QSS alone. */
+
+QLabel#apLiveReadout[status="ok"] {
+    color: #4fd9a9;
+    font-weight: 600;
+}
+
+QLabel#apLiveReadout[status="pending"] {
+    color: #e0c15c;
+    font-weight: 600;
+}
+
+QLabel#apLiveReadout[status="error"] {
+    color: #e2685f;
+    font-weight: 600;
 }
 
 QLabel#apAxisLabel {

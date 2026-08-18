@@ -23,12 +23,13 @@ No - not literally. Every round trip over a socket costs something, even
 on loopback (127.0.0.1). What's actually achievable is removing every bit
 of delay that's *ours*, and being honest about what's left over:
 
-- `TelnetPropertyClient.set()` has a **fixed, deterministic 150ms wait**
-  after every call (`_drain_pending(quiet_for=0.15)` in `telnet_client.py`).
-  This is 100% our own code, not FlightGear or the network - confirmed by
-  benchmarking (see below). It exists to catch a stray reply FlightGear
-  might send after a `set`, so it doesn't corrupt the next `get`'s read.
-  Candidate for shortening (not done yet - see PROGRESS_LOG's open items).
+- ~~`TelnetPropertyClient.set()` has a **fixed, deterministic 150ms wait**
+  after every call~~ **Resolved session 14:** `_drain_pending` now reads
+  until FlightGear's own dangling `"/> "` prompt terminator instead of a
+  fixed quiet window, so `set()` returns as soon as the real reply
+  arrives - benchmarked back down to match `get()`'s timing almost
+  exactly against the dev simulator (both ~0.1ms/call). See PROGRESS_LOG
+  session 14 and the entry below.
 - `get()` has no artificial padding - its round-trip time is real network +
   FlightGear's own processing time, whatever that is. Measure it with
   `scripts/benchmark_telnet.py` against real FlightGear.
@@ -76,6 +77,22 @@ launch, TerraSync/weather still initializing) that this entry was
 originally found under, so the 150ms window itself is left as-is rather
 than declared fully resolved - but the mechanism this entry blamed is now
 understood more precisely.
+
+**Update, session 14**: the 150ms window itself is now gone.
+`_drain_pending` reads until it sees FlightGear's dangling `"/> "` prompt
+(the module's own confirmed protocol notes: every reply - get/set/ls alike
+- ends with one), the same definitive terminator `_read_line()`/
+`_read_multiline()` already relied on, instead of guessing from a quiet
+gap - so a delayed stray reply under load gets fully drained no matter how
+late it arrives (bounded by the connection timeout, not a fixed 150ms),
+which is exactly the class of bug this whole entry documents. Verified two
+ways without real FlightGear available this session: a standalone test
+with a fake server that delays the `set` reply 400ms (well past the old
+window) confirmed an immediately-following `get()` still comes back
+correct; `scripts/benchmark_telnet.py` against the dev simulator (updated
+to actually send the `"/> "` prompt, which it hadn't been) showed `set()`
+timing drop to match `get()`'s. Still wants one real-FlightGear
+confirmation to fully close this out, same caveat as session 13's fix.
 
 ## SimGear property paths: index `[0]` is optional in `getPath()`
 
@@ -202,7 +219,7 @@ this project's own convention has been to ground new Nasal work in
 FlightGear's actual shipped scripts rather than guessing at the API from
 first principles.
 
-**Verification status**: the fix (adding this line to
+**Verification status, session 13**: the fix (adding this line to
 `flightcore_emitters.nas`) is installed and was relaunched against real
 FlightGear, but a clean screenshot proving the model now actually renders
 wasn't obtained before this session's testing time ran out - camera-aiming
@@ -210,6 +227,69 @@ via remote telnet control (no local screen access) made getting a
 model into frame genuinely difficult, independent of whether the fix
 itself works. Next real session: place an emitter close to the aircraft
 and just look.
+
+**Closed for real, session 15**: this "load" fix was correct all along -
+confirmed by `ls`-ing `/ai/models` and `/models` over telnet and seeing all
+8 `flightcore-emitter[N]` slots and all 8 linked `/models/model[N]` entries
+present with the right `*-deg-prop` links, meaning the script really did
+run. What was still wrong was the *model itself* -
+`Models/Maritime/Misc/MarkerBuoy.xml` is a small maritime marker buoy, not
+an aircraft; swapped to `Models/Aircraft/F-15-lowpoly.xml` (also stock
+FlightGear data, so equally portable). Camera-aiming turned out to be the
+real remaining obstacle exactly as session 13 suspected - see the new
+"Property-tree round-trips aren't proof of visual rendering" entry below
+for the full story of what it actually took to get a clean shot.
+
+## Property-tree round-trips aren't proof of visual rendering (session 15)
+
+Every session through 14 treated "the property tree reads back what we
+wrote" as strong evidence the emitter was working, with visual confirmation
+as just the one remaining formality. Session 15 tried to actually get that
+screenshot and found the property-tree check proves less than it seems:
+`set()`/`get()` on `/ai/models/flightcore-emitter[N]/...` succeeds and
+round-trips correctly *even if nothing is listening to that property at
+all* - FlightGear's telnet server creates arbitrary property nodes on
+demand. It took directly `ls`-ing `/ai/models` and `/models` and confirming
+the *link* (a `/models/model[N]` entry with `latitude-deg-prop` actually
+pointing at our node, not just our node existing) to know the Nasal script
+had really run and wired things up - see the entry above.
+
+Getting the actual screenshot took three real problems, each independent
+of the others, solved in order:
+1. **Unattended flight isn't stable.** The c172p, launched airborne with no
+   pilot input at all (this app's own launch flags start it in the air,
+   trimmed, but with nobody at the controls), drifted into an
+   unrecoverable stall/spin within under a minute - confirmed live
+   (`/orientation/heading-deg` reading 997, i.e. two full unclamped
+   rotations past a real heading of 277, `pitch-deg` reading 152, both
+   consistent with an actual tumble, not a telnet read bug). First test
+   attempt was lost to this and had to be killed and relaunched.
+2. **`/sim/freeze/master` + `/sim/freeze/position` don't stop an
+   already-tumbling aircraft.** Applied late (after the spin had already
+   built up angular momentum), heading kept changing ~13deg/sec even with
+   both freeze properties set `true` - freeze stops further force
+   integration but doesn't zero out existing angular rates. Fix: apply
+   freeze *and* directly force a known-level attitude
+   (`/orientation/heading-deg`, `pitch-deg`, `roll-deg` set explicitly,
+   plus the `*-rate-degps` properties and body velocities zeroed)
+   immediately on connect, before any instability has a chance to build -
+   confirmed stable (`pitch`/`roll` ~1e-14, i.e. exactly level) on retry.
+3. **Distance/contrast, not a rendering bug.** With the aircraft finally
+   stable and the emitter's property-tree link independently confirmed
+   correct, a first screenshot at 300m still showed nothing distinguishable
+   against a hazy dusk sky - not because it wasn't there (the exact lat/lon
+   math checked out afterward: 0.00285deg longitude separation at this
+   latitude is 300.5m, matching the intended offset) but because a
+   13m-wingspan model at 300m against low-contrast haze is genuinely hard
+   to make out in a compressed screenshot. Moving it to 50m made it
+   unmistakable - and a subsequent reposition (new lat/lon, +100ft
+   altitude, new heading) visibly moved and re-oriented the model on a
+   follow-up screenshot, confirming live control end-to-end.
+
+Worth remembering: "the property tree round-trips" and "the model
+manager's link actually exists" are two different claims, and neither one
+implies "it's visually distinguishable at the distance/lighting you
+happened to test at." All three needed checking separately this time.
 
 ## Modal QMessageBox/QDialog calls hang forever under offscreen/non-interactive testing (session 13)
 

@@ -7,6 +7,168 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-18 (session 15) - Aircraft selection, airborne emitter visibility confirmed and fixed for real, dedicated Patterns tab, GUI polish
+
+Picked up user's standing top priority: "not being able to add and control
+the airborne emitter (aircraft)". Also closed the "stuck with only one
+aircraft" gap and built the Patterns tab the user asked for. Live-tested
+against real FlightGear 2024.1.3 on this machine end-to-end, not just
+reviewed - see below.
+
+- **Aircraft selection, previously entirely missing.** `build_launch_args()`
+  (`fgcore/launcher/flightgear_launcher.py`) never passed `--aircraft=` at
+  all before this session - FlightGear always launched whatever its own
+  last-used aircraft was, with zero way to choose from the GUI, regardless
+  of how many aircraft were actually installed (this machine has c172p +
+  7 variants, Jaguar/JaguarFR, MirageIV, ufo, mibs, aisim - 14 launchable
+  ids total). Added `discover_aircraft(fg_root, extra_dir)` (scans
+  `Aircraft/*/*-set.xml`, pure/testable), a picker combo + "Custom aircraft
+  folder" field to `FlightGearLauncherPanel` (the custom folder is passed
+  as `--fg-aircraft=`, which FlightGear appends to its search path rather
+  than replacing FG_ROOT's own Aircraft/ - so an aircraft installed outside
+  FG_ROOT shows up too), and persistence via two new `AppSettingsStore`
+  keys. **Live-verified**: launched real FlightGear with `--aircraft=c172p`
+  explicitly selected through this new flag and confirmed telemetry came
+  back correctly over telnet.
+
+- **Airborne emitter visibility - the actual long-standing open item from
+  sessions 12-14, now closed with a real screenshot.** Two real bugs found
+  and fixed:
+  1. The model itself was `Models/Maritime/Misc/MarkerBuoy.xml` - a small
+     ocean marker buoy, not remotely aircraft-shaped, even once the
+     session-13 "load" trigger fix (which *was* already correct and
+     already installed) made it render at all. Swapped to
+     `Models/Aircraft/F-15-lowpoly.xml` - also stock FlightGear data (same
+     portability as the buoy), an actual low-poly aircraft shape meant for
+     exactly this (distant/AI traffic).
+  2. Confirmed the "load" trigger fix (`model_node.getNode("load",
+     1).remove();`) really was already correct and already installed at
+     `$FG_HOME/Nasal/flightcore_emitters.nas` - `ls /ai/models` and
+     `ls /models` over telnet showed all 8 `flightcore-emitter[N]` slots
+     and all 8 linked `/models/model[N]` entries present with the right
+     `*-deg-prop` links, confirming the script really did run at startup.
+  - **Live-verified with an actual screenshot** (not just property-tree
+    round-trips, which earlier sessions already had and which turned out
+    to prove less than assumed - see NOTES.md's new writeup): launched
+    real FlightGear, froze the aircraft's FDM immediately on connect
+    (unfrozen, it drifted into an unrecoverable stall/spin within under a
+    minute of no pilot input - killed and relaunched once after the first
+    attempt crashed mid-test), placed the emitter dead ahead at 50m, and
+    captured a clean forward-view screenshot showing the F-15 silhouette
+    unmistakably in frame. Moved it again (new lat/lon, +100ft, new
+    heading) and re-screenshotted - it visibly moved and re-oriented,
+    confirming live control genuinely works end-to-end, not just the
+    property writes.
+
+- **New "Patterns" tab** (`fgcore/gui/widgets/patterns_panel.py`,
+  `CollapsibleSection` added right after "Emitters"), per the user's
+  explicit ask: three always-visible cards (Circle/Racetrack/Figure-8),
+  each showing exactly the dimensions that define its shape - height
+  (altitude), length, diameter - with a custom center lat/lon (plus a "Use
+  Aircraft Position" button) instead of needing to first place an emitter
+  on the map, open its dialog, then click "Generate...". "Start Pattern
+  Here" creates a brand-new airborne emitter and immediately flies the
+  route in one click. Each pattern started this way is tagged with its
+  kind/dimensions (`_airborne_emitter_state[marker_id]["pattern_*"]`) so
+  the tab's own live table shows every active pattern's progress
+  independently, rather than only the existing Emitters tab's generic
+  Active Routes table (which stays as-is, unfiltered, for routes built by
+  hand). Double-clicking a row opens the same shared control dialog
+  EmittersPanel already owns (`EmittersPanel.open_control_dialog_for_marker`,
+  a new public entry point) - one dialog per emitter regardless of which
+  tab you reach it from.
+
+- **GUI polish pass**: found and fixed dead CSS - `style.qss` already
+  defined a `QPushButton#screenSwitchButton` style but no code actually
+  set that `objectName` anywhere (a leftover from an earlier screen-
+  switcher layout that was later replaced), so it never applied - wired it
+  to the Map/FlightGear View toggle buttons. Added a `#primaryButton` style
+  (theme's accent fill) applied to the three actions that actually start
+  something - Connect, Launch FlightGear, Start Pattern - so they stand out
+  from every other button instead of blending in. Added color-coded status
+  text (green/amber/red, like a cockpit annunciator) to the FlightGear
+  launcher's status label via a dynamic `status` Qt property + QSS
+  attribute selectors.
+
+- **Verification discipline note** (full writeup in NOTES.md): this
+  session's live emitter test is the first time this project's emitter
+  work has produced an actual clean screenshot rather than "property tree
+  confirmed, visual not yet obtained" - worth reading NOTES.md's new entry
+  before assuming a future property-tree-only test is sufficient proof of
+  visual behavior.
+
+**Left uncommitted, same as session 14** - not yet asked whether to
+commit. Working tree has both session 14's and this session's changes.
+
+## 2026-08-15 (session 14) - Fixed the telnet set()/get() reply-desync race for real; removed the duplicate GUI section titles
+
+Picked up session 13's open pickup list. No live FlightGear available this
+session, so worked only on the two items that could be fully built and
+verified without it (screen-driven items - airborne emitter visibility
+confirmation and the embedded-view pixel check - are still deferred to a
+session with real FlightGear and eyes on screen).
+
+- **Real fix for the `_drain_pending` telnet race** (`fgcore/network/
+  telnet_client.py`), previously just flagged in NOTES.md as "150ms drain
+  can still be too short under real FlightGear load". Root cause: it used
+  a fixed `quiet_for` (150ms) timeout on *every* `recv()`, including the
+  first, so a stray reply after `set()` that hadn't started arriving yet
+  within that window got abandoned mid-flight and left in the socket to
+  corrupt whatever the next `get()`/`set()`/`list_children()` read.
+  Replaced the quiet-window guess with the same technique the module's
+  own comment says is the actual protocol contract: every reply
+  (get/set/ls alike) is followed by a dangling `"/> "` prompt with no
+  trailing newline - so now `_drain_pending` reads until it sees that
+  prompt (same first-byte-vs-gap timeout split `_read_multiline` already
+  used, so a genuinely absent reply still can't hang forever). First
+  attempt at this had its own bug - checking for the prompt *before*
+  receiving anything let a stale dangling prompt left over from the
+  *previous* command fool it into returning instantly without draining
+  the new reply at all; caught by writing a real verification test
+  (below) rather than live, fixed by only checking after each new chunk.
+  **`scripts/simulate_fg.py`'s fake telnet server updated to match** -
+  it previously sent no reply/prompt at all for `set`, which is why this
+  bug wasn't visible in dev testing; now sends the same dangling `"/> "`
+  real FlightGear does, matching the module's already-confirmed protocol
+  notes.
+  - **Verified without live FlightGear**, two ways: (1) a standalone
+    verification script (not committed) with a fake server that
+    deliberately delays the `set` reply 400ms - well past the old fixed
+    150ms window - and confirmed a `get()` fired immediately after still
+    comes back correct instead of corrupted, and that `set()` measurably
+    waited out the full delay (401ms) rather than returning early by
+    luck; also covered a burst of several `set()`s followed by a `get()`,
+    the exact scenario the original NOTES.md entry described. (2)
+    `scripts/benchmark_telnet.py` against the (now-updated) dev
+    simulator: `set()` timing dropped from the previously-documented
+    fixed ~150ms tax down to match `get()` almost exactly (~0.1ms both,
+    30 iterations) - confirms the fast path is real, not just
+    correctness-preserving. Benchmark script's docstring/output updated
+    to drop the now-wrong "expect ~150ms slower" note.
+  - Still not confirmed against *real* FlightGear this session (no
+    instance running) - the dev-simulator/synthetic-delay verification
+    above is strong indirect evidence (it reproduces the documented
+    failure mode and shows it's fixed), but "live-verified" in this
+    project's usual sense is still open. Low risk if wrong: worst case is
+    a revert to the old quiet-window behavior, not new breakage, since
+    the terminator this relies on (`"/> "`) is something the codebase
+    already trusted and stripped elsewhere.
+- **Removed the duplicate GUI section titles** flagged as a known cosmetic
+  issue in session 13. `TelemetryPanel`, `AutopilotPanel`,
+  `NavigationPanel`, and `LoggingPanel` are all `QGroupBox` subclasses
+  that set their own title *and* get wrapped in a `CollapsibleSection`
+  with the same/similar title in `main_window.py` - so each showed its
+  name twice (e.g. "Data Logging" as both the collapsible header and the
+  inner box's own label). Fixed by dropping the `QGroupBox` title on all
+  four (the `CollapsibleSection` header already shows it); other
+  `CollapsibleSection`-wrapped panels (`RouteManagerPanel`,
+  `EmittersPanel`, `PropertyTreePanel`, `ConsolePanel`) are plain
+  `QWidget`s with no title of their own, so they were never affected.
+  Not re-screenshotted live this session (no display driven) - purely a
+  removed-string change with no layout/logic implications, low risk.
+
+---
+
 ## 2026-08-14 (session 13, continued even further) - Real live GUI review against the simulator; found and fixed a real map auto-fit zoom bug; world tile imagery visually confirmed for the first time
 
 Launched the actual MainWindow on-screen (not the offscreen Qt platform
@@ -1684,10 +1846,12 @@ instead of one long scrolling panel.
 - Real-FlightGear `get()` telnet latency not yet measured (only the
   simulator's near-zero number exists so far) - run
   `scripts/benchmark_telnet.py` against real FlightGear.
-- The `_drain_pending` 150ms fixed wait in every `set()` call is a
-  candidate for shortening (e.g. to ~20-30ms) once we've confirmed no real
-  FlightGear version replies late enough for that to matter - not changed
-  yet, pending a decision.
+- ~~The `_drain_pending` 150ms fixed wait in every `set()` call is a
+  candidate for shortening~~ **Resolved session 14:** replaced with reading
+  until FlightGear's own `"/> "` prompt terminator instead of guessing a
+  window length - removes the fixed wait entirely rather than just
+  shortening it. See session 14's entry above; still wants a real
+  FlightGear confirmation, not just simulator/synthetic-delay testing.
 - **New:** Performance tab (session 6) not yet seen running against a live
   FlightGear session - only offscreen-construction tested so far. Check
   next session that the numbers look sane and update.
