@@ -619,9 +619,25 @@ class MainWindow(QMainWindow):
             # (and the aircraft) move - see _set_active_target's docstring
             # for why this exists. Throttled to ~1/sec (not every telemetry
             # sample) via _last_heading_bug_push_time.
+            #
+            # Re-runs the FULL engage sequence every tick (not just a bare
+            # HEADING_BUG_PATH set) - deliberately, found live (session 16):
+            # the KAP 140 runs a ~10-real-second self-test after power-on
+            # before it's even usable, and on this specific aircraft's KAP
+            # 140 config can additionally get stuck needing a one-time BARO
+            # button press (see _kap140_activate's docstring) - so the very
+            # first engage attempt, fired the moment a waypoint is placed
+            # (likely well before self-test completes on a just-launched
+            # aircraft), can genuinely have nothing to press yet. Re-running
+            # the whole thing every ~1s is what makes this self-healing:
+            # once self-test naturally finishes, the next tick's call
+            # actually catches the panel in a pressable state and completes
+            # activation, without either polling for "is it ready yet"
+            # separately or the user needing to notice and retry manually.
+            # Cheap to repeat once already active - _kap140_activate only
+            # sleeps on the one tick where a transition actually fires.
             if self._autopilot is not None and time.monotonic() - self._last_heading_bug_push_time >= 1.0:
-                self._autopilot.set_property(HEADING_BUG_PATH, bearing)
-                self._last_heading_bug_push_time = time.monotonic()
+                self._engage_fly_to_heading(bearing)
             # 1 kt = 1.852 km/h - below ~1 kt groundspeed there's no
             # meaningful ETA, so show "--" instead of a huge/divide-by-
             # near-zero number.

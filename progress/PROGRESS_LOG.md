@@ -7,6 +7,86 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-18 (session 17) - Real world map tiles, KAP 140 root-caused deeper (a genuine self-test gate was silently blocking it), and a bigger open question found: the aircraft may be spinning independent of the autopilot entirely
+
+Same-day follow-up to session 16. User asked for a real world map (not just
+India) loaded and usable fully offline, said space wasn't a concern, and
+asked whether the rig (i9-14th-gen/32GB/RTX 4060) could handle more
+concurrent emitters (answered: yes, easily - the 8-emitter cap was a
+software limit, raised to 32 in session 16). Also asked for further
+improvements at Claude's own judgment, which led to re-testing session
+16's "Fly To" fix with a real flight - and finding it deeper and more
+interesting than expected.
+
+- **World map tiles fetched via `scripts/fetch_map_tiles.py --region
+  world`**, zoom 0-6 first (5461 tiles, confirmed working), then extended
+  to zoom 7 (21845 tiles total) since the user said space wasn't a
+  concern - fetch was still running in the background as this entry was
+  written; check `fgcore/data/tile_cache` tile count / the fetch script's
+  own completion output to confirm it finished, and commit the new tiles
+  once it has (the existing 58 India tiles are already committed to this
+  repo - session 13 - so the precedent here is to ship the tile cache
+  *with* the repo rather than leave it gitignored, meaning a fresh clone
+  has the world map offline immediately, not just "the running app never
+  touches the network" which was already true).
+- **Confirmed by inspection**: the running app has zero network code
+  anywhere in its map-rendering path (`map_view.py`/`web_mercator.py`/
+  `background.py`) - tiles are read from the local cache only, fetching is
+  entirely the separate one-time script's job. "Useful offline" was
+  already true by design; committing the tiles to the repo extends that
+  to "offline from the moment you clone it," not just "offline once
+  connected once."
+
+- **Re-tested session 16's Fly To fix live** (the one gap flagged when
+  that session ended) and found something real and more interesting than
+  "does it work": launched real FlightGear, connected the actual
+  MainWindow, placed a waypoint, and watched heading over real time via a
+  diagnostic telnet connection polling the KAP 140's own panel state
+  alongside it. Found a **second, previously-undocumented KAP 140 bug**:
+  the panel gets stuck at state 4 (a "waiting for barometric-setting
+  confirmation" state that only exists on this aircraft's specific KAP 140
+  model config, confirmed by reading FlightGear's own
+  `kap140-proprules.xml` line by line) unless `panel/button-baro` is
+  pressed once - nothing in this project ever did that. **Fixed**:
+  `AutopilotController._kap140_activate` now presses BARO (if stuck at 4)
+  before AP (the existing 5->6 step) - confirmed live, state now reliably
+  reaches 5. Also made `_on_sample`'s periodic heading-bug push re-run the
+  *whole* engage sequence every ~1s instead of just the bare property
+  (self-healing against the ~10-real-second self-test timing, so the very
+  first engage attempt - fired the moment a waypoint is placed, likely
+  before self-test finishes - isn't the only chance it gets).
+- **Found, but did NOT fix**: state 5 doesn't reliably advance to 6
+  (active) either - `kap140-proprules.xml`'s "AP on" filter also requires
+  `panel/state == panel/state-old`, and `state-old` only appears to be
+  written by two filters in the whole file (a cold-reset-to-0 and one
+  disconnect-specific case), neither of which explains how it's supposed
+  to catch up to 5 after a normal power-up. Not root-caused before this
+  session's time ran out - see NOTES.md.
+- **The more important finding**: while diagnosing the above, watched
+  `/controls/flight/aileron` stay at exactly 0 for 24+ seconds while the
+  aircraft's heading did *complete, repeated 360-degree rotations* and
+  roll swung between -25 and -46 degrees. Zero aileron input, sustained
+  rotation - this is not a controlled turn (correct or incorrect) at all,
+  it reads as an uncommanded spin the airframe is doing on its own,
+  independent of anything the KAP 140 or generic autopilot lock is or
+  isn't doing. If this is right, session 15/16's earlier "the aircraft
+  crashed within under a minute of no pilot input" observations and this
+  session's "heading swings away from target instead of toward it" are
+  likely the *same* underlying cause - something about how this app
+  launches the aircraft (`--altitude=3000 --vc=100 --heading=270`,
+  combined with c172p's own instant-start Nasal sequence) may leave it in
+  a genuinely unstable initial state, not something any amount of
+  autopilot fixing can paper over. **This is the real next thing to
+  investigate**, not further KAP 140 archaeology - ideally with eyes on
+  the actual on-screen aircraft (attitude indicator, external view) rather
+  than telemetry numbers alone, to see directly what the airframe is
+  doing.
+
+**Left uncommitted at the point this entry was written**: the KAP 140
+baro-button fix (a real, confirmed improvement, kept regardless of the
+open questions above) and this session's docs. World map tiles pending
+the background fetch finishing.
+
 ## 2026-08-18 (session 16) - Fixed the main aircraft never actually flying to waypoints, patterns for the SUT too, custom waypoints, emitter cross-reference, 4-tab GUI reorg, embedded view resize fix
 
 Follow-up to session 15's work, same day. User reported the main

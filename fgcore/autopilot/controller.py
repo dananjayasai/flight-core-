@@ -122,6 +122,11 @@ ILS_APPROACH_DECISION_HEIGHT_AGL_FT = 200.0
 # precondition isn't holding.
 KAP140_STATE_PATH = "/autopilot/kap140/panel/state"
 KAP140_BUTTON_AP_PATH = "/autopilot/kap140/panel/button-ap"
+# Session 16 addition - see _kap140_activate's docstring for the real bug
+# this closes: on this aircraft's specific KAP 140 config, the panel gets
+# stuck at state 4 (waiting for a barometric-setting confirmation) forever
+# unless this button is pressed once, which nothing did before.
+KAP140_BUTTON_BARO_PATH = "/autopilot/kap140/panel/button-baro"
 KAP140_CWS_PATH = "/autopilot/kap140/settings/cws"
 KAP140_LATERAL_MODE_PATH = "/autopilot/kap140/settings/lateral-mode"
 KAP140_FROM_HDG_PATH = "/autopilot/kap140/settings/from-hdg"
@@ -130,9 +135,16 @@ KAP140_VERTICAL_MODE_PATH = "/autopilot/kap140/settings/vertical-mode"
 KAP140_TARGET_ALTITUDE_PATH = "/autopilot/internal/target-altitude"
 KAP140_HDG_MODE = 2
 KAP140_ALT_MODE = 2
+_KAP140_BARO_CONFIRM_STATE = 4
 _KAP140_STANDBY_STATE = 5
 _KAP140_ACTIVE_STATE = 6
 _KAP140_ACTIVATE_SETTLE_SEC = 0.4  # must exceed the 0.25s debounce in kap140-proprules.xml
+# The state4->5 transition (kap140-proprules.xml's "state5" filter) only
+# checks button-baro > 0, no debounce delay required (unlike the AP
+# button's 0.25s) - this is just a short settle so the immediately-
+# following re-check of KAP140_STATE_PATH reflects FlightGear's own
+# property-rules recalculation, not a protocol requirement.
+_KAP140_BARO_CONFIRM_SETTLE_SEC = 0.3
 
 # Airborne emitter live control - drives fgcore/protocol/flightcore_emitters.nas
 # (installed into FlightGear's $FG_HOME/Nasal/, not FG_ROOT - see that
@@ -330,11 +342,47 @@ class AutopilotController(QObject):
         aircraft without a KAP 140 this path won't exist as a meaningful
         property and get_float will raise, which we treat as "not this
         aircraft" and just move on.
+
+        State 4 handling (found live, session 16): between power-on and
+        STBY (5), the panel runs a ~10-real-second self-test sequence
+        (states 0->1->2->3, ~4s/4s/2s - see kap140-proprules.xml's
+        state1-timer/state2-timer/state3-timer), then lands on either 5
+        directly or, on this specific KAP 140 model/config (confirmed:
+        c172p's - `state4-5` filter's condition is `params/model == 3 and
+        not baro-tied`), state 4 - a "waiting for the barometric setting to
+        be confirmed" state that's otherwise invisible from the cockpit
+        panel description this project's own KAP140_* constants were
+        reverse-engineered from. Real bug this caused: this method never
+        pressed that button, so on this aircraft the panel got stuck at
+        state 4 forever, engage_kap140_heading/_altitude silently did
+        nothing (the `state == _KAP140_STANDBY_STATE` check below never
+        matched), and - critically - *nothing else was flying the
+        aircraft either* (see set_axis_mode's HEADING_LOCK_PATH docstring
+        caveat: this aircraft's own autopilot config may not read that
+        generic property at all), so the aircraft was genuinely
+        unautomated the whole time - confirmed live via a diagnostic
+        telnet poll showing panel/state stuck at 4 for 30+ seconds while
+        roll grew to -42 degrees (an uncommanded, worsening spiral - not a
+        controlled turn). Fixed the same way as the AP button: press
+        panel/button-baro (kap140-proprules.xml's "state5" filter only
+        checks `button-baro > 0`, no debounce delay unlike the AP button),
+        then re-check state.
         """
         try:
             state = client.get_float(KAP140_STATE_PATH)
         except (TelnetError, ValueError):
             return
+        if state == _KAP140_BARO_CONFIRM_STATE:
+            try:
+                now = client.get_float("/sim/time/elapsed-sec")
+            except (TelnetError, ValueError):
+                return
+            client.set(KAP140_BUTTON_BARO_PATH, now)
+            time.sleep(_KAP140_BARO_CONFIRM_SETTLE_SEC)
+            try:
+                state = client.get_float(KAP140_STATE_PATH)
+            except (TelnetError, ValueError):
+                return
         if state == _KAP140_STANDBY_STATE:
             try:
                 now = client.get_float("/sim/time/elapsed-sec")

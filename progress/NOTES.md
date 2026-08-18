@@ -186,6 +186,88 @@ budget went to the emitter model swap and the embedded-view resize fix
 instead) - next real session with time for an extended flight should
 place a waypoint and just watch it turn.
 
+**Session 17 follow-up - did that real extended-flight test, found more.**
+Launched real FlightGear, connected the actual `MainWindow` (not a mock),
+placed a waypoint, and watched heading over real time via a second,
+independent synchronous telnet connection polling KAP 140 diagnostics
+alongside it. Two real findings, one fixed, one not, plus a third that
+reframes the whole investigation:
+
+1. **Fixed**: the KAP 140 panel was getting stuck at `panel/state == 4`
+   forever. Root-caused by reading `Aircraft/c172p/Models/Interior/Panel/
+   Instruments/kap140/kap140-proprules.xml` line by line (the same
+   discipline this project's KAP140_* constants were originally reverse-
+   engineered with): after the ~10-real-second self-test sequence (states
+   0->1->2->3, timed at 4s/4s/2s via `state1-timer`/`state2-timer`/
+   `state3-timer`), the `state4-5` filter decides between landing on state
+   5 (standby, ready) directly, or state 4 - a "waiting for barometric
+   setting confirmation" state that only applies when `/params/model == 3
+   and not baro-tied`, which is true for this aircraft's KAP 140 config.
+   Nothing in this project ever pressed `panel/button-baro`, so state 4
+   was a dead end - `engage_kap140_heading`/`_altitude`'s existing state==5
+   check never matched, silently. Confirmed live, twice: a manual
+   synchronous test (no Qt, no async worker thread, just a raw telnet
+   client with generous timeouts) that waits the real 14 seconds and
+   presses the buttons by hand showed state going `4 -> [button-baro
+   press] -> 5` exactly as the XML predicts. Fixed in
+   `AutopilotController._kap140_activate` (presses baro before AP now) and
+   `main_window.py`'s periodic Fly To tick (re-runs the *whole* engage
+   sequence every ~1s instead of just the bare heading-bug property, so a
+   too-early first attempt - fired the instant a waypoint is placed, very
+   likely before self-test finishes on a freshly-launched aircraft - isn't
+   the only chance it gets; cheap to repeat since `_kap140_activate` only
+   sleeps on the one tick a transition actually fires).
+
+2. **Found, not fixed**: state 5 doesn't reliably advance to 6 (active)
+   either, even with the AP button pressed correctly (confirmed via the
+   same manual test - state stayed at `'5'` after pressing button-ap and
+   waiting past the documented 0.25s debounce). Reading the "AP on"
+   filter's full enable condition (not just the button/debounce part
+   quoted in `_kap140_activate`'s own comment) turned up one more
+   requirement: `panel/state == panel/state-old`. Searching the whole file
+   for what writes `state-old` turns up exactly two filters - a cold-reset
+   (unpowered -> both state and state-old become 0) and one narrow
+   disconnect-specific case (`ap-disc` handling, state==6 and
+   state-old==5) - neither of which explains how `state-old` is supposed
+   to catch up to 5 after a normal power-up sequence. Not root-caused
+   before this session's time ran out; possibilities not yet checked: an
+   alias defined in the included `kap140-config.xml` remapping some other
+   property onto `state-old` (a grep for the literal property path would
+   miss that), or a filter in a different file entirely (`kap140.xml`,
+   `kap140-autopilot.xml`) that this session didn't read.
+
+3. **The bigger finding, and probably the real story**: while diagnosing
+   #2, the manual test also polled `/controls/flight/aileron` every
+   second alongside heading/roll - it read exactly `0` for the entire
+   24-second watch window, while heading did *complete, repeated
+   360-degree rotations* (180 -> 152 -> ... -> 5.6 -> 344.7 -> ... wrapping
+   around again and again) and roll swung between -25 and -46 degrees the
+   whole time. Zero aileron input with sustained, repeated full rotation
+   is not a controlled turn in any direction - it reads as an uncommanded
+   spin the airframe itself is doing, independent of whether the KAP 140
+   or the generic autopilot lock is active, on standby, or doing nothing
+   at all. This showed up identically across every live test this session
+   and the previous one (session 16's own first live test showed the same
+   pattern before any KAP 140 diagnostics were added), regardless of
+   which specific autopilot state the panel happened to be stuck in at
+   the time - consistent with the rotation being caused by something
+   entirely upstream of the autopilot. **Worth connecting to session
+   15/16's own earlier note** ("Unattended flight isn't stable" - the
+   c172p, launched airborne with no pilot input, drifted into an
+   unrecoverable stall/spin within under a minute) - that may not have
+   been "nobody was flying it" so much as "the launch sequence itself
+   (`--altitude=3000 --vc=100 --heading=270` combined with c172p's own
+   instant-start Nasal `state_manager()`) leaves the aircraft in a
+   genuinely unstable initial state" - a hypothesis, not confirmed, but
+   the aileron-stays-zero-while-it-spins observation is hard to explain
+   any other way. **This is the real next investigation**, not further
+   property-rules archaeology on the KAP 140 - ideally with eyes on the
+   actual on-screen attitude indicator / external view (not telemetry
+   numbers alone) to see directly what the airframe is doing from the
+   first second after spawn, and whether it reproduces with a normal
+   manual GUI launch (not just this session's scripted ones) or with
+   different `--vc`/`--altitude` starting values.
+
 ## Why did telemetry never show up with real FlightGear?
 
 Root cause was an invalid XML comment in
