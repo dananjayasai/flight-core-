@@ -268,6 +268,29 @@ reframes the whole investigation:
    manual GUI launch (not just this session's scripted ones) or with
    different `--vc`/`--altitude` starting values.
 
+**Addendum, same session - point 3 above narrowed down.** Re-ran the same
+live test with the Jaguar instead (launched at 250kt instead of the
+c172p's 100kt default - close to/below stall speed for a fast jet, which
+would have confounded the result) - the Jaguar has no KAP140 at all (its
+autopilot block is commented out in its own Systems file, so it falls
+back to plain `generic-autopilot.xml`), isolating the core Fly To
+mechanism from every KAP140 complication above. Result: heading climbed
+smoothly and correctly toward the target the whole time watched (270 ->
+283.5, roll building proportionally 0 -> 8.1 degrees like an actual
+coordinated turn), nothing like the c172p's uncommanded zero-aileron
+spins. Telemetry then went stale (same reading repeated for the rest of
+the watch window - FlightGear itself appears to have hitched, not
+crashed, no error surfaced) before the turn could be watched to
+completion, but the meaningful part - correct-direction, physically
+sane turn onset - is confirmed on real flight dynamics. **Read together,
+this points at the c172p/KAP140 combination specifically** (most likely
+the still-unsolved `state == state-old` gate from point 2) rather than
+a general instability in how this app launches aircraft - point 3's
+"maybe nothing is flying the plane at all" hypothesis looks less likely
+now that a *different* aircraft, launched the same way, turned correctly.
+Re-test the c172p once the state-old mystery is solved rather than
+assuming the spin is launch-flags-related.
+
 ## Why did telemetry never show up with real FlightGear?
 
 Root cause was an invalid XML comment in

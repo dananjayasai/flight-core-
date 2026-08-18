@@ -85,7 +85,41 @@ interesting than expected.
 **Left uncommitted at the point this entry was written**: the KAP 140
 baro-button fix (a real, confirmed improvement, kept regardless of the
 open questions above) and this session's docs. World map tiles pending
-the background fetch finishing.
+the background fetch finishing. *(Since committed as `01e8f4b` - see the
+addendum below.)*
+
+**Addendum, same session**: user's own instinct after reading the above -
+"use jaguar leave kap140 for now" - turned out to be exactly the right
+isolation test. Re-ran the same live Fly To test with the Jaguar instead
+of the c172p (launched faster too - 250kt instead of the c172p defaults'
+100kt, since 100kt is likely close to or below a fast jet's stall speed,
+which would have confounded "is the autopilot working" with "is the
+aircraft simply too slow to fly"). The Jaguar has no KAP140 at all (its
+own autopilot block is commented out in its Systems file - see
+controller.py's own long-standing comment - so it falls back to
+FlightGear's plain generic-autopilot.xml), making this a clean test of
+the core Fly To mechanism alone.
+
+**Result: it worked.** Heading climbed smoothly and correctly toward the
+target bearing (270 -> 271.7 -> 272.4 -> ... -> 283.5, the right direction
+the whole time) while roll built up proportionally like a normal
+coordinated turn (0 -> 0.32 -> ... -> 8.11 degrees) - nothing like the
+c172p's uncommanded, zero-aileron 360-degree spins. Telemetry then froze
+(same stale reading repeated for the rest of the ~45s watch window - looks
+like FlightGear itself hitched/paused, possibly scenery/TerraSync loading
+for a new area, not a crash or an error) before the turn could be watched
+all the way to completion, but the meaningful part - does the aircraft
+actually start turning the right way in response to Fly To - is now
+confirmed live on real flight dynamics.
+
+**Read together with the c172p findings**, this significantly narrows the
+open question from session 17's main entry: the Fly To *code* is very
+likely fine - the c172p-specific spin is now more likely a c172p/KAP140-
+specific issue (matching the never-fully-resolved `state == state-old`
+gate) than a general flaw in how this app launches or commands aircraft.
+Worth re-testing the c172p again after the state-old mystery is eventually
+solved, rather than assuming the spin is a launch-flags problem that would
+also affect the Jaguar - it didn't.
 
 ## 2026-08-18 (session 16) - Fixed the main aircraft never actually flying to waypoints, patterns for the SUT too, custom waypoints, emitter cross-reference, 4-tab GUI reorg, embedded view resize fix
 
