@@ -519,11 +519,37 @@ class MainWindow(QMainWindow):
         self._flight_view_stack.addWidget(self._map_panel)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
 
+        # "Add launch button in flight gear view down below" (session 19,
+        # user's own words) - a compact Launch/Stop bar pinned under the
+        # Map/FlightGear View stack, so switching to the FlightGear View
+        # (or just flying) never needs a trip to the Aircraft (SUT) tab's
+        # full launcher panel just to start/stop FlightGear. Drives the
+        # exact same FlightGearLauncher/_on_flightgear_launch_requested
+        # path that panel's own Launch/Stop buttons do - paths/aircraft
+        # are still configured there (one-time setup), this is purely a
+        # second, more convenient trigger for the same action.
+        self._flight_tab_launch_button = QPushButton("Launch FlightGear")
+        self._flight_tab_launch_button.setObjectName("primaryButton")
+        self._flight_tab_launch_button.clicked.connect(self._on_flightgear_launch_requested)
+        self._flight_tab_stop_button = QPushButton("Stop")
+        self._flight_tab_stop_button.setEnabled(False)
+        self._flight_tab_stop_button.clicked.connect(self._flightgear_launcher.stop)
+        self._flight_tab_status_label = QLabel("Not Running")
+        self._flight_tab_status_label.setObjectName("apLiveReadout")
+
+        launch_bar = QHBoxLayout()
+        launch_bar.addWidget(QLabel("FlightGear:"))
+        launch_bar.addWidget(self._flight_tab_status_label)
+        launch_bar.addStretch(1)
+        launch_bar.addWidget(self._flight_tab_launch_button)
+        launch_bar.addWidget(self._flight_tab_stop_button)
+
         flight_tab = QWidget()
         layout = QVBoxLayout(flight_tab)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(toggle_row)
         layout.addWidget(self._flight_view_stack, stretch=1)
+        layout.addLayout(launch_bar)
         return flight_tab
 
     def _build_sections_tab(self, sections: list[tuple[str, QWidget, bool]]) -> QWidget:
@@ -636,8 +662,10 @@ class MainWindow(QMainWindow):
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
         # time telemetry starts flowing - a fresh trail per connection is
-        # less confusing than trying to bridge that gap.
+        # less confusing than trying to bridge that gap. Same reasoning
+        # extends to every emitter's own trail (session 19).
         self._map_panel.map_view.clear_trail()
+        self._map_panel.map_view.clear_all_emitter_trails()
         self._ils_approach_active = False
         self._route_manager_panel.set_ils_approach_active(False)
         self._connection_bar.connect_button.setText("Connect")
@@ -982,6 +1010,7 @@ class MainWindow(QMainWindow):
             self._emitters_panel.close_control_dialog(marker_id)
             if self._autopilot is not None:
                 self._autopilot.clear_airborne_emitter(state["slot"])
+            self._map_panel.map_view.clear_emitter_trail(marker_id)
         self._marker_store.remove(marker_id)
         self._refresh_markers()
 
@@ -1030,6 +1059,11 @@ class MainWindow(QMainWindow):
             "route_index": 0,
             "route_repeat": True,
         }
+        # Starts the trail from the placement point (session 19) rather
+        # than only after the first tick moves it - a stationary emitter
+        # still gets a (single-point, invisible until it moves) trail
+        # ready to extend the moment it starts flying a route.
+        self._map_panel.map_view.record_emitter_position(marker_id, lat, lon)
         if self._autopilot is not None:
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
 
@@ -1183,6 +1217,7 @@ class MainWindow(QMainWindow):
                 )
             state["lat"], state["lon"] = new_lat, new_lon
             self._marker_store.update_position(marker_id, new_lat, new_lon)
+            self._map_panel.map_view.record_emitter_position(marker_id, new_lat, new_lon)
             if self._autopilot is not None:
                 self._autopilot.set_airborne_emitter_position(
                     state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"]
@@ -1325,6 +1360,14 @@ class MainWindow(QMainWindow):
     def _on_flightgear_status_changed(self, status: str) -> None:
         if status not in ("Running", "Starting"):
             self._flightgear_view_container.clear()
+        # Keeps the Flight tab's own launch bar (session 19) in sync with
+        # the same status FlightGearLauncherPanel's own label already
+        # shows - two displays of one status_changed signal, not two
+        # independent states that could disagree.
+        self._flight_tab_status_label.setText(status)
+        running_or_starting = status in ("Running", "Starting")
+        self._flight_tab_launch_button.setEnabled(not running_or_starting)
+        self._flight_tab_stop_button.setEnabled(running_or_starting)
 
     def _on_view_toggle_changed(self, button, checked: bool) -> None:
         if not checked:

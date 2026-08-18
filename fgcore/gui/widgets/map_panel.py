@@ -97,7 +97,11 @@ class MapPanel(QWidget):
         self._fullscreen_host: QWidget | None = None
 
         self.map_view = MapView()
-        self.map_view.setToolTip("Right-click to add a waypoint or emitter here.")
+        self.map_view.setToolTip(
+            "Right-click to add a waypoint or emitter here, or Fly Pattern Here.\n"
+            "An emitter added this way is stationary - for one that flies a pattern, "
+            "use the Fly Pattern Here submenu or the Patterns tab."
+        )
         self.map_view.hover_position_changed.connect(self._on_hover)
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
         self.map_view.emitter_context_requested.connect(self._on_emitter_context)
@@ -151,6 +155,14 @@ class MapPanel(QWidget):
         self._show_aircraft_check = QCheckBox("Aircraft && Trail")
         self._show_aircraft_check.setChecked(True)
         self._show_aircraft_check.toggled.connect(self.map_view.set_show_aircraft_trail)
+        # Session 19, user's own explicit ask: "add the trails for SUT and
+        # airborne emitter aswell give a togglable button" - separate from
+        # the aircraft's own trail toggle above since you might want to
+        # see where every emitter has been without the aircraft's own
+        # (often much longer/busier) trail cluttering the same view.
+        self._show_emitter_trails_check = QCheckBox("Emitter Trails")
+        self._show_emitter_trails_check.setChecked(True)
+        self._show_emitter_trails_check.toggled.connect(self.map_view.set_show_emitter_trails)
         self._show_markers_check = QCheckBox("Points on Map")
         self._show_markers_check.setChecked(True)
         self._show_markers_check.toggled.connect(self.map_view.set_show_markers)
@@ -158,6 +170,7 @@ class MapPanel(QWidget):
         map_display_toggles = QHBoxLayout()
         map_display_toggles.addWidget(QLabel("Show:"))
         map_display_toggles.addWidget(self._show_aircraft_check)
+        map_display_toggles.addWidget(self._show_emitter_trails_check)
         map_display_toggles.addWidget(self._show_markers_check)
         map_display_toggles.addStretch(1)
 

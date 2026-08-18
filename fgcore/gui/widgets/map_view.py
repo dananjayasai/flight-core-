@@ -166,10 +166,18 @@ class MapView(QWidget):
         self._background_bounds: dict | None = None
         self._markers: list[MapMarker] = []
         self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
+        # Per-airborne-emitter trails (session 19, user's own explicit ask
+        # for "trails for SUT and airborne emitter as well") - keyed by
+        # marker id since there can be several emitters flying at once,
+        # each with its own independent trail rather than one shared line.
+        # Same maxlen/decimation-on-paint approach as the aircraft's own
+        # _trail above, just one deque per emitter instead of a single one.
+        self._emitter_trails: dict[int, deque[tuple[float, float]]] = {}
         self._aircraft_pos: tuple[float, float] | None = None
         self._aircraft_heading = 0.0
         self._has_aircraft = False
         self._show_aircraft_trail = True
+        self._show_emitter_trails = True
         self._show_markers = True
         # "Lock Map" - disables wheel-zoom and drag-pan so the view can't be
         # nudged by an accidental scroll/drag; +/- buttons and Reset
@@ -265,6 +273,28 @@ class MapView(QWidget):
         self._trail.clear()
         self.update()
 
+    def record_emitter_position(self, marker_id: int, lat: float, lon: float) -> None:
+        """Appends to marker_id's own trail, creating it on first use -
+        called every airborne-emitter tick (MainWindow._on_airborne_
+        emitter_tick, ~1Hz) alongside the existing position update, same
+        "update position + append trail in one call" shape as
+        set_aircraft_position above."""
+        trail = self._emitter_trails.setdefault(marker_id, deque(maxlen=_TRAIL_MAXLEN))
+        trail.append((lat, lon))
+        self.update()
+
+    def clear_emitter_trail(self, marker_id: int) -> None:
+        """Drops marker_id's trail entirely - called when that emitter's
+        marker is removed, so a stale trail doesn't linger for an emitter
+        that no longer exists (same reasoning as clearing its target line
+        would if it were the active Fly To target)."""
+        self._emitter_trails.pop(marker_id, None)
+        self.update()
+
+    def clear_all_emitter_trails(self) -> None:
+        self._emitter_trails.clear()
+        self.update()
+
     def set_active_target(self, lat: float, lon: float, label: str) -> None:
         self._target_pos = (lat, lon)
         self._target_label = label
@@ -281,6 +311,10 @@ class MapView(QWidget):
 
     def set_show_aircraft_trail(self, enabled: bool) -> None:
         self._show_aircraft_trail = enabled
+        self.update()
+
+    def set_show_emitter_trails(self, enabled: bool) -> None:
+        self._show_emitter_trails = enabled
         self.update()
 
     def set_show_markers(self, enabled: bool) -> None:
@@ -515,6 +549,8 @@ class MapView(QWidget):
             center_x, center_y = self._center_world_px()
             painter.drawPixmap(QPointF(render_x - center_x, render_y - center_y), self._static_pixmap)
 
+        if self._show_emitter_trails:
+            self._paint_emitter_trails(painter)
         if self._show_aircraft_trail:
             self._paint_trail(painter)
             self._paint_aircraft(painter)
@@ -655,19 +691,36 @@ class MapView(QWidget):
         return pixmap
 
     def _paint_trail(self, painter: QPainter) -> None:
-        raw_points = self._trail
+        self._paint_point_trail(painter, self._trail, 255, 190, 60)
+
+    def _paint_emitter_trails(self, painter: QPainter) -> None:
+        """One independent trail per airborne emitter (session 19) - same
+        fading-line technique as the aircraft's own _paint_trail, just
+        looped over every emitter's own deque and drawn in the airborne-
+        emitter marker color (_MARKER_COLORS[EMITTER_AIRBORNE]) instead of
+        the aircraft trail's color, so it's visually obvious which line
+        belongs to the aircraft and which to a given emitter even with
+        several on screen at once."""
+        color = _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
+        for trail in self._emitter_trails.values():
+            self._paint_point_trail(painter, trail, color.red(), color.green(), color.blue())
+
+    def _paint_point_trail(self, painter: QPainter, raw_points, red: int, green: int, blue: int) -> None:
+        """Shared fading-line renderer behind _paint_trail/
+        _paint_emitter_trails - decimates to _TRAIL_MAX_SEGMENTS points
+        (islice only materializes the strided subset, unlike
+        list(raw_points)[::stride], so this doesn't first copy every
+        _TRAIL_MAXLEN point just to throw most of them away) and fades
+        from faint to full alpha along its length so the direction of
+        travel (older = fainter) is visible at a glance."""
         raw_len = len(raw_points)
         if raw_len < 2:
             return
-        # islice only materializes the strided subset - unlike
-        # list(raw_points)[::stride], this doesn't first copy all
-        # _TRAIL_MAXLEN points just to throw most of them away, which
-        # defeats the point of decimating draw calls per paintEvent.
         stride = max(1, raw_len // _TRAIL_MAX_SEGMENTS)
         points = list(islice(raw_points, 0, None, stride))
         # Always keep the most recent point (deque's O(1) end access) in
         # the decimated set so the trail's leading edge never visibly lags
-        # behind the aircraft icon while it's still building up.
+        # behind the aircraft/emitter icon while it's still building up.
         last_point = raw_points[-1]
         if points[-1] != last_point:
             points.append(last_point)
@@ -677,8 +730,7 @@ class MapView(QWidget):
         painter.setBrush(Qt.NoBrush)
         for i in range(1, n):
             alpha = int(60 + 195 * (i / n))
-            color = QColor(255, 190, 60, alpha)
-            pen.setColor(color)
+            pen.setColor(QColor(red, green, blue, alpha))
             painter.setPen(pen)
             p1 = self._to_pixel(*points[i - 1])
             p2 = self._to_pixel(*points[i])

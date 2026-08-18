@@ -378,7 +378,10 @@ class EmittersPanel(QWidget):
         # -- live table -----------------------------------------------------
 
         self._hint = QLabel(
-            'Right-click the map and choose "Add Emitter" to add one. '
+            'Right-click the map and choose "Add Emitter" to add one - it starts '
+            "stationary (Speed 0 kt below) until you give it a route. "
+            "For a pre-made moving pattern instead, use the Patterns tab or the "
+            'map\'s right-click "Fly Pattern Here". '
             "Range/AOA update live once connected and receiving telemetry. "
             "Double-click an Airborne Emitter row to control it."
         )

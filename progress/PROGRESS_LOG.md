@@ -7,6 +7,61 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-19 (session 20) - Emitter/pattern confusion root-caused (distance and static-vs-moving, not bugs), per-emitter trails, launch button in Flight tab
+
+Next-day follow-up. User reported (from their own live, already-restarted
+session) still not seeing an airborne emitter reflected in FlightGear, and
+patterns "not working" - diagnosed both live against their actual running
+FlightGear (read-only telnet checks, same server their own app talks to),
+found neither was actually a bug:
+
+- **Emitter not visible in FlightGear's 3D view**: checked the active
+  emitter slot's real position against the aircraft's - ~30-40km apart.
+  The model link itself was confirmed correct (right path, right
+  `*-deg-prop` wiring, matching session 15's fix). At that range even a
+  real aircraft is at or beyond normal visual range - not a rendering
+  bug, just too far away to see. No code changed for this one; explained
+  to the user (move the emitter closer, or fly toward it).
+- **"Patterns aren't working"**: the specific emitter checked was
+  completely stationary (identical position across a 10-second poll) -
+  because it had been placed as a plain static emitter (map right-click
+  "Add Emitter", which has always started emitters at speed 0) rather
+  than through the Patterns tab's "Start Pattern Here". Verified the
+  pattern-following code itself still works correctly with a clean
+  offscreen test (position measurably advances tick over tick along a
+  generated route). **Then the user started an actual Circle pattern
+  live** and a follow-up poll confirmed it: heading changing
+  (146°→168°) and position advancing continuously - patterns do work,
+  the static-vs-moving distinction was just unclear from the GUI.
+  Clarified the map's own tooltip and the Emitters tab's hint text to
+  spell out that a plain "Add Emitter" starts stationary, and point at
+  the Patterns tab / "Fly Pattern Here" for a moving one.
+- **New: per-emitter flight trails, with their own toggle** (user's
+  explicit ask, matching the main aircraft's existing trail) -
+  `MapView.record_emitter_position`/`clear_emitter_trail` (one deque per
+  marker id, same fading-line rendering as the aircraft's trail, refactored
+  into a shared `_paint_point_trail` helper so both draw identically
+  without duplicated code), a new "Emitter Trails" checkbox in the map
+  toolbar next to the existing "Aircraft & Trail"/"Points on Map" ones.
+  Trail starts at placement, extends every airborne-emitter tick, clears
+  when that emitter's marker is removed or on disconnect. Verified
+  offscreen (trail grows with each tick, toggle flips the flag, removal
+  clears it).
+- **New: Launch/Stop bar in the Flight tab itself** (user's explicit ask -
+  "add launch button in flight gear view down below") - pinned under the
+  Map/FlightGear View stack so starting/stopping FlightGear (or seeing its
+  status) never needs a trip to the Aircraft (SUT) tab's full launcher
+  panel. Drives the same `_on_flightgear_launch_requested`/
+  `FlightGearLauncher.stop` path as that panel's own buttons; status
+  stays in sync via the existing `status_changed` signal now updating both
+  displays. Verified offscreen (status/button-enabled sync across
+  Starting/Running/Not Running, visual screenshot confirms placement).
+
+All of this session's changes are logic-level or map/UI-rendering, so all
+verified offscreen except the live diagnostic reads against the user's
+actual running FlightGear session - no scripted FlightGear launch needed
+this session.
+
 ## 2026-08-18 (session 19) - Two real live-reported bugs found and fixed: target line surviving marker removal, and targets set while disconnected never actually reaching FlightGear
 
 Same-day follow-up to session 18. User reported through their own live,
