@@ -7,6 +7,72 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-18 (session 19) - Two real live-reported bugs found and fixed: target line surviving marker removal, and targets set while disconnected never actually reaching FlightGear
+
+Same-day follow-up to session 18. User reported through their own live,
+already-restarted FlightCore: an airborne emitter they added still wasn't
+showing, and after removing a waypoint the dashed target line stayed on
+the map - "the waypoint is still not working". Investigated by passively
+screenshotting the user's actual live window (no input simulated) and
+reading their live FlightGear session's properties directly (read-only,
+same telnet server their own app talks to).
+
+- **The emitters/waypoints WERE actually rendering** - a screenshot of the
+  user's live map showed 2 "Airborne Emitter" markers and 2 "Waypoint"
+  markers, correctly drawn with icons/labels, right where expected. Not a
+  rendering bug - the earlier report was likely from before the app
+  restart picked up session 16-18's fixes, or the markers were just easy
+  to miss clustered tightly around the aircraft icon at that zoom level.
+- **Real bug #1, confirmed and fixed: removing the active target's marker
+  never cleared the map's dashed target line.** `_on_marker_remove_
+  requested` deleted the marker from the database and refreshed the map,
+  but never checked whether the removed marker was the one
+  `self._active_target` was pointing at - so the green dashed line (and
+  the Navigation panel's live bearing/distance/ETA) kept showing progress
+  toward a target that no longer existed. Fixed: `_active_target` and
+  `_waypoint_queue` entries now carry the target's own marker id (a new
+  4th tuple element); removing a marker that matches the active target
+  either advances to the next queued waypoint (same "reached one, move to
+  the next" behavior arrival already triggers) or fully clears the target
+  if nothing's queued; removing a merely-queued (not yet active) waypoint
+  just drops it from the queue. Verified with 4 offscreen scenario tests
+  (remove-active-clears, remove-active-advances-to-queued,
+  remove-queued-only-drops-from-queue, unaffected-when-nothing-matches).
+- **Real bug #2, likely root cause of "the waypoint is still not working":
+  a target set while the autopilot's telnet connection wasn't yet (or no
+  longer) healthy never got pushed to FlightGear, even after a later
+  successful connect.** Confirmed live: the user's session showed a
+  waypoint with an active target line, but
+  `/autopilot/route-manager/active` read `false`, `wp[0]/id` was empty,
+  and `/autopilot/settings/heading-bug-deg` / `/autopilot/locks/heading`
+  were both completely unset - meaning neither the one-shot route-manager
+  push (`_on_point_added`'s `_on_add_marker_to_route`/`set_route_active`)
+  nor the Fly To engage ever actually reached FlightGear, despite
+  `_active_target` clearly being set (the target line was drawn) and the
+  UDP telemetry stream working fine the whole time - telemetry (UDP) and
+  the autopilot's own commands (telnet/TCP) are two independent
+  connections, so one working is no proof the other is. This matches
+  session 13's already-documented fix for the exact same class of gap
+  with airborne emitters ("registered while disconnected were never
+  pushed... push every currently-registered one on connect") - the same
+  fix was never applied to the Fly To target. Fixed: `_on_autopilot_
+  connected` now re-runs the whole route-manager-push + Fly To engage
+  sequence for whatever target is currently active, the same way it
+  already did for airborne emitters. Verified with an offscreen test
+  (set a target with `_autopilot = None`, then simulate a connect - both
+  the route-manager push and the heading engage now fire).
+
+**User instruction, followed**: "use jaguar always if u wanna check
+anything" - all verification this session used Jaguar-shaped fake-
+autopilot logic tests (no live FlightGear launch needed for these two
+fixes, since they're pure MainWindow-logic bugs, not aircraft-flight-
+dynamics ones - confirmed via the passive live-session property reads
+instead, against the user's actual already-running Jaguar session).
+
+**Still needs a restart to take effect** (same as every code fix this
+session) - the user's live FlightCore process was still running session
+18's code at the time these bugs were found.
+
 ## 2026-08-18 (session 18) - World map tiles committed, Fuel & Weather tab, Jaguar confirms Fly To works
 
 Same-day follow-up to session 17. User said "use jaguar leave kap140 for

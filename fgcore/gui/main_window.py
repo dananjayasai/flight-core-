@@ -209,23 +209,30 @@ class MainWindow(QMainWindow):
         # The current "where is it actually headed" target - set by a
         # Route Manager destination or a custom point added to the route,
         # cleared via the Navigation panel's Clear Target button. See
-        # _set_active_target/_on_sample.
-        self._active_target: tuple[float, float, str] | None = None
+        # _set_active_target/_on_sample. 4th element is the target's own
+        # map marker id, or None for a target with no marker (a Route
+        # Manager airport destination) - added session 18 so
+        # _on_marker_remove_requested can tell whether the marker being
+        # removed is the one currently being flown to, and clear the
+        # stale target line/state instead of leaving it pointing at
+        # nothing (a real bug found live: removing the active waypoint's
+        # marker left its dashed line on the map permanently).
+        self._active_target: tuple[float, float, str, int | None] | None = None
         self._target_arrived_notified = False
         # Waypoints added via the map's right-click "Add Waypoint Here"
-        # while a target is already active queue up here (lat, lon, name)
-        # instead of immediately overwriting _active_target - real gap
-        # found and fixed session 13: adding waypoint 2 used to jump the
-        # Navigation panel's bearing/distance/ETA straight to waypoint 2
-        # even though the aircraft (and FlightGear's own route manager,
-        # which every added waypoint is also appended to regardless of
-        # this queue) was still genuinely flying toward waypoint 1 first.
-        # _on_sample advances through this queue automatically on arrival
-        # at the current target, same "reach one, advance to the next"
-        # pattern as the airborne emitter route-following built earlier
-        # this session (advance_along_route) - just driven by real
-        # telemetry instead of dead reckoning.
-        self._waypoint_queue: list[tuple[float, float, str]] = []
+        # while a target is already active queue up here (lat, lon, name,
+        # marker_id) instead of immediately overwriting _active_target -
+        # real gap found and fixed session 13: adding waypoint 2 used to
+        # jump the Navigation panel's bearing/distance/ETA straight to
+        # waypoint 2 even though the aircraft (and FlightGear's own route
+        # manager, which every added waypoint is also appended to
+        # regardless of this queue) was still genuinely flying toward
+        # waypoint 1 first. _on_sample advances through this queue
+        # automatically on arrival at the current target, same "reach
+        # one, advance to the next" pattern as the airborne emitter
+        # route-following built earlier this session (advance_along_route)
+        # - just driven by real telemetry instead of dead reckoning.
+        self._waypoint_queue: list[tuple[float, float, str, int | None]] = []
 
         # Installed before anything else constructs, so even early startup
         # errors (e.g. a failed DB open below) land in the Console section.
@@ -656,7 +663,7 @@ class MainWindow(QMainWindow):
                 self._airborne_emitter_state,
             )
         if self._active_target is not None:
-            tgt_lat, tgt_lon, tgt_name = self._active_target
+            tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
             distance_km = haversine_distance_km(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
             heading_error = ((bearing - sample.heading_deg + 180) % 360) - 180
@@ -789,6 +796,30 @@ class MainWindow(QMainWindow):
             self._autopilot.set_airborne_emitter_position(
                 state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"]
             )
+        # Same gap, same fix, for the active Fly To target (session 18,
+        # found live): a waypoint added while disconnected (or while a
+        # since-broken autopilot connection was silently unhealthy - the
+        # UDP telemetry receiver and the autopilot's own telnet connection
+        # are independent, so one working is not proof the other did) sets
+        # self._active_target and draws the map's target line regardless
+        # of connection state, but _set_active_target's engage call
+        # requires self._autopilot to already be non-None - so it's
+        # silently skipped, and nothing ever retries the one-shot route-
+        # manager push (_on_sample's periodic re-engage only re-sends the
+        # heading-bug value, not the initial route-manager-input/
+        # set_route_active calls). Re-running that whole sequence here
+        # means (re)connecting is what actually gets a target that was set
+        # while disconnected moving for the first time, instead of it
+        # sitting there permanently inert with only a stale-looking line
+        # on the map to show for it.
+        if self._active_target is not None:
+            tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
+            self._on_add_marker_to_route(tgt_lat, tgt_lon, tgt_name)
+            self._autopilot.set_route_active(True)
+            self._route_manager_panel.set_route_active_ui(True)
+            if self._last_aircraft_position is not None:
+                bearing = initial_bearing_deg(*self._last_aircraft_position, tgt_lat, tgt_lon)
+                self._engage_fly_to_heading(bearing)
 
     def _poll_autopilot_state(self) -> None:
         if self._autopilot is None:
@@ -918,16 +949,16 @@ class MainWindow(QMainWindow):
         straight to it - _on_sample advances through the queue in order as
         each one is actually reached, so the displayed bearing/distance/
         ETA always matches what the aircraft is really flying toward."""
-        self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
+        marker = self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
         self._refresh_markers()
         self._on_add_marker_to_route(lat, lon, name)
         if self._autopilot is not None:
             self._autopilot.set_route_active(True)
             self._route_manager_panel.set_route_active_ui(True)
         if self._active_target is None:
-            self._set_active_target(lat, lon, name)
+            self._set_active_target(lat, lon, name, marker.id)
         else:
-            self._waypoint_queue.append((lat, lon, name))
+            self._waypoint_queue.append((lat, lon, name, marker.id))
 
     def _on_marker_remove_requested(self, marker_id: int) -> None:
         """Right-click a marker on the map, choose "Remove" - see
@@ -935,7 +966,17 @@ class MainWindow(QMainWindow):
         (waypoints/destinations/static/marine/ship emitters - just a DB
         delete) and airborne emitters specifically (also frees its
         FlightGear slot and closes its live control dialog, if open, so
-        nothing keeps pointing at a marker that no longer exists)."""
+        nothing keeps pointing at a marker that no longer exists).
+
+        Also clears the Fly To target line/state if the removed marker was
+        the active target, or drops it from the queue if it was merely
+        queued - real bug found live (session 18): removing the active
+        waypoint's marker left its dashed target line on the map
+        permanently, since nothing here ever touched _active_target. If
+        another waypoint was already queued behind the removed one,
+        advances to that instead of just clearing outright - same "reach
+        one, move to the next" behavior arrival at a target already
+        triggers in _on_sample, just triggered by removal instead."""
         state = self._airborne_emitter_state.pop(marker_id, None)
         if state is not None:
             self._emitters_panel.close_control_dialog(marker_id)
@@ -943,6 +984,14 @@ class MainWindow(QMainWindow):
                 self._autopilot.clear_airborne_emitter(state["slot"])
         self._marker_store.remove(marker_id)
         self._refresh_markers()
+
+        self._waypoint_queue = [wp for wp in self._waypoint_queue if wp[3] != marker_id]
+        if self._active_target is not None and self._active_target[3] == marker_id:
+            if self._waypoint_queue:
+                self._set_active_target(*self._waypoint_queue.pop(0))
+            else:
+                self._on_clear_target()
+
         self.statusBar().showMessage("Removed marker", 5000)
 
     def _on_emitter_added(self, lat: float, lon: float, kind: MarkerKind, name: str) -> None:
@@ -1286,7 +1335,7 @@ class MainWindow(QMainWindow):
             self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
             self._flightgear_view_container.activate()
 
-    def _set_active_target(self, lat: float, lon: float, name: str) -> None:
+    def _set_active_target(self, lat: float, lon: float, name: str, marker_id: int | None = None) -> None:
         """Sets the target the Navigation panel tracks progress toward -
         and, since session 16, actually the target the aircraft flies
         toward. Before session 16 this only updated the map/Navigation
@@ -1300,8 +1349,15 @@ class MainWindow(QMainWindow):
         the aircraft (and, for a queued route, the target itself) moves -
         the same dead-reckoning "pursue a moving bearing" pattern already
         used for airborne emitters chasing their own route waypoints,
-        applied here to the real aircraft's own autopilot instead."""
-        self._active_target = (lat, lon, name)
+        applied here to the real aircraft's own autopilot instead.
+
+        marker_id (session 18) is the target's own map marker, if it has
+        one (a Route Manager airport destination doesn't) - lets
+        _on_marker_remove_requested recognize when the marker being
+        removed is the one currently active and clear it, instead of
+        leaving a stale target line/state pointing at a marker that no
+        longer exists."""
+        self._active_target = (lat, lon, name, marker_id)
         self._target_arrived_notified = False
         self._map_panel.map_view.set_active_target(lat, lon, name)
         self._navigation_panel.set_target(name)
