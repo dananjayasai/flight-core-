@@ -56,6 +56,7 @@ from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
 from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.console_panel import ConsolePanel
 from fgcore.gui.widgets.emitters_panel import EmittersPanel
+from fgcore.gui.widgets.environment_panel import EnvironmentPanel
 from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
 from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.widgets.logging_panel import LoggingPanel
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
         self._patterns_panel = PatternsPanel()
+        self._environment_panel = EnvironmentPanel()
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._flightgear_launcher = FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
@@ -366,6 +368,34 @@ class MainWindow(QMainWindow):
         self._patterns_panel.open_control_dialog_requested.connect(self._emitters_panel.open_control_dialog_for_marker)
         self._patterns_panel.set_aircraft_position_provider(lambda: self._last_aircraft_position)
 
+        self._environment_panel.unlimited_fuel_toggled.connect(
+            lambda enabled: self._autopilot and self._autopilot.set_unlimited_fuel(enabled)
+        )
+        self._environment_panel.refuel_requested.connect(
+            lambda: self._autopilot and self._autopilot.refuel_all_tanks()
+        )
+        self._environment_panel.manual_weather_toggled.connect(
+            lambda enabled: self._autopilot and self._autopilot.set_manual_weather(enabled)
+        )
+        self._environment_panel.wind_apply_requested.connect(
+            lambda speed_kt, from_hdg: self._autopilot and self._autopilot.set_wind(speed_kt, from_hdg)
+        )
+        self._environment_panel.visibility_apply_requested.connect(
+            lambda visibility_m: self._autopilot and self._autopilot.set_visibility(visibility_m)
+        )
+        self._environment_panel.atmosphere_apply_requested.connect(
+            lambda temp_c, pressure_inhg: self._autopilot and self._autopilot.set_atmosphere(temp_c, pressure_inhg)
+        )
+        self._environment_panel.turbulence_apply_requested.connect(
+            lambda magnitude: self._autopilot and self._autopilot.set_turbulence(magnitude)
+        )
+        self._environment_panel.clouds_apply_requested.connect(
+            lambda layers: self._autopilot and self._autopilot.set_cloud_layers(layers)
+        )
+        self._environment_panel.clear_clouds_requested.connect(
+            lambda: self._autopilot and self._autopilot.clear_all_clouds()
+        )
+
         self._flightgear_launcher_panel.fgfs_path_changed.connect(self._settings_store.set_fgfs_exe_path)
         self._flightgear_launcher_panel.fg_root_path_changed.connect(self._settings_store.set_fg_root_path)
         # Re-scan for aircraft whenever either search path changes, so the
@@ -415,10 +445,11 @@ class MainWindow(QMainWindow):
     # -- top-level layout ---------------------------------------------------
 
     def _build_central_widget(self) -> QWidget:
-        # Four tabs (session 16 - replaces the old two-tab Flight/Panels
-        # split, which the user found cluttered once the launcher controls
-        # and eight collapsible sections were all competing for the same
-        # space): "Flight" is now JUST the map/FlightGear view, full width,
+        # Five tabs (session 16 introduced four, session 18 added the
+        # fifth - replaces the old two-tab Flight/Panels split, which the
+        # user found cluttered once the launcher controls and eight
+        # collapsible sections were all competing for the same space):
+        # "Flight" is now JUST the map/FlightGear view, full width,
         # nothing else - the launcher controls moved out entirely, per the
         # user's own explicit ask to "keep the map and flight gear view in
         # the same tab and shift the rest to another main tab". "Aircraft
@@ -427,17 +458,21 @@ class MainWindow(QMainWindow):
         # manager - "a separate panel for the main sut where it will be
         # easier to see what its doing". "Emitters" groups everything
         # about the simulated targets - the Emitters and Patterns sections,
-        # previously mixed in with the aircraft's own panels. "System"
-        # groups the diagnostic/lower-level tools - Property Tree (the
-        # generic "access anything from FlightGear" escape hatch), Data
-        # Logging, Console - things you reach for occasionally, not while
-        # actively flying. The connection bar stays pinned above all four
-        # tabs since connect/disconnect status is relevant regardless of
-        # which tab is active.
+        # previously mixed in with the aircraft's own panels. "Fuel &
+        # Weather" (session 18) is the user's own explicit ask for
+        # "another tab for where we can add unlimited fuel and do all
+        # other weather controls through there". "System" groups the
+        # diagnostic/lower-level tools - Property Tree (the generic
+        # "access anything from FlightGear" escape hatch), Data Logging,
+        # Console - things you reach for occasionally, not while actively
+        # flying. The connection bar stays pinned above all five tabs
+        # since connect/disconnect status is relevant regardless of which
+        # tab is active.
         tabs = QTabWidget()
         tabs.addTab(self._build_flight_tab(), "Flight")
         tabs.addTab(self._build_aircraft_tab(), "Aircraft (SUT)")
         tabs.addTab(self._build_emitters_tab(), "Emitters")
+        tabs.addTab(self._build_environment_tab(), "Fuel && Weather")
         tabs.addTab(self._build_system_tab(), "System")
         self._tabs = tabs
 
@@ -523,6 +558,16 @@ class MainWindow(QMainWindow):
         return self._build_sections_tab([
             ("Emitters", self._emitters_panel, True),
             ("Patterns", self._patterns_panel, True),
+        ])
+
+    def _build_environment_tab(self) -> QWidget:
+        """"Another tab for where we can add unlimited fuel and do all
+        other weather controls through there" (session 18, user's own
+        words) - a single section since EnvironmentPanel is already one
+        cohesive form, just wrapped in the same scrollable-tab convention
+        as every other tab."""
+        return self._build_sections_tab([
+            ("Fuel && Weather", self._environment_panel, True),
         ])
 
     def _build_system_tab(self) -> QWidget:

@@ -177,6 +177,50 @@ def _airborne_emitter_path(slot: int, field: str) -> str:
     return f"{_AIRBORNE_EMITTER_BASE_PATH}[{slot}]/{field}"
 
 
+# Fuel/weather (session 18) - core FlightGear properties, not aircraft- or
+# autopilot-specific like the KAP140/generic-lock paths above, so these are
+# far more portable across different aircraft than most of this file.
+#
+# FUEL_FREEZE_PATH: one of FlightGear's own built-in freeze categories
+# (siblings of /sim/freeze/master, which this project's own live-testing
+# scripts already used to hold an aircraft still - see progress/NOTES.md).
+# Freezing just fuel, not the whole aircraft, stops consumption without
+# stopping flight - the real "unlimited fuel" cheat every flight sim has.
+FUEL_FREEZE_PATH = "/sim/freeze/fuel"
+_FUEL_TANK_MAX_PROBED = 8  # generous - real GA aircraft have 1-4 tanks
+
+# Disabling all three of these is FlightGear's own documented way to take
+# full manual control of the weather - matches the "Disabled" scenario in
+# FlightGear's own Nasal/weather_scenario.nas exactly (its "Manual input"
+# scenario, which looked like the obvious match by name, actually leaves
+# metar-updates-environment ON - it still interpolates continuously from
+# whatever METAR string is active, just without live-fetching a new one;
+# session 18 found this live, the hard way: with only realwx/enabled
+# turned off, directly-set wind/visibility/cloud/temperature values kept
+# drifting away from what was just written within seconds). With all
+# three off, nothing recomputes environment/* automatically at all, so
+# the individual properties below become the sole authority over the
+# weather, same "nothing else writes here" principle as the airborne
+# emitter slots.
+METAR_UPDATES_ENVIRONMENT_PATH = "/environment/params/metar-updates-environment"
+REALWX_ENABLED_PATH = "/environment/realwx/enabled"
+ENVIRONMENT_CONFIG_ENABLED_PATH = "/environment/config/enabled"
+
+WIND_SPEED_KT_PATH = "/environment/wind-speed-kt"
+WIND_FROM_HEADING_DEG_PATH = "/environment/wind-from-heading-deg"
+VISIBILITY_M_PATH = "/environment/visibility-m"
+TEMPERATURE_SEA_LEVEL_DEGC_PATH = "/environment/temperature-sea-level-degc"
+PRESSURE_SEA_LEVEL_INHG_PATH = "/environment/pressure-sea-level-inhg"
+TURBULENCE_MAGNITUDE_NORM_PATH = "/environment/turbulence/magnitude-norm"
+# {index} is 0-2 (this app supports 3 simultaneous layers - low/mid/high -
+# FlightGear itself allows more, but 3 covers the practical cases without
+# turning the UI into a per-layer editor). {field} is one of coverage
+# ("clear"/"few"/"scattered"/"broken"/"overcast"), elevation-ft, thickness-ft.
+CLOUD_LAYER_PATH_FMT = "/environment/clouds/layer[{index}]/{field}"
+CLOUD_LAYER_COUNT = 3
+CLOUD_COVERAGE_CLEAR = "clear"
+
+
 _STOP = object()
 
 
@@ -391,6 +435,92 @@ class AutopilotController(QObject):
             client.set(KAP140_BUTTON_AP_PATH, now)
             time.sleep(_KAP140_ACTIVATE_SETTLE_SEC)
         client.set(KAP140_CWS_PATH, 0)
+
+    # -- fuel/weather (session 18) --------------------------------------------
+
+    def set_unlimited_fuel(self, enabled: bool) -> None:
+        self._submit(
+            lambda client: client.set(FUEL_FREEZE_PATH, "1" if enabled else "0"), "unlimited_fuel"
+        )
+
+    def refuel_all_tanks(self) -> None:
+        """Tops off every fuel tank the aircraft actually has, to its own
+        capacity - a real, aircraft-agnostic "top off the tanks" rather
+        than a fixed value, since capacity varies aircraft to aircraft
+        (and tank to tank - some GA aircraft have unequal-sized tanks).
+        Reads then writes each tank within one action closure (one worker-
+        thread round trip per tank, but all in a single submitted job) -
+        same "sequential get-then-set is fine inside one action" pattern
+        _kap140_activate already uses. Stops at the first tank index that
+        doesn't exist (capacity read fails) - FlightGear numbers tanks
+        contiguously from 0, so a gap means there are no more."""
+        def action(client: TelnetPropertyClient) -> None:
+            for tank in range(_FUEL_TANK_MAX_PROBED):
+                capacity_path = f"/consumables/fuel/tank[{tank}]/capacity-gal_us"
+                level_path = f"/consumables/fuel/tank[{tank}]/level-gal_us"
+                try:
+                    capacity = client.get_float(capacity_path)
+                except (TelnetError, ValueError):
+                    break
+                client.set(level_path, capacity)
+        self._submit(action, "refuel_all_tanks")
+
+    def set_manual_weather(self, enabled: bool) -> None:
+        """Disables FlightGear's own weather interpolation/live-fetch when
+        enabled, so the individual environment/* properties set by the
+        methods below become the sole authority over the weather instead
+        of being silently overwritten - see METAR_UPDATES_ENVIRONMENT_PATH's
+        comment for the confirmed-live reasoning (all three properties
+        need to be off, not just realwx - found live, session 18).
+        Re-enabling all three hands control back to FlightGear's own
+        weather system (real weather / a scenario / a typed METAR string
+        via its own Weather dialog)."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(METAR_UPDATES_ENVIRONMENT_PATH, "0" if enabled else "1")
+            client.set(REALWX_ENABLED_PATH, "0" if enabled else "1")
+            client.set(ENVIRONMENT_CONFIG_ENABLED_PATH, "0" if enabled else "1")
+        self._submit(action, "manual_weather")
+
+    def set_wind(self, speed_kt: float, from_heading_deg: float) -> None:
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(WIND_SPEED_KT_PATH, speed_kt)
+            client.set(WIND_FROM_HEADING_DEG_PATH, from_heading_deg)
+        self._submit(action, "set_wind")
+
+    def set_visibility(self, visibility_m: float) -> None:
+        self._submit(lambda client: client.set(VISIBILITY_M_PATH, visibility_m), "set_visibility")
+
+    def set_atmosphere(self, temperature_degc: float, pressure_inhg: float) -> None:
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(TEMPERATURE_SEA_LEVEL_DEGC_PATH, temperature_degc)
+            client.set(PRESSURE_SEA_LEVEL_INHG_PATH, pressure_inhg)
+        self._submit(action, "set_atmosphere")
+
+    def set_turbulence(self, magnitude_norm: float) -> None:
+        self._submit(
+            lambda client: client.set(TURBULENCE_MAGNITUDE_NORM_PATH, magnitude_norm), "set_turbulence"
+        )
+
+    def set_cloud_layers(self, layers: list[tuple[str, float, float]]) -> None:
+        """layers is up to CLOUD_LAYER_COUNT (coverage, elevation_ft,
+        thickness_ft) tuples, index 0 = lowest layer by convention (not
+        enforced by FlightGear itself, just the sensible order to enter
+        them in) - any layer beyond len(layers) is set to
+        CLOUD_COVERAGE_CLEAR so a shorter list actually clears the unused
+        layers instead of leaving stale clouds from a previous Apply."""
+        def action(client: TelnetPropertyClient) -> None:
+            for index in range(CLOUD_LAYER_COUNT):
+                if index < len(layers):
+                    coverage, elevation_ft, thickness_ft = layers[index]
+                else:
+                    coverage, elevation_ft, thickness_ft = CLOUD_COVERAGE_CLEAR, 0.0, 0.0
+                client.set(CLOUD_LAYER_PATH_FMT.format(index=index, field="coverage"), coverage)
+                client.set(CLOUD_LAYER_PATH_FMT.format(index=index, field="elevation-ft"), elevation_ft)
+                client.set(CLOUD_LAYER_PATH_FMT.format(index=index, field="thickness-ft"), thickness_ft)
+        self._submit(action, "set_cloud_layers")
+
+    def clear_all_clouds(self) -> None:
+        self.set_cloud_layers([])
 
     def set_property(self, path: str, value) -> None:
         self._submit(lambda client: client.set(path, value), f"set:{path}")

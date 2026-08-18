@@ -7,6 +7,56 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-18 (session 18) - World map tiles committed, Fuel & Weather tab, Jaguar confirms Fly To works
+
+Same-day follow-up to session 17. User said "use jaguar leave kap140 for
+now" (see below) and asked for a new tab with unlimited fuel and weather
+controls, "like a toggle... make it easy for use".
+
+- **World map tiles committed** - the zoom 0-7 fetch from session 17
+  finished (21845 tiles, 176MB, 0 failed) and is now committed to the repo
+  alongside the existing India tiles, so a fresh clone has the whole world
+  map offline immediately.
+- **Jaguar re-test confirms the Fly To fix works** - re-ran session 17's
+  live Fly To test with the Jaguar instead of c172p (launched at 250kt,
+  not the c172p defaults' 100kt, which is likely near/below a fast jet's
+  stall speed). The Jaguar has no KAP140 (autopilot block commented out in
+  its own Systems file, falls back to generic-autopilot.xml), isolating
+  the core mechanism from every KAP140 complication. Result: heading
+  turned smoothly and correctly toward the target with roll building up
+  proportionally, like a real coordinated turn - nothing like the c172p's
+  uncommanded spins. This narrows the still-open "aircraft may be spinning
+  independent of the autopilot" question from session 17 toward being
+  c172p/KAP140-specific rather than a general problem with how this app
+  launches or commands aircraft. Per the user's own instruction, the
+  KAP140 `state == state-old` mystery is left alone for now.
+- **New "Fuel & Weather" tab** (`fgcore/gui/widgets/environment_panel.py`)
+  - user's explicit ask, a 5th top-level tab. Fuel: an Unlimited Fuel
+    toggle (`/sim/freeze/fuel`, one of FlightGear's own built-in freeze
+    categories) plus a one-click "Refuel All Tanks" button (reads each
+    tank's own capacity and tops it off, not a fixed value). Weather: a
+    "Manual Weather Control" toggle that must be on first, then simple
+    curated controls (not raw METAR strings) for wind, visibility,
+    temperature/pressure, turbulence, and up to 3 cloud layers, each
+    applying independently - plus two one-click presets, "Clear Skies"
+    and "Stormy Weather".
+  - **Real bug found and fixed via live testing**: the first live test
+    showed weather values silently drifting away from what was just set,
+    within seconds - `set_manual_weather` had only disabled
+    `/environment/realwx/enabled`, matching what looked like the obvious
+    "Manual input" scenario in FlightGear's own `weather_scenario.nas` -
+    but that scenario deliberately leaves `metar-updates-environment` ON,
+    which keeps interpolating from the currently-loaded METAR data
+    continuously. The correct match was the "Disabled" scenario, which
+    turns off `metar-updates-environment`, `realwx/enabled`, AND
+    `environment/config/enabled` together. Fixed and **live-verified
+    twice** - first run showed the drift bug directly (e.g. wind set to
+    22kt read back as 12.3kt moments later), second run after the fix
+    showed every value (wind, visibility, temperature, pressure,
+    turbulence, cloud coverage/elevation/thickness) holding exactly as
+    set, confirmed stable after a 5-second wait. Fuel (freeze + refuel)
+    worked correctly on the very first live test, no fix needed.
+
 ## 2026-08-18 (session 17) - Real world map tiles, KAP 140 root-caused deeper (a genuine self-test gate was silently blocking it), and a bigger open question found: the aircraft may be spinning independent of the autopilot entirely
 
 Same-day follow-up to session 16. User asked for a real world map (not just

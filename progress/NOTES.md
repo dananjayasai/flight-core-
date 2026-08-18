@@ -291,6 +291,49 @@ now that a *different* aircraft, launched the same way, turned correctly.
 Re-test the c172p once the state-old mystery is solved rather than
 assuming the spin is launch-flags-related.
 
+## Manually-set weather kept drifting back within seconds (session 18)
+
+Building the Fuel & Weather tab's manual weather controls, the first live
+test showed something odd: set `/environment/wind-speed-kt` to 22 via
+telnet, read it back a moment later and got 12.3, then 15.3 a few seconds
+after that - it was drifting toward some *other* target, not holding what
+was just written. Same thing happened to visibility, temperature,
+pressure, and cloud coverage - all set correctly, all drifted away within
+5 seconds.
+
+Root cause: `set_manual_weather` had only disabled
+`/environment/realwx/enabled` (the real/live internet weather fetch).
+That looked like the right property from reading FlightGear's own
+`Nasal/weather_scenario.nas` - its "Manual input" scenario name looked
+like the obvious match - but reading that scenario's actual body shows it
+deliberately leaves `metar-updates-environment` **on**:
+
+```
+} else if( scenarioName == "Manual input" ) {
+    setprop( "/environment/params/metar-updates-environment", 1 );
+    setprop( "/environment/realwx/enabled", 0 );
+    setprop( "/environment/config/enabled", 1 );
+```
+
+With `metar-updates-environment` on, FlightGear keeps continuously
+interpolating `environment/*` from whatever METAR data is currently
+loaded (fetched once before `realwx` was turned off, in this case) -
+`realwx/enabled` only controls *fetching a new one*, not whether the
+already-loaded one keeps driving the sim. The scenario that actually
+matches "nothing should auto-adjust the weather, only what I explicitly
+set" is the *"Disabled"* scenario a few lines up, which turns off all
+three: `metar-updates-environment`, `realwx/enabled`, and
+`environment/config/enabled` together.
+
+Fixed and **verified twice, live**: the first run reproduced the drift
+exactly as described above; the second run, with all three off, showed
+wind/visibility/temperature/pressure/turbulence/cloud-coverage all
+holding exactly the set value, confirmed stable after a 5-second wait.
+Worth remembering for any future weather-related work: FlightGear's own
+scenario *names* don't map onto what they sound like they do - read the
+actual property writes in the scenario body, not just the label, before
+trusting a match.
+
 ## Why did telemetry never show up with real FlightGear?
 
 Root cause was an invalid XML comment in
