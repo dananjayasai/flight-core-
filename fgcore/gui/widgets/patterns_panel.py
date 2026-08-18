@@ -1,16 +1,18 @@
 """Dedicated "Patterns" section (session 15) for authoring the three preset
-airborne-emitter flight patterns - Circle, Racetrack, Figure-8 - from
+airborne-emitter flight patterns - Circle, Racetrack, Figure-8 - plus
+(session 16) a Custom Waypoints card for a hand-built route, all from
 custom lat/long, rather than needing to first place an emitter on the map,
 open its control dialog, and click "Generate..." (fgcore/gui/widgets/
 emitters_panel.py's _PatternGeneratorDialog, still there for editing an
-existing emitter's route in place).
+existing emitter's route in place - this tab is for *starting* a new one
+in one step, that dialog is for *editing* one already flying).
 
 Each pattern kind gets its own always-visible card showing exactly the
 dimensions that define its shape - height (altitude), length, diameter -
 per the user's own ask, rather than one generic form that hides the
-other two kinds' fields in a QStackedWidget. "Start Pattern" creates a
-brand-new airborne emitter at the given center and immediately flies the
-generated route - one click instead of the previous three-step flow.
+other kinds' fields in a QStackedWidget. "Start Pattern"/"Start Custom
+Route" creates a brand-new airborne emitter and immediately flies the
+route - one click instead of the previous three-step flow.
 
 Live data for patterns started here isn't tracked separately from ordinary
 airborne-emitter routes - MainWindow tags the same _airborne_emitter_state
@@ -23,12 +25,14 @@ driven emitter.
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -40,6 +44,7 @@ from PySide6.QtWidgets import (
 _LIVE_COLUMNS = (
     "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Speed (kt)", "Waypoint", "Distance to Next (km)",
 )
+_WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
 
 def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubleSpinBox:
@@ -60,7 +65,8 @@ class _PatternCard(QGroupBox):
     that shouldn't double as an identifier) read back by MainWindow's
     pattern handler to build the matching generate_*_waypoints() call."""
 
-    start_requested = Signal(str, dict)  # kind, params
+    start_requested = Signal(str, dict)  # kind, params - fly with a new airborne emitter
+    fly_with_sut_requested = Signal(str, dict)  # kind, params - fly with the main aircraft instead (session 16)
 
     def __init__(self, title: str, kind: str, dimension_fields: list[tuple[str, str, QDoubleSpinBox]], parent=None):
         super().__init__(title, parent)
@@ -92,13 +98,20 @@ class _PatternCard(QGroupBox):
         form.addRow("Speed (kt):", self.speed_spin)
         form.addRow("Repeat:", self.repeat_spin)
 
-        start_btn = QPushButton(f"Start {title} Pattern Here")
+        start_btn = QPushButton(f"Start {title} Pattern Here (New Emitter)")
         start_btn.setObjectName("primaryButton")
-        start_btn.clicked.connect(self._on_start_clicked)
+        start_btn.clicked.connect(lambda: self.start_requested.emit(*self._collect_params()))
+        fly_sut_btn = QPushButton(f"Fly {title} With Main Aircraft (SUT)")
+        fly_sut_btn.setToolTip("Sends the main aircraft (not a new airborne emitter) around this pattern's waypoints.")
+        fly_sut_btn.clicked.connect(lambda: self.fly_with_sut_requested.emit(*self._collect_params()))
+
+        buttons_row = QHBoxLayout()
+        buttons_row.addWidget(start_btn)
+        buttons_row.addWidget(fly_sut_btn)
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
-        layout.addWidget(start_btn)
+        layout.addLayout(buttons_row)
 
         # Filled in by set_position_provider() - kept as a plain callable
         # rather than a Qt signal round-trip since it's a synchronous "give
@@ -118,7 +131,7 @@ class _PatternCard(QGroupBox):
         self.center_lat_spin.setValue(lat)
         self.center_lon_spin.setValue(lon)
 
-    def _on_start_clicked(self) -> None:
+    def _collect_params(self) -> tuple[str, dict]:
         params = {
             "center_lat": self.center_lat_spin.value(),
             "center_lon": self.center_lon_spin.value(),
@@ -128,7 +141,134 @@ class _PatternCard(QGroupBox):
         }
         for key, _label, spin in self._dimension_fields:
             params[key] = spin.value()
-        self.start_requested.emit(self._kind, params)
+        return self._kind, params
+
+
+class _CustomWaypointsCard(QGroupBox):
+    """A hand-built waypoint route, separate from the three generated
+    presets above - the user's own explicit ask ("we should be able to add
+    custom waypoints aswell, make something separate for that"), since
+    before this the only way to give an airborne emitter a custom route was
+    to first place it via the map's right-click menu, then open its control
+    dialog, then use the Route section there. This card does the same
+    add-waypoint-rows-by-hand thing, but as a first-class entry point that
+    creates the emitter and starts the route in one step, matching how the
+    three preset cards already work."""
+
+    start_requested = Signal(str, dict)  # always "custom", params - fly with a new airborne emitter
+    fly_with_sut_requested = Signal(str, dict)  # always "custom", params - fly with the main aircraft (session 16)
+
+    def __init__(self, parent=None):
+        super().__init__("Custom Waypoints", parent)
+
+        self._add_lat_spin = _spin(-90.0, 90.0, 6, 0.0)
+        self._add_lon_spin = _spin(-180.0, 180.0, 6, 0.0)
+        use_aircraft_btn = QPushButton("Use Aircraft Position")
+        use_aircraft_btn.setToolTip("Fill lat/lon from the main aircraft's current position, if connected.")
+        use_aircraft_btn.clicked.connect(self._on_use_aircraft_position)
+        add_btn = QPushButton("Add Waypoint")
+        add_btn.clicked.connect(self._on_add_waypoint)
+
+        add_row = QHBoxLayout()
+        add_row.addWidget(QLabel("Lat/lon (deg):"))
+        add_row.addWidget(self._add_lat_spin)
+        add_row.addWidget(self._add_lon_spin)
+        add_row.addWidget(use_aircraft_btn)
+        add_row.addWidget(add_btn)
+
+        self._waypoint_table = QTableWidget(0, len(_WAYPOINT_TABLE_COLUMNS))
+        self._waypoint_table.setHorizontalHeaderLabels(_WAYPOINT_TABLE_COLUMNS)
+        self._waypoint_table.verticalHeader().setVisible(False)
+        self._waypoint_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        remove_btn = QPushButton("Remove Selected")
+        remove_btn.clicked.connect(self._on_remove_waypoint)
+        clear_btn = QPushButton("Clear")
+        clear_btn.clicked.connect(lambda: self._waypoint_table.setRowCount(0))
+
+        table_buttons_row = QHBoxLayout()
+        table_buttons_row.addWidget(remove_btn)
+        table_buttons_row.addWidget(clear_btn)
+        table_buttons_row.addStretch(1)
+
+        self.altitude_spin = _spin(0.0, 60000.0, 0, 3000.0)
+        self.speed_spin = _spin(0.0, 2000.0, 0, 80.0)
+        self.repeat_spin = QSpinBox()
+        self.repeat_spin.setRange(0, 1)
+        self.repeat_spin.setValue(1)
+        self.repeat_spin.setToolTip("1 = repeat the route indefinitely, 0 = fly it once and stop.")
+
+        settings_form = QFormLayout()
+        settings_form.addRow("Height / altitude (ft):", self.altitude_spin)
+        settings_form.addRow("Speed (kt):", self.speed_spin)
+        settings_form.addRow("Repeat:", self.repeat_spin)
+
+        start_btn = QPushButton("Start Custom Route Here (New Emitter)")
+        start_btn.setObjectName("primaryButton")
+        start_btn.clicked.connect(self._on_start_clicked)
+        fly_sut_btn = QPushButton("Fly Custom Route With Main Aircraft (SUT)")
+        fly_sut_btn.setToolTip("Sends the main aircraft (not a new airborne emitter) through these waypoints in order.")
+        fly_sut_btn.clicked.connect(self._on_fly_with_sut_clicked)
+
+        buttons_row = QHBoxLayout()
+        buttons_row.addWidget(start_btn)
+        buttons_row.addWidget(fly_sut_btn)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(add_row)
+        layout.addWidget(self._waypoint_table)
+        layout.addLayout(table_buttons_row)
+        layout.addLayout(settings_form)
+        layout.addLayout(buttons_row)
+
+        self._position_provider = None
+
+    def set_position_provider(self, provider) -> None:
+        self._position_provider = provider
+
+    def _on_use_aircraft_position(self) -> None:
+        if self._position_provider is None:
+            return
+        position = self._position_provider()
+        if position is None:
+            return
+        lat, lon = position
+        self._add_lat_spin.setValue(lat)
+        self._add_lon_spin.setValue(lon)
+
+    def _on_add_waypoint(self) -> None:
+        row = self._waypoint_table.rowCount()
+        self._waypoint_table.insertRow(row)
+        self._waypoint_table.setItem(row, 0, QTableWidgetItem(f"{self._add_lat_spin.value():.6f}"))
+        self._waypoint_table.setItem(row, 1, QTableWidgetItem(f"{self._add_lon_spin.value():.6f}"))
+
+    def _on_remove_waypoint(self) -> None:
+        for index in sorted({idx.row() for idx in self._waypoint_table.selectedIndexes()}, reverse=True):
+            self._waypoint_table.removeRow(index)
+
+    def _collect_params(self) -> dict | None:
+        waypoints = [
+            (float(self._waypoint_table.item(row, 0).text()), float(self._waypoint_table.item(row, 1).text()))
+            for row in range(self._waypoint_table.rowCount())
+        ]
+        if not waypoints:
+            QMessageBox.warning(self, "Custom Route", "Add at least one waypoint first.")
+            return None
+        return {
+            "waypoints": waypoints,
+            "altitude_ft": self.altitude_spin.value(),
+            "speed_kt": self.speed_spin.value(),
+            "repeat": bool(self.repeat_spin.value()),
+        }
+
+    def _on_start_clicked(self) -> None:
+        params = self._collect_params()
+        if params is not None:
+            self.start_requested.emit("custom", params)
+
+    def _on_fly_with_sut_clicked(self) -> None:
+        params = self._collect_params()
+        if params is not None:
+            self.fly_with_sut_requested.emit("custom", params)
 
 
 class PatternsPanel(QWidget):
@@ -137,7 +277,10 @@ class PatternsPanel(QWidget):
     the dimensions it was created with - independent from any other
     pattern or manually driven emitter."""
 
-    pattern_start_requested = Signal(str, dict)  # kind ("circle"/"racetrack"/"figure8"), params
+    pattern_start_requested = Signal(str, dict)  # kind ("circle"/"racetrack"/"figure8"/"custom"), params
+    # Same params, but "fly it with the main aircraft" instead of a new
+    # airborne emitter (session 16) - see MainWindow._on_pattern_fly_with_sut_requested.
+    pattern_fly_with_sut_requested = Signal(str, dict)
     pattern_stop_requested = Signal(int)  # marker_id
     # Row double-clicked - PatternsPanel doesn't own the control dialog
     # (EmittersPanel does, so there's still exactly one dialog per emitter
@@ -170,14 +313,19 @@ class PatternsPanel(QWidget):
             ],
         )
 
+        self._custom_card = _CustomWaypointsCard()
+
         self._cards = (circle_card, racetrack_card, figure8_card)
         for card in self._cards:
             card.start_requested.connect(self.pattern_start_requested)
+            card.fly_with_sut_requested.connect(self.pattern_fly_with_sut_requested)
+        self._custom_card.start_requested.connect(self.pattern_start_requested)
+        self._custom_card.fly_with_sut_requested.connect(self.pattern_fly_with_sut_requested)
 
         hint = QLabel(
             "Set a center position and dimensions, then Start - creates a new airborne emitter "
-            "flying that pattern immediately. Double-click a row below to control it (same live-tracking "
-            "dialog as the Emitters tab)."
+            "flying that pattern immediately (or build a route by hand in Custom Waypoints below). "
+            "Double-click a row below to control it (same live-tracking dialog as the Emitters tab)."
         )
         hint.setWordWrap(True)
         hint.setObjectName("hoverReadout")
@@ -192,6 +340,7 @@ class PatternsPanel(QWidget):
         cards_column = QVBoxLayout()
         for card in self._cards:
             cards_column.addWidget(card)
+        cards_column.addWidget(self._custom_card)
 
         self._live_table = QTableWidget(0, len(_LIVE_COLUMNS))
         self._live_table.setHorizontalHeaderLabels(_LIVE_COLUMNS)
@@ -220,6 +369,7 @@ class PatternsPanel(QWidget):
         subscribe to the telemetry stream itself."""
         for card in self._cards:
             card.set_position_provider(provider)
+        self._custom_card.set_position_provider(provider)
 
     def refresh_active_patterns(self, active_patterns: list[dict]) -> None:
         """active_patterns is a list of {"marker_id", "name", "kind_label",

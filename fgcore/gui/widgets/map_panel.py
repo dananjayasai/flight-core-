@@ -82,6 +82,11 @@ class MapPanel(QWidget):
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
     marker_remove_requested = Signal(int)  # marker id
+    # "Fly Pattern Here" (session 16) - passed straight through from
+    # MapView, no naming dialog needed (MainWindow generates a name from
+    # the pattern kind) unlike point_added_requested/emitter_added_requested
+    # above. See MainWindow._on_pattern_context_requested.
+    pattern_context_requested = Signal(float, float, str, bool)  # lat, lon, kind, fly_with_sut
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,6 +102,7 @@ class MapPanel(QWidget):
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
         self.map_view.emitter_context_requested.connect(self._on_emitter_context)
         self.map_view.marker_remove_requested.connect(self.marker_remove_requested)
+        self.map_view.pattern_context_requested.connect(self.pattern_context_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")

@@ -16,7 +16,14 @@ _KT_TO_KMH = 1.852
 
 
 def compute_range_km(aircraft_lat: float, aircraft_lon: float, emitter_lat: float, emitter_lon: float) -> float:
-    """Great-circle range from the aircraft to an emitter, in kilometers.
+    """Great-circle range from the aircraft to an emitter, in kilometers -
+    a thin wrapper over geo.py's haversine_distance_km, kept as a separate
+    named function so callers/call sites read "range to an emitter"
+    instead of the generic geo-math name. To generalize this to "range
+    between any two emitters" (not just aircraft-to-emitter), just pass
+    two emitter positions instead of one aircraft + one emitter - the math
+    doesn't care which point is "the aircraft", see
+    compute_all_pairs_readings() below.
 
     Satisfies: REQ-EM-010
     """
@@ -30,11 +37,35 @@ def compute_aoa_deg(
     emitter_lat: float,
     emitter_lon: float,
 ) -> float:
-    """Angle of Arrival of an emitter relative to the aircraft's own
-    heading, in the range -180..+180 (0 = dead ahead, positive = right,
-    negative = left) - the same convention as the Navigation panel's
-    heading-error computation, applied to an emitter instead of a route
-    target.
+    """Angle of Arrival (AOA) of an emitter relative to the aircraft's own
+    heading/nose - i.e. "if I'm flying this heading right now, how many
+    degrees do I need to turn, and which way, to point straight at the
+    emitter." Range -180..+180: 0 = dead ahead, positive = the emitter is
+    to the right (clockwise from the nose), negative = to the left. Same
+    convention/formula as the Navigation panel's heading-error computation
+    in main_window.py's _on_sample (`((bearing - heading + 180) % 360) -
+    180`), applied here to an emitter's position instead of a route
+    target - if one is ever changed, change both, or they'll silently
+    disagree on sign convention.
+
+    How it works: first get the true compass bearing FROM the aircraft TO
+    the emitter (initial_bearing_deg, 0-360, 0=north) - that's an absolute
+    direction, not relative to the aircraft at all yet. Subtracting the
+    aircraft's own heading turns that into "how far around from the nose,
+    going clockwise" - e.g. bearing 90 (due east) minus heading 90 (already
+    facing east) = 0 (dead ahead), correct. The `+ 180) % 360) - 180` at
+    the end just re-wraps that difference from "0..360, always positive"
+    into "-180..+180, signed" - e.g. a raw difference of 270 (which would
+    read as "way off to the right") is really the same physical direction
+    as -90 (a small turn left), and only the signed form says so.
+
+    Verified against hand-worked examples before trusting this (re-run
+    these by hand if this formula is ever touched): aircraft heading 0
+    (north) with an emitter due east -> bearing 90 -> AOA = ((90-0+180)
+    %360)-180 = +90 (right), correct. Same aircraft with an emitter due
+    west -> bearing 270 -> AOA = ((270-0+180)%360)-180 = -90 (left),
+    correct. Aircraft heading 90 (east) with an emitter dead ahead (also
+    due east) -> bearing 90 -> AOA = 0, correct.
 
     Satisfies: REQ-EM-020
     """
@@ -68,6 +99,67 @@ def compute_emitter_readings(
         range_km = compute_range_km(aircraft_lat, aircraft_lon, marker.lat, marker.lon)
         aoa_deg = compute_aoa_deg(aircraft_lat, aircraft_lon, aircraft_heading_deg, marker.lat, marker.lon)
         readings.append(EmitterReading(marker=marker, range_km=range_km, aoa_deg=aoa_deg))
+    return readings
+
+
+@dataclass(frozen=True)
+class CrossReading:
+    """Range/bearing/AOA between one PAIR of emitters - not involving the
+    main aircraft at all (that's EmitterReading above). "AOA from A" only
+    means anything if A has a known heading to measure the angle relative
+    to - static/marine/ship emitters don't have one (they're stationary
+    map markers with no orientation concept), so those come back None
+    rather than a fabricated 0. Airborne emitters do have a heading (see
+    MainWindow._airborne_emitter_state), same as the main aircraft."""
+
+    marker_a: MapMarker
+    marker_b: MapMarker
+    range_km: float
+    bearing_a_to_b_deg: float  # true compass bearing, 0=north - see initial_bearing_deg
+    bearing_b_to_a_deg: float  # the reciprocal direction, B looking back at A
+    aoa_from_a_deg: float | None  # None if A's heading isn't known (static/marine/ship)
+    aoa_from_b_deg: float | None  # None if B's heading isn't known
+
+
+def compute_emitter_cross_readings(
+    markers: list[MapMarker], airborne_headings: dict[int, float]
+) -> list[CrossReading]:
+    """Range/bearing/AOA between every unordered PAIR of emitter-kind
+    markers (not involving the main aircraft - see compute_emitter_readings
+    above for that) - e.g. "how far apart are these two airborne emitters,
+    and which way would each need to turn to point at the other." Only
+    computed once per pair (A-B, not also B-A as a separate row) since
+    both directions' numbers are already in that one row
+    (bearing_b_to_a_deg/aoa_from_b_deg are the reverse-direction values).
+
+    airborne_headings maps marker.id -> heading_deg for markers whose
+    heading is actually known (only EMITTER_AIRBORNE ones currently - see
+    MainWindow._airborne_emitter_state, the only place a heading is
+    tracked for a non-aircraft entity). A marker not present in this dict
+    (or any non-airborne emitter, which never has an entry) gets None for
+    its AOA columns rather than a guessed value.
+
+    Satisfies: REQ-EM-030, REQ-EM-040 (same requirements as
+    compute_emitter_readings - this is the same range/AOA computation,
+    just generalized to any pair instead of always anchoring on the
+    aircraft)
+    """
+    emitter_markers = [m for m in markers if m.kind.is_emitter and m.id is not None]
+    readings = []
+    for i, marker_a in enumerate(emitter_markers):
+        for marker_b in emitter_markers[i + 1 :]:
+            range_km = compute_range_km(marker_a.lat, marker_a.lon, marker_b.lat, marker_b.lon)
+            bearing_a_to_b = initial_bearing_deg(marker_a.lat, marker_a.lon, marker_b.lat, marker_b.lon)
+            bearing_b_to_a = initial_bearing_deg(marker_b.lat, marker_b.lon, marker_a.lat, marker_a.lon)
+            heading_a = airborne_headings.get(marker_a.id)
+            heading_b = airborne_headings.get(marker_b.id)
+            aoa_from_a = compute_aoa_deg(marker_a.lat, marker_a.lon, heading_a, marker_b.lat, marker_b.lon) if heading_a is not None else None
+            aoa_from_b = compute_aoa_deg(marker_b.lat, marker_b.lon, heading_b, marker_a.lat, marker_a.lon) if heading_b is not None else None
+            readings.append(CrossReading(
+                marker_a=marker_a, marker_b=marker_b, range_km=range_km,
+                bearing_a_to_b_deg=bearing_a_to_b, bearing_b_to_a_deg=bearing_b_to_a,
+                aoa_from_a_deg=aoa_from_a, aoa_from_b_deg=aoa_from_b,
+            ))
     return readings
 
 

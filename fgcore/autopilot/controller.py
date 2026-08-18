@@ -142,8 +142,22 @@ _KAP140_ACTIVATE_SETTLE_SEC = 0.4  # must exceed the 0.25s debounce in kap140-pr
 # *only* thing that ever writes their /models/model[n] position, so
 # writing here is exactly equivalent to moving the model - same
 # self-owned-property technique FlightGear's own Nasal/tanker.nas uses.
-# NOT YET VERIFIED against a live FlightGear session.
-AIRBORNE_EMITTER_SLOT_COUNT = 8
+# Live-verified rendering/movement session 15 (real screenshot, model
+# actually moves) - see progress/NOTES.md.
+#
+# This number, not GPU/CPU headroom, is what actually caps "how many
+# emitters can I add" - the F-15-lowpoly model each slot uses is tiny
+# (~139KB geometry, one texture), so on any remotely modern GPU the render
+# cost of even a few dozen instances is trivial; this cap exists only
+# because the Nasal script pre-allocates exactly this many /models/model[n]
+# entries once at startup (session 15's investigation: no dynamic "add a
+# slot on demand" path exists, so both sides - this constant and
+# FLIGHTCORE_EMITTER_SLOT_COUNT in flightcore_emitters.nas - must be raised
+# together, and the .nas file re-installed into $FG_HOME/Nasal/, restarting
+# FlightGear, for a change here to take effect). Raised from 8 to 32
+# (session 16) on request - go higher freely if needed, just keep both
+# constants in sync.
+AIRBORNE_EMITTER_SLOT_COUNT = 32
 _AIRBORNE_EMITTER_BASE_PATH = "/ai/models/flightcore-emitter"
 
 

@@ -49,7 +49,11 @@
 # 0, which reads as neutral control surfaces and gear retracted, both
 # reasonable for something meant to look like it's cruising.
 
-var FLIGHTCORE_EMITTER_SLOT_COUNT = 8;
+# Must match fgcore/autopilot/controller.py's AIRBORNE_EMITTER_SLOT_COUNT -
+# see that constant's comment for why this number, not GPU/CPU power, is
+# what actually caps concurrent emitters, and why both need to change
+# together (raised from 8 to 32, session 16).
+var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
 var flightcore_init_emitters = func {

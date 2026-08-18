@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.mapping.emitters import (
+    CrossReading,
     EmitterReading,
     generate_circle_waypoints,
     generate_figure8_waypoints,
@@ -54,6 +55,9 @@ _TABLE_COLUMNS = (
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
+_CROSS_READING_COLUMNS = (
+    "A", "B", "Range (km)", "Bearing A->B (deg)", "Bearing B->A (deg)", "AOA from A (deg)", "AOA from B (deg)",
+)
 
 
 class _PatternGeneratorDialog(QDialog):
@@ -417,11 +421,40 @@ class EmittersPanel(QWidget):
         active_routes_layout.addWidget(active_routes_hint)
         active_routes_layout.addWidget(self._active_routes_table)
 
+        # -- emitter-to-emitter cross-reference (session 16) - range/bearing/
+        # AOA between any PAIR of emitters, not just aircraft-to-emitter
+        # (which the main table above already covers). "AOA from"
+        # columns are blank for a static/marine/ship emitter on that side
+        # of the pair - they have no heading to measure the angle against
+        # (see CrossReading's docstring in fgcore/mapping/emitters.py).
+        cross_hint = QLabel(
+            "Range/bearing/AOA between every pair of emitters (not involving the main aircraft - "
+            "see the table above for that). AOA is blank on a side with no heading (static/marine/ship)."
+        )
+        cross_hint.setWordWrap(True)
+        cross_hint.setObjectName("hoverReadout")
+        self._cross_table = QTableWidget(0, len(_CROSS_READING_COLUMNS))
+        self._cross_table.setHorizontalHeaderLabels(_CROSS_READING_COLUMNS)
+        self._cross_table.verticalHeader().setVisible(False)
+        self._cross_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._cross_table.setSelectionMode(QTableWidget.NoSelection)
+        cross_header = self._cross_table.horizontalHeader()
+        cross_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        cross_header.setSectionResizeMode(1, QHeaderView.Stretch)
+        for col in range(2, len(_CROSS_READING_COLUMNS)):
+            cross_header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+
+        cross_group = QGroupBox("Emitter Cross-Reference")
+        cross_layout = QVBoxLayout(cross_group)
+        cross_layout.addWidget(cross_hint)
+        cross_layout.addWidget(self._cross_table)
+
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
         layout.addWidget(self._hint)
         layout.addWidget(self._table)
         layout.addWidget(active_routes_group)
+        layout.addWidget(cross_group)
 
     # -- FlightGear setup ---------------------------------------------------
 
@@ -541,6 +574,24 @@ class EmittersPanel(QWidget):
             self._active_routes_table.setItem(row, 3, QTableWidgetItem("Yes" if entry["repeat"] else "No"))
             distance = entry["distance_to_next_km"]
             self._active_routes_table.setItem(row, 4, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+
+    def refresh_cross_readings(self, cross_readings: list[CrossReading]) -> None:
+        """Populates the Emitter Cross-Reference table - rebuilt by
+        MainWindow every airborne-emitter tick (1Hz, same cadence as
+        refresh_active_routes) from fgcore.mapping.emitters.
+        compute_emitter_cross_readings(). One row per unordered pair of
+        emitters currently on the map."""
+        self._cross_table.setRowCount(len(cross_readings))
+        for row, reading in enumerate(cross_readings):
+            self._cross_table.setItem(row, 0, QTableWidgetItem(reading.marker_a.name))
+            self._cross_table.setItem(row, 1, QTableWidgetItem(reading.marker_b.name))
+            self._cross_table.setItem(row, 2, QTableWidgetItem(f"{reading.range_km:.2f}"))
+            self._cross_table.setItem(row, 3, QTableWidgetItem(f"{reading.bearing_a_to_b_deg:.1f}"))
+            self._cross_table.setItem(row, 4, QTableWidgetItem(f"{reading.bearing_b_to_a_deg:.1f}"))
+            aoa_a = reading.aoa_from_a_deg
+            aoa_b = reading.aoa_from_b_deg
+            self._cross_table.setItem(row, 5, QTableWidgetItem(f"{aoa_a:+.1f}" if aoa_a is not None else "--"))
+            self._cross_table.setItem(row, 6, QTableWidgetItem(f"{aoa_b:+.1f}" if aoa_b is not None else "--"))
 
     def close_control_dialog(self, marker_id: int) -> None:
         """Closes the live control dialog for marker_id if one's open -

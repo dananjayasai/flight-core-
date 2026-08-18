@@ -7,7 +7,96 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-18 (session 15) - Aircraft selection, airborne emitter visibility confirmed and fixed for real, dedicated Patterns tab, GUI polish
+## 2026-08-18 (session 16) - Fixed the main aircraft never actually flying to waypoints, patterns for the SUT too, custom waypoints, emitter cross-reference, 4-tab GUI reorg, embedded view resize fix
+
+Follow-up to session 15's work, same day. User reported the main
+aircraft (SUT) "doesn't follow through" when a waypoint is set, asked for
+custom waypoints for airborne emitters, patterns for the SUT as well as
+emitters, a right-click pattern menu, emitter-to-emitter range/AOA, a less
+cluttered GUI, and a fix for the embedded FlightGear view looking
+"squeezed". Committed session 14+15's work first (`45e5f73`), then did
+this session's.
+
+- **Real bug found and fixed: the main aircraft never actually flew to a
+  waypoint.** `_set_active_target` (main_window.py) only ever updated the
+  Navigation panel's *display* (bearing/distance/ETA) and the map's dashed
+  target line - nothing anywhere ever commanded the autopilot toward it.
+  `NavigationPanel`'s own docstring and `map_view.py`'s own comment both
+  referenced "the map's 'Fly To' button" as the thing that would - that
+  button never existed in the actual code, a planned feature that was
+  documented but never built. Fixed: `_set_active_target` now engages
+  Heading Bug mode (`set_axis_mode` + `engage_kap140_heading`, the exact
+  same call `AutopilotPanel`'s own "Apply" button makes) with the initial
+  bearing to the target, and `_on_sample` nudges the heading bug toward
+  the live bearing every ~1s as the aircraft moves (throttled, not every
+  10Hz telemetry sample) - the same dead-reckoning "pursue a moving
+  bearing" pattern already used for airborne emitters, just applied to the
+  real aircraft. This also fixed "Fly To" for Route Manager destinations
+  (`_on_route_destination_set` already called `_set_active_target` too) -
+  one fix, two previously-broken paths. Verified with a logic test (fake
+  autopilot recording calls) - not yet re-confirmed with a real extended
+  flight (would need watching the aircraft actually turn and hold a
+  heading over real time), see NOTES.md.
+- **Verified the Angle of Arrival (AOA) formula is correct** (hand-worked
+  examples in `emitters.py`'s new docstring) and added thorough comments
+  with worked examples to every formula in `fgcore/mapping/geo.py` and
+  `emitters.py`'s AOA/range functions, per the user's explicit ask ("add
+  comments so we can easily edit formulas for change in the future").
+- **Emitter-to-emitter cross-reference** (`compute_emitter_cross_readings`
+  in emitters.py, new "Emitter Cross-Reference" table in the Emitters tab)
+  - range/bearing/AOA between every pair of emitters, not just aircraft-
+    to-emitter (which the existing table already covered). AOA is blank on
+    a side with no heading (static/marine/ship emitters have none).
+- **Custom Waypoints card** in the Patterns tab (`_CustomWaypointsCard`) -
+  a hand-built waypoint route as a first-class entry point (add lat/lon
+  rows, Start), separate from the three generated presets, per the user's
+  explicit ask.
+- **Patterns now work for the main aircraft too, not just airborne
+  emitters.** Every pattern card (and Custom Waypoints) got a second
+  button, "Fly [X] With Main Aircraft (SUT)" - reuses `_on_point_added` in
+  a loop for each generated waypoint rather than a new queueing mechanism,
+  since that path (now fixed above) already does everything needed:
+  engage heading pursuit, push to FlightGear's route manager, auto-advance
+  through the queue as each waypoint is reached. Does not loop/repeat for
+  the SUT (unlike an emitter's route) - flies through once and holds the
+  final heading.
+- **Right-click "Fly Pattern Here" on the map** - two submenus (New
+  Airborne Emitter / Main Aircraft (SUT)) x three pattern kinds, using
+  sensible default dimensions, routing to the exact same handlers the
+  Patterns tab's own buttons use.
+- **Raised the airborne emitter cap from 8 to 32** (`AIRBORNE_EMITTER_
+  SLOT_COUNT` in controller.py, `FLIGHTCORE_EMITTER_SLOT_COUNT` in
+  flightcore_emitters.nas, reinstalled) - was a hardcoded Nasal
+  pre-allocation limit, not a hardware constraint; the F-15-lowpoly model
+  is cheap enough that a modern GPU (user's i9-14th-gen/32GB/RTX 4060 rig)
+  won't notice dozens of instances.
+- **4-tab GUI reorganization** (was 2 tabs: Flight, Panels) - user found
+  the old layout cluttered. "Flight" is now just the map/FlightGear view,
+  full width, nothing else (launcher controls moved out entirely).
+  "Aircraft (SUT)" groups the FlightGear launch controls, Telemetry,
+  Autopilot, Navigation, Route Manager - everything about the main
+  aircraft, in one place ("a separate panel for the main sut where it
+  will be easier to see what its doing"). "Emitters" groups Emitters +
+  Patterns. "System" groups Property Tree (the generic "access anything
+  from FlightGear" property browser, given a more visible home instead of
+  being buried 6th of 8 in one long scroll), Data Logging, Console.
+- **Fixed the embedded FlightGear view looking "squeezed"** - real bug:
+  `FlightGearViewContainer` relied entirely on Qt's automatic
+  `createWindowContainer` resize-forwarding to keep the embedded native
+  window's size in sync with its container, which wasn't reliably
+  reaching this specific case (a raw foreign HWND wrapped via
+  `QWindow.fromWinId()`, not a window Qt itself created). Added
+  `window_embed.resize_window()` (explicit `SetWindowPos`) called both
+  right after embedding and on every `resizeEvent`, so the native
+  render area is now driven explicitly instead of assumed. Also raised
+  the launch `--geometry` default from 1280x720 to 1600x900. **Live-
+  verified**: launched real FlightGear, embedded it, resized the host
+  window - screenshot shows the render filling the entire window edge-to-
+  edge with zero gaps, matching the resized size exactly.
+
+**Left uncommitted at the point this entry was written** - this session's
+work sits on top of the `45e5f73` commit above; not yet asked whether to
+commit it too.
 
 Picked up user's standing top priority: "not being able to add and control
 the airborne emitter (aircraft)". Also closed the "stuck with only one

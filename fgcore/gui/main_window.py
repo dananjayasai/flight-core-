@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from fgcore.autopilot.controller import (
     ALTITUDE_LOCK_PATH,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
+    HEADING_MODES,
     ILS_APPROACH_DECISION_HEIGHT_AGL_FT,
     ROUTE_MANAGER_CRUISE_ALTITUDE_PATH,
     ROUTE_MANAGER_CRUISE_SPEED_PATH,
@@ -70,6 +72,7 @@ from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitters import (
     advance_airborne_position,
     advance_along_route,
+    compute_emitter_cross_readings,
     compute_emitter_readings,
     generate_circle_waypoints,
     generate_figure8_waypoints,
@@ -101,6 +104,59 @@ _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 1000
 _TARGET_ARRIVAL_THRESHOLD_KM = 1.5
 
 logger = logging.getLogger(__name__)
+
+
+def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float]], float, float, str, str]:
+    """Turns a PatternsPanel params dict into (waypoints, center_lat,
+    center_lon, kind_label, dims_text) - shared by
+    MainWindow._on_pattern_start_requested (flies it with a new airborne
+    emitter) and _on_pattern_fly_with_sut_requested (session 16 - flies it
+    with the main aircraft instead), so the two entry points can't drift
+    out of sync on what a given pattern kind actually generates.
+
+    kind == "custom" is the odd one out: params carries a ready-made
+    "waypoints" list directly (from _CustomWaypointsCard's table) instead
+    of center_lat/center_lon + dimensions to generate a shape from -
+    "center" for display purposes is just the first waypoint, since a
+    hand-built route has no single defining center the way a preset
+    pattern does."""
+    if kind == "custom":
+        waypoints = params["waypoints"]
+        center_lat, center_lon = waypoints[0]
+        return waypoints, center_lat, center_lon, "Custom", f"{len(waypoints)} custom waypoint(s)"
+
+    center_lat = params["center_lat"]
+    center_lon = params["center_lon"]
+    if kind == "circle":
+        diameter_km = params["diameter_km"]
+        waypoints = generate_circle_waypoints(center_lat, center_lon, diameter_km / 2.0)
+        return waypoints, center_lat, center_lon, "Circle", f"Diameter {diameter_km:.2f} km"
+    if kind == "racetrack":
+        length_km = params["length_km"]
+        diameter_km = params["diameter_km"]
+        waypoints = generate_racetrack_waypoints(
+            center_lat, center_lon, params["orientation_deg"], length_km, diameter_km
+        )
+        return waypoints, center_lat, center_lon, "Racetrack", f"Length {length_km:.2f} km x Diameter {diameter_km:.2f} km"
+    loop_diameter_km = params["loop_diameter_km"]
+    waypoints = generate_figure8_waypoints(center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0)
+    return waypoints, center_lat, center_lon, "Figure-8", f"Loop diameter {loop_diameter_km:.2f} km"
+
+
+# Default dimensions for the map's right-click "Fly Pattern Here" (session
+# 16) - same defaults PatternsPanel's own spin boxes start at, so a
+# right-click shortcut and the Patterns tab agree on what "just fly a
+# circle here" means without asking for numbers first. Edit these (and the
+# matching spin box defaults in patterns_panel.py, so both stay in sync)
+# to change the out-of-the-box pattern size.
+_DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
+    "circle": {"altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True, "diameter_km": 5.0},
+    "racetrack": {
+        "altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True,
+        "length_km": 10.0, "diameter_km": 4.0, "orientation_deg": 0.0,
+    },
+    "figure8": {"altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True, "loop_diameter_km": 3.0, "orientation_deg": 0.0},
+}
 
 
 class _ConnectionBar(QWidget):
@@ -214,6 +270,12 @@ class MainWindow(QMainWindow):
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
         self._last_aircraft_position: tuple[float, float] | None = None
+        # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
+        # instead of every telemetry sample (10Hz by default) - a GA
+        # aircraft's bearing to a distant target doesn't change fast enough
+        # to need pushing more often than that, and matches the airborne
+        # emitter tick's own 1Hz cadence (_AIRBORNE_EMITTER_TICK_INTERVAL_MS).
+        self._last_heading_bug_push_time = 0.0
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
         # coupled approach - _on_sample watches telemetry for altitude AGL
@@ -275,6 +337,7 @@ class MainWindow(QMainWindow):
         self._map_panel.emitter_added_requested.connect(self._on_emitter_added)
         self._map_panel.marker_remove_requested.connect(self._on_marker_remove_requested)
         self._map_panel.background_changed.connect(self._on_background_changed)
+        self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
 
@@ -299,6 +362,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
 
         self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
+        self._patterns_panel.pattern_fly_with_sut_requested.connect(self._on_pattern_fly_with_sut_requested)
         self._patterns_panel.open_control_dialog_requested.connect(self._emitters_panel.open_control_dialog_for_marker)
         self._patterns_panel.set_aircraft_position_provider(lambda: self._last_aircraft_position)
 
@@ -351,18 +415,30 @@ class MainWindow(QMainWindow):
     # -- top-level layout ---------------------------------------------------
 
     def _build_central_widget(self) -> QWidget:
-        # Two tabs: "Flight" (the 2D map and FlightGear controls/status
-        # together, since flying is one activity) and "Panels" (everything
-        # else - Telemetry/Autopilot/Navigation/Route Manager/Data Logging/
-        # Console - as its own collapsible-section tab, so it doesn't
-        # compete with the map+FlightGear for width). Replaces both the old
-        # 5-tab layout and this session's earlier Map/FlightGear-as-
-        # separate-screens split - see progress/PROGRESS_LOG.md session 12.
-        # The connection bar stays pinned above both tabs since connect/
-        # disconnect status is relevant regardless of which tab is active.
+        # Four tabs (session 16 - replaces the old two-tab Flight/Panels
+        # split, which the user found cluttered once the launcher controls
+        # and eight collapsible sections were all competing for the same
+        # space): "Flight" is now JUST the map/FlightGear view, full width,
+        # nothing else - the launcher controls moved out entirely, per the
+        # user's own explicit ask to "keep the map and flight gear view in
+        # the same tab and shift the rest to another main tab". "Aircraft
+        # (SUT)" groups everything about the main, user-controlled aircraft
+        # - launch controls, live telemetry, autopilot, navigation, route
+        # manager - "a separate panel for the main sut where it will be
+        # easier to see what its doing". "Emitters" groups everything
+        # about the simulated targets - the Emitters and Patterns sections,
+        # previously mixed in with the aircraft's own panels. "System"
+        # groups the diagnostic/lower-level tools - Property Tree (the
+        # generic "access anything from FlightGear" escape hatch), Data
+        # Logging, Console - things you reach for occasionally, not while
+        # actively flying. The connection bar stays pinned above all four
+        # tabs since connect/disconnect status is relevant regardless of
+        # which tab is active.
         tabs = QTabWidget()
         tabs.addTab(self._build_flight_tab(), "Flight")
-        tabs.addTab(self._build_panels_tab(), "Panels")
+        tabs.addTab(self._build_aircraft_tab(), "Aircraft (SUT)")
+        tabs.addTab(self._build_emitters_tab(), "Emitters")
+        tabs.addTab(self._build_system_tab(), "System")
         self._tabs = tabs
 
         central = QWidget()
@@ -372,11 +448,6 @@ class MainWindow(QMainWindow):
         return central
 
     def _build_flight_tab(self) -> QWidget:
-        # Launch/Stop/status controls pinned above both sub-views, same as
-        # the connection bar staying pinned above both top-level tabs -
-        # they matter regardless of which one is showing.
-        self._flightgear_launcher_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-
         # Map and the embedded FlightGear view can't both be visible at
         # once - Qt's createWindowContainer docs are explicit that nothing
         # can be drawn on top of an embedded foreign window, so this is a
@@ -409,31 +480,62 @@ class MainWindow(QMainWindow):
         flight_tab = QWidget()
         layout = QVBoxLayout(flight_tab)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._flightgear_launcher_panel, stretch=0)
         layout.addLayout(toggle_row)
         layout.addWidget(self._flight_view_stack, stretch=1)
         return flight_tab
 
-    def _build_panels_tab(self) -> QWidget:
-        panels_widget = QWidget()
-        panels_layout = QVBoxLayout(panels_widget)
-        panels_layout.setContentsMargins(4, 4, 4, 4)
-        panels_layout.addWidget(CollapsibleSection("Telemetry", self._telemetry_panel, start_expanded=True))
-        panels_layout.addWidget(CollapsibleSection("Autopilot", self._autopilot_panel, start_expanded=True))
-        panels_layout.addWidget(CollapsibleSection("Navigation", self._navigation_panel, start_expanded=True))
-        panels_layout.addWidget(CollapsibleSection("Route Manager", self._route_manager_panel))
-        panels_layout.addWidget(CollapsibleSection("Emitters", self._emitters_panel))
-        panels_layout.addWidget(CollapsibleSection("Patterns", self._patterns_panel))
-        panels_layout.addWidget(CollapsibleSection("Property Tree", self._property_tree_panel))
-        panels_layout.addWidget(CollapsibleSection("Data Logging", self._logging_panel))
-        panels_layout.addWidget(CollapsibleSection("Console", self._console_panel))
-        panels_layout.addStretch(1)
+    def _build_sections_tab(self, sections: list[tuple[str, QWidget, bool]]) -> QWidget:
+        """Shared "collapsible sections in a vertical scroll area" layout -
+        used by the three panel-grouping tabs below (Aircraft/Emitters/
+        System) so they stay visually consistent without repeating the
+        QScrollArea boilerplate three times. sections is (title, widget,
+        start_expanded)."""
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(4, 4, 4, 4)
+        for title, body, start_expanded in sections:
+            layout.addWidget(CollapsibleSection(title, body, start_expanded=start_expanded))
+        layout.addStretch(1)
 
-        panels_scroll = QScrollArea()
-        panels_scroll.setWidgetResizable(True)
-        panels_scroll.setWidget(panels_widget)
-        panels_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        return panels_scroll
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(widget)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        return scroll
+
+    def _build_aircraft_tab(self) -> QWidget:
+        """"A separate panel for the main SUT" (session 16) - launch
+        controls plus everything that shows/drives the main aircraft's own
+        state, grouped together instead of spread across the old Flight
+        tab (launcher) and Panels tab (telemetry/autopilot/navigation/route
+        manager)."""
+        return self._build_sections_tab([
+            ("FlightGear Launch", self._flightgear_launcher_panel, True),
+            ("Telemetry", self._telemetry_panel, True),
+            ("Autopilot", self._autopilot_panel, True),
+            ("Navigation", self._navigation_panel, True),
+            ("Route Manager", self._route_manager_panel, False),
+        ])
+
+    def _build_emitters_tab(self) -> QWidget:
+        """Everything about the simulated targets, separate from the main
+        aircraft's own tab (session 16)."""
+        return self._build_sections_tab([
+            ("Emitters", self._emitters_panel, True),
+            ("Patterns", self._patterns_panel, True),
+        ])
+
+    def _build_system_tab(self) -> QWidget:
+        """Diagnostic/lower-level tools, reached for occasionally rather
+        than while actively flying (session 16) - Property Tree in
+        particular is the generic "get/set/browse any FlightGear property"
+        escape hatch, given its own more visible home here instead of
+        being one of eight items buried in a single long scroll."""
+        return self._build_sections_tab([
+            ("Property Tree", self._property_tree_panel, True),
+            ("Data Logging", self._logging_panel, False),
+            ("Console", self._console_panel, False),
+        ])
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -513,6 +615,13 @@ class MainWindow(QMainWindow):
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
             distance_km = haversine_distance_km(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
             heading_error = ((bearing - sample.heading_deg + 180) % 360) - 180
+            # Keep the aircraft actually turning toward the target as it
+            # (and the aircraft) move - see _set_active_target's docstring
+            # for why this exists. Throttled to ~1/sec (not every telemetry
+            # sample) via _last_heading_bug_push_time.
+            if self._autopilot is not None and time.monotonic() - self._last_heading_bug_push_time >= 1.0:
+                self._autopilot.set_property(HEADING_BUG_PATH, bearing)
+                self._last_heading_bug_push_time = time.monotonic()
             # 1 kt = 1.852 km/h - below ~1 kt groundspeed there's no
             # meaningful ETA, so show "--" instead of a huge/divide-by-
             # near-zero number.
@@ -815,44 +924,27 @@ class MainWindow(QMainWindow):
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
 
     def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
-        """A pattern started from the Patterns tab (session 15) -
-        PatternsPanel.pattern_start_requested. Creates a brand-new airborne
-        emitter at params["center_lat"]/["center_lon"] and immediately
-        flies the matching fgcore.mapping.emitters.generate_*_waypoints()
-        route - one click instead of the previous place-emitter, open-
-        dialog, click-Generate flow. Tags the emitter's state with the
-        pattern's kind/dimensions (pattern_kind_label/center/dims_text) so
+        """A pattern (or custom route) started from the Patterns tab
+        (sessions 15-16) - PatternsPanel.pattern_start_requested. Creates a
+        brand-new airborne emitter and immediately flies the route - one
+        click instead of the previous place-emitter, open-dialog,
+        click-Generate flow. Tags the emitter's state with the pattern's
+        kind/dimensions (pattern_kind_label/center/dims_text) so
         _on_airborne_emitter_tick can show it in the Patterns tab's own
         live table, independent of any other pattern or manually driven
-        emitter - a route built by hand in the Emitters tab's dialog has no
+        emitter - a route built by hand in the Emitters tab's own control
+        dialog (as opposed to this tab's Custom Waypoints card) has no
         single defining shape, so it's never tagged and never appears
-        there."""
-        center_lat = params["center_lat"]
-        center_lon = params["center_lon"]
+        there.
+
+        See _pattern_waypoints() for how a pattern kind/params turns into
+        an actual waypoint list, and _on_pattern_fly_with_sut_requested for
+        the equivalent "fly this with the main aircraft instead" entry
+        point (session 16)."""
         altitude_ft = params["altitude_ft"]
         speed_kt = params["speed_kt"]
         repeat = params["repeat"]
-
-        if kind == "circle":
-            kind_label = "Circle"
-            diameter_km = params["diameter_km"]
-            waypoints = generate_circle_waypoints(center_lat, center_lon, diameter_km / 2.0)
-            dims_text = f"Diameter {diameter_km:.2f} km"
-        elif kind == "racetrack":
-            kind_label = "Racetrack"
-            length_km = params["length_km"]
-            diameter_km = params["diameter_km"]
-            waypoints = generate_racetrack_waypoints(
-                center_lat, center_lon, params["orientation_deg"], length_km, diameter_km
-            )
-            dims_text = f"Length {length_km:.2f} km x Diameter {diameter_km:.2f} km"
-        else:
-            kind_label = "Figure-8"
-            loop_diameter_km = params["loop_diameter_km"]
-            waypoints = generate_figure8_waypoints(
-                center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0
-            )
-            dims_text = f"Loop diameter {loop_diameter_km:.2f} km"
+        waypoints, center_lat, center_lon, kind_label, dims_text = _pattern_waypoints(kind, params)
 
         marker = self._marker_store.add(
             MapMarker(kind=MarkerKind.EMITTER_AIRBORNE, name=f"{kind_label} Pattern", lat=center_lat, lon=center_lon)
@@ -868,6 +960,60 @@ class MainWindow(QMainWindow):
             pattern_dims_text=dims_text,
         )
         self.statusBar().showMessage(f"Started {kind_label} pattern - {len(waypoints)} waypoint(s)", 5000)
+
+    def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
+        """"These pre-made patterns should work for both SUT and airborne
+        emitter" (session 16) - the main-aircraft equivalent of
+        _on_pattern_start_requested above, using the same
+        _pattern_waypoints() shape-generation so both entry points fly
+        identical geometry.
+
+        Deliberately reuses _on_point_added for each waypoint in order
+        rather than writing a second queueing mechanism: that's the exact
+        same "add a waypoint" path the map's right-click menu already
+        drives, now fixed (see _set_active_target's docstring) to actually
+        engage heading-bug pursuit, add to FlightGear's own route manager,
+        and auto-advance through _waypoint_queue as each one is reached -
+        every one of those behaviors is exactly what flying a pattern leg-
+        by-leg needs, so there's nothing pattern-specific left to build
+        beyond generating the point list and clearing whatever target/
+        queue existed before (a deliberate "fly this now" command should
+        replace what's queued, not queue up behind it).
+
+        Note: unlike an airborne emitter's route, this does not loop -
+        "repeat" in params is accepted but ignored for the main aircraft.
+        Once the last waypoint is reached, the aircraft just holds that
+        heading (the same "hold the last commanded value" behavior as any
+        completed Fly To) - looping the real aircraft through a pattern
+        forever wasn't part of what was asked, and doing it via the
+        current per-waypoint marker approach would keep re-adding the same
+        map markers on every lap, which needs its own design rather than
+        being bolted on here."""
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        waypoints, _center_lat, _center_lon, kind_label, _dims_text = _pattern_waypoints(kind, params)
+        self._on_clear_target()
+        for index, (lat, lon) in enumerate(waypoints):
+            self._on_point_added(lat, lon, f"{kind_label} WP{index + 1}")
+        self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {len(waypoints)} waypoint(s)", 5000)
+
+    def _on_pattern_context_requested(self, lat: float, lon: float, kind: str, fly_with_sut: bool) -> None:
+        """The map's right-click "Fly Pattern Here" (session 16,
+        MapView.contextMenuEvent) - "right-click and go" with sensible
+        default dimensions (_DEFAULT_PATTERN_PARAMS) instead of the
+        Patterns tab's fuller form, for whoever just wants a pattern here
+        without tuning numbers first. Routes to the exact same two
+        handlers the Patterns tab's own two buttons per card use, so
+        there's no behavior difference between "the tab" and "the map
+        shortcut" beyond where the center/dimensions came from."""
+        params = dict(_DEFAULT_PATTERN_PARAMS[kind])
+        params["center_lat"] = lat
+        params["center_lon"] = lon
+        if fly_with_sut:
+            self._on_pattern_fly_with_sut_requested(kind, params)
+        else:
+            self._on_pattern_start_requested(kind, params)
 
     def _on_airborne_emitter_edited(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
@@ -971,6 +1117,15 @@ class MainWindow(QMainWindow):
             )
         self._emitters_panel.refresh_active_routes(active_routes)
         self._patterns_panel.refresh_active_patterns(active_patterns)
+        # Emitter-to-emitter (not involving the main aircraft) range/
+        # bearing/AOA - see compute_emitter_cross_readings' docstring.
+        # Recomputed every tick regardless of `moved` since a static
+        # emitter's cross-reading to a moving one still changes even
+        # though the static one itself never triggers `moved = True`.
+        airborne_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
+        self._emitters_panel.refresh_cross_readings(
+            compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
+        )
         if moved:
             self._refresh_markers()
 
@@ -1071,10 +1226,39 @@ class MainWindow(QMainWindow):
             self._flightgear_view_container.activate()
 
     def _set_active_target(self, lat: float, lon: float, name: str) -> None:
+        """Sets the target the Navigation panel tracks progress toward -
+        and, since session 16, actually the target the aircraft flies
+        toward. Before session 16 this only updated the map/Navigation
+        panel's *display* (bearing/distance/ETA) - real bug, found live:
+        setting a waypoint never actually commanded the autopilot, so the
+        aircraft just kept flying whatever heading it already had. Fixed
+        by engaging Heading Bug mode here with an initial bearing (same
+        set_axis_mode/engage_kap140_heading call AutopilotPanel's own
+        "Apply" button makes - see _on_heading_apply), then _on_sample
+        keeps nudging the heading bug toward the live bearing every ~1s as
+        the aircraft (and, for a queued route, the target itself) moves -
+        the same dead-reckoning "pursue a moving bearing" pattern already
+        used for airborne emitters chasing their own route waypoints,
+        applied here to the real aircraft's own autopilot instead."""
         self._active_target = (lat, lon, name)
         self._target_arrived_notified = False
         self._map_panel.map_view.set_active_target(lat, lon, name)
         self._navigation_panel.set_target(name)
+        if self._autopilot is not None and self._last_aircraft_position is not None:
+            bearing = initial_bearing_deg(*self._last_aircraft_position, lat, lon)
+            self._engage_fly_to_heading(bearing)
+
+    def _engage_fly_to_heading(self, bearing_deg: float) -> None:
+        """Heading Bug mode is what actually makes a generic-autopilot
+        aircraft turn - see HEADING_MODES in controller.py. Also attempts
+        the KAP 140-specific engage sequence unconditionally (harmless on
+        aircraft without one - see _on_heading_apply's identical comment),
+        since the c172p's KAP 140 overlay may not read the generic lock at
+        all."""
+        mode_value = HEADING_MODES["Heading Bug"][0]
+        self._autopilot.set_axis_mode(HEADING_LOCK_PATH, mode_value, HEADING_BUG_PATH, bearing_deg)
+        self._autopilot.engage_kap140_heading(bearing_deg)
+        self._last_heading_bug_push_time = time.monotonic()
 
     def _on_clear_target(self) -> None:
         self._active_target = None

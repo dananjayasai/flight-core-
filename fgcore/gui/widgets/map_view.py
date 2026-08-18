@@ -36,6 +36,17 @@ _EMITTER_MENU_KINDS = (
     ("Ship Emitter", MarkerKind.EMITTER_SHIP),
 )
 
+# (menu label, pattern kind) for the right-click "Fly Pattern Here"
+# submenu (session 16) - same three kinds the Patterns tab offers, just
+# with sensible default dimensions instead of a form to fill in first, for
+# "right-click and go" convenience. See
+# MainWindow._on_pattern_context_requested for the actual default values.
+_PATTERN_MENU_KINDS = (
+    ("Circle", "circle"),
+    ("Racetrack", "racetrack"),
+    ("Figure-8", "figure8"),
+)
+
 # Continuous zoom level (see fgcore/mapping/web_mercator.py) - not "pixels
 # per degree" anymore now that the projection is Web Mercator. 2 is a
 # whole-continent overview; 19 is a practical ceiling for real imagery
@@ -136,6 +147,11 @@ class MapView(QWidget):
     # points get added to the map (see contextMenuEvent).
     waypoint_context_requested = Signal(float, float)  # lat, lon
     emitter_context_requested = Signal(float, float, object)  # lat, lon, MarkerKind
+    # "Fly Pattern Here" (session 16) - lat, lon, pattern kind
+    # ("circle"/"racetrack"/"figure8"), and whether to fly it with the main
+    # aircraft (True) or a brand-new airborne emitter (False) - see
+    # MainWindow._on_pattern_context_requested.
+    pattern_context_requested = Signal(float, float, str, bool)
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
@@ -449,6 +465,18 @@ class MapView(QWidget):
         for label, kind in _EMITTER_MENU_KINDS:
             emitter_actions[emitter_menu.addAction(label)] = kind
 
+        # "Fly Pattern Here" (session 16) - two submenus (new airborne
+        # emitter / main aircraft) rather than a flat 6-item list, so it
+        # reads the same "who does this" question the Patterns tab's two
+        # buttons per card already ask, just from the map instead.
+        pattern_menu = menu.addMenu("Fly Pattern Here")
+        new_emitter_menu = pattern_menu.addMenu("New Airborne Emitter")
+        fly_sut_menu = pattern_menu.addMenu("Main Aircraft (SUT)")
+        pattern_actions = {}
+        for label, kind in _PATTERN_MENU_KINDS:
+            pattern_actions[new_emitter_menu.addAction(label)] = (kind, False)
+            pattern_actions[fly_sut_menu.addAction(label)] = (kind, True)
+
         chosen = menu.exec(event.globalPos())
         if chosen is None:
             return
@@ -458,6 +486,9 @@ class MapView(QWidget):
             self.waypoint_context_requested.emit(lat, lon)
         elif chosen in emitter_actions:
             self.emitter_context_requested.emit(lat, lon, emitter_actions[chosen])
+        elif chosen in pattern_actions:
+            kind, fly_with_sut = pattern_actions[chosen]
+            self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
 
     # -- painting -------------------------------------------------------------
 

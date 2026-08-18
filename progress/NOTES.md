@@ -130,6 +130,62 @@ next test should watch `/autopilot/kap140/panel/state` and
 `/autopilot/internal/logic/*-active` via the Custom Property panel right
 after triggering it.
 
+## The main aircraft never actually flew to a waypoint (session 16)
+
+User's report: setting a waypoint on the map "doesn't follow through" -
+the aircraft just keeps flying whatever heading it already had. Real bug,
+confirmed by reading the code path start to finish: `_on_point_added`
+(map right-click) and `_on_route_destination_set` (Route Manager) both
+called `_set_active_target`, which only ever updated the Navigation
+panel's live readout and the map's dashed target line - genuinely nothing
+anywhere issued an autopilot command. `NavigationPanel`'s own class
+docstring said "set via the map's 'Fly To' button", and `map_view.py` had
+a comment about "the currently active navigation target (set by 'Fly To'
+or a Route Manager destination)" - **no "Fly To" button exists anywhere in
+the current code.** Both comments describe a feature, not the code as it
+actually is.
+
+Best guess at how this happened (not confirmed by digging through git
+history, just consistent with what's here): the entry above this one
+("Why didn't Heading Hold actually turn the aircraft?") describes a real,
+previously-confirmed KAP140-vs-generic-lock conflict "after Fly To engaged
+the generic lock" - meaning a "Fly To" button that actually engaged
+something DID exist at some point. Session 9's commit history has an
+entry "right-click add-waypoint/emitter with auto-activated routes" -
+plausibly the point where adding a waypoint was changed to automatically
+activate FlightGear's route manager (`set_route_active(True)`,
+`_on_add_marker_to_route`) instead of requiring a separate manual Fly To
+click, but the actual *steering* half (issuing a heading command) got
+dropped in that refactor while the docstrings describing the old "Fly To
+button" behavior never got updated to match. A silent regression, not
+something that was ever intentionally removed.
+
+**Fix**: `_set_active_target` (main_window.py) now engages Heading Bug
+mode with the initial bearing to the target - the exact same
+`set_axis_mode(HEADING_LOCK_PATH, "dg-heading-hold", HEADING_BUG_PATH,
+bearing)` + `engage_kap140_heading(bearing)` call `AutopilotPanel`'s own
+"Apply" button already makes (see the entry above - this reuses that same
+KAP140-aware path rather than inventing a second one). `_on_sample` then
+nudges `HEADING_BUG_PATH` toward the freshly computed live bearing every
+~1 second (throttled via `_last_heading_bug_push_time`, not pushed on
+every 10Hz telemetry sample) as the aircraft moves and gets closer - same
+dead-reckoning "continuously pursue a bearing" pattern
+`advance_along_route` already uses for airborne emitters chasing their own
+waypoints, just applied here to the real aircraft's own autopilot instead
+of a simulated one.
+
+**Verification**: a logic test (fake autopilot object recording every
+call) confirms `_on_point_added` now issues exactly one `set_axis_mode` +
+one `engage_kap140_heading` call with the correct initial bearing, and
+that subsequent `_on_sample` calls push a throttled, freshly-recomputed
+`HEADING_BUG_PATH` update rather than spamming one every telemetry
+sample. **Not yet confirmed with a real extended flight** - that would
+mean watching the aircraft actually turn and hold a heading toward a
+waypoint over real wall-clock time (this session's live FlightGear testing
+budget went to the emitter model swap and the embedded-view resize fix
+instead) - next real session with time for an extended flight should
+place a waypoint and just watch it turn.
+
 ## Why did telemetry never show up with real FlightGear?
 
 Root cause was an invalid XML comment in
@@ -335,6 +391,35 @@ nothing in the host app can be drawn on top of an embedded foreign window
 once it's created. This is why the FlightGear view and the 2D map are a
 toggle (only one full-size view at a time), not a side-by-side split -
 the user's own choice once this tradeoff was explained.
+
+## The embedded FlightGear view looked "squeezed" - Qt's automatic container resize isn't reliable for a fromWinId()-wrapped foreign window (session 16)
+
+`QWidget.createWindowContainer` is documented to keep the wrapped
+`QWindow`'s geometry in sync with the container widget's own size
+automatically as the container resizes. That's true for a `QWindow` Qt
+itself created - it wasn't reliably reaching this project's embedded
+window, which is a raw foreign HWND (FlightGear's own OpenSceneGraph
+render window, an entirely separate native app window) wrapped via
+`QWindow.fromWinId()`. The practical symptom: the embedded render area
+would end up smaller than the actual space available to it, "squeezed"
+rather than filling the container.
+
+Not root-caused down to a specific Qt internal (nothing in Qt's own docs
+states this case is *un*supported, so this is an empirical finding, not a
+documented limitation) - fixed pragmatically instead by not relying on the
+automatic path at all: `fgcore/launcher/window_embed.py`'s new
+`resize_window()` calls `SetWindowPos` directly on the foreign HWND,
+called from `FlightGearViewContainer.set_render_window()` (right after
+embedding) and `resizeEvent()` (on every subsequent resize - window
+maximized, the Map/FlightGear toggle swapping which stack page is sized,
+the user resizing FlightCore itself). Makes the sync explicit rather than
+assumed.
+
+**Live-verified**: launched real FlightGear, embedded its render window
+into a test container at 700x500, then resized the host to 1300x850 - a
+screenshot taken after the resize shows the FlightGear render filling the
+entire window edge-to-edge, matching the new size exactly, no gaps or
+stale small area left behind.
 
 ## Background test scripts have exited with code 127 after fully succeeding, repeatedly (session 13)
 

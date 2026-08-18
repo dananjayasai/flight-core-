@@ -30,10 +30,19 @@ DEFAULT_START_SPEED_KT = 100.0
 DEFAULT_START_HEADING_DEG = 270.0
 
 # A predictable initial size before embedding takes over the actual sizing
-# via the Qt layout (Qt's own createWindowContainer docs recommend not
-# grabbing a foreign window before it's fully sized/ready) - not load-
-# bearing once embedded, just avoids an unpredictable initial geometry.
-DEFAULT_GEOMETRY = "1280x720"
+# (Qt's own createWindowContainer docs recommend not grabbing a foreign
+# window before it's fully sized/ready) - not the final size once embedded,
+# just avoids an unpredictable initial geometry while FlightGear is still
+# loading. See fgcore/gui/widgets/flightgear_view_container.py's
+# set_render_window/resizeEvent (session 16) for why "not load-bearing"
+# used to be an assumption, not something actually enforced - Qt's
+# automatic container resize wasn't reliably reaching this specific foreign
+# (OpenSceneGraph-owned, not Qt-created) window, which is what made the
+# embedded view look "squeezed" report against the container's real size;
+# that's now driven explicitly instead of assumed. Raised from 1280x720 to
+# 1600x900 (still 16:9, a step up) as a better-looking starting point while
+# FlightGear is loading, before the explicit resize takes over.
+DEFAULT_GEOMETRY = "1600x900"
 
 # QProcess.terminate() asks nicely (WM_CLOSE on Windows); if fgfs.exe hasn't
 # exited on its own after this long, kill() forces it. Checked via a

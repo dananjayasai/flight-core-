@@ -11,7 +11,7 @@ region pointing at a dead window doesn't linger on screen.
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QWindow
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from fgcore.launcher import window_embed
 
@@ -43,15 +43,29 @@ class FlightGearViewContainer(QWidget):
         documented mechanism for embedding "windows created outside of Qt,
         either manually using native code or via some other framework",
         which is exactly what FlightGear's OpenSceneGraph-owned window is.
-        """
+
+        Explicitly sized to this container's current geometry right after
+        embedding (session 16) rather than trusting createWindowContainer's
+        automatic resize alone to reach a raw fromWinId()-wrapped foreign
+        window promptly - see window_embed.resize_window's docstring for
+        why (this was the actual cause behind a real "the embedded view
+        looks squeezed" report). setMinimumSize(0, 0) on the container
+        matters too: Qt's window container otherwise inherits a minimum
+        size hint from the wrapped native window's own reported minimum,
+        which could otherwise stop this widget from ever shrinking back
+        down (or being sized smaller than FlightGear's own launch
+        --geometry) when the layout wants to."""
         self.clear()
         window_embed.strip_window_decorations(hwnd)
         qwindow = QWindow.fromWinId(hwnd)
         container = QWidget.createWindowContainer(qwindow, self)
+        container.setMinimumSize(0, 0)
+        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._placeholder.hide()
         self._layout.addWidget(container)
         self._hwnd = hwnd
         self._container = container
+        window_embed.resize_window(hwnd, self.width(), self.height())
         self.activate()
 
     def clear(self) -> None:
@@ -76,3 +90,15 @@ class FlightGearViewContainer(QWidget):
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
         self.activate()
+
+    def resizeEvent(self, event) -> None:
+        """Keeps the embedded foreign window's actual size in sync with
+        this container's - see set_render_window's docstring for why this
+        can't just be left to createWindowContainer's own automatic resize
+        forwarding. Runs on every resize (window maximized, the Map/
+        FlightGear View toggle swapping which stack page is visible and
+        therefore sized, the user resizing FlightCore's own window, ...),
+        not just once at embed time."""
+        super().resizeEvent(event)
+        if self._hwnd is not None:
+            window_embed.resize_window(self._hwnd, self.width(), self.height())

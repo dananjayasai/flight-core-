@@ -45,6 +45,7 @@ _WS_THICKFRAME = 0x00040000
 _SWP_NOMOVE = 0x0002
 _SWP_NOSIZE = 0x0001
 _SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
 
 # The exact prefix OpenSceneGraph's GraphicsWindowWin32 builds its class
@@ -119,6 +120,36 @@ def strip_window_decorations(hwnd: int) -> None:
     _user32.SetWindowPos(
         wintypes.HWND(hwnd), None, 0, 0, 0, 0,
         _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_FRAMECHANGED,
+    )
+
+
+def resize_window(hwnd: int, width: int, height: int) -> None:
+    """Explicitly sets a foreign window's client-area size (session 16) -
+    added after the user reported the embedded FlightGear view looking
+    "squeezed", not filling the space it actually had available. Qt's
+    QWidget.createWindowContainer is documented to keep the wrapped
+    QWindow's geometry in sync with the container widget's own size
+    automatically, and that generally does work - but this project's
+    embedded window isn't Qt-created at all, it's a raw foreign HWND
+    wrapped via QWindow.fromWinId() pointing at an OpenSceneGraph-owned
+    native window (see this module's own docstring), and relying on that
+    automatic path alone left the actual size behind reality often enough
+    to be a real complaint (most likely: Qt's own resize propagation to a
+    fromWinId()-wrapped foreign window is less reliable than for a window
+    Qt actually created, not something documented as guaranteed either
+    way). Calling SetWindowPos directly, from
+    FlightGearViewContainer.set_render_window/resizeEvent, makes the sync
+    explicit and no longer dependent on that assumption.
+
+    0/0 for x/y (position) since this only ever resizes an already-
+    embedded child window that createWindowContainer already positioned
+    correctly within its parent - SWP_NOMOVE keeps that position, only the
+    size changes. SWP_NOZORDER/SWP_NOACTIVATE avoid this resize call
+    itself snatching keyboard focus away mid-resize (separate from
+    set_window_focus() above, which does that deliberately on purpose)."""
+    _user32.SetWindowPos(
+        wintypes.HWND(hwnd), None, 0, 0, width, height,
+        _SWP_NOMOVE | _SWP_NOZORDER | _SWP_NOACTIVATE,
     )
 
 
