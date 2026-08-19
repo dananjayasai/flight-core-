@@ -72,12 +72,17 @@ from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitters import (
     advance_airborne_position,
-    advance_along_route,
+    circle_flight_path,
     compute_emitter_cross_readings,
     compute_emitter_readings,
+    figure8_flight_path,
     generate_circle_waypoints,
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
+    position_at_elapsed_time,
+    racetrack_flight_path,
+    segment_duration_sec,
+    waypoints_to_segments,
 )
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
@@ -98,7 +103,22 @@ DEFAULT_INDIA_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "indi
 # used automatically, no user action needed. See _load_persisted_background.
 DEFAULT_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile_cache"
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
-_AIRBORNE_EMITTER_TICK_INTERVAL_MS = 1000
+# Raised from 1000 to 250 (session 22, user report: emitter motion "going
+# like a slideshow") - now safe to run faster than the old 1Hz for two
+# reasons: (1) _on_airborne_emitter_tick evaluates a route/pattern's exact
+# position directly from elapsed time (position_at_elapsed_time) rather
+# than accumulating small steps, so a higher call rate is just more exact
+# samples of the same fixed path, not faster error accumulation; (2)
+# AutopilotController._submit now coalesces by label (session 22's other
+# fix), so submitting more often than the telnet worker can actually keep
+# up with just means FlightGear gets the freshest position once the
+# worker's free, not a growing backlog. Kept at 250 (4Hz) rather than
+# pushed further: MarkerStore.update_position opens/closes a real SQLite
+# connection on the GUI thread every tick for every moving emitter -
+# untested at much higher rates, and this alone doesn't fix FlightGear's
+# own 3D view smoothness (that's telnet-round-trip-bound regardless of
+# this value - see flightcore_emitters.nas for the real fix there).
+_AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
 # "Arrived" notification threshold for the Navigation panel's target
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
@@ -142,6 +162,75 @@ def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float
     loop_diameter_km = params["loop_diameter_km"]
     waypoints = generate_figure8_waypoints(center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0)
     return waypoints, center_lat, center_lon, "Figure-8", f"Loop diameter {loop_diameter_km:.2f} km"
+
+
+def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:
+    """The airborne-emitter equivalent of _pattern_waypoints - turns a
+    PatternsPanel params dict into (start_lat, start_lon, start_heading_deg,
+    segments), an exact closed-form flight path (see fgcore/mapping/
+    emitters.py's Segment/position_at_elapsed_time) rather than a flat
+    waypoint list.
+
+    Session 22, real bugs found live: a "circle" was actually a 16-sided
+    polygon flown as straight lines between waypoints (user report: "i
+    clicked on circle option its going straight" - the first straight leg
+    of that polygon, not a bug in isolation, but not what "circle" should
+    look like either), and position only updated once a second, which read
+    as a discrete jump/teleport rather than continuous motion ("going like
+    a slideshow"). An airborne emitter now flies real constant-radius
+    turns, evaluated directly from elapsed time (no per-tick drift, however
+    long a repeating pattern loops for) - see _on_airborne_emitter_tick.
+
+    _pattern_waypoints (flat waypoints) is unchanged and still used for
+    "fly this with the main aircraft" (_on_pattern_fly_with_sut_requested):
+    the main aircraft's heading-bug-based Fly To can only pursue discrete
+    points, not natively fly an arc, so that path still needs a point
+    list - this one is airborne-emitter-only."""
+    if kind == "custom":
+        waypoints = params["waypoints"]
+        start_lat, start_lon = waypoints[0]
+        start_heading = initial_bearing_deg(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]) if len(waypoints) > 1 else 0.0
+        return start_lat, start_lon, start_heading, waypoints_to_segments(waypoints)
+
+    center_lat = params["center_lat"]
+    center_lon = params["center_lon"]
+    if kind == "circle":
+        return circle_flight_path(center_lat, center_lon, params["diameter_km"] / 2.0)
+    if kind == "racetrack":
+        return racetrack_flight_path(
+            center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"]
+        )
+    return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
+
+
+def _segment_remaining_distance_km(
+    new_lat: float,
+    new_lon: float,
+    path_start_lat: float,
+    path_start_lon: float,
+    path_start_heading_deg: float,
+    segments: list,
+    speed_kt: float,
+    segment_index: int,
+) -> float | None:
+    """Straight-line distance from the emitter's current position to the
+    end of its current segment - the "distance to next" figure shown in
+    the Active Routes/Patterns tables, now that a route is flown as
+    continuous segments (see fgcore/mapping/emitters.py's Segment) rather
+    than discrete waypoints - a segment's own end is the closest
+    equivalent left to "the next waypoint". None only if speed_kt <= 0
+    (shouldn't happen here - the tick loop already skips stopped emitters
+    before this is called - but segment_duration_sec's own contract
+    returns +inf for that case, so this stays consistent with it rather
+    than assuming it can't happen)."""
+    durations = [segment_duration_sec(s, speed_kt) for s in segments]
+    if durations[segment_index] == float("inf"):
+        return None
+    end_of_segment_elapsed = sum(durations[: segment_index + 1])
+    end_lat, end_lon, _end_heading, _end_index, _finished = position_at_elapsed_time(
+        path_start_lat, path_start_lon, path_start_heading_deg, segments, speed_kt, end_of_segment_elapsed, repeat=False,
+    )
+    return haversine_distance_km(new_lat, new_lon, end_lat, end_lon)
 
 
 # Default dimensions for the map's right-click "Fly Pattern Here" (session
@@ -369,6 +458,15 @@ class MainWindow(QMainWindow):
         self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
+
+        # "Add Route Waypoint To" (session 20/21) - lets an already-placed
+        # airborne emitter's route be built by right-clicking the map
+        # instead of hand-typing lat/lon into its control dialog. The
+        # provider is queried fresh on every right-click (see
+        # MapView.contextMenuEvent), so it always reflects whichever
+        # control dialogs are open at that moment.
+        self._map_panel.set_open_emitter_dialogs_provider(self._emitters_panel.open_emitter_dialog_names)
+        self._map_panel.emitter_waypoint_context_requested.connect(self._emitters_panel.add_route_waypoint)
 
         self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
         self._patterns_panel.pattern_fly_with_sut_requested.connect(self._on_pattern_fly_with_sut_requested)
@@ -1051,11 +1149,24 @@ class MainWindow(QMainWindow):
             "altitude_ft": altitude_ft,
             "heading_deg": heading_deg,
             "speed_kt": speed_kt,
-            # Route mode (fgcore/mapping/emitters.py::advance_along_route) -
-            # route is None until EmittersPanel.airborne_route_set fires;
-            # manual control (_on_airborne_emitter_edited) always clears it,
-            # since direct user input overrides automation immediately.
-            "route": None,
+            # Route/pattern mode (session 22 - fgcore/mapping/emitters.py's
+            # Segment/position_at_elapsed_time, an exact closed-form flight
+            # path evaluated directly from elapsed time, not accumulated
+            # tick by tick - see position_at_elapsed_time's own docstring
+            # for why that matters for accuracy on a long-repeating
+            # pattern). segments is None until a route/pattern starts
+            # (_on_pattern_start_requested/_on_airborne_route_start);
+            # manual control (_on_airborne_emitter_edited) always clears
+            # it, since direct user input overrides automation immediately.
+            # path_start_lat/lon/heading_deg is the fixed reference point
+            # segments are flown relative to; path_start_time is the
+            # time.monotonic() timestamp elapsed time is measured from -
+            # reset every time a route/pattern (re)starts.
+            "segments": None,
+            "path_start_lat": lat,
+            "path_start_lon": lon,
+            "path_start_heading_deg": heading_deg,
+            "path_start_time": time.monotonic(),
             "route_index": 0,
             "route_repeat": True,
         }
@@ -1088,22 +1199,36 @@ class MainWindow(QMainWindow):
         altitude_ft = params["altitude_ft"]
         speed_kt = params["speed_kt"]
         repeat = params["repeat"]
-        waypoints, center_lat, center_lon, kind_label, dims_text = _pattern_waypoints(kind, params)
+        # _pattern_waypoints is still used here only for center_lat/lon
+        # (the Patterns tab's "Center" column) and kind_label/dims_text
+        # (marker naming/display) - the actual flight geometry now comes
+        # from _pattern_flight_path's exact segments (session 22), not the
+        # flat waypoint list.
+        _waypoints, center_lat, center_lon, kind_label, dims_text = _pattern_waypoints(kind, params)
+        start_lat, start_lon, start_heading_deg, segments = _pattern_flight_path(kind, params)
 
+        # The marker/emitter's actual position starts at the path's own
+        # start point (e.g. a circle's edge), not the abstract "center" -
+        # placing it at center and dead-reckoning outward to the edge on
+        # the first tick (the old behavior) meant a "circle" started by
+        # flying straight through the middle, which is exactly the kind of
+        # thing this rewrite exists to stop doing.
         marker = self._marker_store.add(
-            MapMarker(kind=MarkerKind.EMITTER_AIRBORNE, name=f"{kind_label} Pattern", lat=center_lat, lon=center_lon)
+            MapMarker(kind=MarkerKind.EMITTER_AIRBORNE, name=f"{kind_label} Pattern", lat=start_lat, lon=start_lon)
         )
         self._refresh_markers()
         if marker.id is None:
             return
-        self._register_airborne_emitter(marker.id, center_lat, center_lon, altitude_ft, heading_deg=0.0, speed_kt=0.0)
+        self._register_airborne_emitter(marker.id, start_lat, start_lon, altitude_ft, start_heading_deg, speed_kt=0.0)
         state = self._airborne_emitter_state[marker.id]
         state.update(
-            route=waypoints, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt, speed_kt=speed_kt,
+            segments=segments, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt, speed_kt=speed_kt,
+            path_start_lat=start_lat, path_start_lon=start_lon, path_start_heading_deg=start_heading_deg,
+            path_start_time=time.monotonic(),
             pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
             pattern_dims_text=dims_text,
         )
-        self.statusBar().showMessage(f"Started {kind_label} pattern - {len(waypoints)} waypoint(s)", 5000)
+        self.statusBar().showMessage(f"Started {kind_label} pattern - {len(segments)} segment(s)", 5000)
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
         """"These pre-made patterns should work for both SUT and airborne
@@ -1165,7 +1290,7 @@ class MainWindow(QMainWindow):
         self._marker_store.update_position(marker_id, lat, lon)
         if marker_id in self._airborne_emitter_state:
             state = self._airborne_emitter_state[marker_id]
-            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt, route=None)
+            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt, segments=None)
             slot = state["slot"]
         else:
             self._register_airborne_emitter(marker_id, lat, lon, altitude_ft, heading_deg, speed_kt)
@@ -1176,17 +1301,44 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
 
     def _on_airborne_route_set(self, marker_id: int, waypoints: list, repeat: bool, speed_kt: float) -> None:
+        """Route table Apply, from the control dialog's "Start Route"
+        button (which always emits this immediately followed by
+        airborne_route_start - see AirborneEmitterControlDialog._on_start_route).
+        Stored as plain waypoints, not yet turned into Segments - the
+        path's actual start point (needed to build the very first leg) is
+        wherever the emitter happens to be at the moment the route is
+        actually started (_on_airborne_route_start), which is only "now"
+        by coincidence, not by guarantee."""
         if marker_id not in self._airborne_emitter_state:
             return
         state = self._airborne_emitter_state[marker_id]
-        state.update(route=waypoints, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt)
+        state.update(pending_route_waypoints=waypoints, route_repeat=repeat, route_speed_kt=speed_kt, segments=None)
         self.statusBar().showMessage(f"Route set - {len(waypoints)} waypoint(s), click Start Route to fly it", 5000)
 
     def _on_airborne_route_start(self, marker_id: int) -> None:
+        """Builds the actual flight path (session 22 - see
+        fgcore/mapping/emitters.py's Segment/waypoints_to_segments) from
+        wherever the emitter currently sits through every waypoint in
+        _on_airborne_route_set's table, in order - the exact same
+        current-position-plus-table-waypoints route the old tick-based
+        advance_along_route flew, just evaluated as a closed-form path now
+        instead of accumulated tick by tick."""
         state = self._airborne_emitter_state.get(marker_id)
-        if state is None or not state.get("route"):
+        if state is None or not state.get("pending_route_waypoints"):
             return
-        state["speed_kt"] = state.get("route_speed_kt", 80.0)
+        waypoints = state["pending_route_waypoints"]
+        start_lat, start_lon = state["lat"], state["lon"]
+        start_heading_deg = initial_bearing_deg(start_lat, start_lon, waypoints[0][0], waypoints[0][1])
+        segments = waypoints_to_segments([(start_lat, start_lon)] + list(waypoints))
+        state.update(
+            segments=segments,
+            route_index=0,
+            path_start_lat=start_lat,
+            path_start_lon=start_lon,
+            path_start_heading_deg=start_heading_deg,
+            path_start_time=time.monotonic(),
+            speed_kt=state.get("route_speed_kt", 80.0),
+        )
 
     def _on_airborne_route_stop(self, marker_id: int) -> None:
         state = self._airborne_emitter_state.get(marker_id)
@@ -1194,18 +1346,36 @@ class MainWindow(QMainWindow):
             state["speed_kt"] = 0.0
 
     def _on_airborne_emitter_tick(self) -> None:
+        """Session 22 rewrite: a route/pattern-following emitter
+        (state["segments"] set) now evaluates its exact position directly
+        from elapsed time via position_at_elapsed_time - not accumulated
+        tick by tick like advance_along_route used to - so however often
+        this timer fires, the result is exact, and however long a
+        repeating pattern loops for, it can't drift. A manually-driven
+        emitter (constant heading/speed, no route - state["segments"] is
+        None) still uses the simpler tick-based advance_airborne_position,
+        since there's no waypoint/turn to lose accuracy around there.
+
+        This is also what makes _AIRBORNE_EMITTER_TICK_INTERVAL_MS safe to
+        run faster than 1Hz for local map smoothness (see its own
+        constant comment) - a higher call rate here just means more, still
+        exact, samples of the same fixed path, not faster accumulation of
+        error."""
         moved = False
         active_routes = []
         active_patterns = []
         marker_names = {m.id: m.name for m in self._emitter_markers}
+        now = time.monotonic()
+        manual_tick_elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
         for marker_id, state in self._airborne_emitter_state.items():
             if state["speed_kt"] <= 0:
                 continue
-            elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
-            if state.get("route"):
-                new_lat, new_lon, new_heading, new_index, reached_final = advance_along_route(
-                    state["lat"], state["lon"], state["route"], state["route_index"],
-                    state["speed_kt"], elapsed_sec, repeat=state["route_repeat"],
+            segments = state.get("segments")
+            if segments:
+                elapsed_sec = now - state["path_start_time"]
+                new_lat, new_lon, new_heading, new_index, reached_final = position_at_elapsed_time(
+                    state["path_start_lat"], state["path_start_lon"], state["path_start_heading_deg"],
+                    segments, state["speed_kt"], elapsed_sec, repeat=state["route_repeat"],
                 )
                 state["route_index"] = new_index
                 state["heading_deg"] = new_heading
@@ -1213,7 +1383,7 @@ class MainWindow(QMainWindow):
                     state["speed_kt"] = 0.0
             else:
                 new_lat, new_lon = advance_airborne_position(
-                    state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], elapsed_sec,
+                    state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], manual_tick_elapsed_sec,
                 )
             state["lat"], state["lon"] = new_lat, new_lon
             self._marker_store.update_position(marker_id, new_lat, new_lon)
@@ -1223,16 +1393,17 @@ class MainWindow(QMainWindow):
                     state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"]
                 )
             moved = True
-            route = state.get("route")
             distance_to_next_km = None
-            if route:
-                target_lat, target_lon = route[state["route_index"]]
-                distance_to_next_km = haversine_distance_km(new_lat, new_lon, target_lat, target_lon)
+            if segments:
+                distance_to_next_km = _segment_remaining_distance_km(
+                    new_lat, new_lon, state["path_start_lat"], state["path_start_lon"], state["path_start_heading_deg"],
+                    segments, state["speed_kt"], state["route_index"],
+                )
                 active_routes.append({
                     "marker_id": marker_id,
                     "name": marker_names.get(marker_id, f"Emitter {marker_id}"),
                     "route_index": state["route_index"],
-                    "route_len": len(route),
+                    "route_len": len(segments),
                     "speed_kt": state["speed_kt"],
                     "repeat": state["route_repeat"],
                     "distance_to_next_km": distance_to_next_km,
@@ -1253,12 +1424,12 @@ class MainWindow(QMainWindow):
                         "dimensions_text": state["pattern_dims_text"],
                         "speed_kt": state["speed_kt"],
                         "route_index": state["route_index"],
-                        "route_len": len(route),
+                        "route_len": len(segments),
                         "distance_to_next_km": distance_to_next_km,
                     })
             self._emitters_panel.push_live_update(
                 marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],
-                state["route_index"] if route else None, len(route) if route else 0, distance_to_next_km,
+                state["route_index"] if segments else None, len(segments) if segments else 0, distance_to_next_km,
             )
         self._emitters_panel.refresh_active_routes(active_routes)
         self._patterns_panel.refresh_active_patterns(active_patterns)

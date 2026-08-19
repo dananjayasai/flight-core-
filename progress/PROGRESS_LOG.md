@@ -7,6 +7,338 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-19 (session 24) - Live incident: session 23's Nasal smoothing froze FlightGear; two real bugs found, fixed, and re-verified live
+
+Direct continuation of session 23's Part 2 (FlightGear-side motion smoothing).
+The first install genuinely broke the user's live session - documented here
+in full since it's exactly the kind of thing that must never happen again
+silently.
+
+**What happened**: user reinstalled + restarted per session 23's
+instructions. Fine initially, then a few minutes in: "its stuck inside in
+the runway" - the embedded FlightGear view was visibly frozen (two
+screenshots minutes apart were pixel-identical), while `fgfs.exe`'s CPU
+usage climbed continuously (214s -> 424s -> 797s over a few minutes) and
+telnet round trips that normally cost ~0.3s started taking 60+ seconds or
+hanging outright.
+
+**Root cause 1 (the freeze itself)**: the per-frame interpolation loop
+re-resolved every one of the 32 emitter slots' properties by NAME every
+single frame - `props.globals.getNode("ai/models",1).getChild("flightcore-
+emitter", i, 1)`, 32 times a frame. That lookup's cost scales with how
+many *other* children `/ai/models` has too (real AI/multiplayer traffic
+accumulating over the course of a session, not just this script's own 32) -
+cheap right after a restart, progressively more expensive the longer the
+session ran, until frame time collapsed entirely. Fixed by resolving every
+property node exactly once in `flightcore_init_emitters` and caching the
+`props.Node` references in a new `flightcore_emitter_slots` vector - the
+per-frame tick now does pure `getValue()`/`setDoubleValue()` calls on
+already-resolved handles, zero name/index lookups anywhere in the hot
+path. Same "cache the node, don't re-look-it-up" pattern used throughout
+stock FlightGear's own per-frame instrument/animation Nasal code.
+
+**Root cause 2 (found while re-verifying the fix, before reinstalling)**:
+a second, independent bug, caught by direct live telnet inspection rather
+than by inference. `AutopilotController.set_airborne_emitter_position`
+sends lat/lon/altitude/heading as 4 separate, non-atomic telnet round
+trips (~0.3-0.4s apart each) - the interpolation script's "did the target
+change" check only compared lat/lon, so if the lat/lon-triggered ease
+already finished (reached t=1.0) before the heading write landed on its
+own, later frame, there was nothing to trigger a fresh ease for heading
+alone - `interp/display-heading-deg` just froze at the old value forever,
+confirmed directly: pushed a new lat/lon/heading together, lat/lon settled
+exactly right, heading stayed stuck at 90 while the target read 355. Fixed
+by checking all four fields (lat/lon/alt/heading) for a change, any one of
+which now correctly restarts the ease for all four together.
+
+**Recovery**: the frozen `fgfs.exe` never recovered on its own and had to
+be force-closed. A second complication: after the user's first "closed
+it" attempt, a stale orphaned `fgfs.exe` (PID 21640, no visible window,
+CPU still climbing, still holding the telnet port) turned out to still be
+running - found via `Get-NetTCPConnection -LocalPort 5501`, force-closed
+directly (`taskkill /PID 21640 /F`) once identified.
+
+**Re-verification, done properly this time**: reinstalled both fixes,
+relaunched, then watched `fgfs.exe`'s CPU via a background monitor
+sampling every 30s for 4 minutes *before* touching telnet again - growth
+rate held flat at ~36-38 CPU-seconds per 30-second interval throughout
+(after an expected startup burst in the first interval), no acceleration,
+a completely different signature from the incident. Then live-tested the
+actual fix: placed a test emitter, pushed a new lat/lon *and* heading
+together (the exact non-atomic-writes pattern that triggered bug 2),
+confirmed both `interp/display-lat-deg` and `interp/display-heading-deg`
+correctly reached their targets (355 degrees, not stuck at 90). Watched
+CPU for another 2 minutes after that activity - same flat ~36 CPU-sec/30s
+rate. `/sim/frame-rate` read 79 the whole time. A screenshot taken after
+all this showed a completely different scene (different time of day,
+different camera angle, taxiway lights) from the frozen ones, confirming
+the sim was genuinely progressing, not just still reporting "Responding"
+at the Windows level while stuck.
+
+**Lesson for next time, recorded in [[flightcore_environment]] too**: a
+Nasal per-frame loop that works fine immediately after a fresh restart is
+not evidence it's cheap - `/ai/models`/other property-tree lists grow
+over a session's real traffic, and a lookup pattern's cost needs to be
+independent of that growth, not just fast against an empty tree. Verify
+by watching CPU over several real minutes, not just checking once right
+after install.
+
+Session 22-24 work (queue coalescing, clear-position fix, map-click
+waypoints, exact flight paths, and now the corrected FlightGear-side
+smoothing) is still not committed - ready to commit now that this is
+actually confirmed working live, not just installed.
+
+---
+
+## 2026-08-19 (session 23) - Exact closed-form flight paths (real turning radius) + FlightGear-side smoothing, replacing the old polygon/tick-based patterns
+
+Same-day follow-up to session 22. User: "i clicked on circle option its
+going straight for some reason", then clarified the smoothness complaint
+several times ("slide show train i mean", "its going like a slideshow we
+need smoothness in flight like a real flight would fly like how our sut
+will fly"), then raised the stakes explicitly: "all turning radius
+everthing should be there its very important for our test case make
+everything acuuracy should be at its highest... we will using this for
+test cases for real life testing in rig cant have bugs and issue slike
+this." Treated as a real accuracy requirement, not a cosmetic one - full
+rewrite of how airborne emitters fly a route/pattern, in two parts.
+
+**Part 1 - exact geometry, Python side (`fgcore/mapping/emitters.py`).**
+The old `generate_circle_waypoints` etc. approximated a circle as a
+16-sided polygon flown as straight lines between waypoints - a real
+"going straight" report waiting to happen (that first straight leg,
+before the model's own smallish default radius/speed made the next corner
+obvious), and `advance_along_route` accumulated position tick by tick,
+which drifts if a repeating pattern runs long enough and update rate ever
+comes off its assumed cadence. Replaced with:
+- `Segment` - one leg of a flight path, either "straight" (constant
+  heading) or "arc" (constant-radius turn at a constant turn rate - a
+  real turn, not a polygon corner).
+- `position_at_elapsed_time(start_lat, start_lon, start_heading_deg,
+  segments, speed_kt, elapsed_sec, repeat)` - the exact position/heading
+  at any elapsed time, evaluated directly from the path's fixed
+  definition (closed-form, via `_arc_position`'s own destination_point_deg-
+  based turn-center construction) rather than accumulated step by step -
+  call it once or a thousand times for the same elapsed_sec and you get
+  the identical answer, so a repeating pattern can loop for hours with
+  zero drift, and it can be evaluated as often as useful (every GUI
+  repaint, every FlightGear frame) since each call is independent.
+- `circle_flight_path`/`racetrack_flight_path`/`figure8_flight_path` -
+  build the start position/heading + segment list for each preset,
+  geometrically exact (a circle is genuinely one 360-degree arc now, not
+  16 straight facets).
+- `waypoints_to_segments` - turns a hand-built waypoint list (Custom
+  Waypoints card, or the control dialog's route table) into straight
+  segments, so a custom route drives through the exact same evaluator.
+Verified numerically, not just by inspection: circle radius holds to
+0.0000m error sampled every 0.5% of a full lap; circle/racetrack/figure-8
+all close back to their exact start position/heading after one full
+period; racetrack's straight legs hold heading to within 1e-6 degrees
+across 126 samples; figure-8's two loops correctly curve in opposite
+directions and both pass exactly through the shared crossing point.
+`main_window.py`'s `_register_airborne_emitter`/`_on_pattern_start_
+requested`/`_on_airborne_route_set`/`_on_airborne_route_start`/
+`_on_airborne_emitter_tick` all rewired onto this - a pattern-flying
+emitter now starts at the path's own start point (the circle's edge, not
+its center - the old code had it dead-reckon from center to edge on tick
+one, which was itself a small "starts by flying through the middle"
+oddity) and every tick just asks "where should I be right now", not
+"where was I last tick, advance from there". `_AIRBORNE_EMITTER_TICK_
+INTERVAL_MS` raised 1000 -> 250 (now safe: exact evaluation means a
+higher call rate is just denser sampling of the same fixed path, not
+faster drift, and session 22's queue-coalescing fix means oversubmitting
+telnet writes just collapses to the freshest one instead of backing up).
+End-to-end verified offscreen through the real MainWindow: starting a
+Circle pattern and ticking it shows heading changing every single tick
+(not holding a straight line) while staying within millimeters of the
+commanded radius from center throughout.
+
+**Part 2 - FlightGear-side smoothing (`flightcore_emitters.nas`).** Part 1
+alone doesn't fix what's rendered inside FlightGear's own 3D view - the
+model there still only gets whatever position FlightCore's telnet worker
+manages to push (a few times a second at best, telnet-round-trip-bound
+regardless of Part 1's local tick rate), and a plain scenery model
+placement (this app's own emitters, by design - see the file's own header
+comment on why not a full AI-traffic object) has no motion interpolation
+of its own, so it held still between updates and teleported the instant
+one arrived. Fixed entirely inside the Nasal script, with **no telnet wire
+protocol change on the Python side** - `position/*-deg` (what FlightCore
+writes) is now the interpolation *target*; a new `interp/display-*-deg`
+sub-tree, which the model's own `*-deg-prop` indirection now points at
+instead, eases smoothly toward that target every rendered frame (~69fps
+typical) over a fixed 0.4s window, restarting the ease from wherever the
+model is *currently* displayed (not the stale old target) whenever a
+fresh position lands - so back-to-back updates can't produce a visible
+jump even if one arrives mid-ease. Heading interpolates the short way
+around the compass (a 350->10 turn is 20 degrees through north, not 340
+degrees backwards) using the same wraparound idiom FlightGear's own
+`Nasal/local_weather/compat_layer.nas` uses for the identical problem -
+found by reading that file, not guessed. Deliberately does *not* skip
+inactive slots: session 22's `clear_airborne_emitter` fix (resets a
+removed emitter's `position/*-deg` back to 0,0 so it parks out of visual
+range) would otherwise get silently undone here, since the interpolation
+loop would just freeze the display at wherever it last was instead of
+ever easing it back to the parked point.
+
+**Verification status - Part 2 only, not yet live-tested.** Nasal can't be
+run or unit-tested outside FlightGear itself, so this is checked as
+carefully as possible without that (every idiom used - `elsif`,
+`math.mod`'s wraparound behavior, `settimer(fn, 0)` as the per-frame
+self-reschedule pattern, `props.globals`/`getChild` indexing - cross-
+checked against real, already-working usages elsewhere in this exact
+fgdata install, including this same file's own already-verified-live
+model-loading code), but it still needs a real install + FlightGear
+restart + live telnet/screenshot check before this is called done. Needs:
+(1) click "Install Emitter Control Script" again in the Emitters tab
+(same one-time step as before - it just overwrites the file with this
+new version), (2) restart FlightGear, (3) confirm live that a moving
+emitter's `interp/display-lat-deg` etc. actually eases smoothly between
+updates instead of jumping, and that a removed emitter's model actually
+fades out instead of freezing in place.
+
+---
+
+## 2026-08-19 (session 22) - Real bug: unbounded telnet queue backlog + emitters that never actually disappeared on removal
+
+User report, live, mid-session: "i feel like there is alot of delay while
+adding airborne emitter and it showing up or removing it takes long time",
+then a few minutes later: "now its just stuck". Found two independent real
+bugs, both confirmed against the user's actual running FlightGear (not
+reasoned about in the abstract) - `fgcore/autopilot/controller.py`:
+
+1. **Unbounded worker-queue backlog (root cause of the escalating delay).**
+   Measured live: a single telnet `get`/`set` round trip against the user's
+   real, currently-running FlightGear costs ~0.3-0.4s (FlightGear only
+   flushes its reply - even the bare prompt a `set` gets - roughly once its
+   own per-frame property-server servicing gets to it; confirmed via a
+   direct timed probe, not assumed). Meanwhile `_ap_poll_timer` (3
+   `get`s/sec), the airborne-emitter tick (5 `set`s/sec per moving
+   emitter), and the Fly-To heading-bug re-engage all resubmit on their own
+   ~1Hz timers regardless of whether the previous round finished. With even
+   one moving emitter that's already ~8 round trips/sec needed against a
+   queue that can only actually sustain ~2-3/sec - every command
+   (`AutopilotController._submit`) was appended to a plain FIFO
+   `queue.Queue` with no coalescing, so the backlog didn't just lag, it
+   grew without bound - explaining why it got *worse* over time instead of
+   staying consistently a bit slow, and why a brand-new command (add/remove
+   an emitter) queued behind it could end up waiting minutes or effectively
+   forever once the backlog was large enough. Fixed: `_submit` now
+   coalesces by label - `self._queue` only ever carries a wakeup token
+   (never more than one per label at a time); the actual command lives in
+   `self._pending[label]`, so resubmitting the same label before the worker
+   gets to it just overwrites the pending entry's `fn` with the latest
+   values instead of queuing a second one. Since only the *latest*
+   heading/position/poll value for a given label is ever useful once a
+   newer submission supersedes it, this collapses however many times
+   something was resubmitted while the worker was busy down to exactly one
+   real round trip - the queue can now actually drain. A genuinely new/
+   distinct command (different slot, different property path, a one-shot
+   route input) still gets its own label and queues/runs in full, unaffected.
+   Verified against a fake `TelnetPropertyClient` on the real worker thread:
+   20 rapid resubmissions of the same emitter slot's position collapsed to
+   exactly 1 real round trip, using the *last* of the 20 values (not a
+   stale one) - not offscreen-simulated, the actual `AutopilotController`
+   class and its real `QThread`/`queue.Queue` machinery.
+
+2. **`clear_airborne_emitter` never actually made the model disappear.**
+   It only ever set the `active` bookkeeping property to `0` - and nothing
+   in `flightcore_emitters.nas` reads that property after initializing it
+   at FlightGear startup (confirmed by re-reading the whole file - it's set
+   once, never referenced again). So removing an emitter from FlightCore's
+   map left its model sitting at its exact last real position in
+   FlightGear *forever*, only ever fading out if the aircraft happened to
+   fly more than the model's own ~15km visibility range away from that
+   spot - which is exactly what "removing it takes long time" / "now its
+   just stuck" would feel like in practice. Fixed: `clear_airborne_emitter`
+   now also resets `position/latitude-deg` and `position/longitude-deg`
+   back to `0,0` (the same "mid-ocean, out of the model's own visibility
+   range" parked state `flightcore_init_emitters()` starts every slot at) -
+   the actual reverse of registration, not just flipping a property nothing
+   reads. Verified with the same fake-client worker-thread test: a
+   `clear_airborne_emitter(7)` call now sends exactly 3 real property sets
+   (lat=0, lon=0, active=0), where before it only ever sent 1.
+
+Both fixes are scoped entirely to `AutopilotController` - no protocol
+change, no `flightcore_emitters.nas` change needed. **Not yet committed -
+this needs a FlightCore restart and a live add/remove-several-emitters
+retest before it's called done**, given how directly it addresses an
+actively-reported live problem.
+
+---
+
+## 2026-08-19 (session 21) - Map-click waypoint building for already-placed emitters; chase-view investigated and shelved
+
+Same-day follow-up. Two asks: (1) let an airborne emitter already on the
+map get a route by clicking points, not just by hand-typing lat/lon into
+its control dialog; (2) "can we view the airborne emitters through gui
+chase view or something... if that is possible or else dont do it."
+
+**Map-click waypoints - built.** An airborne emitter's control dialog
+(double-click it on the map or in either Emitters-tab table) already had a
+route table you could add rows to by typing Lat/Lon/Altitude and clicking
+"Add Waypoint" - that part existed since session 16. What was missing was
+building that route *from the map*. Added: `AirborneEmitterControlDialog.
+add_waypoint_at(lat, lon, altitude_ft=None)` (the `_on_add_waypoint` button
+handler now just calls this with its own spin-box values - one shared
+tail end); `EmittersPanel.open_emitter_dialog_names()` (marker_id -> name
+for every currently-open control dialog) and `.add_route_waypoint(marker_id,
+lat, lon)`; `MapView` gained a `set_open_emitter_dialogs_provider(...)`
+callable (same "give me the latest value" pattern PatternsPanel's own
+`_position_provider` already uses) and, in `contextMenuEvent`, a new
+dynamic "Add Route Waypoint To" submenu - only appears when at least one
+emitter's dialog is open, listing each by name. Picking one appends the
+clicked point to that emitter's route table and raises its dialog so the
+new row is visible immediately. `MapPanel` passes both the provider and the
+resulting signal straight through, same shape as the existing Fly-Pattern-
+Here passthrough. Verified offscreen: (a) end-to-end through the real
+`_on_emitter_added` -> open dialog -> emit `emitter_waypoint_context_
+requested` -> row appears in the right dialog's table path, with a real
+(cleaned-up) marker in the production DB; (b) the actual `contextMenuEvent`
+QMenu-building code, using a QMenu subclass in place of the real one since
+plain `QMenu.exec` monkeypatching doesn't intercept a Shiboken-wrapped C++
+method - subclassing does - covering 2-dialogs/0-dialogs/no-provider-set.
+Route still needs "Start Route" clicked in the dialog afterward, same as
+before - this only changes how the waypoints get into the table.
+
+**Chase view of an airborne emitter - investigated live, not built.**
+Read FlightGear's own `Nasal/view.nas` (from the local fgdata install) and
+found real precedent: the Model View machinery (`fly_by_view_handler`,
+`/sim/view[6]/config/root`) is written generically - it reads whatever
+`position/latitude-deg` etc. live under the path `root` points to, not
+something hardcoded to real multiplayer objects. Our emitters
+(`/ai/models/flightcore-emitter[N]/position/...`) have exactly that shape,
+so this looked promising enough to actually try against the user's live,
+already-running FlightGear+FlightCore (not just reasoned about):
+placed a real test emitter ~400m ahead of the aircraft via telnet,
+confirmed both models rendering side by side in the normal Chase View
+(screenshot), then set `/sim/view[2]/config/root` to the emitter's node
+path. The camera did react - but broke: it ended up down in the terrain
+mesh near an airport's "Ready to Start up" HUD text, not looking at the
+emitter. Chase View's own config (queried live) has no `target-lat/lon/
+alt-deg-path` set, unlike Fly-By View (`view[6]`, a fixed watch-planes-go-
+by camera, not a follow camera) - meaning `root` alone, without wiring an
+actual view type built to read positions from it, doesn't do anything
+close to a usable "look at this emitter" view. Getting this properly
+working would mean either finding the exact matching view/config
+combination through further trial and error, or (more likely, given
+FlightGear's real Model View is multiplayer-specific under the hood)
+turning airborne emitters into genuine registered AI-manager objects
+instead of the current lightweight property-only model placement - a much
+bigger change than "add a view option," and one that would need to
+re-justify the property-only design's own performance/portability
+tradeoffs (see flightcore_emitters.nas's header). Reverted the test
+(`config/root` back to `/`, test emitter deactivated) and confirmed via
+telnet the user's own live view was back to normal. Per the user's own
+"or else dont do it," shelved rather than pursued further - flagged as a
+possible bigger future project if it turns out to matter enough to
+justify the AI-object rework.
+
+Not yet committed - map-click waypoints is ready to live-test (needs a
+FlightCore restart, same as every session's changes); chase view has no
+code changes to commit (fully reverted).
+
+---
+
 ## 2026-08-19 (session 20) - Emitter/pattern confusion root-caused (distance and static-vs-moving, not bugs), per-emitter trails, launch button in Flight tab
 
 Next-day follow-up. User reported (from their own live, already-restarted

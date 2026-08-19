@@ -48,6 +48,57 @@
 # norm) that this script never sets - they simply stay at their default of
 # 0, which reads as neutral control surfaces and gear retracted, both
 # reasonable for something meant to look like it's cruising.
+#
+# Session 22: user report, live - emitter motion "going like a slideshow",
+# should be smooth "like how our sut will fly". Root cause: FlightCore can
+# only push a fresh authoritative position over telnet a few times a
+# second at best (each round trip against real FlightGear costs several
+# hundred ms - see fgcore/network/telnet_client.py and
+# AutopilotController._submit's own docstring for the measured numbers),
+# and this model's *-deg-prop indirection used to point straight at the
+# raw position/*-deg properties FlightCore writes - so the model held
+# perfectly still between updates, then teleported the instant a new one
+# landed. The model manager itself has no interpolation of its own for a
+# plain scenery placement like this (that's a real AIBase-object feature
+# this lightweight approach deliberately doesn't use - see this file's own
+# header comment on why: a plain property-bag model, portable across any
+# install, not a full AI traffic object).
+#
+# Fixed by adding a per-frame interpolation layer entirely inside this
+# script: position/*-deg (written by FlightCore, unchanged - no wire
+# protocol change needed) is now the interpolation TARGET, and a new
+# interp/display-*-deg sub-tree (which the model's *-deg-prop indirection
+# now points to instead) eases smoothly toward that target every rendered
+# frame, over FLIGHTCORE_EMITTER_INTERP_DURATION_SEC. Whenever FlightCore
+# pushes a genuinely new target, the interpolation restarts from wherever
+# the model is CURRENTLY displayed (not the old target) - so back-to-back
+# updates never produce a visible discontinuity even if one arrives before
+# the previous leg finished easing in.
+#
+# REAL BUG, found live (session 23, same day): the first version of this
+# per-frame loop re-resolved every slot's properties by NAME every single
+# frame - props.globals.getNode("ai/models",1).getChild("flightcore-
+# emitter", i, 1), 32 times a frame. That lookup's cost scales with how
+# many *other* children /ai/models has too (real AI/multiplayer traffic
+# spawning over the course of a session, not just this script's own 32) -
+# fine right after a restart when that list is still short, progressively
+# more expensive the longer the session ran and the more traffic
+# accumulated, until FlightGear's own frame time collapsed entirely
+# (confirmed live: the embedded view visibly froze mid-runway, telnet
+# round trips that used to take ~0.3s took 60+ seconds). Fixed by
+# resolving every property node exactly ONCE, in flightcore_init_emitters,
+# and caching the resulting props.Node references in
+# flightcore_emitter_slots - the per-frame tick below now does pure
+# getValue()/setDoubleValue() calls on already-resolved handles, no name
+# or index lookups anywhere in the hot path, the same "cache the node,
+# don't re-look-it-up" pattern FlightGear's own per-frame instrument/
+# animation Nasal code uses throughout stock fgdata.
+var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.4;
+
+# Cached per-slot node handles, built once by flightcore_init_emitters -
+# see the REAL BUG note above for why the per-frame tick must never
+# re-resolve these by name/index.
+var flightcore_emitter_slots = [];
 
 # Must match fgcore/autopilot/controller.py's AIRBORNE_EMITTER_SLOT_COUNT -
 # see that constant's comment for why this number, not GPU/CPU power, is
@@ -57,6 +108,7 @@ var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
 var flightcore_init_emitters = func {
+    flightcore_emitter_slots = [];
     for (var i = 0; i < FLIGHTCORE_EMITTER_SLOT_COUNT; i += 1) {
         var ai_node = props.globals.getNode("ai/models", 1).getChild("flightcore-emitter", i, 1);
         ai_node.getNode("active", 1).setBoolValue(0);
@@ -69,10 +121,50 @@ var flightcore_init_emitters = func {
         alt_node.setDoubleValue(0);
         hdg_node.setDoubleValue(0);
 
+        # interp/display-*-deg (session 22) - what the model actually
+        # renders at, eased toward position/*-deg every frame by
+        # flightcore_emitter_interp_tick below rather than snapping
+        # straight to it. Starts equal to the parked position/* above -
+        # nothing to ease from yet on the very first frame.
+        var interp_node = ai_node.getNode("interp", 1);
+        var display_lat_node = interp_node.getNode("display-lat-deg", 1);
+        var display_lon_node = interp_node.getNode("display-lon-deg", 1);
+        var display_alt_node = interp_node.getNode("display-alt-ft", 1);
+        var display_hdg_node = interp_node.getNode("display-heading-deg", 1);
+        display_lat_node.setDoubleValue(0);
+        display_lon_node.setDoubleValue(0);
+        display_alt_node.setDoubleValue(0);
+        display_hdg_node.setDoubleValue(0);
+
+        # Cache every node this slot's per-frame tick will ever touch,
+        # resolved by name/index exactly once - see the REAL BUG note
+        # above flightcore_emitter_slots for why this matters.
+        append(flightcore_emitter_slots, {
+            target_lat: lat_node,
+            target_lon: lon_node,
+            target_alt: alt_node,
+            target_hdg: hdg_node,
+            display_lat: display_lat_node,
+            display_lon: display_lon_node,
+            display_alt: display_alt_node,
+            display_hdg: display_hdg_node,
+            from_lat: interp_node.getNode("from-lat-deg", 1),
+            from_lon: interp_node.getNode("from-lon-deg", 1),
+            from_alt: interp_node.getNode("from-alt-ft", 1),
+            from_hdg: interp_node.getNode("from-heading-deg", 1),
+            last_target_lat: interp_node.getNode("last-target-lat-deg", 1),
+            last_target_lon: interp_node.getNode("last-target-lon-deg", 1),
+            last_target_alt: interp_node.getNode("last-target-alt-ft", 1),
+            last_target_hdg: interp_node.getNode("last-target-heading-deg", 1),
+            t: interp_node.getNode("t", 1),
+        });
+
         # Find the next free /models/model[n] slot - same
         # search-for-first-free-index pattern tanker.nas uses, so this
         # coexists with whatever else (scenery, other add-ons) also
-        # appends to /models/model.
+        # appends to /models/model. Only runs once per slot, at init, not
+        # in the per-frame path, so its cost doesn't matter the way the
+        # per-frame lookups above did.
         var models_node = props.globals.getNode("models", 1);
         var n = 0;
         while (models_node.getChild("model", n, 0) != nil) {
@@ -80,10 +172,13 @@ var flightcore_init_emitters = func {
         }
         var model_node = models_node.getChild("model", n, 1);
         model_node.getNode("path", 1).setValue(FLIGHTCORE_EMITTER_MODEL_PATH);
-        model_node.getNode("latitude-deg-prop", 1).setValue(lat_node.getPath());
-        model_node.getNode("longitude-deg-prop", 1).setValue(lon_node.getPath());
-        model_node.getNode("elevation-ft-prop", 1).setValue(alt_node.getPath());
-        model_node.getNode("heading-deg-prop", 1).setValue(hdg_node.getPath());
+        # Points at the smoothed interp/display-*-deg properties, not
+        # position/*-deg directly (session 22 - see this file's own header
+        # comment on why).
+        model_node.getNode("latitude-deg-prop", 1).setValue(display_lat_node.getPath());
+        model_node.getNode("longitude-deg-prop", 1).setValue(display_lon_node.getPath());
+        model_node.getNode("elevation-ft-prop", 1).setValue(display_alt_node.getPath());
+        model_node.getNode("heading-deg-prop", 1).setValue(display_hdg_node.getPath());
         # REAL BUG, found and fixed by live-testing (session 13): setting
         # path/*-prop siblings alone does NOT make FlightGear's model
         # manager actually instantiate the model into the 3D scene -
@@ -100,4 +195,114 @@ var flightcore_init_emitters = func {
     }
 };
 
+# Runs every rendered frame (self-rescheduling settimer(..., 0) - the same
+# idiom FlightGear's own Nasal/dynamic_view.nas main loop uses) - eases
+# each active-or-not slot's displayed position/heading toward whatever
+# position/*-deg currently holds. Deliberately does NOT skip inactive
+# slots: clear_airborne_emitter (fgcore/autopilot/controller.py) resets a
+# removed emitter's position/*-deg back to 0,0 so the model parks back out
+# of visual range - skipping inactive slots here would freeze the display
+# at its last real position forever instead, silently undoing that fix.
+#
+# Every node this loop touches comes from flightcore_emitter_slots
+# (cached once by flightcore_init_emitters) - deliberately no
+# props.globals.getNode/getChild calls anywhere in this function. See the
+# REAL BUG note above flightcore_emitter_slots for why that distinction is
+# what actually matters here, not just a style preference.
+var flightcore_emitter_interp_tick = func {
+    var dt = getprop("/sim/time/delta-realtime-sec") or 0;
+    # Clamp a huge dt (e.g. after the sim was paused or stalled loading
+    # scenery) so a single frame can't visibly teleport the model - it
+    # just eases a bit further that frame instead, same as it would across
+    # several normal frames.
+    if (dt > 0.25) dt = 0.25;
+    if (dt < 0) dt = 0;
+
+    foreach (var slot; flightcore_emitter_slots) {
+        var target_lat = slot.target_lat.getValue() or 0;
+        var target_lon = slot.target_lon.getValue() or 0;
+        var target_alt = slot.target_alt.getValue() or 0;
+        var target_hdg = slot.target_hdg.getValue() or 0;
+
+        var last_target_lat = slot.last_target_lat.getValue();
+        var last_target_lon = slot.last_target_lon.getValue();
+        var last_target_alt = slot.last_target_alt.getValue();
+        var last_target_hdg = slot.last_target_hdg.getValue();
+
+        if (last_target_lat == nil) {
+            # Never seen this slot before (right after flightcore_init_emitters,
+            # or a fresh session) - nothing to ease from yet, snap straight
+            # to the target instead of interpolating from an undefined
+            # starting point.
+            slot.display_lat.setDoubleValue(target_lat);
+            slot.display_lon.setDoubleValue(target_lon);
+            slot.display_alt.setDoubleValue(target_alt);
+            slot.display_hdg.setDoubleValue(target_hdg);
+            slot.t.setDoubleValue(1.0);
+        } elsif (target_lat != last_target_lat or target_lon != last_target_lon
+                 or target_alt != last_target_alt or target_hdg != last_target_hdg) {
+            # FlightCore pushed a fresh authoritative position/heading/
+            # altitude this frame - start a new interpolation leg from
+            # wherever the model is CURRENTLY displayed, not from the
+            # previous target, so a new update landing before the last leg
+            # finished easing in still can't produce a visible
+            # discontinuity.
+            #
+            # REAL BUG, found live (session 23, same day as the caching
+            # fix above): this used to only check lat/lon. AutopilotController.
+            # set_airborne_emitter_position sends lat/lon/alt/heading as 4
+            # SEPARATE, non-atomic telnet round trips (~0.3-0.4s apart
+            # each) - if the lat/lon-triggered ease finished (t already
+            # reached 1.0) before the heading write landed on its own,
+            # later frame, there was no heading-only trigger to start a
+            # new ease for it - display-heading-deg just froze at whatever
+            # it was, never catching up to the real target at all.
+            # Confirmed live: pushed a new lat/lon/heading together, lat/
+            # lon eased in and settled correctly, heading never moved from
+            # its old value. Checking all four fields fixes it generically
+            # - any one of them changing on its own now correctly restarts
+            # the ease for all four together.
+            slot.from_lat.setDoubleValue(slot.display_lat.getValue());
+            slot.from_lon.setDoubleValue(slot.display_lon.getValue());
+            slot.from_alt.setDoubleValue(slot.display_alt.getValue());
+            slot.from_hdg.setDoubleValue(slot.display_hdg.getValue());
+            slot.t.setDoubleValue(0.0);
+        }
+        slot.last_target_lat.setDoubleValue(target_lat);
+        slot.last_target_lon.setDoubleValue(target_lon);
+        slot.last_target_alt.setDoubleValue(target_alt);
+        slot.last_target_hdg.setDoubleValue(target_hdg);
+
+        var t = slot.t.getValue();
+        if (t == nil) t = 1.0;
+        if (t < 1.0) {
+            t += dt / FLIGHTCORE_EMITTER_INTERP_DURATION_SEC;
+            if (t > 1.0) t = 1.0;
+            slot.t.setDoubleValue(t);
+
+            var from_lat = slot.from_lat.getValue();
+            var from_lon = slot.from_lon.getValue();
+            var from_alt = slot.from_alt.getValue();
+            var from_hdg = slot.from_hdg.getValue();
+
+            slot.display_lat.setDoubleValue(from_lat + (target_lat - from_lat) * t);
+            slot.display_lon.setDoubleValue(from_lon + (target_lon - from_lon) * t);
+            slot.display_alt.setDoubleValue(from_alt + (target_alt - from_alt) * t);
+            # Heading needs shortest-path wraparound interpolation, not a
+            # naive lerp - e.g. 350 -> 10 is a 20 degree turn through
+            # 360/0, not a 340 degree turn backwards through 180. Same
+            # "+180 +360, mod 360, -180" idiom FlightGear's own
+            # Nasal/local_weather/compat_layer.nas uses for the identical
+            # problem - the extra +360 keeps math.mod's input safely
+            # positive regardless of target_hdg/from_hdg's raw difference
+            # (math.mod can return a negative result for a negative input,
+            # same as C's fmod - not Python's always-positive %).
+            var hdg_diff = math.mod(target_hdg - from_hdg + 180 + 360, 360) - 180;
+            slot.display_hdg.setDoubleValue(math.mod(from_hdg + hdg_diff * t + 360, 360));
+        }
+    }
+    settimer(flightcore_emitter_interp_tick, 0);
+};
+
 flightcore_init_emitters();
+flightcore_emitter_interp_tick();

@@ -155,6 +155,12 @@ class MapView(QWidget):
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
+    # "Add Route Waypoint To" (session 20/21) - appends the right-clicked
+    # point to an already-placed airborne emitter's route, so a route can be
+    # built by clicking the map instead of hand-typing lat/lon into its
+    # control dialog. Only offered when at least one emitter's control
+    # dialog is currently open - see set_open_emitter_dialogs_provider.
+    emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -183,6 +189,14 @@ class MapView(QWidget):
         # nudged by an accidental scroll/drag; +/- buttons and Reset
         # View/Center on Aircraft still work, since those are deliberate.
         self._locked = False
+
+        # Zero-arg callable returning {marker_id: name} for every airborne
+        # emitter with an open control dialog - queried fresh on every
+        # right-click (not cached) so contextMenuEvent always reflects
+        # whichever dialogs happen to be open right now. Same "give me the
+        # latest value" callable pattern as PatternsPanel's own
+        # _position_provider, set via set_open_emitter_dialogs_provider.
+        self._open_emitter_dialogs_provider = None
 
         # The currently active navigation target (set by "Fly To" or a
         # Route Manager destination) - drawn as a dashed line from the
@@ -358,6 +372,9 @@ class MapView(QWidget):
     def is_locked(self) -> bool:
         return self._locked
 
+    def set_open_emitter_dialogs_provider(self, provider) -> None:
+        self._open_emitter_dialogs_provider = provider
+
     def zoom_by(self, factor: float) -> None:
         """Zooms toward the widget's current center - shared by the +/-
         buttons; wheelEvent implements the same scale change but anchored
@@ -511,6 +528,21 @@ class MapView(QWidget):
             pattern_actions[new_emitter_menu.addAction(label)] = (kind, False)
             pattern_actions[fly_sut_menu.addAction(label)] = (kind, True)
 
+        # "Add Route Waypoint To" (session 20/21) - only offered when at
+        # least one airborne emitter's control dialog is currently open,
+        # since that dialog's route table is where the waypoint actually
+        # lands (see EmittersPanel.open_emitter_dialog_names/
+        # add_route_waypoint). Queried fresh every right-click rather than
+        # cached, so a dialog opened/closed since the last click is always
+        # reflected correctly.
+        open_dialogs = self._open_emitter_dialogs_provider() if self._open_emitter_dialogs_provider else {}
+        waypoint_target_actions = {}
+        if open_dialogs:
+            waypoint_target_menu = menu.addMenu("Add Route Waypoint To")
+            for target_marker_id, target_name in open_dialogs.items():
+                action = waypoint_target_menu.addAction(target_name)
+                waypoint_target_actions[action] = target_marker_id
+
         chosen = menu.exec(event.globalPos())
         if chosen is None:
             return
@@ -523,6 +555,8 @@ class MapView(QWidget):
         elif chosen in pattern_actions:
             kind, fly_with_sut = pattern_actions[chosen]
             self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
+        elif chosen in waypoint_target_actions:
+            self.emitter_waypoint_context_requested.emit(waypoint_target_actions[chosen], lat, lon)
 
     # -- painting -------------------------------------------------------------
 

@@ -87,6 +87,10 @@ class MapPanel(QWidget):
     # the pattern kind) unlike point_added_requested/emitter_added_requested
     # above. See MainWindow._on_pattern_context_requested.
     pattern_context_requested = Signal(float, float, str, bool)  # lat, lon, kind, fly_with_sut
+    # "Add Route Waypoint To" (session 20/21) - passed straight through from
+    # MapView, same shape as pattern_context_requested above. See
+    # MainWindow's wiring to EmittersPanel.add_route_waypoint.
+    emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,13 +104,16 @@ class MapPanel(QWidget):
         self.map_view.setToolTip(
             "Right-click to add a waypoint or emitter here, or Fly Pattern Here.\n"
             "An emitter added this way is stationary - for one that flies a pattern, "
-            "use the Fly Pattern Here submenu or the Patterns tab."
+            "use the Fly Pattern Here submenu or the Patterns tab.\n"
+            'With an airborne emitter\'s control dialog open (double-click it), right-click '
+            'anywhere and choose "Add Route Waypoint To" to build its route by clicking.'
         )
         self.map_view.hover_position_changed.connect(self._on_hover)
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
         self.map_view.emitter_context_requested.connect(self._on_emitter_context)
         self.map_view.marker_remove_requested.connect(self.marker_remove_requested)
         self.map_view.pattern_context_requested.connect(self.pattern_context_requested)
+        self.map_view.emitter_waypoint_context_requested.connect(self.emitter_waypoint_context_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")
@@ -313,3 +320,6 @@ class MapPanel(QWidget):
 
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
+
+    def set_open_emitter_dialogs_provider(self, provider) -> None:
+        self.map_view.set_open_emitter_dialogs_provider(provider)

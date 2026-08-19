@@ -7,6 +7,7 @@ entries, written before this module (requirements-first, unlike the
 reverse-documented session-11 baseline).
 """
 
+import math
 from dataclasses import dataclass
 
 from fgcore.mapping.geo import destination_point_deg, haversine_distance_km, initial_bearing_deg
@@ -227,6 +228,281 @@ def advance_along_route(
     if at_final and not repeat:
         return target_lat, target_lon, heading_deg, current_index, True
     return target_lat, target_lon, heading_deg, (current_index + 1) % len(waypoints), False
+
+
+# ---------------------------------------------------------------------------
+# Closed-form flight paths (session 22) - replaces advance_along_route's
+# per-tick dead reckoning for anything that flies a defined pattern/route.
+#
+# Real problems found live with the tick-based approach above: (1) a
+# "circle" was actually generate_circle_waypoints's 16-sided polygon flown
+# as straight lines between waypoints - each leg genuinely IS dead straight,
+# and with a default-sized circle and default speed that first straight leg
+# takes long enough to read as "it's not curving at all" rather than "it's
+# one facet of a many-sided polygon" (user report: "i clicked on circle
+# option its going straight"); (2) position only ever updated once a second
+# (_AIRBORNE_EMITTER_TICK_INTERVAL_MS), which on both the 2D map and
+# (worse) in FlightGear's own 3D view reads as a discrete jump/teleport
+# every second rather than continuous motion (user report: "going like a
+# slideshow", "should act like a real aircraft").
+#
+# Segment/position_at_elapsed_time below fix both at once: a flight path is
+# a start position/heading plus an ordered list of Segments (a straight run
+# at constant heading, or a constant-radius/constant-turn-rate arc - a real
+# turn, not a polygon corner), and position_at_elapsed_time evaluates the
+# EXACT position/heading at any elapsed time directly from that fixed
+# definition - not accumulated tick by tick, so a repeating pattern can loop
+# for hours with no drift, and can be evaluated as often as useful (every
+# GUI repaint, every FlightGear frame) since each evaluation is independent
+# and exact. flightcore_emitters.nas evaluates this same math on the
+# FlightGear side every rendered frame (~69fps typical) instead of only
+# ever seeing whatever position FlightCore last pushed over telnet once a
+# second - see that file's own header comment.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One leg of a flight path - either a straight run at a constant
+    heading, or a constant-radius turn (arc) flown at a constant turn rate.
+    heading_deg means "the heading flown" for a straight segment, or "the
+    heading at the moment the turn begins" for an arc. turn_deg (arc only)
+    is signed: positive turns right/clockwise (heading increases),
+    negative turns left/counter-clockwise (heading decreases); its
+    magnitude is how many degrees of heading change the turn covers (180
+    for a semicircle, 360 for a full circle)."""
+
+    kind: str  # "straight" or "arc"
+    heading_deg: float
+    distance_km: float = 0.0  # straight only
+    radius_km: float = 0.0  # arc only
+    turn_deg: float = 0.0  # arc only
+
+
+def segment_duration_sec(segment: Segment, speed_kt: float) -> float:
+    """How long segment takes to fly at speed_kt, in seconds - a straight
+    leg's distance comes straight from distance_km; an arc's distance is
+    its arc length (radius * angle-in-radians). speed_kt <= 0 returns +inf
+    (nothing to divide by, and "never finishes" is the correct answer for
+    a stopped emitter anyway - see position_at_elapsed_time's own
+    speed_kt <= 0 short-circuit)."""
+    if speed_kt <= 0:
+        return float("inf")
+    speed_kmh = speed_kt * _KT_TO_KMH
+    if segment.kind == "straight":
+        distance_km = segment.distance_km
+    else:
+        distance_km = segment.radius_km * abs(math.radians(segment.turn_deg))
+    return distance_km / speed_kmh * 3600.0
+
+
+def _arc_position(
+    lat: float, lon: float, start_heading_deg: float, radius_km: float, angle_flown_deg: float
+) -> tuple[float, float, float]:
+    """Closed-form position/heading after flying angle_flown_deg (signed,
+    see Segment's own docstring) around a constant-radius turn that began
+    at (lat, lon) heading start_heading_deg. Built entirely from
+    destination_point_deg (find the turn's center point, 90 degrees to the
+    side being turned toward and radius_km away, then walk radius_km
+    around that center) rather than new trigonometry from scratch, so it
+    inherits that function's own already-verified accuracy. Evaluating
+    this directly with a large angle_flown_deg is exactly as accurate as
+    many smaller calls chained together would be - there's no
+    accumulation step to drift.
+
+    Worked example (used to catch a sign error before trusting this - see
+    test_queue_coalescing.py-style verification, re-run this by hand if
+    the formula is ever touched): starting at (0,0) heading 90 (east) in a
+    clockwise turn of radius R - the turn center is 90 degrees clockwise
+    of heading 90, i.e. bearing 180 (south) from the start, distance R.
+    After a full 360 degree turn, angle_flown_deg=360 must land back on
+    the exact start point with heading 90 again - sin/cos of a full turn
+    are identities, so this holds for any R by construction, not just
+    checked numerically for one case."""
+    sign = 1.0 if angle_flown_deg >= 0 else -1.0
+    center_lat, center_lon = destination_point_deg(lat, lon, (start_heading_deg + 90 * sign) % 360, radius_km)
+    bearing_center_to_start = (start_heading_deg + 90 * sign + 180) % 360
+    bearing_now = (bearing_center_to_start + angle_flown_deg) % 360
+    new_lat, new_lon = destination_point_deg(center_lat, center_lon, bearing_now, radius_km)
+    new_heading = (start_heading_deg + angle_flown_deg) % 360
+    return new_lat, new_lon, new_heading
+
+
+def _segment_end_state(
+    lat: float, lon: float, heading_deg: float, segment: Segment
+) -> tuple[float, float, float]:
+    """Position/heading at the very end of segment, given it started at
+    (lat, lon, heading_deg) - heading_deg is only actually used for an arc
+    segment (its own heading_deg field is authoritative for a straight
+    segment, in case the two ever disagree); ignored either way in favor
+    of segment.heading_deg since a path's segments are always built
+    consistently end-to-end by the *_flight_path generators below."""
+    if segment.kind == "straight":
+        end_lat, end_lon = destination_point_deg(lat, lon, segment.heading_deg, segment.distance_km)
+        return end_lat, end_lon, segment.heading_deg
+    return _arc_position(lat, lon, segment.heading_deg, segment.radius_km, segment.turn_deg)
+
+
+def position_at_elapsed_time(
+    start_lat: float,
+    start_lon: float,
+    start_heading_deg: float,
+    segments: list[Segment],
+    speed_kt: float,
+    elapsed_sec: float,
+    repeat: bool,
+) -> tuple[float, float, float, int, bool]:
+    """The exact position/heading of a flight path defined by (start_lat,
+    start_lon, start_heading_deg, segments), flown at a constant speed_kt,
+    evaluated directly at elapsed_sec since the path started - not
+    accumulated tick by tick (see this section's own header comment for
+    why that matters).
+
+    Returns (lat, lon, heading_deg, segment_index, finished). finished is
+    True only once a non-repeating path has flown its very last segment in
+    full - holds at that final position/heading forever after. An empty
+    segments list, or speed_kt <= 0, is a no-op: returns the start
+    position/heading unchanged with segment_index=0.
+
+    Satisfies: REQ-EM-060 (elapsed-time evaluation - replaces
+    advance_along_route for anything that flies a defined route/pattern)
+    """
+    if not segments or speed_kt <= 0:
+        return start_lat, start_lon, start_heading_deg, 0, False
+
+    durations = [segment_duration_sec(s, speed_kt) for s in segments]
+    total_duration = sum(durations)
+
+    if repeat:
+        elapsed_sec = elapsed_sec % total_duration if total_duration > 0 else 0.0
+    elif elapsed_sec >= total_duration:
+        lat, lon, heading = start_lat, start_lon, start_heading_deg
+        for segment in segments:
+            lat, lon, heading = _segment_end_state(lat, lon, heading, segment)
+        return lat, lon, heading, len(segments) - 1, True
+
+    lat, lon, heading = start_lat, start_lon, start_heading_deg
+    remaining = elapsed_sec
+    for index, (segment, duration) in enumerate(zip(segments, durations)):
+        if remaining < duration:
+            frac = remaining / duration if duration > 0 else 0.0
+            if segment.kind == "straight":
+                partial_lat, partial_lon = destination_point_deg(lat, lon, segment.heading_deg, segment.distance_km * frac)
+                return partial_lat, partial_lon, segment.heading_deg, index, False
+            partial_lat, partial_lon, partial_heading = _arc_position(
+                lat, lon, segment.heading_deg, segment.radius_km, segment.turn_deg * frac
+            )
+            return partial_lat, partial_lon, partial_heading, index, False
+        lat, lon, heading = _segment_end_state(lat, lon, heading, segment)
+        remaining -= duration
+    # Only reachable if every segment had zero duration (e.g. all
+    # zero-length) - fall back to the path's own start rather than raising.
+    return start_lat, start_lon, start_heading_deg, 0, False
+
+
+def circle_flight_path(
+    center_lat: float, center_lon: float, radius_km: float, clockwise: bool = True
+) -> tuple[float, float, float, list[Segment]]:
+    """Start (lat, lon, heading_deg) plus a single constant-radius arc
+    Segment tracing an exact circle of radius_km around (center_lat,
+    center_lon) - replaces generate_circle_waypoints's polygon
+    approximation with a real turn. Starts at the point due north of
+    center (bearing 0 - same first point generate_circle_waypoints used),
+    heading east (90) if clockwise else west (270), both tangent to the
+    circle there.
+
+    Satisfies: REQ-EM-070
+    """
+    start_lat, start_lon = destination_point_deg(center_lat, center_lon, 0.0, radius_km)
+    start_heading = 90.0 if clockwise else 270.0
+    turn_deg = 360.0 if clockwise else -360.0
+    segments = [Segment(kind="arc", heading_deg=start_heading, radius_km=radius_km, turn_deg=turn_deg)]
+    return start_lat, start_lon, start_heading, segments
+
+
+def racetrack_flight_path(
+    center_lat: float,
+    center_lon: float,
+    orientation_deg: float,
+    length_km: float,
+    diameter_km: float,
+    clockwise: bool = True,
+) -> tuple[float, float, float, list[Segment]]:
+    """Start (lat, lon, heading_deg) plus 4 segments (leg, turn, leg, turn)
+    tracing an exact racetrack: two length_km straight legs oriented at
+    orientation_deg, joined by two constant-radius (diameter_km / 2)
+    semicircular turns - replaces generate_racetrack_waypoints's
+    polygon-approximated turns with real ones. Same leg-center geometry as
+    generate_racetrack_waypoints (so the two shapes line up if compared
+    side by side), just flown as an exact turn instead of turn_points
+    straight facets.
+
+    Satisfies: REQ-EM-080
+    """
+    radius_km = diameter_km / 2.0
+    turn_deg = 180.0 if clockwise else -180.0
+    side_deg = 90.0 if clockwise else -90.0
+    half_length_km = length_km / 2.0
+    leg1_center = destination_point_deg(center_lat, center_lon, (orientation_deg + side_deg) % 360, radius_km)
+    start_lat, start_lon = destination_point_deg(leg1_center[0], leg1_center[1], (orientation_deg + 180) % 360, half_length_km)
+    reverse_heading = (orientation_deg + 180) % 360
+    segments = [
+        Segment(kind="straight", heading_deg=orientation_deg, distance_km=length_km),
+        Segment(kind="arc", heading_deg=orientation_deg, radius_km=radius_km, turn_deg=turn_deg),
+        Segment(kind="straight", heading_deg=reverse_heading, distance_km=length_km),
+        Segment(kind="arc", heading_deg=reverse_heading, radius_km=radius_km, turn_deg=turn_deg),
+    ]
+    return start_lat, start_lon, orientation_deg, segments
+
+
+def figure8_flight_path(
+    center_lat: float, center_lon: float, orientation_deg: float, loop_radius_km: float, clockwise_first: bool = True
+) -> tuple[float, float, float, list[Segment]]:
+    """Start (lat, lon, heading_deg) plus 2 segments (opposite-direction
+    full-circle arcs) tracing an exact figure-8 through (center_lat,
+    center_lon) - replaces generate_figure8_waypoints's two-tangent-circle
+    polygon approximation with two real turns.
+
+    Both loops start and end at the shared crossing point (center_lat,
+    center_lon) itself, same as generate_figure8_waypoints's own tangent-
+    circle construction: real tangent circles share one tangent line at
+    their point of contact, so the heading the first loop finishes at
+    (a full 360 degrees later, back to where it started) is already the
+    exact correct entry heading for the second, opposite-curving loop -
+    no extra geometry needed to join them.
+
+    Satisfies: REQ-EM-090
+    """
+    # loop1's center is loop_radius_km along orientation_deg from the
+    # crossing point - the bearing FROM loop1's center BACK TO the
+    # crossing point is therefore the reverse, orientation_deg + 180;
+    # tangent to the circle there is 90 degrees either side of that.
+    bearing_center_to_crossing = (orientation_deg + 180) % 360
+    start_heading = (bearing_center_to_crossing + (90 if clockwise_first else -90)) % 360
+    turn1 = 360.0 if clockwise_first else -360.0
+    turn2 = -turn1
+    segments = [
+        Segment(kind="arc", heading_deg=start_heading, radius_km=loop_radius_km, turn_deg=turn1),
+        Segment(kind="arc", heading_deg=start_heading, radius_km=loop_radius_km, turn_deg=turn2),
+    ]
+    return center_lat, center_lon, start_heading, segments
+
+
+def waypoints_to_segments(waypoints: list[tuple[float, float]]) -> list[Segment]:
+    """Converts a plain hand-built waypoint list (Custom Waypoints card,
+    or the control dialog's route table) into straight Segments, one per
+    leg - lets position_at_elapsed_time drive a custom route exactly the
+    same way as a generated pattern (continuous, no per-tick drift),
+    without needing a second, separate evaluation path for the "no
+    inherent radius, just fly point to point" case. The path's start
+    position is waypoints[0] itself - callers use that as
+    (start_lat, start_lon), not the first Segment's endpoint."""
+    segments = []
+    for (lat1, lon1), (lat2, lon2) in zip(waypoints, waypoints[1:]):
+        heading_deg = initial_bearing_deg(lat1, lon1, lat2, lon2)
+        distance_km = haversine_distance_km(lat1, lon1, lat2, lon2)
+        segments.append(Segment(kind="straight", heading_deg=heading_deg, distance_km=distance_km))
+    return segments
 
 
 def generate_circle_waypoints(

@@ -12,6 +12,7 @@ via `submit`) so GUI button clicks never block on network round-trips.
 """
 
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -244,7 +245,16 @@ class AutopilotController(QObject):
         self._host = host
         self._port = port
         self._timeout = timeout
-        self._queue: "queue.Queue[_Command | object]" = queue.Queue()
+        # Coalescing command queue (real bug found live, session 21 - see
+        # _submit's docstring for the full story): self._queue only ever
+        # carries wakeup tokens (labels, or _STOP), never more than one per
+        # label at a time - the actual command to run for that label lives
+        # in self._pending, so a label resubmitted while its previous
+        # submission is still waiting in line overwrites that entry in
+        # place instead of piling up a second one behind it.
+        self._queue: "queue.Queue[str | object]" = queue.Queue()
+        self._pending: dict[str, "_Command"] = {}
+        self._pending_lock = threading.Lock()
         self._thread = QThread()
         self.moveToThread(self._thread)
         self._thread.started.connect(self._run)
@@ -331,13 +341,26 @@ class AutopilotController(QObject):
         self._submit(action, f"airborne_emitter_set:{slot}")
 
     def clear_airborne_emitter(self, slot: int) -> None:
-        """Marks a slot inactive - see flightcore_emitters.nas's header
-        comment for why "inactive" just means parked at 0,0 rather than
-        the model being removed."""
-        self._submit(
-            lambda client: client.set(_airborne_emitter_path(slot, "active"), "0"),
-            f"airborne_emitter_clear:{slot}",
-        )
+        """Parks a slot back at 0,0 (mid-ocean - the model's own range
+        animation hides anything that far away, per flightcore_emitters.
+        nas's header comment) and marks it inactive - the exact reverse of
+        what flightcore_init_emitters() sets up at startup.
+
+        REAL BUG found live (session 21, user report: "removing it takes
+        long time" / "now its just stuck"): this used to only set the
+        "active" bookkeeping property to 0. flightcore_emitters.nas sets
+        that property once at init and never reads it again anywhere -
+        nothing in FlightGear reacts to it - so a "removed" emitter's
+        model was left sitting at its last real position forever, only
+        ever fading out if the aircraft happened to fly more than the
+        model's own ~15km visibility range away from that spot. Now
+        actually reverses the registration (position back to 0,0, not
+        just the property FlightCore itself was the only thing reading)."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(_airborne_emitter_path(slot, "position/latitude-deg"), 0.0)
+            client.set(_airborne_emitter_path(slot, "position/longitude-deg"), 0.0)
+            client.set(_airborne_emitter_path(slot, "active"), "0")
+        self._submit(action, f"airborne_emitter_clear:{slot}")
 
     def fly_ils_approach(self, enabled: bool) -> None:
         """Couples the generic autopilot to the tuned ILS (NAV1 CDI Course
@@ -539,7 +562,43 @@ class AutopilotController(QObject):
     # -- worker thread ------------------------------------------------------
 
     def _submit(self, fn: Callable[[TelnetPropertyClient], object], label: str) -> None:
-        self._queue.put(_Command(fn, label))
+        """Queues fn to run on the worker thread under label - coalesced
+        with any earlier submission under the same label that the worker
+        hasn't gotten to yet (replaces its fn instead of queuing a second
+        entry).
+
+        REAL BUG found live (session 21, user report: "a lot of delay
+        while adding airborne emitter and it showing up... takes long
+        time" and, worse a few minutes later, "now its just stuck"): every
+        real telnet round-trip against the user's actual running
+        FlightGear measured ~0.3-0.4s (not the near-instant a local socket
+        suggests - FlightGear only flushes its telnet reply, including the
+        bare prompt a `set` gets, roughly once its own per-frame property-
+        server servicing gets to it - see telnet_client.py's
+        _drain_pending). Meanwhile _ap_poll_timer (3 gets), the airborne-
+        emitter tick (5 sets per moving emitter), and the Fly-To heading-
+        bug re-engage all resubmit on their own ~1Hz timers regardless of
+        whether the previous round of work has actually finished. With
+        even one moving emitter that's already ~8 round trips/sec needed
+        against a queue that can only sustain ~2-3/sec for real - a
+        genuine unbounded backlog, not a one-off slow command, which is
+        exactly why it got *worse* over time instead of just being
+        consistently a bit laggy. Nearly all of that backlog was stale by
+        the time the worker reached it (only the latest heading/position/
+        poll value for a given label is ever useful once a newer
+        submission superseded it), so coalescing by label collapses
+        however many times something was resubmitted while the worker was
+        busy down to exactly one real round trip - the queue can now
+        actually drain instead of growing forever. A genuinely new/
+        distinct command (a different slot, a different property path, a
+        one-shot route input) still gets its own label and queues/runs in
+        full, same as before - only same-label resubmission is affected.
+        """
+        with self._pending_lock:
+            is_new_wakeup = label not in self._pending
+            self._pending[label] = _Command(fn, label)
+        if is_new_wakeup:
+            self._queue.put(label)
 
     def _run(self) -> None:
         try:
@@ -552,10 +611,18 @@ class AutopilotController(QObject):
         self.connected.emit()
 
         while True:
-            item = self._queue.get()
-            if item is _STOP:
+            label = self._queue.get()
+            if label is _STOP:
                 break
-            assert isinstance(item, _Command)
+            assert isinstance(label, str)
+            with self._pending_lock:
+                item = self._pending.pop(label, None)
+            if item is None:
+                # Defensive only - a label is only ever put on self._queue
+                # once while pending (see _submit), so this shouldn't
+                # happen, but a stray duplicate wakeup must not crash the
+                # worker thread.
+                continue
             started_at = time.perf_counter()
             try:
                 result = item.fn(client)

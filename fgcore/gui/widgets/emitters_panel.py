@@ -172,6 +172,7 @@ class AirborneEmitterControlDialog(QDialog):
     def __init__(self, marker_id: int, name: str, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float, parent=None):
         super().__init__(parent)
         self.marker_id = marker_id
+        self.name = name
         self.setWindowTitle(f"Control Airborne Emitter - {name}")
         # Non-modal (see class docstring) - without this, closing the
         # window (vs. some explicit "done" action that doesn't exist here)
@@ -212,6 +213,9 @@ class AirborneEmitterControlDialog(QDialog):
         self._route_table.verticalHeader().setVisible(False)
         self._route_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         add_wp_btn = QPushButton("Add Waypoint")
+        add_wp_btn.setToolTip("Adds the Lat/Lon/Altitude above as a route waypoint. "
+                               "You can also right-click a spot on the map and choose "
+                               '"Add Route Waypoint To" -> this emitter, while this dialog is open.')
         add_wp_btn.clicked.connect(self._on_add_waypoint)
         remove_wp_btn = QPushButton("Remove Selected")
         remove_wp_btn.clicked.connect(self._on_remove_waypoint)
@@ -271,11 +275,23 @@ class AirborneEmitterControlDialog(QDialog):
     # -- route --------------------------------------------------------------------
 
     def _on_add_waypoint(self) -> None:
+        self.add_waypoint_at(self.lat_spin.value(), self.lon_spin.value(), self.altitude_spin.value())
+
+    def add_waypoint_at(self, lat: float, lon: float, altitude_ft: float | None = None) -> None:
+        """Appends one row to the route table - the shared tail end of both
+        the manual "Add Waypoint" button (reads the Lat/Lon/Altitude spin
+        boxes above) and MainWindow's map-right-click "Add Route Waypoint
+        To" path (passes an explicit lat/lon straight from where the user
+        clicked, defaulting altitude to whatever's currently in this
+        dialog's altitude spin box, same as Generate... already does for
+        every waypoint of a generated pattern)."""
+        if altitude_ft is None:
+            altitude_ft = self.altitude_spin.value()
         row = self._route_table.rowCount()
         self._route_table.insertRow(row)
-        self._route_table.setItem(row, 0, QTableWidgetItem(f"{self.lat_spin.value():.6f}"))
-        self._route_table.setItem(row, 1, QTableWidgetItem(f"{self.lon_spin.value():.6f}"))
-        self._route_table.setItem(row, 2, QTableWidgetItem(f"{self.altitude_spin.value():.0f}"))
+        self._route_table.setItem(row, 0, QTableWidgetItem(f"{lat:.6f}"))
+        self._route_table.setItem(row, 1, QTableWidgetItem(f"{lon:.6f}"))
+        self._route_table.setItem(row, 2, QTableWidgetItem(f"{altitude_ft:.0f}"))
 
     def _on_remove_waypoint(self) -> None:
         for index in sorted({idx.row() for idx in self._route_table.selectedIndexes()}, reverse=True):
@@ -383,7 +399,9 @@ class EmittersPanel(QWidget):
             "For a pre-made moving pattern instead, use the Patterns tab or the "
             'map\'s right-click "Fly Pattern Here". '
             "Range/AOA update live once connected and receiving telemetry. "
-            "Double-click an Airborne Emitter row to control it."
+            "Double-click an Airborne Emitter row to control it - with its control "
+            'dialog open, right-click anywhere on the map and choose "Add Route '
+            'Waypoint To" to build its route by clicking instead of typing lat/lon.'
         )
         self._hint.setWordWrap(True)
         self._hint.setObjectName("hoverReadout")
@@ -595,6 +613,31 @@ class EmittersPanel(QWidget):
             aoa_b = reading.aoa_from_b_deg
             self._cross_table.setItem(row, 5, QTableWidgetItem(f"{aoa_a:+.1f}" if aoa_a is not None else "--"))
             self._cross_table.setItem(row, 6, QTableWidgetItem(f"{aoa_b:+.1f}" if aoa_b is not None else "--"))
+
+    def open_emitter_dialog_names(self) -> dict[int, str]:
+        """marker_id -> name for every airborne emitter with a currently
+        open control dialog - the provider MapView polls (see
+        set_open_emitter_dialogs_provider) to decide whether its right-click
+        menu offers "Add Route Waypoint To" at all, and to whom, without
+        MapView needing any knowledge of EmittersPanel's internals. A
+        dialog must be open to be a target since its route table is where
+        the new waypoint actually lands - opening one is one double-click
+        away on either table above."""
+        return {marker_id: dialog.name for marker_id, dialog in self._open_control_dialogs.items()}
+
+    def add_route_waypoint(self, marker_id: int, lat: float, lon: float) -> None:
+        """Appends (lat, lon) to marker_id's open control dialog route table
+        - called by MainWindow when the map's "Add Route Waypoint To" menu
+        picks this emitter. No-ops if the dialog isn't open (shouldn't
+        happen - it's only offered as a menu choice while open - but the
+        dialog could theoretically have just been closed between the
+        right-click and the menu selection)."""
+        dialog = self._open_control_dialogs.get(marker_id)
+        if dialog is None:
+            return
+        dialog.add_waypoint_at(lat, lon)
+        dialog.raise_()
+        dialog.activateWindow()
 
     def close_control_dialog(self, marker_id: int) -> None:
         """Closes the live control dialog for marker_id if one's open -
