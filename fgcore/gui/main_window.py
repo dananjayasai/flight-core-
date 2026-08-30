@@ -106,6 +106,11 @@ DEFAULT_INDIA_MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "indi
 # Mercator XYZ tiles. Auto-detected the same way: present with content ->
 # used automatically, no user action needed. See _load_persisted_background.
 DEFAULT_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile_cache"
+# Place-names/borders overlay (session 31, scripts/fetch_map_tiles.py
+# --layer labels) - drawn on top of DEFAULT_TILE_CACHE_DIR when present,
+# same auto-detect-if-content-exists treatment, but never on its own
+# (an overlay is meaningless without the base imagery under it).
+DEFAULT_LABEL_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "label_tile_cache"
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # Raised from 1000 to 250 (session 22, user report: emitter motion "going
 # like a slideshow") - now safe to run faster than the old 1Hz for two
@@ -485,6 +490,11 @@ class MainWindow(QMainWindow):
 
         self._marker_store = MarkerStore(DB_PATH)
         self._background_store = MapBackgroundStore(DB_PATH)
+        # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
+        # always shown on the map alongside whatever the user has placed -
+        # loaded once here rather than re-reading the CSV on every
+        # _refresh_markers()/_lookup_airport_coords() call.
+        self._major_airports = load_major_airports()
 
         # Polls FlightGear's actual autopilot state over telnet while
         # connected, so the panel reflects reality instead of only the last
@@ -1614,7 +1624,13 @@ class MainWindow(QMainWindow):
     # -- map markers --------------------------------------------------------
 
     def _refresh_markers(self) -> None:
-        markers = self._marker_store.load_all()
+        # Major airports (self._major_airports) are reference data, not
+        # user-managed state - always included alongside whatever the user
+        # has actually placed. They come back with id=None (see
+        # fgcore.mapping.airports.load_major_airports), which is exactly
+        # what MapView.contextMenuEvent already checks before offering
+        # "Remove", so they can't be deleted through that menu by mistake.
+        markers = self._marker_store.load_all() + self._major_airports
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
 
@@ -2238,7 +2254,7 @@ class MainWindow(QMainWindow):
         for marker in self._marker_store.load_all():
             if marker.kind is MarkerKind.AIRPORT and marker.name.split(" ", 1)[0].upper() == icao:
                 return marker.lat, marker.lon
-        for marker in load_major_airports():
+        for marker in self._major_airports:
             if marker.name.split(" ", 1)[0].upper() == icao:
                 return marker.lat, marker.lon
         return None
@@ -2260,6 +2276,11 @@ class MainWindow(QMainWindow):
         # without an expensive recursive scan of every tile file at startup.
         if DEFAULT_TILE_CACHE_DIR.is_dir() and next(DEFAULT_TILE_CACHE_DIR.iterdir(), None) is not None:
             self._map_panel.set_tile_cache_dir(str(DEFAULT_TILE_CACHE_DIR))
+            # Overlay is optional - only set when it actually has content,
+            # so an unfetched label cache just means unlabeled imagery
+            # rather than a dir full of misses being checked every tile.
+            if DEFAULT_LABEL_TILE_CACHE_DIR.is_dir() and next(DEFAULT_LABEL_TILE_CACHE_DIR.iterdir(), None) is not None:
+                self._map_panel.set_label_tile_cache_dir(str(DEFAULT_LABEL_TILE_CACHE_DIR))
             return
 
         # Falls back to the older bundled India satellite image if

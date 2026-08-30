@@ -10,6 +10,13 @@ Imagery service that script uses, just its standard tiled endpoint instead
 of the export/single-image one: real satellite/aerial imagery down to
 airport/street-level detail at high zoom (Esri publishes zoom 0-23).
 
+--layer labels (session 31) fetches a second, independent tile set from
+Esri's Reference/World_Boundaries_and_Places service instead - mostly-
+transparent PNGs of place names and political borders, addressed by the
+exact same z/x/y grid as the imagery so map_view.py can draw one directly
+on top of the other. Saved to a separate directory (label_tile_cache/)
+so it never collides with or overwrites imagery tiles.
+
 "The whole world at maximum precision" is not practically downloadable -
 tile count roughly quadruples per zoom level (2**zoom tiles per side), so
 this script prints an exact tile-count/storage estimate and asks for
@@ -23,6 +30,7 @@ interrupted run can just be re-run to pick up where it left off.
 Usage:
     python scripts/fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11
     python scripts/fetch_map_tiles.py --min-lat 18.8 --max-lat 19.3 --min-lon 72.7 --max-lon 73.1 --min-zoom 4 --max-zoom 16
+    python scripts/fetch_map_tiles.py --region india --min-zoom 8 --max-zoom 12 --layer labels
 """
 
 import argparse
@@ -40,9 +48,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fgcore.mapping.web_mercator import lonlat_to_tile  # noqa: E402
 
+_DATA_DIR = Path(__file__).resolve().parent.parent / "fgcore" / "data"
+
 TILE_URL = "https://server.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 
-OUT_DIR = Path(__file__).resolve().parent.parent / "fgcore" / "data" / "tile_cache"
+OUT_DIR = _DATA_DIR / "tile_cache"
+
+# Layer definitions: url (same {z}/{y}/{x} XYZ addressing for both), the
+# on-disk directory, file extension, and a typical-file-size range used
+# only for the printed pre-download estimate (imagery tiles are photos;
+# label tiles are mostly-transparent text/line PNGs, an order of
+# magnitude lighter - sampled live against the real service, not guessed).
+LAYERS = {
+    "imagery": {
+        "url": TILE_URL,
+        "out_dir": OUT_DIR,
+        "ext": "jpg",
+        "typical_kb": (15, 80),
+    },
+    "labels": {
+        "url": "https://server.arcgisonline.com/arcgis/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        "out_dir": _DATA_DIR / "label_tile_cache",
+        "ext": "png",
+        "typical_kb": (1, 15),
+    },
+}
 
 # "india" matches fgcore/gui/widgets/map_view.py's INDIA_BOUNDS. "world" is
 # genuinely the whole globe (Web Mercator's own +-85.05 deg latitude
@@ -52,12 +82,6 @@ NAMED_REGIONS = {
     "india": {"min_lat": 6.0, "max_lat": 37.5, "min_lon": 67.5, "max_lon": 98.0},
     "world": {"min_lat": -85.0, "max_lat": 85.0, "min_lon": -180.0, "max_lon": 180.0},
 }
-
-# Real Esri World Imagery JPEG tiles run roughly 15-80 KB depending on
-# scene complexity - used only for the printed pre-download estimate, not
-# anything that affects correctness.
-_TYPICAL_TILE_KB_LOW = 15
-_TYPICAL_TILE_KB_HIGH = 80
 
 
 def _parse_args() -> tuple[argparse.Namespace, dict]:
@@ -74,6 +98,11 @@ def _parse_args() -> tuple[argparse.Namespace, dict]:
         "raise for closer detail, at real storage/time cost - see the printed estimate before confirming)",
     )
     parser.add_argument("--yes", action="store_true", help="Skip the tile-count confirmation prompt")
+    parser.add_argument(
+        "--layer", choices=sorted(LAYERS), default="imagery",
+        help="'imagery' (default) fetches Esri World Imagery satellite tiles into tile_cache/; "
+        "'labels' fetches the matching place-names/borders overlay into label_tile_cache/",
+    )
     args = parser.parse_args()
 
     if args.region:
@@ -99,6 +128,12 @@ def main() -> int:
         print("--min-zoom must be <= --max-zoom")
         return 1
 
+    layer = LAYERS[args.layer]
+    url_template = layer["url"]
+    out_dir = layer["out_dir"]
+    ext = layer["ext"]
+    kb_low, kb_high = layer["typical_kb"]
+
     plan: dict[int, list[tuple[int, int]]] = {}
     total = 0
     for zoom in range(args.min_zoom, args.max_zoom + 1):
@@ -106,9 +141,10 @@ def main() -> int:
         plan[zoom] = tiles
         total += len(tiles)
 
+    print(f"Layer: {args.layer} -> {out_dir}")
     print(f"Bounds: {bounds}")
     print(f"Zoom {args.min_zoom}-{args.max_zoom}: {total} tiles total "
-          f"(roughly {total * _TYPICAL_TILE_KB_LOW / 1024:.0f}-{total * _TYPICAL_TILE_KB_HIGH / 1024:.0f} MB)")
+          f"(roughly {total * kb_low / 1024:.0f}-{total * kb_high / 1024:.0f} MB)")
     if not args.yes:
         answer = input("Continue? [y/N] ").strip().lower()
         if answer != "y":
@@ -120,11 +156,11 @@ def main() -> int:
     failed = 0
     for zoom in sorted(plan):
         for tile_x, tile_y in plan[zoom]:
-            out_path = OUT_DIR / str(zoom) / str(tile_x) / f"{tile_y}.jpg"
+            out_path = out_dir / str(zoom) / str(tile_x) / f"{tile_y}.{ext}"
             if out_path.exists():
                 skipped += 1
                 continue
-            url = TILE_URL.format(z=zoom, x=tile_x, y=tile_y)
+            url = url_template.format(z=zoom, x=tile_x, y=tile_y)
             try:
                 with urllib.request.urlopen(url, timeout=30) as response:
                     data = response.read()
@@ -141,7 +177,7 @@ def main() -> int:
     print(f"Done: {downloaded} downloaded, {skipped} already cached (skipped), {failed} failed.")
     if failed:
         print("Re-run the same command to retry failed tiles - already-downloaded ones are skipped.")
-    print(f"Tiles saved under: {OUT_DIR}")
+    print(f"Tiles saved under: {out_dir}")
     print("Restart FlightCore (or Load Map.../Clear Map to toggle) to see the new tiles.")
     return 0 if failed == 0 else 1
 

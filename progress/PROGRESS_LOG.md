@@ -7,7 +7,91 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 30) - Route waypoints for any airborne emitter; real Fly-To bug found live (sustained bank after "arriving")
+## 2026-08-31 (session 31) - Map-accuracy investigation (no bug found); India tile cache deepened to zoom 12; place-name/border overlay and airport labels added to the map
+
+Three related user asks about the map: "can u check whether the map is
+matching up with flight gear cause i feel its off", a follow-up "its should
+be for offline use only so make the map detailed as possible and latest
+updated map" (settled on uniform zoom 12 for all of India), and "the map
+should also have names".
+
+**1. Map-accuracy investigation - no code bug found.** Went through the
+whole coordinate pipeline by direct numerical verification rather than
+guessing: `fgcore/mapping/web_mercator.py`'s projection math (round-tripped
+5 lat/lon pairs across 4 zoom levels; London z10 tile (511,340) and Mumbai
+z10 tile (719,456) both match documented reference values;
+`meters_per_pixel(0,0)` == exactly `156543.03392`), the tile fetch/save path
+in `scripts/fetch_map_tiles.py` against the load path in
+`map_view.py._load_tile_pixmap` (identical `{z}/{x}/{y}` construction on
+both sides), the Esri REST tile URL convention (row before column - a
+common point of confusion, confirmed correct here), and the telemetry
+heading source (`telemetry_protocol.xml`'s `heading_deg` reads
+`/orientation/heading-deg`, true heading, matching the aircraft icon's
+rotation convention). Everything checked out. The most likely real
+explanation for "feels off": the tile cache only went up to zoom 7
+(~296 km/tile) at the time, far too coarse to visually cross-check against
+real landmarks - not a bug, a resolution problem.
+
+**2. India tile cache deepened from zoom 0-7 to zoom 0-12.** Ran
+`scripts/fetch_map_tiles.py --region india --min-zoom 8 --max-zoom 10` (11,363
+tiles, completed clean, 0 failed) followed by `--min-zoom 11 --max-zoom 12`
+(171,042 tiles) for the "zoom 12 for all of India" scope the user settled on.
+Committed in several checkpoints as the background fetch progressed
+(`8d43d748`, `7220eb62`, `b2dfb349`, ...) rather than one giant commit at the
+end, since the download ran for a long time in the background alongside
+other work.
+
+**3. Map now shows names - two independent additions, both reusing existing
+plumbing rather than new machinery:**
+
+- *Place names & borders*: `scripts/fetch_map_tiles.py` gained a `--layer
+  {imagery,labels}` option (default `imagery`, unchanged). `--layer labels`
+  fetches from Esri's `Reference/World_Boundaries_and_Places` service - live-
+  verified this actually returns real 256x256 transparent PNGs (~1.4-13 KB
+  sampled across zoom 8/10/12, an order of magnitude lighter than imagery
+  since it's mostly text/line art) - into a new `fgcore/data/label_tile_cache/`
+  directory, addressed by the identical `{z}/{x}/{y}` grid Esri deliberately
+  publishes both services on. `MapView._paint_tiles` now draws the matching
+  label tile directly on top of each imagery tile when a label cache dir is
+  set (`set_label_tile_cache_dir`, wired through `MapPanel` the same way the
+  imagery dir already is); a missing label tile just leaves that one tile
+  unlabeled rather than affecting the "no map cached" message, which still
+  keys off imagery presence only.
+- *Airport names*: `fgcore/mapping/airports.py`'s `load_major_airports()`
+  (120 major airports, `fgcore/data/major_airports.csv`) already existed but
+  was only ever used for ICAO->coordinate lookup (Fly-To-airport), never
+  actually rendered - `map_view.py` already had `MarkerKind.AIRPORT` glyph
+  drawing and a zoom-gated name label (`_AIRPORT_LABEL_MIN_ZOOM`) built and
+  waiting, per that code's own pre-existing comments ("thousands of them once
+  airports are loaded"). Wired it up: `MainWindow.__init__` now loads
+  `self._major_airports` once, `_refresh_markers()` appends it to the
+  user-placed marker list on every refresh (including the one at startup),
+  and `_lookup_airport_coords` reuses the same cached list instead of
+  re-reading the CSV. Bulk-loaded airports carry `id=None` (same as
+  `MapMarker`'s default), which `MapView.contextMenuEvent` already checks
+  before offering "Remove" - so they render and label like any other marker
+  but can't be accidentally deleted through that menu, no new guard needed.
+
+Verified via 2 new offscreen test scripts covering: real imagery+label tiles
+compositing without crashing, a covered imagery tile with no matching label
+tile degrading gracefully (no crash, just unlabeled), corrupt/zero-byte tile
+files on disk being treated as misses in both the imagery and label loaders
+(regression guard - this isNull() check was accidentally dropped from
+`_load_tile_pixmap` mid-edit and caught by re-reading the diff before
+moving on), and the merged user+airport marker list rendering and hit-
+testing correctly (airport markers found by `_marker_at` but carrying
+`id=None`). Plus a MainWindow-level script confirming airports load at
+startup, appear in the map's rendered marker list immediately, and ICAO
+lookup still resolves. Re-ran the 4 pre-existing map/marker-related test
+scripts (`test_clear_markers_on_launch`, `test_context_menu_builds`,
+`test_map_waypoint_to_emitter`, `test_waypoint_to_emitter_no_dialog`) - all
+still green; the "clear markers on launch" test in particular still passes
+because it checks the persisted `MarkerStore` directly, which the airport
+merge never touches (airports are appended only in-memory, at render time).
+
+**Not yet fetched**: the label-tile overlay itself still needs its actual
+download run (imagery-only so far) - pending a size/scope confirmation with
+the user, same as every previous tile download this project has done.
 
 Two user asks: "we should be able to add waypoint even for airborne
 emitters aswell", and a live report - "my sut is holding roll at -17 to

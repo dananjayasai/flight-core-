@@ -158,6 +158,19 @@ selected** - a compact transport bar (only live once a session is loaded):
   region - not an error. **Load Map...**/**Clear Map** still let you load
   a single custom image instead (takes priority over the tile cache while
   loaded).
+- **Place names and borders overlay** (session 31): the same script with
+  `--layer labels` added (e.g. `python scripts\fetch_map_tiles.py --region
+  india --min-zoom 8 --max-zoom 12 --layer labels`) downloads a second,
+  much lighter tile set (city/town names, political borders) into
+  `fgcore/data/label_tile_cache/`, drawn directly on top of the satellite
+  imagery wherever both are cached - the "satellite with labels" look. Purely
+  additive: skip it and the map looks exactly as before, just unlabeled.
+- **Airport names** (session 31): major airports (`fgcore/data/major_
+  airports.csv`) now show up on the map automatically, with their name
+  labeled once you're zoomed in close enough (same "not on top of each
+  other at low zoom" behavior other markers already had) - no setup needed,
+  and they can't be accidentally deleted via the map's right-click "Remove"
+  (that's reserved for markers you've actually placed).
 - **Right-click anywhere on the map** for:
   - **Add Waypoint Here** - names the point, adds it as a marker, appends
     it to the Route Manager's route, and activates the route

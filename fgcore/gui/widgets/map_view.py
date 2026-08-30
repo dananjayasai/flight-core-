@@ -254,6 +254,17 @@ class MapView(QWidget):
         self._tile_cache_dir: str | None = None
         self._tile_pixmap_cache: dict[tuple[int, int, int], QPixmap | None] = {}
 
+        # Optional second tile set (fgcore/data/label_tile_cache/{z}/{x}/{y}.png,
+        # fetched via scripts/fetch_map_tiles.py --layer labels) drawn on top
+        # of each imagery tile at the same rect - place names and borders
+        # from Esri's Reference/World_Boundaries_and_Places service, which
+        # publishes the exact same z/x/y grid as World_Imagery specifically
+        # so the two composite directly. Independent of _tile_cache_dir:
+        # missing/unset just means imagery renders unlabeled, same
+        # missing-tile tolerance as the imagery layer itself.
+        self._label_tile_cache_dir: str | None = None
+        self._label_tile_pixmap_cache: dict[tuple[int, int, int], QPixmap | None] = {}
+
         self._drag_anchor_pos: QPointF | None = None
         self._drag_anchor_latlon: tuple[float, float] | None = None
 
@@ -304,6 +315,17 @@ class MapView(QWidget):
         if path is not None:
             self._background_pixmap = None
             self._background_bounds = None
+        self._invalidate_static()
+
+    def set_label_tile_cache_dir(self, path: str | None) -> None:
+        """Enables (or disables, if None) drawing the place-names/borders
+        overlay (fgcore/data/label_tile_cache/, fetched by
+        scripts/fetch_map_tiles.py --layer labels) on top of the imagery
+        tile cache. Independent of set_tile_cache_dir - has no effect if
+        no imagery tile cache is active, and missing label tiles just
+        leave that area unlabeled rather than erroring."""
+        self._label_tile_cache_dir = path
+        self._label_tile_pixmap_cache = {}
         self._invalidate_static()
 
     def _invalidate_static(self) -> None:
@@ -763,7 +785,11 @@ class MapView(QWidget):
         missing tiles just leave that area blank (with a hint message if
         NONE of the visible area has been fetched yet) rather than erroring,
         since the cache is expected to only cover whatever area/zoom range
-        the user actually ran the fetch script for."""
+        the user actually ran the fetch script for. If a label tile cache
+        is also set (--layer labels), draws the matching place-names/
+        borders tile directly on top of each imagery tile - purely
+        cosmetic, so a missing label tile just leaves that one tile
+        unlabeled rather than affecting found_any/the "no map" message."""
         zoom = int(round(max(0.0, min(19.0, self._zoom))))
         top_left_lat, top_left_lon = self._to_latlon(QPointF(0, 0))
         bottom_right_lat, bottom_right_lon = self._to_latlon(QPointF(self.width(), self.height()))
@@ -782,7 +808,13 @@ class MapView(QWidget):
                 min_lon, min_lat, max_lon, max_lat = web_mercator.tile_bounds(tx, ty, zoom)
                 top_left = self._to_pixel(max_lat, min_lon)
                 bottom_right = self._to_pixel(min_lat, max_lon)
-                painter.drawPixmap(QRectF(top_left, bottom_right), pixmap, QRectF(pixmap.rect()))
+                target = QRectF(top_left, bottom_right)
+                painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+
+                if self._label_tile_cache_dir is not None:
+                    label_pixmap = self._load_label_tile_pixmap(zoom, tx, ty)
+                    if label_pixmap is not None:
+                        painter.drawPixmap(target, label_pixmap, QRectF(label_pixmap.rect()))
 
         if not found_any:
             self._paint_no_map_message(
@@ -806,6 +838,20 @@ class MapView(QWidget):
         # restart) to pick up newly-downloaded tiles - a known, minor gap,
         # not worth extra invalidation complexity for.
         self._tile_pixmap_cache[key] = pixmap
+        return pixmap
+
+    def _load_label_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
+        key = (zoom, tile_x, tile_y)
+        if key in self._label_tile_pixmap_cache:
+            return self._label_tile_pixmap_cache[key]
+        path = Path(self._label_tile_cache_dir) / str(zoom) / str(tile_x) / f"{tile_y}.png"
+        pixmap = QPixmap(str(path)) if path.is_file() else None
+        if pixmap is not None and pixmap.isNull():
+            pixmap = None
+        # Caches misses too (None), not just hits - same rationale as
+        # _load_tile_pixmap's identical cache. Cleared by
+        # set_label_tile_cache_dir().
+        self._label_tile_pixmap_cache[key] = pixmap
         return pixmap
 
     def _paint_trail(self, painter: QPainter) -> None:

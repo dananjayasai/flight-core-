@@ -321,6 +321,9 @@ class MapPanel(QWidget):
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
 
+    def set_label_tile_cache_dir(self, path: str | None) -> None:
+        self.map_view.set_label_tile_cache_dir(path)
+
     def set_route_waypoint_targets_provider(self, provider) -> None:
         self.map_view.set_route_waypoint_targets_provider(provider)
 
