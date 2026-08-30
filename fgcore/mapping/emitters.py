@@ -653,8 +653,19 @@ def interpolate_recorded_trajectory(samples: list[RecordedSample], position_sec:
         s = samples[0]
         return s.lat, s.lon, s.altitude_ft, s.heading_deg, s.speed_kt
 
-    duration = samples[-1].t
-    position_sec = max(0.0, min(position_sec, duration))
+    # Clamped to the trajectory's OWN first/last "t", not [0, duration] -
+    # real bug found via code review: for the main aircraft samples[0].t
+    # is always 0 by construction, so max(0.0, ...) happened to look
+    # correct there, but an emitter added partway through a recorded
+    # session (its own first sample's "t" > 0, since "t" is shared across
+    # every trajectory - see _on_replay_session_load_requested) would get
+    # linearly extrapolated BACKWARD past its actual first recorded
+    # position for any position_sec before it appeared, contradicting this
+    # function's own docstring promise to "never extrapolate before the
+    # first". Holding at the first sample for any earlier position_sec
+    # matches "this emitter wasn't there yet, so it's exactly where it
+    # first appeared" rather than inventing a position before that.
+    position_sec = max(samples[0].t, min(position_sec, samples[-1].t))
     index = bisect.bisect_right(samples, position_sec, key=lambda s: s.t) - 1
     index = max(0, min(index, len(samples) - 2))
     a, b = samples[index], samples[index + 1]

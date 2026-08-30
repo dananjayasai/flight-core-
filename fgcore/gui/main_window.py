@@ -123,6 +123,12 @@ _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # own 3D view smoothness (that's telnet-round-trip-bound regardless of
 # this value - see flightcore_emitters.nas for the real fix there).
 _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
+# _log_emitter_snapshot's throttle skips logging an emitter whose state is
+# unchanged since its last snapshot, but forces one anyway at least this
+# often even when nothing changed - bounds how long an idle span can go
+# between two logged points to this, rather than the whole idle duration
+# (see _last_logged_emitter_time's own comment for the drift this fixes).
+_EMITTER_SNAPSHOT_KEEPALIVE_SEC = 2.0
 # Session replay (session 25) - its own timer, independent of the airborne
 # emitter one above, since replay runs whether or not any emitter exists.
 # 100ms (10Hz) for a reasonably smooth scrub/playhead on the map; the
@@ -410,6 +416,16 @@ class MainWindow(QMainWindow):
         # one fresh snapshot per currently-placed emitter, even one that
         # was already sitting motionless before Start Logging was clicked.
         self._last_logged_emitter_state: dict[int, tuple] = {}
+        # marker_id -> time.time() the above was last actually written -
+        # forces a re-log at least every _EMITTER_SNAPSHOT_KEEPALIVE_SEC
+        # even when nothing changed (real bug found via code review: the
+        # throttle above only ever logged the single tick an emitter went
+        # idle and the single tick it next moved again, so replaying the
+        # idle span in between linearly interpolated a slow spurious drift
+        # between those two points instead of holding position exactly -
+        # a periodic keepalive bounds that drift window instead of letting
+        # it span an entire, potentially very long, idle period).
+        self._last_logged_emitter_time: dict[int, float] = {}
         # Last-known main-aircraft lat/lon, or None before any telemetry has
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
@@ -992,6 +1008,7 @@ class MainWindow(QMainWindow):
         # state hasn't changed since before Start Logging was clicked -
         # see _last_logged_emitter_state's own comment.
         self._last_logged_emitter_state = {}
+        self._last_logged_emitter_time = {}
 
     def _on_session_ended(self, session_id: int) -> None:
         self._logging_panel.on_logging_stopped()
@@ -1983,21 +2000,32 @@ class MainWindow(QMainWindow):
         logged - "everything" means every emitter kind, not just airborne
         ones, even though only airborne ones actually move tick to tick.
 
-        Skips a marker entirely once its (lat, lon, altitude_ft,
-        heading_deg, speed_kt) tuple matches the last one actually logged
-        for it (efficiency finding, code review: logging every emitter
+        Skips a marker once its (lat, lon, altitude_ft, heading_deg,
+        speed_kt) tuple matches the last one actually logged for it
+        (efficiency finding, code review: logging every emitter
         unconditionally at up to 4Hz meant a long session with several
         idle/static emitters wrote a full unchanging row per emitter per
-        tick, unbounded by anything actually happening on the map). A
-        single logged snapshot is still enough to replay a genuinely
-        static emitter correctly - interpolate_recorded_trajectory's own
-        single-sample case returns that one sample's values for any
-        position_sec, so there's no fidelity lost, only the redundant
-        writes are. A moving emitter's position/heading/speed keeps
-        differing every real tick regardless, so this never throttles
-        anything that's actually in motion."""
+        tick, unbounded by anything actually happening on the map) -
+        UNLESS more than _EMITTER_SNAPSHOT_KEEPALIVE_SEC has passed since
+        that last log, in which case it's re-logged anyway even though
+        nothing changed (real bug found via code review, session after
+        the throttle first shipped: without this, an emitter that goes
+        idle then later resumes moving only ever gets exactly 2 logged
+        points bracketing the WHOLE idle span - the tick it stopped and
+        the tick it started again - and interpolate_recorded_trajectory
+        linearly interpolates between them, drawing a slow spurious drift
+        across the idle time instead of holding position exactly. The
+        periodic keepalive bounds that drift window to at most
+        _EMITTER_SNAPSHOT_KEEPALIVE_SEC instead of the whole idle
+        duration - and costs nothing extra for an emitter that's
+        genuinely static for the entire session, since two identical
+        points anywhere still interpolate to that same constant value). A
+        moving emitter's position/heading/speed keeps differing every real
+        tick regardless, so none of this ever throttles anything that's
+        actually in motion."""
         if not self._emitter_markers:
             return
+        now = time.time()
         entries = []
         for marker in self._emitter_markers:
             if marker.id is None:
@@ -2007,9 +2035,12 @@ class MainWindow(QMainWindow):
             heading_deg = state["heading_deg"] if state else 0.0
             speed_kt = state["speed_kt"] if state else 0.0
             current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt)
-            if self._last_logged_emitter_state.get(marker.id) == current:
+            unchanged = self._last_logged_emitter_state.get(marker.id) == current
+            fresh = now - self._last_logged_emitter_time.get(marker.id, 0.0) < _EMITTER_SNAPSHOT_KEEPALIVE_SEC
+            if unchanged and fresh:
                 continue
             self._last_logged_emitter_state[marker.id] = current
+            self._last_logged_emitter_time[marker.id] = now
             entries.append({
                 "marker_id": marker.id,
                 "kind": marker.kind.value,
@@ -2021,7 +2052,7 @@ class MainWindow(QMainWindow):
                 "speed_kt": speed_kt,
             })
         if entries:
-            self._logger.log_emitter_snapshot(time.time(), entries)
+            self._logger.log_emitter_snapshot(now, entries)
 
     # -- FlightGear setup (airborne emitter control script) -------------------
 

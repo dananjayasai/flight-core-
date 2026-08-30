@@ -7,6 +7,70 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-30 (session 29) - Second-pass review of session 28's own fixes: 2 more real replay bugs found and fixed
+
+Session 28's replay work (map/FlightGear-ghost playback, multi-emitter
+recording, the emitter-only-session fix, and the 9 code-review fixes on top
+of it) was committed as `e42ad8f7`. User then asked "commit next fixes"
+(done), then "if there any fixes do it all" and "check for bugs and
+glicthes and fix them all." Rather than re-review the whole already-audited
+diff, ran one targeted review agent specifically over the fixes *I* had
+just written in response to session 28's own review findings - those lines
+were authored by the same person fixing the bugs and had never had an
+independent second pair of eyes on them. It confirmed the emitter-only
+replay fix (`_replay_has_data()` and all 9 call sites, the `sut_state`
+None-handling, the ghost-bookkeeping discard, the session-load empty-
+trajectory edge case) is correct end to end, and separately found 2 real
+bugs in the base multi-emitter feature that had survived the earlier
+5-agent pass:
+
+1. **`interpolate_recorded_trajectory` extrapolated backward for an
+   emitter added mid-session.** Its own docstring already promised
+   "never extrapolates before the first" recorded sample, but the actual
+   clamp was `max(0.0, min(position_sec, duration))` - correct by
+   coincidence for the main aircraft (whose first sample's "t" is always
+   exactly 0 by construction) but wrong for any emitter whose own first
+   sample has "t" > 0, since "t" is shared across every trajectory in a
+   session. Replaying a session where a new emitter got added 60s into
+   the flight would show it already existing and moving from t=0 at a
+   fabricated, linearly-extrapolated position. Fixed: clamp to
+   `[samples[0].t, samples[-1].t]`, the trajectory's own bounds, not
+   `[0, duration]` - a no-op for the aircraft's own trajectory, a real fix
+   for every emitter's.
+2. **The emitter-logging throttle (session 28's own efficiency fix) could
+   only ever log exactly 2 points bracketing an entire idle span** - the
+   tick an emitter went idle, and the tick it next moved again - so
+   replaying anywhere in a long idle stretch linearly interpolated a slow
+   spurious drift between those two points instead of holding position
+   exactly, contradicting the throttle's own "no fidelity lost" claim.
+   Fixed with a periodic keepalive (`_EMITTER_SNAPSHOT_KEEPALIVE_SEC =
+   2.0`): re-logs an unchanged emitter anyway once that long has passed
+   since its last logged snapshot, bounding any possible drift window to
+   2 seconds instead of an entire idle period - costs nothing extra for
+   an emitter that's genuinely static the whole session, since two
+   identical points anywhere still interpolate to that same constant
+   value.
+
+Also finished the two items explicitly left "skipped" in session 28's own
+finding list where the fix was actually cheap and safe: `_paint_
+replay_emitters` now skips off-screen entries via the same `cull_rect`
+check `_paint_markers` already uses for live markers. The third skipped
+item (`FlightLogger.flush()`'s two separate SQLite commits instead of one
+shared transaction) was reconsidered and deliberately left alone on
+inspection - `insert_samples`/`insert_emitter_samples` are called directly
+(not just via `flush()`) by several of this session's own offscreen test
+scripts, which rely on each call persisting immediately; removing their
+internal commits to share one transaction would silently break that
+contract for any future direct caller too, for a trivial one-fsync-per-
+second saving - not worth the risk.
+
+Verified via 2 new offscreen test scripts (`test_interpolate_hold_before_
+first.py`, `test_emitter_snapshot_keepalive.py`) covering both fixes
+directly, plus the full 22-script regression suite, all green. Not yet
+re-committed - working tree has these fixes on top of `e42ad8f7`.
+
+---
+
 ## 2026-08-30 (session 28) - Replay promoted to a Flight-tab toggle; every emitter now replays, not just the aircraft
 
 Two user asks, same session: "can you put the replay under flight next to

@@ -929,12 +929,21 @@ class MapView(QWidget):
         each MarkerKind already gets on the live map (_draw_marker_glyph /
         _MARKER_COLORS, both also used by _paint_markers) so a replayed
         static/airborne/marine/ship emitter looks identical to a live one
-        of that kind, rather than inventing a separate replay-only style."""
+        of that kind, rather than inventing a separate replay-only style.
+
+        Skips anything outside cull_rect, same as _paint_markers already
+        does for live markers (code review finding: this loop originally
+        painted every replayed emitter unconditionally every repaint, even
+        ones panned/zoomed off-screen - a real, if minor, inconsistency
+        between two near-identical per-marker loops in this same file)."""
         if not self._replay_emitters:
             return
         font = QFont()
         font.setPointSize(8)
         painter.setFont(font)
+        cull_rect = self.rect().adjusted(
+            -_CULL_MARGIN_PX, -_CULL_MARGIN_PX, _CULL_MARGIN_PX, _CULL_MARGIN_PX
+        )
         for lat, lon, _heading_deg, kind_value, name in self._replay_emitters.values():
             try:
                 kind = MarkerKind(kind_value)
@@ -947,6 +956,8 @@ class MapView(QWidget):
                 # (10Hz+ while a replay with that session is loaded).
                 continue
             pos = self._to_pixel(lat, lon)
+            if not cull_rect.contains(pos.toPoint()):
+                continue
             color = _MARKER_COLORS[kind]
             painter.setPen(QPen(QColor(10, 10, 10, 180), 1))
             painter.setBrush(QBrush(color))
