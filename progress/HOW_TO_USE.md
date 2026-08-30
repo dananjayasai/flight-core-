@@ -177,9 +177,14 @@ selected** - a compact transport bar (only live once a session is loaded):
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
     (SUT)) - Circle/Racetrack/Figure-8 with sensible default dimensions,
     right here, no trip to the Patterns tab needed.
-  - **Add Route Waypoint To** -> *[emitter name]* - only shown while at
-    least one airborne emitter's control dialog is open (see "Emitters"
-    below) - appends the clicked point to that emitter's route table.
+  - **Add Route Waypoint To** -> *[emitter name]* - listed for every
+    currently-placed airborne emitter, whether or not its control dialog
+    happens to be open (a real gap fixed after user report - it used to
+    only offer emitters with an already-open dialog) - appends the
+    clicked point to that emitter's route table, opening its control
+    dialog automatically if it wasn't already (see "Emitters" below).
+    Requires at least one live telemetry sample to have arrived since
+    launch, same as the Emitters tab's own table below.
 - **Right-click directly on an existing marker** to **Remove** it - deletes
   it from the map immediately (no confirmation prompt). For an airborne
   emitter, this also frees its FlightGear slot and closes its control
@@ -255,7 +260,16 @@ the map's "Add Waypoint Here", or a Route Manager destination): **Target**
 name, **Bearing to Target**, **Distance Remaining** (nm and km), **ETA**,
 and **Heading Error** (how far your current heading is off from the
 bearing you'd need). All computed live from the aircraft's real position,
-every telemetry sample. **Clear Target** stops tracking.
+every telemetry sample. **Clear Target** stops tracking. Reaching a target
+(within ~1.5 km) with nothing else queued behind it now automatically
+stops tracking it too, the same as clicking Clear Target yourself - real
+bug fixed after a live report: the autopilot used to keep recalculating
+and re-commanding a heading toward that same fixed point forever, and once
+a fast aircraft had flown past it, the bearing swung toward "behind you",
+so it kept commanding a turn back around instead of ever leveling out -
+visible as a sustained, never-resolving bank angle well after "arriving".
+Reaching one queued waypoint still correctly advances to the next one, as
+before - only the last/only target in the queue now auto-clears.
 
 ### Route Manager
 
@@ -320,8 +334,9 @@ submenu instead.
     wherever you like). Set a **Speed**, choose **Repeat Route** (loops
     forever) or not (stops at the last waypoint), then **Start Route** /
     **Stop Route**. You can also build the route by **right-clicking the
-    map** and choosing **Add Route Waypoint To** -> this emitter (only
-    offered while its dialog is open) instead of typing lat/lon by hand.
+    map** and choosing **Add Route Waypoint To** -> this emitter (offered
+    for any airborne emitter, opening this dialog automatically if it
+    wasn't already) instead of typing lat/lon by hand.
   - **Live**: position/heading/speed and, while a route is active, which
     waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
     those fly an exact continuous arc now, not a polygon of waypoints) it's

@@ -614,26 +614,39 @@ class EmittersPanel(QWidget):
             self._cross_table.setItem(row, 5, QTableWidgetItem(f"{aoa_a:+.1f}" if aoa_a is not None else "--"))
             self._cross_table.setItem(row, 6, QTableWidgetItem(f"{aoa_b:+.1f}" if aoa_b is not None else "--"))
 
-    def open_emitter_dialog_names(self) -> dict[int, str]:
-        """marker_id -> name for every airborne emitter with a currently
-        open control dialog - the provider MapView polls (see
-        set_open_emitter_dialogs_provider) to decide whether its right-click
-        menu offers "Add Route Waypoint To" at all, and to whom, without
-        MapView needing any knowledge of EmittersPanel's internals. A
-        dialog must be open to be a target since its route table is where
-        the new waypoint actually lands - opening one is one double-click
-        away on either table above."""
-        return {marker_id: dialog.name for marker_id, dialog in self._open_control_dialogs.items()}
+    def airborne_emitter_names(self) -> dict[int, str]:
+        """marker_id -> name for every currently-placed airborne emitter,
+        regardless of whether its control dialog happens to be open - the
+        provider MapView polls (see set_route_waypoint_targets_provider)
+        to populate its right-click "Add Route Waypoint To" menu. Used to
+        require a dialog to already be open to be a target (real gap found
+        live: the user reasonably expected to add a route waypoint to any
+        airborne emitter from the map, the same way "Add Waypoint Here"
+        works for the main aircraft, without a separate manual step of
+        opening that emitter's dialog first) - add_route_waypoint below
+        now opens the dialog itself on demand, so listing every airborne
+        emitter here (not just ones already open) is safe."""
+        return {
+            reading.marker.id: reading.marker.name
+            for reading in self._readings
+            if reading.marker.kind is MarkerKind.EMITTER_AIRBORNE and reading.marker.id is not None
+        }
 
     def add_route_waypoint(self, marker_id: int, lat: float, lon: float) -> None:
-        """Appends (lat, lon) to marker_id's open control dialog route table
-        - called by MainWindow when the map's "Add Route Waypoint To" menu
-        picks this emitter. No-ops if the dialog isn't open (shouldn't
-        happen - it's only offered as a menu choice while open - but the
-        dialog could theoretically have just been closed between the
-        right-click and the menu selection)."""
+        """Appends (lat, lon) to marker_id's control dialog route table,
+        opening (or raising) that dialog first if it isn't already open -
+        called by MainWindow when the map's "Add Route Waypoint To" menu
+        picks this emitter. Reuses open_control_dialog_for_marker, the
+        same path PatternsPanel already uses to open a dialog from outside
+        this panel, so there's still only ever one dialog per emitter no
+        matter which of the three places (this table, Active Routes,
+        or now the map) opened it."""
+        self.open_control_dialog_for_marker(marker_id)
         dialog = self._open_control_dialogs.get(marker_id)
         if dialog is None:
+            # marker_id no longer exists (removed between the right-click
+            # and the menu selection) - open_control_dialog_for_marker's
+            # own marker lookup already no-op'd, nothing more to do.
             return
         dialog.add_waypoint_at(lat, lon)
         dialog.raise_()

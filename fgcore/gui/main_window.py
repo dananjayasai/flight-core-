@@ -572,13 +572,15 @@ class MainWindow(QMainWindow):
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
 
-        # "Add Route Waypoint To" (session 20/21) - lets an already-placed
-        # airborne emitter's route be built by right-clicking the map
-        # instead of hand-typing lat/lon into its control dialog. The
-        # provider is queried fresh on every right-click (see
-        # MapView.contextMenuEvent), so it always reflects whichever
-        # control dialogs are open at that moment.
-        self._map_panel.set_open_emitter_dialogs_provider(self._emitters_panel.open_emitter_dialog_names)
+        # "Add Route Waypoint To" (session 20/21; opened up to every
+        # airborne emitter regardless of dialog state in a later fix, per
+        # user report - lets ANY already-placed airborne emitter's route
+        # be built by right-clicking the map instead of hand-typing
+        # lat/lon into its control dialog, without first needing to
+        # manually open that dialog). The provider is queried fresh on
+        # every right-click (see MapView.contextMenuEvent), so it always
+        # reflects whichever airborne emitters currently exist.
+        self._map_panel.set_route_waypoint_targets_provider(self._emitters_panel.airborne_emitter_names)
         self._map_panel.emitter_waypoint_context_requested.connect(self._emitters_panel.add_route_waypoint)
 
         self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
@@ -990,6 +992,27 @@ class MainWindow(QMainWindow):
                     # route manager (every waypoint was already appended
                     # to its route regardless of this queue) is doing.
                     self._set_active_target(*self._waypoint_queue.pop(0))
+                else:
+                    # REAL BUG found live (user report): with nothing left
+                    # queued, self._active_target used to just stay set to
+                    # the point already reached - the block above kept
+                    # recomputing "bearing" toward that same fixed point
+                    # and re-engaging Heading Bug toward it every ~1s
+                    # FOREVER, with no notion of "arrived, stop navigating".
+                    # A fast aircraft doesn't stop at a point - it flies
+                    # through it, and once past, the live bearing swings
+                    # toward "behind you", so the autopilot kept commanding
+                    # a turn back around - which for a moving aircraft
+                    # naturally settles into continuously orbiting the
+                    # target instead of ever leveling out, exactly matching
+                    # a sustained non-zero bank angle that never resolves
+                    # to wings-level. Clearing the target here (same
+                    # "Clear Target" button the Navigation panel already
+                    # has) stops the recomputation/re-engage - the autopilot
+                    # keeps flying whatever heading it was last actually
+                    # given (wings level, not a hard disengage), instead of
+                    # continuing to chase a point already behind it.
+                    self._on_clear_target()
         if self._ils_approach_active and sample.altitude_agl_ft <= ILS_APPROACH_DECISION_HEIGHT_AGL_FT:
             # Safety floor - see AutopilotController.fly_ils_approach's
             # docstring: the generic autopilot has no flare/touchdown logic

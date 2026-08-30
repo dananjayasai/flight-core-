@@ -162,11 +162,13 @@ class MapView(QWidget):
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
-    # "Add Route Waypoint To" (session 20/21) - appends the right-clicked
-    # point to an already-placed airborne emitter's route, so a route can be
-    # built by clicking the map instead of hand-typing lat/lon into its
-    # control dialog. Only offered when at least one emitter's control
-    # dialog is currently open - see set_open_emitter_dialogs_provider.
+    # "Add Route Waypoint To" (session 20/21, opened up to every airborne
+    # emitter regardless of dialog state in a later fix) - appends the
+    # right-clicked point to an already-placed airborne emitter's route,
+    # so a route can be built by clicking the map instead of hand-typing
+    # lat/lon into its control dialog. Offered for every currently-placed
+    # airborne emitter - see set_route_waypoint_targets_provider; the
+    # target's control dialog opens itself on demand if it wasn't already.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
 
     def __init__(self, parent=None):
@@ -197,13 +199,15 @@ class MapView(QWidget):
         # View/Center on Aircraft still work, since those are deliberate.
         self._locked = False
 
-        # Zero-arg callable returning {marker_id: name} for every airborne
-        # emitter with an open control dialog - queried fresh on every
-        # right-click (not cached) so contextMenuEvent always reflects
-        # whichever dialogs happen to be open right now. Same "give me the
-        # latest value" callable pattern as PatternsPanel's own
-        # _position_provider, set via set_open_emitter_dialogs_provider.
-        self._open_emitter_dialogs_provider = None
+        # Zero-arg callable returning {marker_id: name} for every currently-
+        # placed airborne emitter (not just ones with an open control
+        # dialog - see EmittersPanel.airborne_emitter_names' own comment
+        # for the real gap that was) - queried fresh on every right-click
+        # (not cached) so contextMenuEvent always reflects whichever
+        # emitters currently exist. Same "give me the latest value"
+        # callable pattern as PatternsPanel's own _position_provider, set
+        # via set_route_waypoint_targets_provider.
+        self._route_waypoint_targets_provider = None
 
         # Session replay (see ReplayPanel/MainWindow._on_replay_tick) - the
         # full recorded path (drawn once, uniform color, not a fading
@@ -402,8 +406,8 @@ class MapView(QWidget):
     def is_locked(self) -> bool:
         return self._locked
 
-    def set_open_emitter_dialogs_provider(self, provider) -> None:
-        self._open_emitter_dialogs_provider = provider
+    def set_route_waypoint_targets_provider(self, provider) -> None:
+        self._route_waypoint_targets_provider = provider
 
     def set_replay_route(self, points: list[tuple[float, float]]) -> None:
         """The full recorded path for the currently-loaded replay session -
@@ -603,18 +607,20 @@ class MapView(QWidget):
             pattern_actions[new_emitter_menu.addAction(label)] = (kind, False)
             pattern_actions[fly_sut_menu.addAction(label)] = (kind, True)
 
-        # "Add Route Waypoint To" (session 20/21) - only offered when at
-        # least one airborne emitter's control dialog is currently open,
-        # since that dialog's route table is where the waypoint actually
-        # lands (see EmittersPanel.open_emitter_dialog_names/
-        # add_route_waypoint). Queried fresh every right-click rather than
-        # cached, so a dialog opened/closed since the last click is always
-        # reflected correctly.
-        open_dialogs = self._open_emitter_dialogs_provider() if self._open_emitter_dialogs_provider else {}
+        # "Add Route Waypoint To" (session 20/21; opened up to every
+        # airborne emitter regardless of dialog state in a later fix -
+        # real gap found live: a user reasonably expects to add a route
+        # waypoint to any airborne emitter from the map, not just ones
+        # whose control dialog happens to already be open) - see
+        # EmittersPanel.airborne_emitter_names/add_route_waypoint, the
+        # latter opens the target's dialog itself if needed. Queried fresh
+        # every right-click rather than cached, so a newly-added or
+        # removed emitter is always reflected correctly.
+        waypoint_targets = self._route_waypoint_targets_provider() if self._route_waypoint_targets_provider else {}
         waypoint_target_actions = {}
-        if open_dialogs:
+        if waypoint_targets:
             waypoint_target_menu = menu.addMenu("Add Route Waypoint To")
-            for target_marker_id, target_name in open_dialogs.items():
+            for target_marker_id, target_name in waypoint_targets.items():
                 action = waypoint_target_menu.addAction(target_name)
                 waypoint_target_actions[action] = target_marker_id
 

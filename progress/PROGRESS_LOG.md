@@ -7,6 +7,80 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-31 (session 30) - Route waypoints for any airborne emitter; real Fly-To bug found live (sustained bank after "arriving")
+
+Two user asks: "we should be able to add waypoint even for airborne
+emitters aswell", and a live report - "my sut is holding roll at -17 to
+-20 isnt it supposed fly straight or is it some software bug or
+something" (Jaguar, Fly To/heading-hold already on the target heading).
+
+**1. "Add Route Waypoint To" opened up to every airborne emitter, not just
+ones with an open dialog.** Real gap: the map's right-click menu only
+listed emitters whose control dialog happened to already be open, since
+`EmittersPanel.add_route_waypoint` wrote directly into that dialog's own
+route table and required it to exist first. Renamed `open_emitter_dialog_
+names` -> `airborne_emitter_names` (now lists every currently-placed
+airborne emitter, sourced the same way the main Emitters table already
+is) and `add_route_waypoint` now opens (or raises) the target's dialog
+itself via the existing `open_control_dialog_for_marker` - the same
+one-dialog-per-emitter path already shared by the Emitters table and
+Active Routes table, now shared by the map too. Renamed the provider
+plumbing accordingly (`set_open_emitter_dialogs_provider` ->
+`set_route_waypoint_targets_provider`) across `map_view.py`/`map_panel.py`/
+`main_window.py`. One real limitation carried over honestly: this list is
+still sourced from `EmittersPanel`'s own live readings, which (same as the
+main Emitters table) only populate once at least one telemetry sample has
+arrived - placing an emitter before ever connecting won't show it as a
+target until telemetry starts flowing, not a new regression, just an
+existing dependency this fix didn't remove.
+
+**2. Real Fly-To bug found via live user report, not proactive review.**
+Diagnosed by reading `_on_sample`'s target-tracking block
+(`fgcore/gui/main_window.py`): once a Fly-To target is reached, nothing
+ever stopped the periodic (~1/sec) bearing recalculation and Heading Bug
+re-engage toward that same fixed point - `_target_arrived_notified` only
+gated a one-time status message, never the underlying re-commanding loop.
+This was invisible for a slow aircraft near a large-radius target, but a
+fast one (Jaguar, launched at 250kt per earlier sessions' own notes) flies
+straight through the target point rather than stopping at it - once past,
+the live bearing swings toward "behind you", so the autopilot kept
+commanding a turn back around instead of ever leveling out. For a moving
+aircraft that never actually reaches a stop, chasing a bearing that keeps
+sweeping around a fixed point naturally settles into continuously
+orbiting it - exactly matching the reported symptom (a sustained,
+never-resolving ~-17 to -20 deg bank well after "reaching" the target).
+Confirmed this reproduces independent of aircraft/KAP140 (the Jaguar uses
+generic-autopilot.xml, no KAP140 involved at all) - a genuinely different,
+previously-undiscovered bug from the still-open, deprioritized c172p/
+KAP140 "state == state-old" mystery from session 17-18, not the same
+issue resurfacing.
+
+Fixed: when a target is reached (`distance_km <=
+_TARGET_ARRIVAL_THRESHOLD_KM`) with nothing queued behind it,
+`_on_sample` now calls the existing `_on_clear_target()` (the same one the
+Navigation panel's own "Clear Target" button already uses) instead of
+leaving `self._active_target` set forever. This stops the recomputation/
+re-engage loop - the autopilot keeps flying whatever heading it was last
+actually given (wings level once it naturally settles, not a hard
+disengage that could yank the aircraft) instead of continuing to chase a
+point already behind it. Arriving at a waypoint that DOES have another one
+queued behind it still correctly advances to the next target, exactly as
+before - only the terminal case (last/only target, nothing queued) was
+ever affected by this bug or by the fix.
+
+Verified via 2 new offscreen test scripts (`test_waypoint_to_emitter_no_
+dialog.py`, `test_flyto_disengage_on_arrival.py`, plus updates to the two
+pre-existing tests that referenced the renamed provider API) covering both
+fixes directly - the Fly-To test specifically reproduces the reported
+scenario (arrival at 250kt with nothing queued clears the target; arrival
+with a queued waypoint still correctly advances instead) - plus the full
+24-script regression suite, all green. **Not yet committed or confirmed
+live** - the roll fix in particular is diagnosed from reading the code
+against the user's live report, not yet watched resolve against a real
+running FlightGear session.
+
+---
+
 ## 2026-08-30 (session 29) - Second-pass review of session 28's own fixes: 2 more real replay bugs found and fixed
 
 Session 28's replay work (map/FlightGear-ghost playback, multi-emitter

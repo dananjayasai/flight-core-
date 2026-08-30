@@ -321,8 +321,8 @@ class MapPanel(QWidget):
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
 
-    def set_open_emitter_dialogs_provider(self, provider) -> None:
-        self.map_view.set_open_emitter_dialogs_provider(provider)
+    def set_route_waypoint_targets_provider(self, provider) -> None:
+        self.map_view.set_route_waypoint_targets_provider(provider)
 
     def set_replay_route(self, points: list[tuple[float, float]]) -> None:
         self.map_view.set_replay_route(points)
