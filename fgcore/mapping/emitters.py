@@ -7,10 +7,11 @@ entries, written before this module (requirements-first, unlike the
 reverse-documented session-11 baseline).
 """
 
+import bisect
 import math
 from dataclasses import dataclass
 
-from fgcore.mapping.geo import destination_point_deg, haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import angle_diff_deg, destination_point_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker
 
 _KT_TO_KMH = 1.852
@@ -43,35 +44,32 @@ def compute_aoa_deg(
     degrees do I need to turn, and which way, to point straight at the
     emitter." Range -180..+180: 0 = dead ahead, positive = the emitter is
     to the right (clockwise from the nose), negative = to the left. Same
-    convention/formula as the Navigation panel's heading-error computation
-    in main_window.py's _on_sample (`((bearing - heading + 180) % 360) -
-    180`), applied here to an emitter's position instead of a route
-    target - if one is ever changed, change both, or they'll silently
-    disagree on sign convention.
+    shared shortest-path wraparound formula (geo.angle_diff_deg, session
+    25 - factored out after being found live-duplicated three ways) as the
+    Navigation panel's heading-error computation and session replay's
+    heading interpolation, both in main_window.py - if the underlying
+    formula is ever changed, all three follow automatically now instead of
+    silently disagreeing on sign convention.
 
     How it works: first get the true compass bearing FROM the aircraft TO
     the emitter (initial_bearing_deg, 0-360, 0=north) - that's an absolute
-    direction, not relative to the aircraft at all yet. Subtracting the
-    aircraft's own heading turns that into "how far around from the nose,
-    going clockwise" - e.g. bearing 90 (due east) minus heading 90 (already
-    facing east) = 0 (dead ahead), correct. The `+ 180) % 360) - 180` at
-    the end just re-wraps that difference from "0..360, always positive"
-    into "-180..+180, signed" - e.g. a raw difference of 270 (which would
-    read as "way off to the right") is really the same physical direction
-    as -90 (a small turn left), and only the signed form says so.
+    direction, not relative to the aircraft at all yet. angle_diff_deg from
+    the aircraft's heading to that bearing turns it into "how far around
+    from the nose, going clockwise, the short way" - e.g. bearing 90 (due
+    east) from heading 90 (already facing east) = 0 (dead ahead), correct.
 
     Verified against hand-worked examples before trusting this (re-run
     these by hand if this formula is ever touched): aircraft heading 0
-    (north) with an emitter due east -> bearing 90 -> AOA = ((90-0+180)
-    %360)-180 = +90 (right), correct. Same aircraft with an emitter due
-    west -> bearing 270 -> AOA = ((270-0+180)%360)-180 = -90 (left),
+    (north) with an emitter due east -> bearing 90 -> AOA = angle_diff_deg(0, 90)
+    = +90 (right), correct. Same aircraft with an emitter due
+    west -> bearing 270 -> AOA = angle_diff_deg(0, 270) = -90 (left),
     correct. Aircraft heading 90 (east) with an emitter dead ahead (also
     due east) -> bearing 90 -> AOA = 0, correct.
 
     Satisfies: REQ-EM-020
     """
     bearing_deg = initial_bearing_deg(aircraft_lat, aircraft_lon, emitter_lat, emitter_lon)
-    return ((bearing_deg - aircraft_heading_deg + 180) % 360) - 180
+    return angle_diff_deg(aircraft_heading_deg, bearing_deg)
 
 
 @dataclass(frozen=True)
@@ -600,3 +598,73 @@ def generate_figure8_waypoints(
     # circles traced the same rotational sense just touch and bounce back,
     # not cross) - a real figure-8 alternates direction loop to loop.
     return loop1 + list(reversed(loop2))
+
+
+# ---------------------------------------------------------------------------
+# Recorded-trajectory interpolation (session 28) - shared by session
+# Replay's own main-aircraft path AND every emitter that was present during
+# the recorded session ("everything should be shown in replay", user's own
+# ask). Deliberately placed here rather than in main_window.py, the same
+# home every other "position of a moving thing over time" calculation in
+# this codebase already has (position_at_elapsed_time above,
+# advance_airborne_position) - a real inconsistency a code review flagged
+# for the first version of Replay (main_window.py owned this same math
+# itself) and left as a deliberate follow-up, now addressed while
+# generalizing it to more than one trajectory anyway.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RecordedSample:
+    """One logged snapshot - either the main aircraft's own telemetry, or
+    one emitter's position at that moment - normalized to the same shape
+    so interpolate_recorded_trajectory doesn't care which it's replaying.
+    t is seconds since the recording's own first sample (see
+    MainWindow._on_replay_session_load_requested), not a real-world
+    timestamp."""
+
+    t: float
+    lat: float
+    lon: float
+    altitude_ft: float
+    heading_deg: float
+    speed_kt: float
+
+
+def interpolate_recorded_trajectory(samples: list[RecordedSample], position_sec: float) -> tuple[float, float, float, float, float]:
+    """(lat, lon, altitude_ft, heading_deg, speed_kt) at position_sec into
+    a recorded trajectory (samples sorted by "t", ascending) - linearly
+    interpolated between the two samples bracketing it, since playback
+    speed/seeking mean position_sec essentially never lands exactly on a
+    logged sample's own timestamp. bisect (with key=, Python 3.10+, no
+    separate parallel list of just the "t" values needed) keeps this
+    O(log n) regardless of how long the recording is.
+
+    position_sec is clamped to [0, the trajectory's own last "t"] - never
+    extrapolates before the first or past the last recorded sample. A
+    single-sample trajectory (e.g. a static emitter's own placement
+    snapshot, if only ever recorded once) is a valid, if degenerate, input:
+    every position_sec just returns that one sample's own values.
+
+    Satisfies: REQ-EM-060 (elapsed-time evaluation, replay of a real
+    recorded trajectory rather than a generated flight path)
+    """
+    if len(samples) == 1:
+        s = samples[0]
+        return s.lat, s.lon, s.altitude_ft, s.heading_deg, s.speed_kt
+
+    duration = samples[-1].t
+    position_sec = max(0.0, min(position_sec, duration))
+    index = bisect.bisect_right(samples, position_sec, key=lambda s: s.t) - 1
+    index = max(0, min(index, len(samples) - 2))
+    a, b = samples[index], samples[index + 1]
+    span = b.t - a.t
+    frac = (position_sec - a.t) / span if span > 0 else 0.0
+    lat = a.lat + (b.lat - a.lat) * frac
+    lon = a.lon + (b.lon - a.lon) * frac
+    alt = a.altitude_ft + (b.altitude_ft - a.altitude_ft) * frac
+    speed_kt = a.speed_kt + (b.speed_kt - a.speed_kt) * frac
+    # Shortest-path wraparound, not a naive lerp - see angle_diff_deg's own
+    # docstring.
+    heading = (a.heading_deg + angle_diff_deg(a.heading_deg, b.heading_deg) * frac) % 360
+    return lat, lon, alt, heading, speed_kt

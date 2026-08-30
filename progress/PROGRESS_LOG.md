@@ -7,6 +7,384 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-08-30 (session 28) - Replay promoted to a Flight-tab toggle; every emitter now replays, not just the aircraft
+
+Two user asks, same session: "can you put the replay under flight next to
+map tab so it will be easy to access" and, immediately after, "and for the
+replay system it should automatically place the emitters that were played
+everthing should be shown in replay."
+
+**Part 1 - Replay as a third Flight-tab view.** The Map/FlightGear View
+toggle in the Flight tab became a three-way `QButtonGroup`: Map / FlightGear
+View / **Replay**. `ReplayPanel` (session/Load/Drive-FlightGear picker) moved
+out of the System tab entirely and became the third page of the Flight tab's
+`QStackedWidget`, sitting right beside Map and FlightGear View instead of
+being buried a tab away from the transport bar it drives. The System tab no
+longer has a Replay section at all.
+
+**Part 2 - every placed emitter is now recorded and replayed, not just the
+main aircraft.** Previously a loaded replay only ever showed the SUT's own
+recorded flight path - any static/airborne/marine/ship emitters that were on
+the map during that session were invisible in replay, even though they were
+very much part of what actually happened. Now:
+
+- A new `emitter_samples` SQLite table (`fgcore/flightlog/database.py`)
+  records every currently-placed emitter's marker_id/kind/name/lat/lon/
+  altitude/heading/speed, alongside the existing `telemetry_samples` table.
+  `FlightLogger.log_emitter_snapshot` (new) queues these through the same
+  background-thread buffer/flush-every-1s-or-50-rows path the aircraft's own
+  samples already use - no new I/O model needed, just a second buffer next to
+  the existing one. Logged unconditionally every airborne-emitter tick
+  (`MainWindow._log_emitter_snapshot`, called from the existing
+  `_on_airborne_emitter_tick`) and silently dropped if no session is
+  currently being logged, exactly like ordinary telemetry.
+- `fgcore/mapping/emitters.py` gained `RecordedSample` + a generalized
+  `interpolate_recorded_trajectory()` - the exact interpolation math (linear
+  lerp for position/altitude/speed, wraparound-safe lerp for heading via the
+  shared `geo.angle_diff_deg`) that used to live as a replay-only,
+  single-trajectory method directly on `MainWindow`, now pulled into the
+  mapping module and reused for the aircraft's own trajectory AND every
+  emitter's. This was actually a previously-deferred code-review finding
+  from session 26 (architecture note, not a bug at the time) - addressed now
+  because generalizing to N trajectories needed the same fix anyway.
+- Loading a session now fetches both tables and groups emitter rows by
+  marker_id (`_on_replay_session_load_requested`). All emitters found are
+  shown on the 2D map (`MapView.set_replay_emitters`/`_paint_replay_emitters`,
+  reusing the exact glyph/color each `MarkerKind` already gets live via
+  `_draw_marker_glyph`/`_MARKER_COLORS`, so a replayed emitter looks
+  identical to a live one of that kind). Because FlightGear only exposes 32
+  airborne-emitter slots total, only the first 7 emitters (by marker_id, the
+  SQL's own deterministic `ORDER BY`) additionally get a live "ghost" pushed
+  into FlightGear when Drive-FlightGear is on - real emitters placed during
+  a *live* (non-replay) session now round-robin through 24 slots instead of
+  31, since 8 are permanently reserved (1 for the aircraft's own replay
+  ghost + 7 for emitter ghosts).
+- The single-ghost push/deactivate mechanism (`_push_replay_ghost`/
+  `_deactivate_replay_ghosts`, previously singular) was generalized to a
+  dict-keyed multi-ghost system (`_replay_ghost_slots`, `_replay_active_
+  ghosts`) that preserves the exact lifecycle correctness already hard-won
+  for the single aircraft ghost in session 26: a ghost's bookkeeping only
+  clears once its clear-command actually sends, and reconnecting resyncs
+  every still-owed ghost, not just the aircraft's.
+- `fgcore/gui/widgets/map_view.py` also had `_paint_aircraft` and
+  `_paint_replay_position` - flagged as near-duplicate code in session 26's
+  review but left as-is at the time - merged into one shared
+  `_paint_aircraft_icon` helper while this file was already being touched
+  for the new `_paint_replay_emitters` method, so the rotated-icon-plus-halo-
+  plus-label rendering now lives in exactly one place.
+
+A session logged before this feature existed (no `emitter_samples` rows at
+all) still replays exactly as before - just the aircraft, nothing missing or
+broken about it.
+
+Verified via 5 new/updated offscreen test scripts covering: DB insert/fetch
+of `emitter_samples`, the real background-thread `FlightLogger` queue path
+(not just the synchronous DB functions), `MainWindow._log_emitter_snapshot`'s
+entry-building for both static and airborne emitters, the full multi-emitter
+load -> interpolate -> map-display -> FlightGear-ghost-push -> stop/clear
+pipeline with 9 emitters (more than the 7 reserved slots, confirming the
+"all shown on map, only 7 ghosted" behavior and pre-existing-session
+backward compatibility), and a `MapView` paint smoke test exercising the new
+`_paint_replay_emitters` across all four emitter kinds plus the refactored
+`_paint_aircraft_icon`. The 3 previously-passing replay test scripts that
+called now-renamed/removed methods (`_interpolate_replay_sample` ->
+`interpolate_recorded_trajectory`, `_replay_ghost_active` (bool) ->
+`_replay_active_ghosts` (set), `_deactivate_replay_ghost` ->
+`_deactivate_replay_ghosts`) were updated to the new API and re-verified
+passing, alongside the full pre-existing regression suite (flight paths,
+queue coalescing, map waypoint-to-emitter, context menu, clear-markers-on-
+launch, smooth patterns) - all still green.
+
+**Follow-up: full 8-angle `/code-review` pass against the complete
+uncommitted sessions 25-28 diff** (5 parallel agents covering line-by-line,
+removed-behavior, cross-file, reuse/simplification/efficiency, and
+altitude/conventions). 9 findings confirmed and fixed, 3 deliberately
+skipped (documented, not urgent), 1 no-change-needed:
+
+1. **The biggest one - a session with recorded emitters but no valid
+   aircraft position samples was entirely discarded**, silently dropping
+   otherwise-good emitter data - directly against this feature's own
+   "everything should be shown in replay" goal (e.g. logging started while
+   emitters ran a pattern but the aircraft's own telemetry never got a
+   position fix). Fixed properly, not just patched: `start_time` now falls
+   back to the earliest emitter sample when there's no valid aircraft
+   sample; the "not enough to replay" bail-out only fires when there's
+   *nothing at all* to replay; duration is derived from whichever
+   trajectory (aircraft or emitters) actually has data; and - the part that
+   would've made this a half-fix - **every replay control** (`_on_replay_
+   play_requested`/`_on_replay_tick`/seek/skip/the Drive-FlightGear toggle/
+   the reconnect resync) was checked and updated to gate on a new `_replay_
+   has_data()` helper instead of `self._replay_samples` alone, since Play
+   would otherwise have "worked" (flipped the flag) while the actual tick
+   silently never advanced - an inert Play button is worse than a disabled
+   one. New dedicated test (`test_replay_emitter_only.py`) drives Play/
+   tick/pause/seek/skip/stop end-to-end against a real 0-aircraft-sample,
+   2-emitter session.
+2. Loading a session with more than the 7 reserved FlightGear-ghost slots'
+   worth of emitters gave no indication only 7 would actually move in
+   FlightGear's 3D view - status message now says so explicitly.
+3. **A real, if minor, regression from session 26's own cross-panel-
+   selection fix**: Stop Logging no longer jumped the Data Logging picker
+   to the just-finished session if something else was already selected -
+   fixed with a targeted `LoggingPanel.select_session(id)` called only from
+   `_on_session_ended`, which doesn't touch the general "Refresh preserves
+   selection" behavior that fix was protecting.
+4. `HOW_TO_USE.md` still said "31 airborne emitters" - stale since this
+   session reserved 7 more slots for emitter-replay ghosts; corrected to 24.
+5. `_paint_replay_emitters`' `MarkerKind(kind_value)` conversion was
+   unguarded - now skips just that one marker (with a comment explaining
+   why) instead of raising out of `paintEvent` on every repaint.
+6. `FlightLogger.flush()`'s size-based trigger only checked the telemetry
+   buffer's length, never the emitter buffer's - now checks both.
+7. `_deactivate_replay_ghosts` discarded a ghost's bookkeeping key even in
+   a hypothetical path where its clear wasn't actually sent, contradicting
+   its own documented invariant (not reachable today, but the whole reason
+   this function exists is to not rely on "not reachable today" - see its
+   own docstring's bug history). Tightened so the discard only happens
+   alongside a real clear send.
+8. The raw, undecimated replay-route point list was kept in memory with
+   zero consumers after decimation - removed.
+9. `_log_emitter_snapshot` logged every placed emitter unconditionally on
+   every tick (up to 4Hz) even when nothing had moved - a long session with
+   several idle/static emitters could write hundreds of thousands of
+   redundant identical rows per hour. Now throttled: skips a marker once
+   its logged state matches the last one actually written, reset on every
+   new `Start Logging` so a session never misses a static emitter's
+   baseline snapshot. A moving emitter's state differs every real tick
+   regardless, so nothing in motion is throttled.
+
+**Deliberately skipped** (documented, not fixed - real but low-value/
+high-risk-to-fix-blind relative to benefit): no defense against a
+backward wall-clock jump mid-session corrupting a trajectory's computed
+duration (would need broader clock-skew handling, a very rare scenario);
+`_paint_replay_emitters` doesn't reuse `_paint_markers`' off-screen
+cull-rect skip (real emitters counts here are small enough that this
+doesn't matter in practice); `FlightLogger.flush()` does two separate
+SQLite commits instead of one shared transaction (trivial per-flush cost,
+not worth changing shared function signatures for). **No change needed**:
+the mixed string/int keys in `_replay_ghost_slots`/`_replay_active_ghosts`
+are safe today (a real `marker_id` can never equal the string sentinel
+`"sut"`) even though the bare `dict`/`set` annotations don't say so.
+
+All fixes re-verified: full regression suite (20 offscreen test scripts,
+including 3 new ones written for these specific findings -
+`test_replay_emitter_only.py`, `test_emitter_snapshot_throttle.py`,
+`test_session_ended_selects_new.py`) passes clean.
+
+**Still open:** nothing from sessions 25-28 has been watched live against
+the user's actual running FlightGear yet - only the simulator and offscreen
+Qt tests. Session Replay's FlightGear-ghost push (single and now multi-
+emitter) remains the one substantial piece of this arc still unconfirmed
+outside test conditions.
+
+---
+
+## 2026-08-19 (session 27) - Replay transport controls moved under the map
+
+User ask: "so the play system can it come under the map like pause forward
+backward and stop etc... you do the placement in a professional way."
+Split the single System-tab `ReplayPanel` in two, matching how a video
+player keeps its media library separate from the transport bar docked
+under the video itself:
+
+- **`fgcore/gui/widgets/replay_panel.py`** (System tab, unchanged
+  location) - trimmed down to what's genuinely "setup": session picker +
+  Refresh + Load, the "Drive FlightGear (ghost)" toggle, and the detailed
+  lat/lon/altitude/heading/speed readout. All of Play/Pause/Stop/Speed/
+  Scrub removed from here.
+- **`fgcore/gui/widgets/replay_transport_bar.py`** (new) - a compact
+  media-player-style bar docked on the **Flight tab**, directly under the
+  map/FlightGear-view stack and above the existing FlightGear Launch/Stop
+  bar. Scrub slider + time readout on top; below it, restart (⏮), step
+  back 10s (⏪), a single **Play/Pause** button that relabels itself
+  instead of two separate buttons, step forward 10s (⏩), jump to end (⏭),
+  Stop (⏹), and the Speed dropdown - plus a small label showing which
+  session is currently loaded.
+
+`MainWindow` wires both widgets to the same handlers as before (session
+25/26's `_on_replay_play_requested`/`_on_replay_seek_requested`/etc.), plus
+one genuinely new interaction - `skip_requested(delta_seconds)` for the
+step back/forward buttons, handled by a new `_on_replay_skip_requested`
+that's just a relative seek through the existing, already-clamped
+`_apply_replay_position`. The Play/Pause button's own label is kept
+honest from three places: immediately on Play/Pause click (not waiting up
+to `_REPLAY_TICK_INTERVAL_MS` for the first tick to get around to it),
+and when a repeating tick naturally reaches the end and auto-pauses.
+
+Verified end-to-end through the **real widgets**, not by calling handlers
+directly: loaded a seeded test session via an actual combo-selection +
+Load-button `.click()`, then drove play/pause/stop/skip-forward/skip-back/
+restart/jump-to-end/speed-change entirely via `.click()`/`setCurrentIndex`
+on the real buttons/combo, confirming both the resulting `MainWindow`
+state and the transport bar's own visible label changes (Play<->Pause
+text swap, session label, disabled-state when nothing's loaded). A
+screenshot of the Flight tab confirms the layout: scrub bar spanning the
+width with the time readout beside it, transport buttons row below,
+sitting directly under the map and above the launch bar - no overlap, no
+broken sizing. All 10 offscreen test suites (7 carried over + this
+session's new transport-bar test) still pass.
+
+---
+
+## 2026-08-19 (session 26) - Thorough code-review pass over session 25's Replay diff: 8 real bugs found and fixed
+
+User ask, same day as session 25: "check for all bugs in the code and fix
+them all... find out if there are any thoroughly." Ran the /code-review
+skill at high effort (8 parallel finder angles - line-by-line, removed-
+behavior, cross-file, reuse, simplification, efficiency, altitude,
+conventions - each independently reviewing the full session 25 diff) plus
+a manual pass over the pre-existing telnet/threading infrastructure this
+session had already touched. 9 findings survived verification; all but one
+were fixed (the last is a deliberate architecture note, not a bug):
+
+1. **Replay ghost never cleared on disconnect/close** - `_disconnect`
+   tore down the autopilot connection without ever telling FlightGear to
+   park the ghost, leaving it stuck at its last position in an otherwise
+   still-running FlightGear session (session 22's "stuck emitter" bug
+   class, just not yet covered for the new ghost). Fixed: `_disconnect`
+   now sends the clear before tearing the connection down.
+2. **Ghost state lost on disconnect, never resynced on reconnect** -
+   `_deactivate_replay_ghost` cleared its own bookkeeping flag even when
+   the actual telnet call was skipped (`self._autopilot is None`), and
+   `_on_autopilot_connected`'s resync loop only ever covered real
+   registered emitters, never the ghost. Fixed: the flag now only clears
+   on a successful send, and reconnect resolves the ghost to whatever's
+   currently wanted (resend the position, or send the still-owed clear).
+3. **Replay could extrapolate before its first real sample** - "t"=0 was
+   measured from the session's literal first logged row, before filtering
+   out rows with no position (e.g. one logged in the gap between Start
+   Logging and the first telemetry packet) - if that first row had no
+   position, every kept sample's own "t" ended up shifted positive of
+   zero, so evaluating position 0 extrapolated backward past the real
+   first sample. Fixed: "t" is now measured from the first *position-
+   bearing* sample.
+4. **Refresh in one panel silently reset the other's session pick** -
+   `_refresh_sessions` now feeds both Data Logging and Replay from one
+   query (correct, avoids a duplicate DB read), but neither panel's
+   `set_sessions` preserved the current selection - clicking Refresh in
+   either panel reset the *other's* combo back to the first item with no
+   visible cue. Fixed: both now restore the prior selection if it's still
+   in the new list.
+5. **Disconnect mid-playback could jump the replay position** -
+   `AutopilotController.stop()` blocks the GUI thread up to 2s
+   (`QThread.wait(2000)`), during which the replay timer can't fire;
+   playing at a high speed multiplier then disconnecting let the next
+   tick's real-elapsed-time calculation jump the position (and anything
+   pushed to FlightGear) forward by many simulated seconds in one frame.
+   Fixed: each tick's real-elapsed is now clamped to 1 real second,
+   matching the exact same defensive pattern already used for `dt` in
+   `flightcore_emitters.nas`'s own per-frame loop.
+6. **Re-enabling the ghost toggle didn't show it immediately** - checking
+   "Drive FlightGear (ghost)" back on while paused just flipped a flag;
+   nothing reappeared in FlightGear until the next Play or scrub, despite
+   the checkbox's own tooltip promising otherwise. Fixed: toggling on now
+   immediately re-pushes the current position.
+7. **Replay route was re-decimated on every single repaint** - the full
+   stride/`islice` decimation of the recorded path re-ran on every
+   paintEvent (10Hz while playing, plus any unrelated repaint), even
+   though the route itself never changes after loading - real,
+   unbounded-by-session-length CPU cost for a long/high-rate logged
+   session. Fixed: decimated once in `set_replay_route`, and the paint
+   method now draws the cached result via one `drawPolyline` call instead
+   of a per-segment loop.
+8. **Heading-wraparound math triplicated, one copy mis-attributed** - the
+   same signed shortest-path angle formula existed independently in
+   `emitters.py`'s `compute_aoa_deg`, the Navigation panel's heading-error
+   calc, and replay's new interpolation - and replay's own comment
+   credited the wrong existing function as its precedent. Extracted into
+   `fgcore/mapping/geo.py`'s new `angle_diff_deg`, used by all three now.
+9. Also removed `_replay_times` as a redundant parallel list
+   (`bisect`'s own `key=` parameter bisects `_replay_samples` directly,
+   Python 3.10+, this project runs 3.14) - one fewer piece of state to
+   keep in sync.
+
+**Not fixed, deliberately** - session replay's playback/interpolation
+logic lives as `MainWindow` methods rather than as pure functions in
+`fgcore/mapping/emitters.py`/`geo.py`, unlike every analogous "given
+elapsed time, compute a position" calculation elsewhere in this codebase.
+Real architectural inconsistency, but relocating it is a bigger refactor
+than this pass's scope - noted for a future session, not urgent (nothing
+about the current placement is actually wrong, just less reusable/
+testable than the established pattern). A few lower-severity cleanup
+items (a couple of near-duplicate painting/session-combo helpers, a
+per-paint `QFont()` allocation matching a pre-existing pattern elsewhere
+in the file, synchronous DB reads on the GUI thread matching the existing
+Export convention) were flagged during review but left as-is - real, but
+low severity and/or consistent with established precedent, not worth the
+added risk of touching more code than necessary right before this lands.
+
+All 9 offscreen test suites from sessions 21-26 re-run clean after every
+fix, including 2 new ones written specifically for this session's fixes
+(reconnect/disconnect ghost lifecycle, null-first-row/toggle/clamp edge
+cases).
+
+---
+
+## 2026-08-19 (session 25) - Session Replay (map + FlightGear ghost), map points cleared on every launch
+
+User asks: "make a replay system" (clarified: both map-only playback and
+driving FlightGear's own 3D view), and "whenever we launch the app map
+points previously set should get removed for a neat new session."
+
+**Map points cleared on launch**: `MainWindow.__init__` now calls
+`self._marker_store.remove_all()` once, before the (now-empty) initial
+`_refresh_markers()` load - every waypoint/emitter placed in a previous
+session is gone the moment the app starts, "a neat new session" every
+time. Flight log sessions/telemetry are untouched - only `map_markers`.
+Verified offscreen: pre-seed a marker, construct `MainWindow`, confirm the
+marker store is empty afterward.
+
+**Session Replay** (`fgcore/gui/widgets/replay_panel.py`, new System-tab
+section) - plays back a logged session's recorded telemetry
+(`fgcore/flightlog`'s existing `sessions`/`telemetry_samples` tables,
+already written by Data Logging - no schema change needed, this is purely
+a new *reader*):
+- Pick a session, **Load** - draws the full recorded path on the map as a
+  static dashed line (`MapView.set_replay_route`, distinct purple color/
+  icon from the live "SUT" aircraft so both can be on screen at once) and
+  shows a "REPLAY" marker at the start.
+- **Play/Pause/Stop**, a **Speed** multiplier (0.5x-20x), and a scrub
+  slider that jumps instantly whether playing or paused.
+  `MainWindow._interpolate_replay_sample` linearly interpolates between
+  the two recorded samples bracketing the current playhead time (bisect on
+  a cached sorted-time list, not a linear scan, so this stays cheap at
+  10Hz regardless of session length) - heading uses the same shortest-path
+  wraparound lerp used everywhere else in this codebase for the same
+  problem (`fgcore/mapping/emitters.py`'s `_arc_position`,
+  `flightcore_emitters.nas`'s per-frame ease), not a naive lerp that would
+  spin the wrong way through a wraparound.
+- **Drive FlightGear (ghost)** (default on): while connected, the
+  interpolated position is also pushed through
+  `AutopilotController.set_airborne_emitter_position` - the exact same
+  path/coalescing/Nasal-side smoothing real airborne emitters use - onto a
+  **newly reserved last slot** (`_REPLAY_GHOST_SLOT = AIRBORNE_EMITTER_
+  SLOT_COUNT - 1`). Real emitters' own round-robin allocation
+  (`_register_airborne_emitter`) now cycles through `SLOT_COUNT - 1` slots
+  instead of all of them, so a replay running at the same time as real
+  emitters can never collide with one for a slot. Deliberately does *not*
+  try to move the actual aircraft (SUT) itself - overriding its live
+  physics state via telnet would fight FlightGear's own JSBSim/YASim
+  simulation; representing the replay as a ghost model sidesteps that
+  entirely while reusing every bit of infrastructure already built and
+  live-verified this week.
+- Fully offscreen-tested: a synthetic 11-sample/10-second test session
+  seeded directly in the DB, then loading, interpolation (including the
+  wraparound case and exact start/end/clamped-beyond-duration values),
+  play/tick/pause/stop, and a fake-autopilot check confirming the ghost
+  push lands on the correct reserved slot and stops when the "Drive
+  FlightGear" toggle is turned off - all pass. **Not yet confirmed with an
+  actual live FlightGear session watched end to end** - the logic and wire
+  path are verified, seeing it glide in the real 3D view is the one
+  remaining check.
+
+`progress/HOW_TO_USE.md` brought up to date at the same time - it had
+drifted significantly behind the real app (still described the pre-
+session-16 two-tab layout, "8 airborne emitters" instead of the current
+31, no Patterns/Fuel & Weather/Replay sections at all). Rewrote the tab
+overview and added the missing sections rather than only appending Replay.
+
+---
+
 ## 2026-08-19 (session 24) - Live incident: session 23's Nasal smoothing froze FlightGear; two real bugs found, fixed, and re-verified live
 
 Direct continuation of session 23's Part 2 (FlightGear-side motion smoothing).

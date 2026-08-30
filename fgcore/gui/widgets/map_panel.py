@@ -323,3 +323,15 @@ class MapPanel(QWidget):
 
     def set_open_emitter_dialogs_provider(self, provider) -> None:
         self.map_view.set_open_emitter_dialogs_provider(provider)
+
+    def set_replay_route(self, points: list[tuple[float, float]]) -> None:
+        self.map_view.set_replay_route(points)
+
+    def set_replay_position(self, lat: float, lon: float, heading_deg: float) -> None:
+        self.map_view.set_replay_position(lat, lon, heading_deg)
+
+    def set_replay_emitters(self, entries: dict) -> None:
+        self.map_view.set_replay_emitters(entries)
+
+    def clear_replay(self) -> None:
+        self.map_view.clear_replay()

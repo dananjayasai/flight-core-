@@ -65,12 +65,15 @@ from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.patterns_panel import PatternsPanel
 from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
+from fgcore.gui.widgets.replay_panel import ReplayPanel
+from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitters import (
+    RecordedSample,
     advance_airborne_position,
     circle_flight_path,
     compute_emitter_cross_readings,
@@ -79,12 +82,13 @@ from fgcore.mapping.emitters import (
     generate_circle_waypoints,
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
+    interpolate_recorded_trajectory,
     position_at_elapsed_time,
     racetrack_flight_path,
     segment_duration_sec,
     waypoints_to_segments,
 )
-from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
@@ -119,6 +123,31 @@ _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # own 3D view smoothness (that's telnet-round-trip-bound regardless of
 # this value - see flightcore_emitters.nas for the real fix there).
 _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
+# Session replay (session 25) - its own timer, independent of the airborne
+# emitter one above, since replay runs whether or not any emitter exists.
+# 100ms (10Hz) for a reasonably smooth scrub/playhead on the map; the
+# FlightGear-side "ghost" push this drives goes through the same
+# AutopilotController coalescing as everything else, so this doesn't
+# reopen the queue-backlog problem session 22 fixed.
+_REPLAY_TICK_INTERVAL_MS = 100
+# Slots reserved for session replay's own "ghosts" - the main aircraft's
+# own replayed position, plus (session 28, user's own ask: "it should
+# automatically place the emitters that were played... everything should
+# be shown in replay") up to _REPLAY_EMITTER_GHOST_SLOTS-many emitters that
+# were present during the recorded session. See _register_airborne_
+# emitter's own comment for why real emitters never round-robin into any
+# of these. A replay with MORE distinct emitters than reserved slots still
+# shows all of them on the map (map display isn't slot-limited) - only the
+# FlightGear-side 3D ghost is capped at this many simultaneously.
+_REPLAY_GHOST_SLOT = AIRBORNE_EMITTER_SLOT_COUNT - 1
+_REPLAY_EMITTER_GHOST_SLOT_COUNT = 7
+_REPLAY_EMITTER_GHOST_SLOTS = list(range(_REPLAY_GHOST_SLOT - _REPLAY_EMITTER_GHOST_SLOT_COUNT, _REPLAY_GHOST_SLOT))
+_REPLAY_RESERVED_SLOT_COUNT = len(_REPLAY_EMITTER_GHOST_SLOTS) + 1
+# Sentinel key for the main aircraft's own replay ghost in the unified
+# _replay_ghost_slots/_replay_active_ghosts maps (see _push_replay_ghost/
+# _deactivate_replay_ghosts) - distinct from any real marker_id (an int),
+# so the two can share one dict/set safely.
+_REPLAY_SUT_GHOST_KEY = "sut"
 # "Arrived" notification threshold for the Navigation panel's target
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
@@ -341,6 +370,8 @@ class MainWindow(QMainWindow):
         self._autopilot_panel = AutopilotPanel()
         self._navigation_panel = NavigationPanel()
         self._logging_panel = LoggingPanel()
+        self._replay_panel = ReplayPanel()
+        self._replay_transport_bar = ReplayTransportBar()
         self._map_panel = MapPanel()
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
@@ -360,10 +391,25 @@ class MainWindow(QMainWindow):
         # live state for airborne emitters (not persisted in MapMarker,
         # which only stores lat/lon - see EmittersPanel's edit-dialog
         # comment on this known limitation). Slots wrap around past
-        # AIRBORNE_EMITTER_SLOT_COUNT (8) - more than 8 concurrently live
-        # airborne emitters will share slots, a known cap.
+        # AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT (24 -
+        # 8 slots reserved for session replay's own ghosts, see
+        # _REPLAY_GHOST_SLOT/_REPLAY_EMITTER_GHOST_SLOTS) - more than 24
+        # concurrently live airborne emitters will share slots, a known
+        # cap (raised from an original 8, session 16).
         self._airborne_emitter_state: dict[int, dict] = {}
         self._next_airborne_slot = 0
+        # marker_id -> the (lat, lon, altitude_ft, heading_deg, speed_kt)
+        # tuple last actually written to emitter_samples - lets
+        # _log_emitter_snapshot skip re-logging an emitter that hasn't
+        # moved since its last snapshot (efficiency finding, code review:
+        # a long session with several static/idle emitters was logging a
+        # full row per emitter on every tick regardless of whether
+        # anything changed - unlike ordinary telemetry, which is naturally
+        # rate-limited by real UDP packet arrival). Cleared on
+        # _on_session_started so a brand new session always gets at least
+        # one fresh snapshot per currently-placed emitter, even one that
+        # was already sitting motionless before Start Logging was clicked.
+        self._last_logged_emitter_state: dict[int, tuple] = {}
         # Last-known main-aircraft lat/lon, or None before any telemetry has
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
@@ -374,6 +420,45 @@ class MainWindow(QMainWindow):
         # to need pushing more often than that, and matches the airborne
         # emitter tick's own 1Hz cadence (_AIRBORNE_EMITTER_TICK_INTERVAL_MS).
         self._last_heading_bug_push_time = 0.0
+
+        # Session replay (session 25, extended session 28 to also replay
+        # every emitter present at the time - "everything should be shown
+        # in replay", user's own ask). _replay_samples is the main
+        # aircraft's own recorded trajectory (RecordedSample list, "t"
+        # relative to the session's own first position-bearing sample, so
+        # position 0 always means "the start of the flight" regardless of
+        # when it was actually logged); _replay_emitter_trajectories is
+        # {marker_id: {"kind", "name", "samples"}} for every emitter that
+        # had at least one snapshot logged during that same session (see
+        # MainWindow._log_emitter_snapshot for how those get recorded in
+        # the first place - only sessions logged after session 28 have
+        # any). _replay_position_sec is the current scrub/playhead
+        # position, seconds since the start. See _on_replay_tick/
+        # _apply_replay_position for how these turn into map positions and
+        # (optionally) pushed FlightGear ghosts.
+        self._replay_samples: list[RecordedSample] = []
+        self._replay_emitter_trajectories: dict[int, dict] = {}
+        self._replay_duration_sec = 0.0
+        self._replay_position_sec = 0.0
+        self._replay_speed = 1.0
+        self._replay_playing = False
+        self._replay_drive_flightgear = True
+        # Unified ghost bookkeeping (session 28) - one map/set covers both
+        # the main aircraft's own replay ghost (key _REPLAY_SUT_GHOST_KEY)
+        # and every replayed emitter's (key = its real marker_id), so
+        # _push_replay_ghost/_deactivate_replay_ghosts/reconnect-resync
+        # only need to exist once, not once per ghost kind.
+        # _replay_ghost_slots always has the SUT's own entry; emitter
+        # entries are added by _on_replay_session_load_requested, capped
+        # at len(_REPLAY_EMITTER_GHOST_SLOTS) - see its own comment for why
+        # a replay with more distinct emitters than that still shows all
+        # of them on the map, just not all as FlightGear ghosts.
+        self._replay_ghost_slots: dict = {_REPLAY_SUT_GHOST_KEY: _REPLAY_GHOST_SLOT}
+        self._replay_active_ghosts: set = set()
+        self._replay_last_tick_time = 0.0
+        self._replay_timer = QTimer(self)
+        self._replay_timer.setInterval(_REPLAY_TICK_INTERVAL_MS)
+        self._replay_timer.timeout.connect(self._on_replay_tick)
 
         # Set once Fly To (or a future "ILS approach" trigger) engages a
         # coupled approach - _on_sample watches telemetry for altitude AGL
@@ -417,6 +502,18 @@ class MainWindow(QMainWindow):
         self._logging_panel.stop_logging.connect(lambda: self._logger.end_session())
         self._logging_panel.refresh_sessions_requested.connect(self._refresh_sessions)
         self._logging_panel.export_requested.connect(self._on_export_requested)
+
+        self._replay_panel.refresh_sessions_requested.connect(self._refresh_sessions)
+        self._replay_panel.session_load_requested.connect(self._on_replay_session_load_requested)
+        self._replay_panel.drive_flightgear_toggled.connect(self._on_replay_drive_flightgear_toggled)
+        # Transport controls live under the map (Flight tab), not this
+        # panel - see replay_transport_bar.py's own module docstring.
+        self._replay_transport_bar.play_requested.connect(self._on_replay_play_requested)
+        self._replay_transport_bar.pause_requested.connect(self._on_replay_pause_requested)
+        self._replay_transport_bar.stop_requested.connect(self._on_replay_stop_requested)
+        self._replay_transport_bar.seek_requested.connect(self._on_replay_seek_requested)
+        self._replay_transport_bar.skip_requested.connect(self._on_replay_skip_requested)
+        self._replay_transport_bar.speed_changed.connect(self._on_replay_speed_changed)
 
         self._autopilot_panel.heading_apply.connect(self._on_heading_apply)
         self._autopilot_panel.altitude_apply.connect(self._on_altitude_apply)
@@ -544,6 +641,15 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage("Not connected")
         self._refresh_sessions()
+        # User's explicit ask: "whenever we launch the app map points
+        # previously set should get removed for a neat new session" - map
+        # markers (waypoints, static/airborne/marine/ship emitters alike)
+        # used to persist across restarts via MarkerStore/map_markers, the
+        # same way flight logging sessions do; now wiped once at startup,
+        # before the (now-empty) load below, so every launch starts from a
+        # clean map. Flight log sessions/telemetry themselves are
+        # untouched - only map_markers is cleared.
+        self._marker_store.remove_all()
         self._refresh_markers()
         self._load_persisted_background()
 
@@ -602,20 +708,35 @@ class MainWindow(QMainWindow):
         self._flightgear_view_button = QPushButton("FlightGear View")
         self._flightgear_view_button.setObjectName("screenSwitchButton")
         self._flightgear_view_button.setCheckable(True)
+        # Third peer of Map/FlightGear View (session 28, user's own ask:
+        # "put the replay under flight next to map tab so it will be easy
+        # to access") - previously the session picker/Load/Drive-FlightGear
+        # setup only lived in the System tab, a real trip away from where
+        # you'd actually want it. Selecting this swaps the same content
+        # area to ReplayPanel; the transport bar below stays visible no
+        # matter which of the three is selected, so switching back to
+        # "Map" after loading a session is the only extra step needed to
+        # actually watch it play.
+        self._replay_view_button = QPushButton("Replay")
+        self._replay_view_button.setObjectName("screenSwitchButton")
+        self._replay_view_button.setCheckable(True)
         view_button_group = QButtonGroup(self)
         view_button_group.setExclusive(True)
         view_button_group.addButton(self._map_view_button)
         view_button_group.addButton(self._flightgear_view_button)
+        view_button_group.addButton(self._replay_view_button)
         view_button_group.buttonToggled.connect(self._on_view_toggle_changed)
 
         toggle_row = QHBoxLayout()
         toggle_row.addWidget(self._map_view_button)
         toggle_row.addWidget(self._flightgear_view_button)
+        toggle_row.addWidget(self._replay_view_button)
         toggle_row.addStretch(1)
 
         self._flight_view_stack = QStackedWidget()
         self._flight_view_stack.addWidget(self._map_panel)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
+        self._flight_view_stack.addWidget(self._replay_panel)
 
         # "Add launch button in flight gear view down below" (session 19,
         # user's own words) - a compact Launch/Stop bar pinned under the
@@ -647,6 +768,14 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(toggle_row)
         layout.addWidget(self._flight_view_stack, stretch=1)
+        # Docked directly under the map/view stack, above the FlightGear
+        # launch bar (session 27, user's own ask: "the play system... come
+        # under the map... play pause forward backward and stop") - the
+        # actual playback controls belong next to what they're controlling
+        # rather than tucked away in the System tab, which keeps only the
+        # one-time "pick a session and load it" setup (see replay_panel.py/
+        # replay_transport_bar.py's own module docstrings for the split).
+        layout.addWidget(self._replay_transport_bar)
         layout.addLayout(launch_bar)
         return flight_tab
 
@@ -706,7 +835,10 @@ class MainWindow(QMainWindow):
         than while actively flying (session 16) - Property Tree in
         particular is the generic "get/set/browse any FlightGear property"
         escape hatch, given its own more visible home here instead of
-        being one of eight items buried in a single long scroll."""
+        being one of eight items buried in a single long scroll. Replay
+        moved out to the Flight tab (session 28, user's own ask for easier
+        access) - it's a third peer of Map/FlightGear View there now, not
+        a section here."""
         return self._build_sections_tab([
             ("Property Tree", self._property_tree_panel, True),
             ("Data Logging", self._logging_panel, False),
@@ -744,6 +876,17 @@ class MainWindow(QMainWindow):
         self._connection_bar.telnet_port_spin.setEnabled(False)
 
     def _disconnect(self) -> None:
+        # Sent while the connection still exists, not after - real bug
+        # found live (session 25 code review): disconnecting used to tear
+        # down self._autopilot without ever telling FlightGear to park the
+        # replay ghost, leaving it stuck at its last position in an
+        # otherwise still-running FlightGear session (the exact "stuck
+        # emitter" bug class session 22 fixed for real emitters, just not
+        # yet covered here). Map-only replay playback itself is left
+        # running - only the FlightGear-side ghost needs clearing, since
+        # replay is explicitly designed to keep working without a live
+        # connection.
+        self._deactivate_replay_ghosts()
         self._ap_poll_timer.stop()
         if self._telemetry_receiver is not None:
             self._telemetry_receiver.stop()
@@ -792,7 +935,7 @@ class MainWindow(QMainWindow):
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
             distance_km = haversine_distance_km(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
-            heading_error = ((bearing - sample.heading_deg + 180) % 360) - 180
+            heading_error = angle_diff_deg(sample.heading_deg, bearing)
             # Keep the aircraft actually turning toward the target as it
             # (and the aircraft) move - see _set_active_target's docstring
             # for why this exists. Throttled to ~1/sec (not every telemetry
@@ -844,23 +987,36 @@ class MainWindow(QMainWindow):
 
     def _on_session_started(self, session_id: int, name: str) -> None:
         self._logging_panel.on_logging_started(session_id, name)
+        # Forces at least one fresh emitter_samples row per currently-
+        # placed emitter for this new session, even a static one whose
+        # state hasn't changed since before Start Logging was clicked -
+        # see _last_logged_emitter_state's own comment.
+        self._last_logged_emitter_state = {}
 
-    def _on_session_ended(self, _session_id: int) -> None:
+    def _on_session_ended(self, session_id: int) -> None:
         self._logging_panel.on_logging_stopped()
         self._refresh_sessions()
+        # Overrides set_sessions' own "restore whatever was selected
+        # before" behavior for this one refresh - see select_session's own
+        # docstring for the regression this fixes.
+        self._logging_panel.select_session(session_id)
 
     def _refresh_sessions(self) -> None:
         if not DB_PATH.exists():
             self._logging_panel.set_sessions([])
+            self._replay_panel.set_sessions([])
             return
         conn = database.connect(DB_PATH)
         try:
             sessions = database.list_sessions(conn)
         finally:
             conn.close()
-        self._logging_panel.set_sessions(
-            [(row["id"], f"#{row['id']}  {row['name']}") for row in sessions]
-        )
+        labeled = [(row["id"], f"#{row['id']}  {row['name']}") for row in sessions]
+        self._logging_panel.set_sessions(labeled)
+        # Same session list feeds Replay's own picker (session 25) - one
+        # query serves both rather than each panel re-fetching the same
+        # rows independently.
+        self._replay_panel.set_sessions(labeled)
 
     def _on_export_requested(self, session_id: int, fmt: str, out_path: str) -> None:
         try:
@@ -875,6 +1031,349 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Export failed", str(exc))
             return
         QMessageBox.information(self, "Export complete", f"Exported {count} samples to:\n{out_path}")
+
+    # -- session replay (session 25) -------------------------------------------
+
+    def _on_replay_session_load_requested(self, session_id: int) -> None:
+        """Fetches session_id's telemetry AND emitter snapshots (read-only
+        - never writes a row) and lays both out for playback:
+        _replay_samples is the main aircraft's own recorded trajectory,
+        _replay_emitter_trajectories is one per emitter that was present
+        at the time (session 28, user's own ask: "it should automatically
+        place the emitters that were played... everything should be shown
+        in replay") - both use "t" = seconds since the session's own first
+        *position-bearing* telemetry sample, so position 0 always means
+        "the start of that flight" for every trajectory alike, and they
+        stay correctly synchronized with each other regardless of when
+        each was actually logged in the real world.
+
+        A session logged before session 28 simply has no emitter_samples
+        rows at all - it replays exactly as it always did, just the main
+        aircraft, nothing missing or broken about it.
+
+        REAL BUG found live (session 25 code review): "t" used to be
+        measured from rows[0]'s wall_time - the very first logged
+        telemetry row, before filtering out rows with no position
+        (latitude_deg/longitude_deg can be NULL, e.g. a sample logged in
+        the brief window right after Start Logging but before the first
+        telemetry packet arrived). If that first row had no position,
+        every kept sample's own "t" ended up shifted positive of zero, so
+        evaluating position_sec=0.0 (the very first thing _apply_replay_
+        position(0.0) does right after loading) fell *before* the first
+        real sample - interpolation extrapolated backward past it (a
+        negative fraction) instead of clamping there. Computing start_time
+        from the first already-filtered sample instead means "t"=0 is
+        always exactly the first real position, never negative."""
+        self._on_replay_stop_requested()
+        conn = database.connect(DB_PATH)
+        try:
+            rows = database.fetch_session_samples(conn, session_id)
+            emitter_rows = database.fetch_session_emitter_samples(conn, session_id)
+        finally:
+            conn.close()
+
+        valid_rows = [row for row in rows if row["latitude_deg"] is not None and row["longitude_deg"] is not None]
+        # start_time anchors every trajectory's own "t" (aircraft's AND
+        # every emitter's) to the same zero point. Prefer the aircraft's
+        # own first real position sample (matches every other session's
+        # replay), but fall back to the earliest emitter sample when the
+        # aircraft has none at all - see the "aircraft never got a real fix
+        # this session" case below, found via code review: a session
+        # logged with emitters running a pattern but the aircraft's own
+        # FlightGear connection never established (or its telemetry never
+        # got a position, e.g. still on the runway with GPS not yet valid)
+        # used to make the ENTIRE session unreplayable, discarding
+        # perfectly good emitter data before it was even looked at -
+        # directly against the user's own "everything should be shown in
+        # replay" ask.
+        if valid_rows:
+            start_time = valid_rows[0]["wall_time"]
+        elif emitter_rows:
+            start_time = min(row["wall_time"] for row in emitter_rows)
+        else:
+            start_time = 0.0
+        samples = [
+            RecordedSample(
+                t=row["wall_time"] - start_time,
+                lat=row["latitude_deg"],
+                lon=row["longitude_deg"],
+                altitude_ft=row["altitude_ft"] or 0.0,
+                heading_deg=row["heading_deg"] or 0.0,
+                speed_kt=row["groundspeed_kt"] or 0.0,
+            )
+            for row in valid_rows
+        ]
+
+        # Grouped by marker_id, in the order the SQL's own "ORDER BY
+        # marker_id, wall_time" already delivers them - deterministic, so
+        # the same session always assigns the same emitters to the same
+        # (capped) FlightGear ghost slots.
+        emitter_trajectories: dict[int, dict] = {}
+        for row in emitter_rows:
+            entry = emitter_trajectories.setdefault(
+                row["marker_id"], {"kind": row["kind"], "name": row["name"], "samples": []}
+            )
+            entry["samples"].append(RecordedSample(
+                t=row["wall_time"] - start_time,
+                lat=row["lat"],
+                lon=row["lon"],
+                altitude_ft=row["altitude_ft"] or 0.0,
+                heading_deg=row["heading_deg"] or 0.0,
+                speed_kt=row["speed_kt"] or 0.0,
+            ))
+
+        if len(samples) < 2 and not emitter_trajectories:
+            QMessageBox.warning(
+                self, "Replay",
+                "That session doesn't have enough recorded position samples to replay "
+                "(need at least 2 aircraft samples, or at least one recorded emitter).",
+            )
+            self._replay_samples = []
+            self._replay_emitter_trajectories = {}
+            self._replay_duration_sec = 0.0
+            self._replay_panel.clear_readout()
+            self._replay_transport_bar.set_loaded(False)
+            self._map_panel.clear_replay()
+            return
+
+        # Fewer than 2 aircraft samples means no aircraft trajectory to
+        # replay (see above) - still replay every emitter on its own; no
+        # SUT ghost/route/map marker gets shown, only the aircraft-position
+        # half of "everything" is unavailable, not all of it.
+        self._replay_samples = samples if len(samples) >= 2 else []
+        self._replay_emitter_trajectories = emitter_trajectories
+        self._replay_duration_sec = max(
+            (self._replay_samples[-1].t if self._replay_samples else 0.0),
+            max((t["samples"][-1].t for t in emitter_trajectories.values()), default=0.0),
+        )
+        # Rebuilt fresh each load, always keeping the SUT's own fixed
+        # entry - only the first _REPLAY_EMITTER_GHOST_SLOTS-many emitters
+        # (by the deterministic order above) get an actual FlightGear
+        # ghost slot; every emitter still gets shown on the map regardless
+        # (see set_replay_emitters, not slot-limited).
+        self._replay_ghost_slots = {_REPLAY_SUT_GHOST_KEY: _REPLAY_GHOST_SLOT}
+        self._replay_ghost_slots.update(zip(emitter_trajectories.keys(), _REPLAY_EMITTER_GHOST_SLOTS))
+        self._map_panel.set_replay_route([(s.lat, s.lon) for s in self._replay_samples])
+        self._replay_transport_bar.set_loaded(True, self._replay_panel.selected_session_label(), self._replay_duration_sec)
+        self._apply_replay_position(0.0)
+        emitter_note = f"{len(emitter_trajectories)} emitter(s)"
+        if not self._replay_samples:
+            emitter_note += " (no aircraft position recorded this session - emitters only)"
+        if len(emitter_trajectories) > _REPLAY_EMITTER_GHOST_SLOT_COUNT:
+            # Every emitter still shows on the 2D map regardless (see
+            # _display_replay_position) - only the FlightGear-side 3D ghost
+            # is capped, so surface that here rather than leaving a user
+            # who placed more than 7 emitters to wonder why some never
+            # move in the 3D view (real gap found via code review: the old
+            # message just showed the raw count with no hint of the cap).
+            emitter_note += f" ({_REPLAY_EMITTER_GHOST_SLOT_COUNT} shown in FlightGear's 3D view, rest map-only)"
+        self.statusBar().showMessage(
+            f"Loaded replay session #{session_id} - {len(self._replay_samples)} aircraft samples, "
+            f"{emitter_note}, {self._replay_duration_sec:.0f}s",
+            7000,
+        )
+
+    def _display_replay_position(self, position_sec: float) -> tuple[tuple, dict]:
+        """Updates the map/panel/transport-bar to show the main aircraft
+        AND every replayed emitter's interpolated position at position_sec
+        - the "update the UI" half of _apply_replay_position, deliberately
+        kept separate from any FlightGear ghost push (see that method, and
+        _on_replay_stop_requested which wants position 0 shown here
+        without reactivating any ghost it just told FlightGear to park).
+
+        Returns (sut_state, emitter_states) - sut_state is (lat, lon, alt,
+        heading, speed_kt), or None if this session has no recorded
+        aircraft trajectory (self._replay_samples is empty - an
+        emitter-only replay, see _on_replay_session_load_requested);
+        emitter_states is {marker_id: (lat, lon, alt, heading, speed_kt)} -
+        handed back rather than silently discarded so _apply_replay_
+        position doesn't have to interpolate every trajectory a second
+        time just to push it to FlightGear too."""
+        sut_state = None
+        if self._replay_samples:
+            sut_state = interpolate_recorded_trajectory(self._replay_samples, position_sec)
+            lat, lon, alt, heading, speed_kt = sut_state
+            self._map_panel.set_replay_position(lat, lon, heading)
+            self._replay_panel.update_readout(lat, lon, alt, heading, speed_kt)
+        self._replay_transport_bar.set_playback_state(position_sec, self._replay_duration_sec, self._replay_playing)
+
+        emitter_states = {}
+        emitter_positions = {}
+        for marker_id, trajectory in self._replay_emitter_trajectories.items():
+            state = interpolate_recorded_trajectory(trajectory["samples"], position_sec)
+            emitter_states[marker_id] = state
+            emitter_positions[marker_id] = (state[0], state[1], state[3], trajectory["kind"], trajectory["name"])
+        self._map_panel.set_replay_emitters(emitter_positions)
+        return sut_state, emitter_states
+
+    def _replay_has_data(self) -> bool:
+        """True once a session is loaded with SOMETHING to replay - either
+        an aircraft trajectory, or (session 28's emitter-only case, found
+        via code review: a session logged with no aircraft position at all
+        but real recorded emitters used to be entirely unreplayable, even
+        though the emitters themselves were perfectly good data) at least
+        one emitter trajectory. Every replay control (Play/seek/skip/the
+        Drive-FlightGear toggle/the actual tick) gates on this, not on
+        self._replay_samples alone, so an emitter-only session is fully
+        controllable, not just displayed at position 0 and then stuck."""
+        return bool(self._replay_samples or self._replay_emitter_trajectories)
+
+    def _apply_replay_position(self, position_sec: float) -> None:
+        """The one place that actually moves the replay playhead - updates
+        the display (_display_replay_position) and, if enabled and
+        connected, pushes every current ghost (the main aircraft's own
+        plus every replayed emitter's, up to _REPLAY_EMITTER_GHOST_SLOTS
+        of the latter) to FlightGear. Called from the playback timer, from
+        a manual scrub/skip, and once right after a session loads (so the
+        map/panel show something before Play is ever pressed)."""
+        if not self._replay_has_data():
+            return
+        self._replay_position_sec = max(0.0, min(position_sec, self._replay_duration_sec))
+        sut_state, emitter_states = self._display_replay_position(self._replay_position_sec)
+        if sut_state is not None:
+            lat, lon, alt, heading, _speed_kt = sut_state
+            self._push_replay_ghost(_REPLAY_SUT_GHOST_KEY, lat, lon, alt, heading)
+        for marker_id, (e_lat, e_lon, e_alt, e_heading, _e_speed) in emitter_states.items():
+            self._push_replay_ghost(marker_id, e_lat, e_lon, e_alt, e_heading)
+
+    def _push_replay_ghost(self, key, lat: float, lon: float, altitude_ft: float, heading_deg: float) -> None:
+        """Pushes one replay ghost's position to FlightGear - key is
+        either _REPLAY_SUT_GHOST_KEY (the main aircraft's own replay) or
+        an emitter's real marker_id. No-ops quietly if replay isn't set to
+        drive FlightGear, nothing's connected, or key has no assigned slot
+        (an emitter beyond the reserved-slot cap - still shown on the map,
+        just never pushed to FlightGear - see _REPLAY_EMITTER_GHOST_SLOTS'
+        own comment)."""
+        if not (self._replay_drive_flightgear and self._autopilot is not None):
+            return
+        slot = self._replay_ghost_slots.get(key)
+        if slot is None:
+            return
+        self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
+        self._replay_active_ghosts.add(key)
+
+    def _deactivate_replay_ghosts(self) -> None:
+        """Tells FlightGear to park every currently-active replay ghost
+        (the main aircraft's own plus any replayed emitters) back at 0,0 -
+        only actually drops a key from _replay_active_ghosts once its
+        clear is really sent.
+
+        REAL BUG found live (session 25 code review, generalized session
+        28 to cover every ghost, not just the single main-aircraft one):
+        the old version cleared its flag unconditionally, even when
+        self._autopilot is None (not connected) meant the
+        clear_airborne_emitter call itself was skipped - losing track that
+        FlightGear's own slot was never actually told to park.
+        Reconnecting later had no code path left to catch it up, since
+        _on_autopilot_connected's own resync loop only covered real
+        registered emitters (self._airborne_emitter_state), which never
+        contains a replay ghost - exactly the "now its just stuck" class
+        of bug session 22 fixed for real emitters, just not yet covered
+        for this newer consumer of the same mechanism. Leaving a key in
+        _replay_active_ghosts when the send is skipped lets
+        _on_autopilot_connected's own replay resync (added alongside this
+        fix) finish the job once a connection exists again."""
+        if self._autopilot is None:
+            return
+        for key in list(self._replay_active_ghosts):
+            slot = self._replay_ghost_slots.get(key)
+            # Discard only alongside an actual clear send (code review:
+            # the discard used to run unconditionally per key whenever
+            # self._autopilot wasn't None, even if this key had no current
+            # slot - not reachable via today's call graph since a reload
+            # always deactivates against the OLD _replay_ghost_slots before
+            # rebuilding it, but the whole point of this function is not to
+            # rely on "not reachable today" - see its own docstring).
+            if slot is not None:
+                self._autopilot.clear_airborne_emitter(slot)
+                self._replay_active_ghosts.discard(key)
+
+    def _on_replay_play_requested(self) -> None:
+        if not self._replay_has_data():
+            return
+        # Resume from the end is a no-op otherwise (tick would immediately
+        # see position >= duration and re-pause) - restart from the
+        # beginning instead, since "play" after reaching the end reads as
+        # "play it again", not "do nothing".
+        if self._replay_position_sec >= self._replay_duration_sec:
+            self._replay_position_sec = 0.0
+        self._replay_playing = True
+        self._replay_last_tick_time = time.monotonic()
+        self._replay_timer.start()
+        # Reflects the Play/Pause button flipping immediately, rather than
+        # waiting for the first tick (up to _REPLAY_TICK_INTERVAL_MS later)
+        # to get around to it.
+        self._replay_transport_bar.set_playback_state(self._replay_position_sec, self._replay_duration_sec, True)
+
+    def _on_replay_pause_requested(self) -> None:
+        self._replay_playing = False
+        self._replay_timer.stop()
+        if self._replay_has_data():
+            self._replay_transport_bar.set_playback_state(self._replay_position_sec, self._replay_duration_sec, False)
+
+    def _on_replay_stop_requested(self) -> None:
+        self._replay_playing = False
+        self._replay_timer.stop()
+        self._deactivate_replay_ghosts()
+        self._replay_position_sec = 0.0
+        if self._replay_has_data():
+            self._display_replay_position(0.0)
+
+    def _on_replay_seek_requested(self, fraction: float) -> None:
+        if not self._replay_has_data():
+            return
+        self._apply_replay_position(fraction * self._replay_duration_sec)
+
+    def _on_replay_skip_requested(self, delta_sec: float) -> None:
+        """Step back/forward a fixed increment (the transport bar's -10s/
+        +10s buttons) - a plain relative seek from the current position,
+        clamped the same way any other seek is inside _apply_replay_position."""
+        if not self._replay_has_data():
+            return
+        self._apply_replay_position(self._replay_position_sec + delta_sec)
+
+    def _on_replay_speed_changed(self, multiplier: float) -> None:
+        self._replay_speed = multiplier
+
+    def _on_replay_drive_flightgear_toggled(self, enabled: bool) -> None:
+        self._replay_drive_flightgear = enabled
+        if not enabled:
+            self._deactivate_replay_ghosts()
+        elif self._replay_has_data():
+            # REAL BUG found live (session 25 code review): re-checking
+            # this while paused used to just flip the flag and wait for
+            # the next tick/seek to actually push anything - the checkbox
+            # itself (and its own tooltip, promising this "shows the
+            # replayed flight... inside FlightGear's own 3D view") looked
+            # on immediately, but nothing reappeared in FlightGear until
+            # Play or a scrub happened to fire. Re-pushing the current
+            # position right away makes the checkbox's own state honest
+            # the instant it's toggled.
+            self._apply_replay_position(self._replay_position_sec)
+
+    def _on_replay_tick(self) -> None:
+        if not self._replay_playing or not self._replay_has_data():
+            return
+        now = time.monotonic()
+        # Clamped defensively (same reasoning as flightcore_emitters.nas's
+        # own per-frame dt clamp) - real bug found live (session 25 code
+        # review): AutopilotController.stop() blocks the GUI thread for up
+        # to 2s (QThread.wait(2000)), during which this QTimer can't fire;
+        # disconnecting while playing at a high speed multiplier would
+        # otherwise let one post-block tick jump the replay position (and
+        # anything pushed to FlightGear from it) forward by many simulated
+        # seconds in a single frame instead of advancing smoothly. Capped
+        # at 1 real second regardless of cause - a GUI-thread stall, the
+        # OS deprioritizing the process, a laptop sleep/wake, anything.
+        real_elapsed = min(now - self._replay_last_tick_time, 1.0)
+        self._replay_last_tick_time = now
+        new_position = self._replay_position_sec + real_elapsed * self._replay_speed
+        if new_position >= self._replay_duration_sec:
+            self._apply_replay_position(self._replay_duration_sec)
+            self._on_replay_pause_requested()
+            self.statusBar().showMessage("Replay finished", 4000)
+            return
+        self._apply_replay_position(new_position)
 
     def _on_error(self, message: str) -> None:
         logger.error(message)
@@ -922,6 +1421,24 @@ class MainWindow(QMainWindow):
             self._autopilot.set_airborne_emitter_position(
                 state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"]
             )
+        # Same gap, same fix, for session replay's ghosts (session 25 code
+        # review, generalized session 28 to cover every replayed emitter
+        # too, not just the main aircraft's own): none of them appear in
+        # self._airborne_emitter_state, so the resync loop above never
+        # touches any of them - left wanting to be shown (or wanting to be
+        # cleared) while disconnected, they'd otherwise stay exactly as
+        # FlightGear last had them, forever, with nothing left to correct
+        # it. Resolve every ghost to the current desired state here: still
+        # wanted -> resend the current position (_apply_replay_position
+        # pushes every tracked ghost, not just one, so this covers all of
+        # them in one call); not wanted (toggle turned off, or nothing to
+        # send in the first place) -> _deactivate_replay_ghosts (a no-op
+        # for anything already correctly cleared).
+        if self._replay_has_data():
+            if self._replay_drive_flightgear:
+                self._apply_replay_position(self._replay_position_sec)
+            else:
+                self._deactivate_replay_ghosts()
         # Same gap, same fix, for the active Fly To target (session 18,
         # found live): a waypoint added while disconnected (or while a
         # since-broken autopilot connection was silently unhealthy - the
@@ -1141,7 +1658,13 @@ class MainWindow(QMainWindow):
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
     ) -> None:
         slot = self._next_airborne_slot
-        self._next_airborne_slot = (self._next_airborne_slot + 1) % AIRBORNE_EMITTER_SLOT_COUNT
+        # The last _REPLAY_RESERVED_SLOT_COUNT slots are reserved for
+        # session replay's own ghosts (session 25, extended session 28 to
+        # cover replayed emitters too, not just the main aircraft) - real
+        # emitters round-robin through everything else, so a replay
+        # running at the same time as real emitters can never collide with
+        # one of them for a slot.
+        self._next_airborne_slot = (self._next_airborne_slot + 1) % (AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT)
         self._airborne_emitter_state[marker_id] = {
             "slot": slot,
             "lat": lat,
@@ -1444,6 +1967,61 @@ class MainWindow(QMainWindow):
         )
         if moved:
             self._refresh_markers()
+        self._log_emitter_snapshot()
+
+    def _log_emitter_snapshot(self) -> None:
+        """Records every currently-placed emitter's position/heading/speed
+        that's actually CHANGED since its last logged snapshot (session
+        28, user's own ask: "it should automatically place the emitters
+        that were played... everything should be shown in replay") -
+        called unconditionally every airborne-emitter tick, same as
+        _on_sample already logs ordinary telemetry unconditionally every
+        sample; FlightLogger silently drops it below if no session is
+        actually being logged right now, so this never needs to check that
+        itself. Static/Marine/Ship emitters (never in
+        self._airborne_emitter_state, no heading/speed concept) still get
+        logged - "everything" means every emitter kind, not just airborne
+        ones, even though only airborne ones actually move tick to tick.
+
+        Skips a marker entirely once its (lat, lon, altitude_ft,
+        heading_deg, speed_kt) tuple matches the last one actually logged
+        for it (efficiency finding, code review: logging every emitter
+        unconditionally at up to 4Hz meant a long session with several
+        idle/static emitters wrote a full unchanging row per emitter per
+        tick, unbounded by anything actually happening on the map). A
+        single logged snapshot is still enough to replay a genuinely
+        static emitter correctly - interpolate_recorded_trajectory's own
+        single-sample case returns that one sample's values for any
+        position_sec, so there's no fidelity lost, only the redundant
+        writes are. A moving emitter's position/heading/speed keeps
+        differing every real tick regardless, so this never throttles
+        anything that's actually in motion."""
+        if not self._emitter_markers:
+            return
+        entries = []
+        for marker in self._emitter_markers:
+            if marker.id is None:
+                continue
+            state = self._airborne_emitter_state.get(marker.id)
+            altitude_ft = state["altitude_ft"] if state else 0.0
+            heading_deg = state["heading_deg"] if state else 0.0
+            speed_kt = state["speed_kt"] if state else 0.0
+            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt)
+            if self._last_logged_emitter_state.get(marker.id) == current:
+                continue
+            self._last_logged_emitter_state[marker.id] = current
+            entries.append({
+                "marker_id": marker.id,
+                "kind": marker.kind.value,
+                "name": marker.name,
+                "lat": marker.lat,
+                "lon": marker.lon,
+                "altitude_ft": altitude_ft,
+                "heading_deg": heading_deg,
+                "speed_kt": speed_kt,
+            })
+        if entries:
+            self._logger.log_emitter_snapshot(time.time(), entries)
 
     # -- FlightGear setup (airborne emitter control script) -------------------
 
@@ -1548,6 +2126,8 @@ class MainWindow(QMainWindow):
         elif button is self._flightgear_view_button:
             self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
             self._flightgear_view_container.activate()
+        elif button is self._replay_view_button:
+            self._flight_view_stack.setCurrentWidget(self._replay_panel)
 
     def _set_active_target(self, lat: float, lon: float, name: str, marker_id: int | None = None) -> None:
         """Sets the target the Navigation panel tracks progress toward -

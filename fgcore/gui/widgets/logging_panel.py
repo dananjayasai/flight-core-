@@ -89,10 +89,43 @@ class LoggingPanel(QGroupBox):
         data = self._session_combo.currentData()
         return int(data) if data is not None else None
 
+    def select_session(self, session_id: int) -> None:
+        """Explicitly selects session_id in the combo, if it's present -
+        used right after a logging session ends (MainWindow._on_session_
+        ended) to override set_sessions' own "restore whatever was
+        selected before" behavior for that one specific refresh (code
+        review finding: fixing the cross-panel Refresh-clobbers-selection
+        bug meant Stop Logging no longer jumped the picker to the session
+        that had just finished recording if something else was already
+        selected - a real, if minor, UX regression from that fix. Calling
+        this after _refresh_sessions restores the original "just recorded,
+        here it is" behavior without reintroducing the bug the selection-
+        preservation logic exists to prevent)."""
+        index = self._session_combo.findData(session_id)
+        if index >= 0:
+            self._session_combo.setCurrentIndex(index)
+
     def set_sessions(self, sessions: list[tuple[int, str]]) -> None:
+        """REAL BUG found live (session 25 code review): MainWindow's own
+        _refresh_sessions now feeds both this panel and ReplayPanel from
+        one shared query (session 25), so either panel's own Refresh
+        button re-populates both combos - previously only this panel's
+        Refresh ever called it. Clearing and rebuilding the combo without
+        restoring the prior selection meant clicking Refresh in the OTHER
+        panel silently reset whatever session was selected here back to
+        the first item - e.g. select session #5 to export, click Refresh
+        in Replay, and Export now silently exports session #1 instead
+        with no visible cue anything changed. Restoring the previous
+        selection (if it's still in the new list) fixes it for both
+        panels' Refresh button, not just this one's own."""
+        previous = self.selected_session_id()
         self._session_combo.clear()
         for session_id, label in sessions:
             self._session_combo.addItem(label, session_id)
+        if previous is not None:
+            index = self._session_combo.findData(previous)
+            if index >= 0:
+                self._session_combo.setCurrentIndex(index)
 
     def on_logging_started(self, session_id: int, name: str) -> None:
         self._start_button.setEnabled(False)

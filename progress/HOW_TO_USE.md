@@ -24,15 +24,31 @@ Click **Disconnect** to cleanly close both the telemetry and telnet
 connections (also clears the map's flight trail, so reconnecting doesn't
 draw a line jumping between the old and new session's positions).
 
-## Two tabs, not one long screen
+**Every map point you've placed (waypoints, emitters of any kind) is
+cleared automatically each time FlightCore starts up** - "a neat new
+session" every launch, rather than carrying over whatever was on the map
+last time. This does *not* touch your logged flight sessions - Data
+Logging/Replay history is untouched, only the map's own markers reset. If
+you want a map layout to persist across restarts, there isn't a way to do
+that right now - it's an intentional trade for always starting clean.
 
-- **Flight** - FlightGear status plus the full 2D map. This is where
-  you fly.
-- **Panels** - everything else (Telemetry, Autopilot, Navigation, Route
-  Manager, Emitters, Property Tree, Data Logging, Console), each its own
-  collapsible
-  section - click a section's header to expand/collapse it. Telemetry/
-  Autopilot/Navigation start expanded; the rest start collapsed.
+## Five tabs, not one long screen
+
+- **Flight** - FlightGear status plus the full 2D map (or FlightGear's own
+  embedded 3D view, toggled). This is where you fly, and where you'd watch
+  a session replay play out.
+- **Aircraft (SUT)** - everything about the main aircraft: FlightGear
+  launch controls, Telemetry, Autopilot, Navigation, Route Manager - each
+  its own collapsible section (Telemetry/Autopilot/Navigation start
+  expanded, Route Manager starts collapsed).
+- **Emitters** - Emitters and Patterns sections (see below).
+- **Fuel & Weather** - unlimited fuel + one-click refuel, and manual
+  weather controls (wind/visibility/temperature/pressure/turbulence/cloud
+  layers) plus two one-click presets.
+- **System** - Property Tree, Data Logging, Console - lower-level/
+  diagnostic tools, reached for occasionally rather than while actively
+  flying (all start collapsed). (Replay moved to the Flight tab in session
+  28 - see below - it's no longer here.)
 
 ## The Flight tab
 
@@ -56,18 +72,78 @@ the same telemetry/telnet/TerraSync/airborne-start flags
 The old `scripts\Launch-FlightGear-India.ps1` still works too, if you'd
 rather launch from a terminal.
 
-### Map / FlightGear View toggle
+A second, compact **Launch FlightGear** / **Stop** bar sits right under
+the Flight tab's Map/FlightGear View/Replay area too, driving the exact
+same launcher - so starting FlightGear never requires a trip to the
+Aircraft (SUT) tab. Just above that bar is session Replay's own transport
+bar (see "Replay" below) - load a session via the **Replay** toggle button,
+then play/pause/scrub/step it right here without leaving the Flight tab.
+The transport bar stays visible and stays in control of playback no matter
+which of the three toggle buttons is currently selected - you can switch
+back to **Map** or **FlightGear View** while a replay is loaded or playing
+and it keeps running underneath.
 
-Below the FlightGear launch controls, two buttons - **Map** and
-**FlightGear View** - switch the same screen area between the 2D map and
-FlightGear's own live 3D view, embedded directly inside FlightCore's
-window (not a separate window). Only one shows at a time - Qt itself
-doesn't allow drawing anything on top of an embedded window, so this is a
-toggle rather than a side-by-side split. Once FlightGear finishes loading
-after **Launch FlightGear**, the toggle switches to **FlightGear View**
-automatically. If FlightGear stops or crashes, that pane shows a
-placeholder ("FlightGear is not running...") instead of a dead/black area
-- switch back to **Map** any time, launching/stopping doesn't affect it.
+### Map / FlightGear View / Replay toggle
+
+Below the FlightGear launch controls, three buttons - **Map**,
+**FlightGear View**, and **Replay** (moved here from the System tab in
+session 28) - switch the same screen area between the 2D map, FlightGear's
+own live 3D view embedded directly inside FlightCore's window (not a
+separate window), and the Replay setup panel (session picker, Load,
+Drive-FlightGear toggle, readout - see "Replay" below). Only one shows at a
+time - Qt itself doesn't allow drawing anything on top of an embedded
+window, so this is a toggle rather than a side-by-side split. Once
+FlightGear finishes loading after **Launch FlightGear**, the toggle
+switches to **FlightGear View** automatically. If FlightGear stops or
+crashes, that pane shows a placeholder ("FlightGear is not running...")
+instead of a dead/black area - switch back to **Map** any time,
+launching/stopping doesn't affect it.
+
+### Replay
+
+Plays back a previously logged session's recorded flight - on the map, and
+optionally inside FlightGear's own 3D view too. Read-only against the log
+database - loading or playing a replay never writes a telemetry row, so it
+can't corrupt or extend a real session's log. Moved fully onto this tab in
+session 28 (previously the setup half lived in the System tab); select the
+**Replay** toggle button above to reach it:
+
+- **Refresh** to list logged sessions (same list Data Logging uses), pick
+  one, **Load** - draws its full recorded path on the map as a dashed
+  purple line, arms the transport bar under the map, and (session 28) also
+  loads every emitter (static/airborne/marine/ship) that was present on the
+  map during that session, not just the aircraft's own path.
+- **Drive FlightGear (ghost)**, checked by default: while connected, the
+  replayed flight also appears as a moving aircraft model inside
+  FlightGear's own 3D view - the same airborne-emitter machinery real
+  emitters use (including the per-frame motion smoothing), on slots
+  reserved just for replay so it can never collide with a real emitter's
+  slot. Since FlightGear only has 32 airborne-emitter slots total and one
+  is reserved for the aircraft itself, up to **7 emitters** from the
+  session additionally get a live FlightGear ghost - if a session had more
+  than 7 distinct emitters, all of them still show correctly on the 2D map,
+  but only the first 7 (a fixed, deterministic order) get a moving model
+  inside FlightGear's 3D view. Uncheck this checkbox to keep replay on the
+  map only.
+- The readout here shows the interpolated lat/lon/altitude/heading/speed
+  at the current scrub position - recorded samples are linearly
+  interpolated between, so scrubbing or playing at any speed always shows
+  a smooth position, not just whatever was actually logged that second.
+- A session logged before this feature existed simply has no recorded
+  emitters - it replays exactly as it always did, just the aircraft.
+
+**Under the map, regardless of which of the three toggle buttons is
+selected** - a compact transport bar (only live once a session is loaded):
+
+- A **scrub bar** at the top with the current/total time next to it - drag
+  it to jump to any point instantly, whether playing or paused.
+- Below that, the transport buttons: **⏮ restart**, **⏪ 10s** (step back),
+  **▶ Play / ⏸ Pause** (one button, swaps itself), **10s ⏩** (step
+  forward), **⏭** (jump to the end), **⏹ Stop** (resets to the start and,
+  if it was showing any, removes the FlightGear ghost(s)), and a **Speed**
+  dropdown (0.5x-20x, changes how fast recorded time passes during Play -
+  a scrub or step always jumps immediately regardless of this setting).
+  Also shows which session is currently loaded.
 
 ### The map
 
@@ -92,10 +168,18 @@ placeholder ("FlightGear is not running...") instead of a dead/black area
     panel automatically advances to each one in the order you added them,
     as each is actually reached.
   - **Add Emitter** submenu - **Static**, **Airborne**, **Marine**, or
-    **Ship**. All four show up as map markers and in the Emitters section
-    (Panels tab) with live range/Angle of Arrival relative to your
-    aircraft. **Airborne** additionally supports live position control -
-    see "Emitters" below and `INSTALL.md` Step 7 for the one-time setup.
+    **Ship**. All four show up as map markers and in the Emitters tab with
+    live range/Angle of Arrival relative to your aircraft. **Airborne**
+    additionally supports live position control - see "Emitters" below
+    and `INSTALL.md` Step 7 for the one-time setup. A plain Add Emitter
+    always starts stationary - see the Emitters/Patterns tab for moving
+    ones.
+  - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
+    (SUT)) - Circle/Racetrack/Figure-8 with sensible default dimensions,
+    right here, no trip to the Patterns tab needed.
+  - **Add Route Waypoint To** -> *[emitter name]* - only shown while at
+    least one airborne emitter's control dialog is open (see "Emitters"
+    below) - appends the clicked point to that emitter's route table.
 - **Right-click directly on an existing marker** to **Remove** it - deletes
   it from the map immediately (no confirmation prompt). For an airborne
   emitter, this also frees its FlightGear slot and closes its control
@@ -110,14 +194,18 @@ placeholder ("FlightGear is not running...") instead of a dead/black area
   while it's up.
 - **Reset View** reframes India (or your loaded map's bounds);
   **Center on Aircraft** recenters on the current position.
-- **Show:** toggle the aircraft/flight-trail layer and the markers layer
-  independently.
+- **Show:** toggle the aircraft trail, per-emitter trails, and the markers
+  layer independently. Each airborne emitter gets its own trail; a
+  loaded session Replay's route/position/emitters aren't affected by these
+  toggles (there's no separate show/hide for replay yet - it's always drawn
+  while a session is loaded, including every emitter that was present
+  during that session - see "Replay" below).
 
 Airports are **not** loaded onto the map as markers anymore - find and add
 them from the **Route Manager** section instead (see below). The map now
 only ever shows points you've added yourself (waypoints, emitters).
 
-## Panels tab
+## Aircraft (SUT) tab
 
 ### Telemetry
 
@@ -199,15 +287,22 @@ under `/autopilot/route-manager/...`.
   confirmed reliable - the full multi-waypoint table needs re-verifying
   against a live FlightGear session).
 
+## Emitters tab
+
 ### Emitters
 
 Add emitters via the **map's right-click menu** (see above), not here -
 this section is the live readout plus (for Airborne) the control point.
+A plain **Add Emitter** always starts stationary (0 kt) - for a moving
+one, use the Patterns section below or the map's **Fly Pattern Here**
+submenu instead.
 
 - **Airborne Emitter Setup**: one-time setup for live-controlled airborne
   emitters - see `INSTALL.md` Step 7. Set the **FlightGear home
   ($FG_HOME)** path (Browse if the default doesn't look right for this
-  machine) and click **Install Emitter Control Script**.
+  machine) and click **Install Emitter Control Script**. Reinstall (same
+  button) any time this file changes - it needs a FlightGear restart to
+  take effect, since Nasal only loads it on startup.
 - **Table**: every emitter you've added, with live **Range** and **AOA**
   (Angle of Arrival, degrees relative to your aircraft's nose - 0 = dead
   ahead, positive = right, negative = left) - updates every telemetry
@@ -224,20 +319,75 @@ this section is the live readout plus (for Airborne) the control point.
     own dimensions - radius, or leg length/width, or loop radius - centered
     wherever you like). Set a **Speed**, choose **Repeat Route** (loops
     forever) or not (stops at the last waypoint), then **Start Route** /
-    **Stop Route**.
+    **Stop Route**. You can also build the route by **right-clicking the
+    map** and choosing **Add Route Waypoint To** -> this emitter (only
+    offered while its dialog is open) instead of typing lat/lon by hand.
   - **Live**: position/heading/speed and, while a route is active, which
-    waypoint it's headed to and the distance remaining - updates every
-    second the dialog stays open.
+    waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
+    those fly an exact continuous arc now, not a polygon of waypoints) it's
+    on and the distance remaining - updates every second the dialog stays
+    open.
 
-  Up to **8 airborne emitters** can be live-controlled at once (a fixed
-  number of pre-allocated slots in the FlightGear-side script) - add a 9th
-  and it shares a slot with an earlier one, a known limit. Static/Marine/
-  Ship emitters have no such limit. Routes aren't remembered across app
-  restarts (same as manual altitude/heading/speed already weren't).
+  Up to **24 airborne emitters** can be live-controlled at once (32
+  pre-allocated slots in the FlightGear-side script, minus 8 reserved for
+  session Replay's own ghosts - 1 for the aircraft's own replay plus 7 for
+  replayed emitters - see "Replay" on the Flight tab) - a 25th real emitter
+  shares a slot with an earlier one, a known limit. Static/Marine/Ship
+  emitters have no such limit. Routes aren't remembered across app restarts
+  (same as manual altitude/heading/speed already weren't).
 - **Active Routes**: every airborne emitter currently flying a route, at a
-  glance - name, waypoint progress, speed, repeat, distance to next
-  waypoint - without opening each one's control dialog. Double-click a
-  row to open/raise that emitter's dialog.
+  glance - name, waypoint/segment progress, speed, repeat, distance to
+  next - without opening each one's control dialog. Double-click a row to
+  open/raise that emitter's dialog.
+- **Emitter Cross-Reference**: range/bearing/AOA between every *pair* of
+  emitters (not involving your own aircraft - the table above already
+  covers that) - AOA is blank on a side with no heading (Static/Marine/
+  Ship have none).
+
+### Patterns
+
+A dedicated way to fly Circle/Racetrack/Figure-8 (or a hand-built Custom
+Waypoints route) without first placing an emitter, opening its dialog, and
+clicking Generate - each card shows exactly the dimensions that define its
+shape (diameter, or length/diameter, or loop diameter, plus orientation
+where relevant), a center lat/lon (**Use Aircraft Position** fills it from
+where you currently are, if connected), altitude, speed, and whether to
+**Repeat** forever or fly it once. Two buttons per card:
+
+- **Start [X] Pattern Here (New Emitter)** - creates a brand-new airborne
+  emitter and flies it immediately.
+- **Fly [X] With Main Aircraft (SUT)** - sends *your own* aircraft around
+  the same shape instead (via the normal Fly-To/waypoint-queue mechanism -
+  it doesn't loop even if Repeat is checked; the real aircraft holds the
+  last heading once it reaches the final point, same as any other
+  completed Fly-To).
+
+All three presets fly an exact, continuous turn of the stated radius, not
+an approximated polygon - the same geometry whether started here or from
+the map's **Fly Pattern Here** right-click. **Active Patterns** below shows
+every pattern-tagged emitter's live progress, separate from the Emitters
+tab's more general Active Routes table (a hand-built route from the
+Emitters tab's own dialog doesn't have a single defining shape, so it
+never shows up here).
+
+## Fuel & Weather tab
+
+- **Fuel**: **Unlimited Fuel** toggle (freezes fuel burn), **Refuel All
+  Tanks** (one-click, works whether or not unlimited fuel is on).
+- **Manual Weather Control**: check this *first* - it disables FlightGear's
+  own live-METAR/weather-scenario interpolation, which otherwise silently
+  drifts your manual values back within seconds (a real bug found and
+  fixed session 18 - values genuinely hold now once this is checked).
+  Uncheck to hand weather back to FlightGear's normal scenario.
+- **Clear Skies** / **Stormy Weather**: one-click presets (also turn
+  Manual Weather Control on for you).
+- **Wind**, **Visibility**, **Temperature / Pressure**, **Turbulence**,
+  **Clouds** (up to 3 layers, coverage/elevation/thickness each) - each
+  group has its own **Apply** button, so you only push the values you
+  actually changed. **Clear All Clouds** resets every layer to clear in
+  one click.
+
+## System tab
 
 ### Property Tree
 
@@ -270,10 +420,22 @@ and the status bar's message already scrolled away.
 
 ## Screenshot button
 
-Bottom-right of the status bar, on both tabs - saves whatever's currently
+Bottom-right of the status bar, on every tab - saves whatever's currently
 on screen as a PNG.
 
 ## Known limitations worth knowing about
+
+- Session Replay (Flight tab) is newly built and offscreen-tested, but not
+  yet confirmed against a real live FlightGear session end to end from the
+  GUI itself - the underlying playback/interpolation logic and the ghost's
+  push path (including the session-28 multi-emitter version) are verified,
+  actually watching one play out live is the one remaining check.
+- A replayed session with more than 7 distinct emitters shows all of them
+  on the 2D map, but only the first 7 get an actual FlightGear ghost - a
+  fixed FlightGear slot-count trade-off, not a bug, but there's currently
+  no on-screen count of how many emitters a loaded session actually has.
+- Map points (waypoints, all emitter kinds) are wiped every time FlightCore
+  starts - there's no way to keep a map layout across restarts right now.
 
 - The map's target-line/Navigation tracking for a Route Manager
   destination only works if that ICAO is in FlightCore's bundled

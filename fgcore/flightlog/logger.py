@@ -51,6 +51,16 @@ class FlightLogger(QObject):
     def log_sample(self, sample: TelemetrySample) -> None:
         self._queue.put(("sample", sample))
 
+    def log_emitter_snapshot(self, wall_time: float, entries: list[dict]) -> None:
+        """entries: list of {"marker_id", "kind", "name", "lat", "lon",
+        "altitude_ft", "heading_deg", "speed_kt"} dicts - one snapshot of
+        every currently-placed emitter, called unconditionally (like
+        log_sample) regardless of whether a session is actually being
+        logged right now - silently dropped below if not, same as an
+        ordinary telemetry sample would be. See MainWindow._log_emitter_
+        snapshot for the call site (the airborne-emitter tick, ~4Hz)."""
+        self._queue.put(("emitter_snapshot", (wall_time, entries)))
+
     def _run(self) -> None:
         try:
             conn = database.connect(self._db_path)
@@ -60,13 +70,18 @@ class FlightLogger(QObject):
 
         session_id: int | None = None
         buffer: list[TelemetrySample] = []
+        emitter_buffer: list[tuple] = []
         last_flush = time.monotonic()
 
         def flush() -> None:
-            nonlocal buffer, last_flush
-            if buffer and session_id is not None:
-                database.insert_samples(conn, session_id, buffer)
+            nonlocal buffer, emitter_buffer, last_flush
+            if session_id is not None:
+                if buffer:
+                    database.insert_samples(conn, session_id, buffer)
+                if emitter_buffer:
+                    database.insert_emitter_samples(conn, session_id, emitter_buffer)
             buffer = []
+            emitter_buffer = []
             last_flush = time.monotonic()
 
         while True:
@@ -96,9 +111,21 @@ class FlightLogger(QObject):
                 elif kind == "sample":
                     if session_id is not None:
                         buffer.append(payload)
+                elif kind == "emitter_snapshot":
+                    if session_id is not None:
+                        wall_time, entries = payload
+                        emitter_buffer.extend(
+                            (
+                                wall_time, entry["marker_id"], entry["kind"], entry["name"],
+                                entry["lat"], entry["lon"], entry["altitude_ft"],
+                                entry["heading_deg"], entry["speed_kt"],
+                            )
+                            for entry in entries
+                        )
 
-            if buffer and (
+            if (buffer or emitter_buffer) and (
                 len(buffer) >= _FLUSH_SIZE
+                or len(emitter_buffer) >= _FLUSH_SIZE
                 or time.monotonic() - last_flush >= _FLUSH_INTERVAL_SEC
             ):
                 flush()

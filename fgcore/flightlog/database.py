@@ -42,6 +42,22 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
 
 CREATE INDEX IF NOT EXISTS idx_samples_session ON telemetry_samples(session_id);
 
+CREATE TABLE IF NOT EXISTS emitter_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    wall_time REAL NOT NULL,
+    marker_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    altitude_ft REAL,
+    heading_deg REAL,
+    speed_kt REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
+
 CREATE TABLE IF NOT EXISTS map_markers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -141,6 +157,34 @@ def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sql
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT * FROM telemetry_samples WHERE session_id = ? ORDER BY wall_time",
+        (session_id,),
+    ).fetchall()
+
+
+def insert_emitter_samples(
+    conn: sqlite3.Connection,
+    session_id: int,
+    rows: list[tuple[float, int, str, str, float, float, float, float, float]],
+) -> None:
+    """rows: (wall_time, marker_id, kind, name, lat, lon, altitude_ft,
+    heading_deg, speed_kt) tuples - one snapshot per currently-placed
+    emitter, logged periodically (MainWindow._log_emitter_snapshot)
+    alongside ordinary telemetry so a later Replay can show "everything
+    that was there", not just the main aircraft's own path."""
+    if not rows:
+        return
+    conn.executemany(
+        "INSERT INTO emitter_samples (session_id, wall_time, marker_id, kind, name, "
+        "lat, lon, altitude_ft, heading_deg, speed_kt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(session_id, *row) for row in rows],
+    )
+    conn.commit()
+
+
+def fetch_session_emitter_samples(conn: sqlite3.Connection, session_id: int) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT * FROM emitter_samples WHERE session_id = ? ORDER BY marker_id, wall_time",
         (session_id,),
     ).fetchall()
 

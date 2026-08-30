@@ -111,6 +111,13 @@ _MARKER_HIT_RADIUS_PX = 14.0
 # rather than needing color/shape alone to tell them apart - user's own
 # term for the aircraft this app is actually flying/logging.
 _MAIN_AIRCRAFT_LABEL = "SUT"
+_REPLAY_LABEL = "REPLAY"
+_REPLAY_COLOR = QColor(190, 120, 255)
+# Full recorded path is drawn as one static line, not a fading trail - a
+# session can be far longer than the live trail's own decimation target,
+# so this gets its own (larger, since it's the *whole* flight, not a
+# recent window) segment cap.
+_REPLAY_ROUTE_MAX_SEGMENTS = 800
 
 # Top-down airplane silhouette (nose at -Y, matches heading 0 = up) drawn at
 # the aircraft's position/heading - fuselage, swept wings, tail with a
@@ -197,6 +204,29 @@ class MapView(QWidget):
         # latest value" callable pattern as PatternsPanel's own
         # _position_provider, set via set_open_emitter_dialogs_provider.
         self._open_emitter_dialogs_provider = None
+
+        # Session replay (see ReplayPanel/MainWindow._on_replay_tick) - the
+        # full recorded path (drawn once, uniform color, not a fading
+        # trail - unlike the live aircraft/emitter trails this doesn't grow
+        # over time, it's the *whole* session loaded up front) plus the
+        # current scrub position, a visually distinct marker from the live
+        # "SUT" aircraft icon since both can be on screen at once.
+        # Decimated once by set_replay_route, not redone every paintEvent -
+        # see that method's own docstring for the real inefficiency this
+        # avoids. Only the decimated points are kept - the raw, full-
+        # resolution list has no other consumer (code review finding: an
+        # earlier version also kept the raw list around after decimating,
+        # duplicating a potentially tens-of-thousands-of-points-long list
+        # in memory for the entire time a session's loaded, for nothing).
+        self._replay_route_points: list[tuple[float, float]] = []
+        self._replay_pos: tuple[float, float] | None = None
+        self._replay_heading = 0.0
+        # Every emitter present during the recorded session (session 28,
+        # user's own ask: "everything should be shown in replay") -
+        # marker_id -> (lat, lon, heading_deg, kind_value, name), replaced
+        # wholesale every replay tick/seek (see MainWindow._display_replay_
+        # position), not appended to like a trail.
+        self._replay_emitters: dict[int, tuple[float, float, float, str, str]] = {}
 
         # The currently active navigation target (set by "Fly To" or a
         # Route Manager destination) - drawn as a dashed line from the
@@ -374,6 +404,51 @@ class MapView(QWidget):
 
     def set_open_emitter_dialogs_provider(self, provider) -> None:
         self._open_emitter_dialogs_provider = provider
+
+    def set_replay_route(self, points: list[tuple[float, float]]) -> None:
+        """The full recorded path for the currently-loaded replay session -
+        set once when a session is picked, not appended to like a live
+        trail. Decimated once here, not in _paint_replay_route - real
+        inefficiency found live (session 25 code review): the old version
+        redid the full stride/islice decimation (an O(len(points)) scan,
+        not O(_REPLAY_ROUTE_MAX_SEGMENTS) - islice still has to step past
+        every skipped element) on *every single paintEvent*, including all
+        10 of them a second while a replay plays - for a long/high-rate
+        logged session (tens of thousands of samples) that's real,
+        unbounded-by-session-length CPU churn on top of everything else
+        painted each frame, for a route that never actually changes after
+        being loaded. Only the position marker moves each tick - the route
+        itself is decimated exactly once here and just replayed by
+        _paint_replay_route from then on."""
+        raw_len = len(points)
+        if raw_len < 2:
+            self._replay_route_points = []
+        else:
+            stride = max(1, raw_len // _REPLAY_ROUTE_MAX_SEGMENTS)
+            decimated = list(islice(points, 0, None, stride))
+            if decimated[-1] != points[-1]:
+                decimated.append(points[-1])
+            self._replay_route_points = decimated
+        self.update()
+
+    def set_replay_position(self, lat: float, lon: float, heading_deg: float) -> None:
+        self._replay_pos = (lat, lon)
+        self._replay_heading = heading_deg
+        self.update()
+
+    def set_replay_emitters(self, entries: dict[int, tuple[float, float, float, str, str]]) -> None:
+        """entries: marker_id -> (lat, lon, heading_deg, kind_value, name)
+        for every emitter present during the recorded session, at the
+        current playback position - replaces the whole set every call
+        (MainWindow._display_replay_position), not appended to."""
+        self._replay_emitters = entries
+        self.update()
+
+    def clear_replay(self) -> None:
+        self._replay_route_points = []
+        self._replay_pos = None
+        self._replay_emitters = {}
+        self.update()
 
     def zoom_by(self, factor: float) -> None:
         """Zooms toward the widget's current center - shared by the +/-
@@ -588,6 +663,9 @@ class MapView(QWidget):
         if self._show_aircraft_trail:
             self._paint_trail(painter)
             self._paint_aircraft(painter)
+        self._paint_replay_route(painter)
+        self._paint_replay_emitters(painter)
+        self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_scale_bar(painter)
 
@@ -770,20 +848,28 @@ class MapView(QWidget):
             p2 = self._to_pixel(*points[i])
             painter.drawLine(p1, p2)
 
-    def _paint_aircraft(self, painter: QPainter) -> None:
-        if not self._has_aircraft:
-            return
-        pos = self._to_pixel(*self._aircraft_pos)
-
+    def _paint_aircraft_icon(
+        self, painter: QPainter, pos: QPointF, heading_deg: float, fill_color: QColor, outline_color: QColor, label: str
+    ) -> None:
+        """Shared "rotated airplane glyph + halo + upright label" renderer
+        behind _paint_aircraft (the live main aircraft) and
+        _paint_replay_position (replay's own main-aircraft marker) -
+        session 28 code-review cleanup, extracted after those two were
+        found to be a near-verbatim copy of each other differing only in
+        color/label (same "extract a shared parameterized painter" pattern
+        _paint_point_trail already used for the trail-drawing side of this
+        file). A future tweak to the icon shape/halo size/label offset now
+        only needs to change here, not in two places that could quietly
+        drift out of sync."""
         painter.save()
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 40)))
+        painter.setBrush(QBrush(QColor(fill_color.red(), fill_color.green(), fill_color.blue(), 40)))
         painter.drawEllipse(pos, 16, 16)
 
         painter.translate(pos)
-        painter.rotate(self._aircraft_heading)
-        painter.setPen(QPen(QColor(20, 30, 40), 1))
-        painter.setBrush(QBrush(QColor(255, 255, 255)))
+        painter.rotate(heading_deg)
+        painter.setPen(QPen(outline_color, 1))
+        painter.setBrush(QBrush(fill_color))
         painter.drawPolygon(_AIRCRAFT_ICON)
         painter.restore()
 
@@ -793,8 +879,80 @@ class MapView(QWidget):
         font.setPointSize(8)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(QPen(QColor(255, 255, 255)))
-        painter.drawText(pos + QPointF(11, -11), _MAIN_AIRCRAFT_LABEL)
+        painter.setPen(QPen(fill_color))
+        painter.drawText(pos + QPointF(11, -11), label)
+
+    def _paint_aircraft(self, painter: QPainter) -> None:
+        if not self._has_aircraft:
+            return
+        pos = self._to_pixel(*self._aircraft_pos)
+        self._paint_aircraft_icon(
+            painter, pos, self._aircraft_heading,
+            QColor(255, 255, 255), QColor(20, 30, 40), _MAIN_AIRCRAFT_LABEL,
+        )
+
+    def _paint_replay_route(self, painter: QPainter) -> None:
+        """The whole loaded session's path, drawn once at a uniform
+        (non-fading) alpha - unlike _paint_point_trail's fade-by-age, a
+        replay route isn't "growing live", it's a fixed, already-complete
+        recording, so there's no "older" end to fade. Decimation happens
+        once in set_replay_route, not here - see that method's own
+        docstring. Every segment shares one pen (no per-segment color
+        fade, unlike the live trail), so this projects straight to a
+        QPolygonF and draws it in one drawPolyline call instead of a
+        drawLine-per-segment loop - half the _to_pixel calls, and no
+        per-frame Python loop for something a single Qt call already
+        does."""
+        if len(self._replay_route_points) < 2:
+            return
+        pen = QPen(QColor(_REPLAY_COLOR.red(), _REPLAY_COLOR.green(), _REPLAY_COLOR.blue(), 150))
+        pen.setWidth(2)
+        pen.setStyle(Qt.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        polyline = QPolygonF([self._to_pixel(*p) for p in self._replay_route_points])
+        painter.drawPolyline(polyline)
+
+    def _paint_replay_position(self, painter: QPainter) -> None:
+        if self._replay_pos is None:
+            return
+        pos = self._to_pixel(*self._replay_pos)
+        self._paint_aircraft_icon(
+            painter, pos, self._replay_heading,
+            _REPLAY_COLOR, QColor(20, 10, 30), _REPLAY_LABEL,
+        )
+
+    def _paint_replay_emitters(self, painter: QPainter) -> None:
+        """The non-SUT emitters that were present during the recorded
+        session (session 28: "everything should be shown in replay", not
+        just the main aircraft's own path) - reuses the exact glyph/color
+        each MarkerKind already gets on the live map (_draw_marker_glyph /
+        _MARKER_COLORS, both also used by _paint_markers) so a replayed
+        static/airborne/marine/ship emitter looks identical to a live one
+        of that kind, rather than inventing a separate replay-only style."""
+        if not self._replay_emitters:
+            return
+        font = QFont()
+        font.setPointSize(8)
+        painter.setFont(font)
+        for lat, lon, _heading_deg, kind_value, name in self._replay_emitters.values():
+            try:
+                kind = MarkerKind(kind_value)
+            except ValueError:
+                # A logged kind string that no longer matches any current
+                # MarkerKind member (an old/foreign flightgear_logs.sqlite3,
+                # or a MarkerKind renamed since that row was written) -
+                # skip just this one marker rather than raising out of
+                # paintEvent, which would otherwise repeat on every repaint
+                # (10Hz+ while a replay with that session is loaded).
+                continue
+            pos = self._to_pixel(lat, lon)
+            color = _MARKER_COLORS[kind]
+            painter.setPen(QPen(QColor(10, 10, 10, 180), 1))
+            painter.setBrush(QBrush(color))
+            self._draw_marker_glyph(painter, kind, pos)
+            painter.setPen(QPen(QColor(230, 230, 230)))
+            painter.drawText(pos + QPointF(9, 4), name)
 
     def _paint_target_line(self, painter: QPainter) -> None:
         if self._target_pos is None or not self._has_aircraft:

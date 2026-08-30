@@ -122,3 +122,23 @@ def destination_point_deg(lat1: float, lon1: float, bearing_deg: float, distance
     # for a point that crosses the antimeridian) - equivalent to the more
     # common "+540 % 360 - 180" idiom for wrapping into a signed range.
     return math.degrees(phi2), (math.degrees(lambda2) + 540) % 360 - 180
+
+
+def angle_diff_deg(from_deg: float, to_deg: float) -> float:
+    """Signed shortest-path angular difference from from_deg to to_deg, in
+    (-180, 180]: positive means to_deg is clockwise/right of from_deg,
+    negative means counter-clockwise/left - e.g. angle_diff_deg(350, 10) is
+    +20 (a turn through north), not -340 (backwards through south). The
+    standard "+180, mod 360, -180" wraparound idiom, factored out here
+    (session 25 - found live-duplicated three ways: this module's own
+    Angle of Arrival math in emitters.py's compute_aoa_deg, the Navigation
+    panel's heading-error calc in main_window.py's _on_sample, and session
+    replay's heading interpolation) rather than left as an unlabeled
+    one-liner repeated wherever two headings/bearings need comparing.
+
+    Worked example (same one compute_aoa_deg's own docstring already
+    verified this formula against, before it existed as a shared
+    function): from_deg=0 (north), to_deg=90 (east) -> +90 (right turn);
+    from_deg=0, to_deg=270 (west) -> -90 (left turn).
+    """
+    return ((to_deg - from_deg + 180) % 360) - 180
