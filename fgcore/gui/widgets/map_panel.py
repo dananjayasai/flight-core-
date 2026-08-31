@@ -318,6 +318,9 @@ class MapPanel(QWidget):
     def set_markers(self, markers: list[MapMarker]) -> None:
         self.map_view.set_markers(markers)
 
+    def set_reference_markers(self, markers: list[MapMarker]) -> None:
+        self.map_view.set_reference_markers(markers)
+
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
 

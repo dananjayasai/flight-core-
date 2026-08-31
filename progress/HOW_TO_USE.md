@@ -160,11 +160,15 @@ selected** - a compact transport bar (only live once a session is loaded):
   loaded).
 - **Place names and borders overlay** (session 31): the same script with
   `--layer labels` added (e.g. `python scripts\fetch_map_tiles.py --region
-  india --min-zoom 8 --max-zoom 12 --layer labels`) downloads a second,
+  india --min-zoom 4 --max-zoom 11 --layer labels`) downloads a second,
   much lighter tile set (city/town names, political borders) into
   `fgcore/data/label_tile_cache/`, drawn directly on top of the satellite
   imagery wherever both are cached - the "satellite with labels" look. Purely
   additive: skip it and the map looks exactly as before, just unlabeled.
+  **Fetch it for the same region/zoom range you fetched imagery for** - a
+  label tile only ever draws on top of an imagery tile that's also cached
+  at that exact zoom, so labels fetched for a zoom level with no matching
+  imagery will silently never show up.
 - **Airport names** (session 31): major airports (`fgcore/data/major_
   airports.csv`) now show up on the map automatically, with their name
   labeled once you're zoomed in close enough (same "not on top of each

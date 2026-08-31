@@ -17,7 +17,7 @@ Mouse wheel zooms toward the cursor; left-drag pans.
 
 import math
 from collections import deque
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -180,6 +180,20 @@ class MapView(QWidget):
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
         self._markers: list[MapMarker] = []
+        # Always-present, non-removable reference data (e.g. bulk-loaded
+        # major airports) - kept OUT of self._markers deliberately (session
+        # 31 code review): folding them into the same list that
+        # _refresh_markers() rebuilds broke _marker_at's hit-testing (an
+        # airport marker could shadow a user's own marker at the same spot,
+        # silently hiding "Remove") and tied static reference data to
+        # _refresh_markers()'s hot-path callers (e.g. the 250ms airborne-
+        # emitter tick), forcing a full static-layer rebuild through 120+
+        # extra markers on every call. Set once via set_reference_markers()
+        # instead of being recomputed on every refresh; painted underneath
+        # self._markers (see _paint_markers) so a coincident user marker is
+        # never visually hidden; excluded from _marker_at on purpose so
+        # they can never be selected for removal in the first place.
+        self._reference_markers: list[MapMarker] = []
         self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
         # Per-airborne-emitter trails (session 19, user's own explicit ask
         # for "trails for SUT and airborne emitter as well") - keyed by
@@ -377,6 +391,14 @@ class MapView(QWidget):
 
     def set_markers(self, markers: list[MapMarker]) -> None:
         self._markers = markers
+        self._invalidate_static()
+
+    def set_reference_markers(self, markers: list[MapMarker]) -> None:
+        """Always-present, non-removable markers (e.g. bulk-loaded major
+        airports) - see the field comment on self._reference_markers for
+        why these are kept separate from set_markers(). Expected to be
+        called once with a static list, not on every marker refresh."""
+        self._reference_markers = markers
         self._invalidate_static()
 
     def set_show_aircraft_trail(self, enabled: bool) -> None:
@@ -824,34 +846,43 @@ class MapView(QWidget):
             )
 
     def _load_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
+        return self._load_cached_pixmap(
+            self._tile_pixmap_cache, self._tile_cache_dir, "jpg", zoom, tile_x, tile_y
+        )
+
+    def _load_label_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
+        return self._load_cached_pixmap(
+            self._label_tile_pixmap_cache, self._label_tile_cache_dir, "png", zoom, tile_x, tile_y
+        )
+
+    @staticmethod
+    def _load_cached_pixmap(
+        cache: dict[tuple[int, int, int], QPixmap | None],
+        cache_dir: str | None,
+        ext: str,
+        zoom: int,
+        tile_x: int,
+        tile_y: int,
+    ) -> QPixmap | None:
+        """Shared by _load_tile_pixmap/_load_label_tile_pixmap (imagery and
+        label overlay use the identical {z}/{x}/{y}.ext layout, differing
+        only in cache dict/dir/extension - session 31 code review found
+        these as two independently-maintained copies of the same logic)."""
         key = (zoom, tile_x, tile_y)
-        if key in self._tile_pixmap_cache:
-            return self._tile_pixmap_cache[key]
-        path = Path(self._tile_cache_dir) / str(zoom) / str(tile_x) / f"{tile_y}.jpg"
+        if key in cache:
+            return cache[key]
+        path = Path(cache_dir) / str(zoom) / str(tile_x) / f"{tile_y}.{ext}"
         pixmap = QPixmap(str(path)) if path.is_file() else None
         if pixmap is not None and pixmap.isNull():
             pixmap = None
         # Caches misses too (None), not just hits - avoids re-statting the
         # same missing tile from disk every static-layer rebuild. Cleared
-        # by set_tile_cache_dir(), so a fetch_map_tiles.py run completed
-        # while FlightCore is already open needs a cache-dir toggle (or
-        # restart) to pick up newly-downloaded tiles - a known, minor gap,
-        # not worth extra invalidation complexity for.
-        self._tile_pixmap_cache[key] = pixmap
-        return pixmap
-
-    def _load_label_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
-        key = (zoom, tile_x, tile_y)
-        if key in self._label_tile_pixmap_cache:
-            return self._label_tile_pixmap_cache[key]
-        path = Path(self._label_tile_cache_dir) / str(zoom) / str(tile_x) / f"{tile_y}.png"
-        pixmap = QPixmap(str(path)) if path.is_file() else None
-        if pixmap is not None and pixmap.isNull():
-            pixmap = None
-        # Caches misses too (None), not just hits - same rationale as
-        # _load_tile_pixmap's identical cache. Cleared by
-        # set_label_tile_cache_dir().
-        self._label_tile_pixmap_cache[key] = pixmap
+        # by set_tile_cache_dir()/set_label_tile_cache_dir(), so a
+        # fetch_map_tiles.py run completed while FlightCore is already
+        # open needs a cache-dir toggle (or restart) to pick up newly-
+        # downloaded tiles - a known, minor gap, not worth extra
+        # invalidation complexity for.
+        cache[key] = pixmap
         return pixmap
 
     def _paint_trail(self, painter: QPainter) -> None:
@@ -1045,7 +1076,11 @@ class MapView(QWidget):
         cull_rect = self.rect().adjusted(
             -_CULL_MARGIN_PX, -_CULL_MARGIN_PX, _CULL_MARGIN_PX, _CULL_MARGIN_PX
         )
-        for marker in self._markers:
+        # Reference markers first, user markers last - so a user-placed
+        # marker sitting at the same spot as a reference one (e.g. an
+        # emitter placed at a major airport) always paints on top instead
+        # of being visually hidden underneath it.
+        for marker in chain(self._reference_markers, self._markers):
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue

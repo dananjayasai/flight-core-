@@ -7,7 +7,115 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 31) - Map-accuracy investigation (no bug found); India tile cache deepened to zoom 12; place-name/border overlay and airport labels added to the map
+## 2026-08-31 (session 32) - Code review of session 31's map-labels/airports feature: 6 real bugs found and fixed
+
+User ask: "check for any bugs and glitches fix them all" - a 10-angle
+parallel review (line-by-line, removed-behavior, cross-file, language-
+pitfall, wrapper-correctness, reuse, simplification, efficiency, altitude,
+conventions) of commit `7a83766c` (session 31's map-labels/airports diff),
+scoped to the actual code changes rather than the surrounding tile-cache
+commits.
+
+**The one significant finding: merging bulk airport markers into the same
+list `_refresh_markers()` rebuilds was the wrong design, not just risky -
+it broke three separate things at once**, all traced back to the same root
+cause and fixed together:
+
+1. **Hit-testing shadowing.** `MapView._marker_at` picks whichever marker
+   is closest to a click with no removability priority. Airports were
+   appended after user markers with no dedup, so a user marker placed at
+   or near a bundled airport (a natural thing to do - airports are the
+   obvious landmarks) could resolve to the airport instead when
+   right-clicking to remove it - since airports carry `id=None`,
+   `contextMenuEvent` would then silently omit "Remove" entirely, with no
+   way to delete that marker from the map at that spot.
+2. **Z-order.** Airports were always painted last (on top), so a user
+   marker placed at the *exact* coordinates of a bundled airport would be
+   visually hidden underneath the airport's glyph.
+3. **Hot-path invalidation.** `_on_airborne_emitter_tick` calls
+   `_refresh_markers()` every 250ms whenever any airborne emitter is
+   moving, for the whole duration of any pattern/route flight.
+   Concatenating the 120-row airport list into that method's output meant
+   `set_markers()` -> `_invalidate_static()` forced a full static-layer
+   rebuild through all 120 never-moving airports up to 4x/second - wasted
+   work today, and one that would scale badly if `major_airports.csv` is
+   ever regenerated from the full `apt.dat` (its own docstring already
+   suggests that's plausible).
+
+**Fix**: gave `MapView` a genuinely separate `set_reference_markers()` /
+`self._reference_markers` list, set *once* (`MainWindow.__init__`, right
+after loading `self._major_airports`) instead of being recomputed on every
+`_refresh_markers()` call. `_paint_markers` now paints reference markers
+first and user markers last (so a coincident user marker is never hidden),
+and `_marker_at` only ever searches `self._markers` - reference markers are
+structurally excluded from hit-testing, not just skipped via an `id is
+None` check after the fact. `_refresh_markers()` itself reverted to just
+`self._marker_store.load_all()`.
+
+A related finding worth recording even though nothing needed changing for
+it now: a prior, deliberate commit (`9ef7f085`) had explicitly *removed*
+bulk airport map markers ("the map now only carries user-added points and
+emitters... airports are found/added [in Route Manager] by name or ICAO
+instead") for exactly this kind of clutter/collision reason - a comment to
+that effect still sat in `route_manager_panel.py`, now factually false.
+Session 31's airport-labels feature was an explicit, approved user request
+this session ("Both" place-names-and-airports, "yes go ahead" on the
+design), so the decision wasn't reversed - just re-scoped (zoom-gated text,
+now a proper separate reference layer instead of a flat marker-list flood).
+Updated that comment to explain the current state and point here instead
+of leaving it contradicting the code next to it.
+
+**Other real bugs fixed, smaller in scope:**
+
+- `MainWindow._load_persisted_background` had a **pre-existing** bug (not
+  introduced by session 31, but directly relevant since it also gates the
+  new label-cache detection): if a persisted custom background image had
+  been moved/deleted, the failed-load cleanup branch still hit an
+  unconditional `return`, skipping the tile-cache/label-cache auto-detect
+  fallback entirely for that run. Fixed: only return on a successful load;
+  otherwise clear the stale record and fall through.
+- `scripts/fetch_map_tiles.py`'s own module docstring had two usage
+  examples with **mismatched zoom ranges** (imagery `4-11`, labels
+  `8-12`) - exactly the setup that makes label tiles silently never
+  render, since `map_view.py` only draws a label tile on top of an
+  imagery tile that's *also* cached at that same zoom (an overlay needs
+  imagery underneath it). Fixed the example to match, and added an
+  explicit sentence spelling out the "fetch both layers for the same
+  region/zoom range" requirement.
+
+**Cleanup fixes** (reuse/simplification, corroborated by multiple review
+angles): `_load_tile_pixmap`/`_load_label_tile_pixmap` were near-identical
+copy-paste implementations - unified into one `_load_cached_pixmap` helper
+parameterized by cache dict/dir/extension. The "does this cache dir have
+content" check (duplicated for imagery vs. labels in
+`_load_persisted_background`) is now a single `_dir_has_content()` helper.
+Removed `TILE_URL`/`OUT_DIR` module constants in `fetch_map_tiles.py`,
+which became dead indirection once `LAYERS["imagery"]` existed and nothing
+else referenced them.
+
+**Findings surfaced but deliberately left alone**, with reasoning: (1) a
+latent aliasing hazard where `MarkerStore.add()`'s in-place `marker.id = `
+mutation could corrupt a shared reference-airport object if some future
+feature ever passed one to `add()` - currently unreachable, and
+structurally less likely now that reference markers live in their own
+list; (2) `load_major_airports()` now runs eagerly at startup instead of
+lazily on first lookup, so a malformed CSV would fail app launch instead of
+one lookup - accepted since the file is git-committed, generated by our
+own `scripts/build_airport_list.py`, not user-edited at runtime; (3) the
+cached airport list won't reflect a CSV regenerated while FlightCore is
+already running until restart - same accepted tradeoff the pre-existing
+`DEFAULT_TILE_CACHE_DIR` auto-detect already has; (4) `RouteManagerPanel`
+and `MainWindow` each independently load the same CSV at startup into two
+separate lists - real but sub-millisecond and always consistent in
+practice, not worth reordering two panels' construction to fix.
+
+Verified via a new offscreen test script covering all of the above
+directly (a user marker placed at an airport's exact coordinates still
+wins hit-testing; repeated `_refresh_markers()` calls don't re-touch the
+reference layer; a failed custom-background load falls through instead of
+returning early) plus the full pre-existing map/marker/airport test suite,
+all still green (one test updated to check the new, correct location -
+`_reference_markers` instead of `_markers` - for where airports live).
 
 Three related user asks about the map: "can u check whether the map is
 matching up with flight gear cause i feel its off", a follow-up "its should

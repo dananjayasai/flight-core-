@@ -111,6 +111,16 @@ DEFAULT_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile
 # same auto-detect-if-content-exists treatment, but never on its own
 # (an overlay is meaningless without the base imagery under it).
 DEFAULT_LABEL_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "label_tile_cache"
+
+
+def _dir_has_content(path: Path) -> bool:
+    """Cheap "has this been fetched at all" check shared by every
+    DEFAULT_*_TILE_CACHE_DIR auto-detect below - checking just the
+    top-level entries exist is enough, without an expensive recursive
+    scan of every tile file at startup."""
+    return path.is_dir() and next(path.iterdir(), None) is not None
+
+
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # Raised from 1000 to 250 (session 22, user report: emitter motion "going
 # like a slideshow") - now safe to run faster than the old 1Hz for two
@@ -493,8 +503,12 @@ class MainWindow(QMainWindow):
         # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
         # always shown on the map alongside whatever the user has placed -
         # loaded once here rather than re-reading the CSV on every
-        # _refresh_markers()/_lookup_airport_coords() call.
+        # _refresh_markers()/_lookup_airport_coords() call. Pushed to the
+        # map once via set_reference_markers(), NOT folded into
+        # _refresh_markers()'s own marker list - see that method's comment
+        # for why (session 31 code review: hit-testing + hot-path issues).
         self._major_airports = load_major_airports()
+        self._map_panel.set_reference_markers(self._major_airports)
 
         # Polls FlightGear's actual autopilot state over telnet while
         # connected, so the panel reflects reality instead of only the last
@@ -1625,12 +1639,16 @@ class MainWindow(QMainWindow):
 
     def _refresh_markers(self) -> None:
         # Major airports (self._major_airports) are reference data, not
-        # user-managed state - always included alongside whatever the user
-        # has actually placed. They come back with id=None (see
-        # fgcore.mapping.airports.load_major_airports), which is exactly
-        # what MapView.contextMenuEvent already checks before offering
-        # "Remove", so they can't be deleted through that menu by mistake.
-        markers = self._marker_store.load_all() + self._major_airports
+        # user-managed state - pushed to the map separately, once, via
+        # set_reference_markers() (see __init__), NOT concatenated into
+        # this list. An earlier version of this method did concatenate
+        # them here; code review (session 31) found that broke marker
+        # hit-testing (a nearby airport could shadow a user's own marker,
+        # silently hiding "Remove") and tied 120 static markers to this
+        # method's hot-path callers (e.g. the 250ms airborne-emitter
+        # tick), forcing a full static-layer rebuild through all of them
+        # on every call.
+        markers = self._marker_store.load_all()
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
 
@@ -2264,22 +2282,26 @@ class MainWindow(QMainWindow):
     def _load_persisted_background(self) -> None:
         background = self._background_store.load()
         if background is not None:
-            if not self._map_panel.load_background(background):
-                self._background_store.clear()
-            return
+            if self._map_panel.load_background(background):
+                return
+            # The persisted image is gone/unreadable (e.g. moved or
+            # deleted since it was loaded) - clear the stale record and
+            # fall through to the tile-cache/India-image auto-detect
+            # below instead of leaving the map blank for this run (a real
+            # bug found in session 31 code review: this used to `return`
+            # unconditionally here, skipping that fallback entirely).
+            self._background_store.clear()
 
         # No user-chosen custom image - prefer the real-world tile cache
         # (scripts/fetch_map_tiles.py, session 13) if it's been fetched,
         # since that's real high-resolution imagery covering wherever it
-        # was fetched for, not just India. Checking just the top-level zoom
-        # subdirectories exist is enough to know there's *something* cached,
-        # without an expensive recursive scan of every tile file at startup.
-        if DEFAULT_TILE_CACHE_DIR.is_dir() and next(DEFAULT_TILE_CACHE_DIR.iterdir(), None) is not None:
+        # was fetched for, not just India.
+        if _dir_has_content(DEFAULT_TILE_CACHE_DIR):
             self._map_panel.set_tile_cache_dir(str(DEFAULT_TILE_CACHE_DIR))
             # Overlay is optional - only set when it actually has content,
             # so an unfetched label cache just means unlabeled imagery
             # rather than a dir full of misses being checked every tile.
-            if DEFAULT_LABEL_TILE_CACHE_DIR.is_dir() and next(DEFAULT_LABEL_TILE_CACHE_DIR.iterdir(), None) is not None:
+            if _dir_has_content(DEFAULT_LABEL_TILE_CACHE_DIR):
                 self._map_panel.set_label_tile_cache_dir(str(DEFAULT_LABEL_TILE_CACHE_DIR))
             return
 

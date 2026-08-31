@@ -77,9 +77,15 @@ class RouteManagerPanel(QWidget):
         self._status_labels: dict[str, QLabel] = {}
 
         # -- airport picker (search-as-you-type; replaces the old bulk
-        # "Load FG Airports" map-marker flood - the map now only carries
-        # user-added points and emitters, and airports are found/added
-        # here by name or ICAO instead) --------------------------------------
+        # "Load FG Airports" map-marker flood - originally the map carried
+        # only user-added points and emitters, with airports found/added
+        # here by name or ICAO instead. Session 31 put airports back on
+        # the map too, per explicit user request, but as a separate
+        # zoom-gated reference layer - MapView.set_reference_markers(),
+        # not the marker-store-backed list this panel's own picker
+        # doesn't touch - so that decision isn't reversed, just narrowed:
+        # this search field is still the only way to find/add an airport
+        # to a route) --------------------------------------
 
         self._airports = load_major_airports()
         airport_labels = [a.name for a in self._airports]  # "ICAO Full Name"

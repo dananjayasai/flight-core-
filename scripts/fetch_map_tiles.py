@@ -15,7 +15,12 @@ Esri's Reference/World_Boundaries_and_Places service instead - mostly-
 transparent PNGs of place names and political borders, addressed by the
 exact same z/x/y grid as the imagery so map_view.py can draw one directly
 on top of the other. Saved to a separate directory (label_tile_cache/)
-so it never collides with or overwrites imagery tiles.
+so it never collides with or overwrites imagery tiles. map_view.py only
+ever draws a label tile on top of an imagery tile that's ALSO cached for
+that exact zoom level (an overlay is meaningless without imagery under
+it) - fetch labels for the same region and zoom range you fetched
+imagery for, or label tiles you download for a zoom level with no
+matching imagery will silently never render.
 
 "The whole world at maximum precision" is not practically downloadable -
 tile count roughly quadruples per zoom level (2**zoom tiles per side), so
@@ -30,7 +35,7 @@ interrupted run can just be re-run to pick up where it left off.
 Usage:
     python scripts/fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11
     python scripts/fetch_map_tiles.py --min-lat 18.8 --max-lat 19.3 --min-lon 72.7 --max-lon 73.1 --min-zoom 4 --max-zoom 16
-    python scripts/fetch_map_tiles.py --region india --min-zoom 8 --max-zoom 12 --layer labels
+    python scripts/fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11 --layer labels
 """
 
 import argparse
@@ -50,10 +55,6 @@ from fgcore.mapping.web_mercator import lonlat_to_tile  # noqa: E402
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "fgcore" / "data"
 
-TILE_URL = "https://server.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-
-OUT_DIR = _DATA_DIR / "tile_cache"
-
 # Layer definitions: url (same {z}/{y}/{x} XYZ addressing for both), the
 # on-disk directory, file extension, and a typical-file-size range used
 # only for the printed pre-download estimate (imagery tiles are photos;
@@ -61,8 +62,8 @@ OUT_DIR = _DATA_DIR / "tile_cache"
 # magnitude lighter - sampled live against the real service, not guessed).
 LAYERS = {
     "imagery": {
-        "url": TILE_URL,
-        "out_dir": OUT_DIR,
+        "url": "https://server.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        "out_dir": _DATA_DIR / "tile_cache",
         "ext": "jpg",
         "typical_kb": (15, 80),
     },
