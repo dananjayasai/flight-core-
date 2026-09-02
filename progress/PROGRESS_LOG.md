@@ -7,7 +7,59 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 33) - Real SUT pattern-following (replacing broken polygon-chasing), realistic emitter banking, custom emitter models, Clear Map fix, emitter-not-in-FlightGear diagnostic
+## 2026-08-31 (session 34) - Fixed airborne emitters going "start stop start stop" (session 33's roll_deg addition tipped an existing per-tick telnet cost over the model's interpolation window)
+
+Live user report, immediately after testing session 33's changes: "so the
+emitter is going like start stop start stop why is that".
+
+**Root cause, found by re-reading `telnet_client.py`'s `set()`/
+`_drain_pending()` closely.** Every single `client.set()` call blocks
+waiting for FlightGear to flush its dangling `/> ` prompt back - a real
+round trip against FlightGear's own per-frame telnet servicing (the same
+~0.3-0.4s figure `AutopilotController._submit`'s docstring already
+measured, from session 21's original investigation). `set_airborne_
+emitter_position`'s `action` closure issued these calls **sequentially,
+each waiting for the previous one's drain before sending the next** - 5
+of them before session 33 (active, lat, lon, alt, heading), 6 after
+`roll_deg` was added. Six real round trips back-to-back can easily add
+up to more than a second, comfortably exceeding `flightcore_emitters.
+nas`'s own `FLIGHTCORE_EMITTER_INTERP_DURATION_SEC` (0.4s): the model
+finishes easing to the last position and sits frozen for however much
+longer the rest of that tick's round trips take, then jumps and eases
+again the instant the next (very late) update finally lands - repeating
+every tick. That's exactly a start-stop-start-stop stutter, not smooth
+motion. The 5-call version was likely already close to this edge; adding
+a 6th call was what pushed it over.
+
+**Fix**: `AutopilotController` now memoizes the last (active, lat, lon,
+altitude, heading, roll) actually sent per slot (`_last_sent_emitter_
+state`) and only includes the fields that genuinely changed in each
+action - "active" needs sending exactly once per activation, never
+again; altitude is constant for the entire time an emitter flies level
+(always, today - no climb feature exists); a coordinated-turn bank angle
+(`compute_bank_deg`) is exactly constant for an entire arc segment, not
+just one instant, since it only depends on that segment's fixed radius
+and the emitter's fixed speed. In the common steady-turn or straight-leg
+case this cuts a tick's real telnet round trips from 5-6 down to just
+**2** (lat+lon, the only fields that genuinely change every tick for
+anything actually moving) - well under the 0.4s interpolation budget.
+`clear_airborne_emitter` invalidates the memo for its slot (a real
+correctness requirement, not just an optimization detail - without this,
+reactivating a cleared slot would see "active" as still true from before
+the clear and wrongly skip resending it, leaving the emitter stuck
+invisible in FlightGear despite FlightCore itself believing it's active).
+A fully-unchanged call now queues no action at all.
+
+Verified with a 6-case test against `AutopilotController` directly (no
+GUI needed): the first call for a slot sends all 6 fields; an unchanged
+altitude/heading/roll/active with only lat/lon actually moved sends just
+those 2; a genuinely changed roll/heading is resent while a still-
+unchanged altitude isn't; a fully-unchanged call queues nothing; clearing
+then reactivating a slot correctly resends "active"; two different slots
+are memoized independently. Full pre-existing regression suite (13
+scripts, including two updated to clean up marker-store rows they left
+behind for a previous test's own "DB is empty" precondition to trip on -
+a pure test-isolation gap, not a product bug) still green.
 
 Large user ask, several distinct real bugs plus feature requests bundled
 together: "checked with the sut pre made pattern and after see it feels

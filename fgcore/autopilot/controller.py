@@ -255,6 +255,11 @@ class AutopilotController(QObject):
         self._queue: "queue.Queue[str | object]" = queue.Queue()
         self._pending: dict[str, "_Command"] = {}
         self._pending_lock = threading.Lock()
+        # Per-slot memo of the last (active, lat, lon, alt, heading, roll)
+        # tuple actually included in a submitted set_airborne_emitter_
+        # position() action - see that method's own docstring (session 33
+        # fix, "emitter going start-stop-start-stop") for why this exists.
+        self._last_sent_emitter_state: dict[int, tuple] = {}
         self._thread = QThread()
         self.moveToThread(self._thread)
         self._thread.started.connect(self._run)
@@ -344,14 +349,61 @@ class AutopilotController(QObject):
         add another real telnet round-trip's worth of cost (see _submit's
         own docstring on how tight that budget already is) for zero
         visible effect. Add it here if a climb-capable pattern is ever
-        built."""
+        built.
+
+        REAL BUG found live (session 33, user report: emitter motion
+        "going like start stop start stop" after roll_deg was added):
+        client.set() blocks on its own drain for each call (telnet_client.
+        py's TelnetPropertyClient.set/_drain_pending - a real per-call
+        round trip against FlightGear's own per-frame telnet servicing,
+        same ~0.3-0.4s figure _submit's docstring already measured), and
+        this action used to issue FIVE of them sequentially every single
+        tick (six once roll_deg was added) - "active" needlessly resent
+        every tick forever after the first (it never changes once true),
+        and altitude/heading/roll are very often IDENTICAL to the
+        previous tick too (constant-altitude flight; a coordinated-turn
+        bank angle is exactly constant for the whole time a segment's
+        radius/speed don't change, i.e. an entire arc, not just one
+        instant). Six real round trips in a row can easily exceed
+        flightcore_emitters.nas's own 0.4s interpolation window
+        (FLIGHTCORE_EMITTER_INTERP_DURATION_SEC) - the model finishes
+        easing to the last position and sits frozen for however much
+        longer the rest of that tick's round trips take, then jumps/eases
+        again the instant the next one lands: exactly a start-stop-start-
+        stop stutter, not smooth motion.
+
+        Fixed by only including the fields that actually changed since
+        the last call for this slot (memoized in
+        self._last_sent_emitter_state) - lat/lon still go out every real
+        tick (a moving emitter's position always changes), but "active"
+        now goes out exactly once per activation, and altitude/heading/
+        roll are skipped whenever they're unchanged, which is most ticks
+        for a level, constant-radius-turn (or straight-line) emitter."""
+        desired = {
+            "active": True, "lat": lat_deg, "lon": lon_deg,
+            "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg,
+        }
+        last = self._last_sent_emitter_state.get(slot)
+        fields: list[tuple[str, object]] = []
+        if last is None or last["active"] is not True:
+            fields.append((_airborne_emitter_path(slot, "active"), "1"))
+        if last is None or last["lat"] != lat_deg:
+            fields.append((_airborne_emitter_path(slot, "position/latitude-deg"), lat_deg))
+        if last is None or last["lon"] != lon_deg:
+            fields.append((_airborne_emitter_path(slot, "position/longitude-deg"), lon_deg))
+        if last is None or last["alt"] != altitude_ft:
+            fields.append((_airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft))
+        if last is None or last["heading"] != heading_deg:
+            fields.append((_airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg))
+        if last is None or last["roll"] != roll_deg:
+            fields.append((_airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg))
+        self._last_sent_emitter_state[slot] = desired
+        if not fields:
+            return
+
         def action(client: TelnetPropertyClient):
-            client.set(_airborne_emitter_path(slot, "active"), "1")
-            client.set(_airborne_emitter_path(slot, "position/latitude-deg"), lat_deg)
-            client.set(_airborne_emitter_path(slot, "position/longitude-deg"), lon_deg)
-            client.set(_airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft)
-            client.set(_airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg)
-            client.set(_airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg)
+            for path, value in fields:
+                client.set(path, value)
         self._submit(action, f"airborne_emitter_set:{slot}")
 
     def clear_airborne_emitter(self, slot: int) -> None:
@@ -369,7 +421,16 @@ class AutopilotController(QObject):
         ever fading out if the aircraft happened to fly more than the
         model's own ~15km visibility range away from that spot. Now
         actually reverses the registration (position back to 0,0, not
-        just the property FlightCore itself was the only thing reading)."""
+        just the property FlightCore itself was the only thing reading).
+
+        Also invalidates this slot's set_airborne_emitter_position()
+        change-detection memo (session 33) - without this, a later
+        reactivation of the same slot would see its memoized "active" as
+        still True from before the clear and wrongly skip resending
+        "active"=1, leaving the emitter stuck invisible in FlightGear
+        despite FlightCore itself believing it's active."""
+        self._last_sent_emitter_state.pop(slot, None)
+
         def action(client: TelnetPropertyClient) -> None:
             client.set(_airborne_emitter_path(slot, "position/latitude-deg"), 0.0)
             client.set(_airborne_emitter_path(slot, "position/longitude-deg"), 0.0)
