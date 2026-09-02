@@ -32,6 +32,7 @@ _AIRCRAFT_ID_KEY = "aircraft_id"
 _CUSTOM_AIRCRAFT_DIR_KEY = "custom_aircraft_dir_path"
 _EMITTER_MODEL_PATH_KEY = "emitter_model_path"
 _EMITTER_CHASE_VIEW_ENABLED_KEY = "emitter_chase_view_enabled"
+_AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
@@ -112,6 +113,19 @@ class AppSettingsStore:
 
     def set_emitter_chase_view_enabled(self, enabled: bool) -> None:
         self._set(_EMITTER_CHASE_VIEW_ENABLED_KEY, "1" if enabled else "0")
+
+    def get_auto_start_engine_enabled(self) -> bool:
+        """Whether to add --prop:/sim/presets/running=true when launching
+        FlightGear via FlightCore's own launcher (session 37, user ask:
+        "auto start button for sut") - off by default. This is a
+        JSBSim-documented FDM preset property (confirmed, not guessed) that
+        starts the aircraft with engine(s) already running instead of
+        cold-and-dark; it's best-effort since not every aircraft's FDM/
+        startup logic honors it the same way."""
+        return self._get(_AUTO_START_ENGINE_ENABLED_KEY) == "1"
+
+    def set_auto_start_engine_enabled(self, enabled: bool) -> None:
+        self._set(_AUTO_START_ENGINE_ENABLED_KEY, "1" if enabled else "0")
 
     # -- generic key/value plumbing --------------------------------------------
 

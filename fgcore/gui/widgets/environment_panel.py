@@ -85,6 +85,7 @@ class EnvironmentPanel(QWidget):
     turbulence_apply_requested = Signal(float)  # magnitude_norm (0-1)
     clouds_apply_requested = Signal(list)  # list[(coverage, elevation_ft, thickness_ft)]
     clear_clouds_requested = Signal()
+    time_of_day_requested = Signal(str)  # "morning" / "noon" / "evening" / "night"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -127,6 +128,24 @@ class EnvironmentPanel(QWidget):
         weather_toggle_row.addStretch(1)
         weather_toggle_row.addWidget(clear_preset_btn)
         weather_toggle_row.addWidget(stormy_preset_btn)
+
+        # -- Time of day (session 37, user ask: "time settings like morning
+        # noon evening night options in fuel weather") - one-click presets,
+        # same spirit as Clear Skies/Stormy Weather above. Best-effort (see
+        # AutopilotController.set_time_of_day's docstring) - live-writes
+        # /sim/time/gmt using the aircraft's current longitude to roughly
+        # match the chosen local time of day, so it doesn't need Manual
+        # Weather Control on and isn't affected by it.
+        time_of_day_group = QGroupBox("Time of Day")
+        time_of_day_layout = QHBoxLayout(time_of_day_group)
+        for label, key in (("Morning", "morning"), ("Noon", "noon"), ("Evening", "evening"), ("Night", "night")):
+            btn = QPushButton(label)
+            btn.setToolTip(
+                f"Sets the sim's GMT clock so it's roughly {label.lower()} at the aircraft's current "
+                "longitude (falls back to Greenwich if no position is known yet)."
+            )
+            btn.clicked.connect(lambda _checked=False, k=key: self.time_of_day_requested.emit(k))
+            time_of_day_layout.addWidget(btn)
 
         # -- Wind --------------------------------------------------------------
         self.wind_speed_spin = _spin(0.0, 150.0, 0, 8.0, " kt")
@@ -219,6 +238,7 @@ class EnvironmentPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(fuel_group)
         layout.addLayout(weather_toggle_row)
+        layout.addWidget(time_of_day_group)
         layout.addWidget(hint)
         layout.addWidget(wind_group)
         layout.addWidget(visibility_group)

@@ -63,9 +63,15 @@ the same telemetry/telnet/TerraSync/airborne-start flags
    persist across restarts, same as the Emitters section's FG_HOME field.
    **TerraSync scenery cache** is optional (created automatically if set).
 2. Set the **Airport** (ICAO, defaults to `VABB`).
-3. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
+3. **Auto Start Engine(s)** (off by default): check this to launch with
+   engine(s) already running instead of cold-and-dark
+   (`--prop:/sim/presets/running=true`). Launch-time only - there's no
+   live equivalent, so toggling it after FlightGear is already running
+   only takes effect on the next launch. Best-effort - depends on the
+   selected aircraft's own startup logic honoring the preset.
+4. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
    it to close (falls back to a forced kill after 5 seconds if it doesn't).
-4. Once FlightGear finishes loading, use the connection bar above as
+5. Once FlightGear finishes loading, use the connection bar above as
    usual - launching doesn't auto-connect FlightCore's own telemetry/telnet
    link.
 
@@ -478,6 +484,17 @@ per-emitter Stop Route already in each control dialog.
   Uncheck to hand weather back to FlightGear's normal scenario.
 - **Clear Skies** / **Stormy Weather**: one-click presets (also turn
   Manual Weather Control on for you).
+- **Time of Day**: **Morning** / **Noon** / **Evening** / **Night** -
+  one-click buttons that set FlightGear's GMT clock so it's roughly that
+  time of day at the aircraft's current longitude (falls back to
+  Greenwich if no position is known yet, e.g. before FlightGear connects).
+  Independent of Manual Weather Control - works either way. Best-effort/
+  experimental: the exact live-runtime format FlightGear's `/sim/time/gmt`
+  property expects wasn't separately confirmed, only inferred from
+  FlightGear's own command-line date/time flags, so treat it the same as
+  the emitter chase view - try it, and if the sim's clock doesn't budge,
+  that's a real "still needs verification against a real FlightGear
+  session" gap rather than an intentional limitation.
 - **Wind**, **Visibility**, **Temperature / Pressure**, **Turbulence**,
   **Clouds** (up to 3 layers, coverage/elevation/thickness each) - each
   group has its own **Apply** button, so you only push the values you

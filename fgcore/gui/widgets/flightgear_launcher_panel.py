@@ -22,6 +22,7 @@ installed outside FG_ROOT (not just what ships with FG_ROOT) shows up too.
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QGroupBox,
@@ -54,6 +55,7 @@ class FlightGearLauncherPanel(QGroupBox):
     refresh_aircraft_requested = Signal()
     launch_requested = Signal()
     stop_requested = Signal()
+    auto_start_engine_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__("FlightGear", parent)
@@ -110,6 +112,20 @@ class FlightGearLauncherPanel(QGroupBox):
         refresh_aircraft_btn.setToolTip("Re-scan FG_ROOT and the custom aircraft folder for installed aircraft.")
         refresh_aircraft_btn.clicked.connect(self.refresh_aircraft_requested)
 
+        # Session 37, user ask: "auto start button for sut" - off by
+        # default (see AppSettingsStore.get_auto_start_engine_enabled's
+        # docstring for why this is best-effort, not guaranteed for every
+        # aircraft). Placed next to Launch/Stop since it only matters at
+        # launch time - --prop:/sim/presets/running is a launch-time-only
+        # FlightGear flag, there is no live equivalent to toggle later.
+        self._auto_start_engine_checkbox = QCheckBox("Auto Start Engine(s)")
+        self._auto_start_engine_checkbox.setToolTip(
+            "Launch with engine(s) already running instead of cold-and-dark "
+            "(--prop:/sim/presets/running=true). Best-effort: depends on the "
+            "selected aircraft's own startup logic."
+        )
+        self._auto_start_engine_checkbox.toggled.connect(self.auto_start_engine_changed)
+
         self._launch_button = QPushButton("Launch FlightGear")
         self._launch_button.setObjectName("primaryButton")
         self._launch_button.clicked.connect(self.launch_requested)
@@ -126,6 +142,7 @@ class FlightGearLauncherPanel(QGroupBox):
         action_row.addWidget(QLabel("Aircraft:"))
         action_row.addWidget(self._aircraft_combo, stretch=1)
         action_row.addWidget(refresh_aircraft_btn)
+        action_row.addWidget(self._auto_start_engine_checkbox)
         action_row.addWidget(self._launch_button)
         action_row.addWidget(self._stop_button)
         action_row.addWidget(QLabel("Status:"))
@@ -155,6 +172,9 @@ class FlightGearLauncherPanel(QGroupBox):
 
     def set_custom_aircraft_dir(self, path: str) -> None:
         self._custom_aircraft_edit.setText(path)
+
+    def set_auto_start_engine_enabled(self, enabled: bool) -> None:
+        self._auto_start_engine_checkbox.setChecked(enabled)
 
     def set_available_aircraft(self, aircraft_ids: list[str], selected: str = "") -> None:
         """Repopulates the aircraft combo (called by MainWindow after
@@ -192,6 +212,9 @@ class FlightGearLauncherPanel(QGroupBox):
 
     def aircraft(self) -> str:
         return self._aircraft_combo.currentText().strip()
+
+    def auto_start_engine_enabled(self) -> bool:
+        return self._auto_start_engine_checkbox.isChecked()
 
     # -- status ------------------------------------------------------------------
 

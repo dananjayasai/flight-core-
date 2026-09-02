@@ -98,6 +98,7 @@ def build_launch_args(
     heading_deg: float = DEFAULT_START_HEADING_DEG,
     geometry: str = DEFAULT_GEOMETRY,
     emitter_chase_view_config_path: str = "",
+    auto_start_engine: bool = False,
 ) -> list[str]:
     """Builds fgfs.exe's argument list - a pure function of its inputs, so
     it's directly testable without ever spawning a real process. Mirrors
@@ -133,6 +134,14 @@ def build_launch_args(
         args.append(f"--fg-aircraft={aircraft_dir}")
     if aircraft:
         args.append(f"--aircraft={aircraft}")
+    if auto_start_engine:
+        # Session 37 - "auto start button for sut" - /sim/presets/running
+        # is JSBSim's own documented FDM preset property for starting with
+        # engine(s) already running instead of cold-and-dark (confirmed via
+        # JSBSim/FlightGear docs, not guessed). Launch-time only, like the
+        # altitude/vc/heading presets above; best-effort since not every
+        # aircraft's startup logic honors it identically.
+        args.append("--prop:/sim/presets/running=true")
     if emitter_chase_view_config_path:
         # Session 33/34 - "Enable emitter chase view" setting, off by
         # default. --config= merges a PropertyList XML file into the
@@ -184,12 +193,14 @@ class FlightGearLauncher(QObject):
         vc_kt: float = DEFAULT_START_SPEED_KT,
         heading_deg: float = DEFAULT_START_HEADING_DEG,
         emitter_chase_view_config_path: str = "",
+        auto_start_engine: bool = False,
     ) -> None:
         if self.is_running:
             return
         args = build_launch_args(
             fg_root, airport, terrasync_dir, connection, aircraft, aircraft_dir, altitude_ft, vc_kt, heading_deg,
             emitter_chase_view_config_path=emitter_chase_view_config_path,
+            auto_start_engine=auto_start_engine,
         )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)

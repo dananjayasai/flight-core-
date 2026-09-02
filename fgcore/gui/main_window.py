@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from fgcore.autopilot.controller import (
     AIRBORNE_EMITTER_SLOT_COUNT,
     ALTITUDE_LOCK_PATH,
+    DEFAULT_TIME_OF_DAY_LONGITUDE_DEG,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
     HEADING_MODES,
@@ -714,6 +715,7 @@ class MainWindow(QMainWindow):
         self._environment_panel.clear_clouds_requested.connect(
             lambda: self._autopilot and self._autopilot.clear_all_clouds()
         )
+        self._environment_panel.time_of_day_requested.connect(self._on_time_of_day_requested)
 
         self._flightgear_launcher_panel.fgfs_path_changed.connect(self._settings_store.set_fgfs_exe_path)
         self._flightgear_launcher_panel.fg_root_path_changed.connect(self._settings_store.set_fg_root_path)
@@ -729,6 +731,9 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
         self._flightgear_launcher_panel.refresh_aircraft_requested.connect(self._refresh_available_aircraft)
+        self._flightgear_launcher_panel.auto_start_engine_changed.connect(
+            self._settings_store.set_auto_start_engine_enabled
+        )
         self._flightgear_launcher_panel.launch_requested.connect(self._on_flightgear_launch_requested)
         self._flightgear_launcher_panel.stop_requested.connect(self._flightgear_launcher.stop)
         self._flightgear_launcher_panel.set_fgfs_path(self._settings_store.get_fgfs_exe_path())
@@ -736,6 +741,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.set_terrasync_dir_path(self._settings_store.get_terrasync_dir_path())
         self._flightgear_launcher_panel.set_airport(self._settings_store.get_default_airport())
         self._flightgear_launcher_panel.set_custom_aircraft_dir(self._settings_store.get_custom_aircraft_dir())
+        self._flightgear_launcher_panel.set_auto_start_engine_enabled(self._settings_store.get_auto_start_engine_enabled())
         self._refresh_available_aircraft()
         self._flightgear_launcher.status_changed.connect(self._flightgear_launcher_panel.set_status)
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
@@ -2445,6 +2451,16 @@ class MainWindow(QMainWindow):
         if entries:
             self._logger.log_emitter_snapshot(now, entries)
 
+    def _on_time_of_day_requested(self, time_of_day: str) -> None:
+        if self._autopilot is None:
+            return
+        longitude_deg = (
+            self._last_aircraft_position[1]
+            if self._last_aircraft_position is not None
+            else DEFAULT_TIME_OF_DAY_LONGITUDE_DEG
+        )
+        self._autopilot.set_time_of_day(time_of_day, longitude_deg)
+
     # -- FlightGear setup (airborne emitter control script) -------------------
 
     def _on_fg_home_path_changed(self, path: str) -> None:
@@ -2553,6 +2569,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher.launch(
             fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
             emitter_chase_view_config_path=chase_view_config_path,
+            auto_start_engine=self._flightgear_launcher_panel.auto_start_engine_enabled(),
         )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:

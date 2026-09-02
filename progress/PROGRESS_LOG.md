@@ -7,6 +7,65 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-03 (session 37) - Auto Start Engine(s) launch option; Morning/Noon/Evening/Night time-of-day presets
+
+User ask, verbatim: "also can u add auto start button for sut and also
+time settings like morning noon evening night options in fuel weather".
+
+**1. Auto Start Engine(s)** - new checkbox next to Launch/Stop in the
+FlightGear launcher panel (`flightgear_launcher_panel.py`), off by
+default, persisted via `AppSettingsStore.get/set_auto_start_engine_
+enabled`. When checked, `build_launch_args` appends
+`--prop:/sim/presets/running=true` - JSBSim's own documented FDM preset
+property for starting with engine(s) already running instead of
+cold-and-dark (confirmed via JSBSim/FlightGear docs before writing any
+code, not guessed - same "verify FlightGear-specific mechanisms first"
+discipline the chase-view feature used in session 33/35). Launch-time
+only, like the existing altitude/vc/heading presets it sits alongside -
+there's no live equivalent, so toggling it after FlightGear is already
+running has no effect until the next launch. Best-effort: not every
+aircraft's own startup/FDM logic honors the preset identically.
+
+**2. Time of Day presets** - new "Time of Day" group in the Fuel &
+Weather tab (`environment_panel.py`) with four one-click buttons
+(Morning/Noon/Evening/Night), same spirit as the existing Clear Skies/
+Stormy Weather presets. Live-writes FlightGear's GMT clock
+(`/sim/time/gmt`, new `AutopilotController.set_time_of_day`) computed
+from the aircraft's current longitude so the chosen local time of day is
+roughly right wherever the aircraft actually is (falls back to Greenwich
+- longitude 0 - if no telemetry has arrived yet). Independent of Manual
+Weather Control - doesn't need it on, and isn't affected by it.
+
+Two things confirmed via research before writing code, since this
+specific runtime property (unlike the already-proven-live emitter Nasal
+techniques) had never been touched by this codebase before:
+- `/sim/time/gmt` is genuinely live-settable at runtime (a FlightGear
+  forum user reported directly writing it "worked like a charm" for
+  changing year/date, unlike the read-only `/sim/time/gmt/*` int
+  children).
+- The value format it expects - not separately confirmed for the live
+  property itself, so inferred from FlightGear's own command-line
+  options in the same date/time family (`--start-date-gmt=`/`--start-
+  date-lat=`/`--start-date-sys=`), which are documented as colon-
+  separated `yyyy:mm:dd:hh:mm:ss`.
+
+Because the exact runtime format is inferred rather than independently
+confirmed, this is flagged as best-effort/experimental, the same
+treatment the chase-view feature got - not guaranteed against every
+FlightGear version. New pure `compute_gmt_time_string(time_of_day,
+longitude_deg, now=...)` helper (`controller.py`) does the longitude
+-> GMT-offset math and keeps today's real calendar date (only the hour
+changes) - directly unit tested for all four presets at several
+longitudes, including the wrap-around case (no date rollback, just hour
+mod 24).
+
+Both features tested offscreen (checkbox/button wiring, signal-to-
+autopilot plumbing, `build_launch_args`'s new flag, the pure GMT-string
+math) - not yet confirmed against a real running FlightGear session
+(no live FlightGear available this session either).
+
+---
+
 ## 2026-08-31 (session 36) - Real fix for SUT patterns "going in circles"; pattern-size dialog for the map shortcut; default-dimension drift found and eliminated
 
 User report: "figure 8 pattern not working on sut its going circles check

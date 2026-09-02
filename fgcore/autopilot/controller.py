@@ -15,6 +15,7 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -223,6 +224,54 @@ TURBULENCE_MAGNITUDE_NORM_PATH = "/environment/turbulence/magnitude-norm"
 CLOUD_LAYER_PATH_FMT = "/environment/clouds/layer[{index}]/{field}"
 CLOUD_LAYER_COUNT = 3
 CLOUD_COVERAGE_CLEAR = "clear"
+
+# Session 37, user ask: "time settings like morning noon evening night
+# options in fuel weather". /sim/time/gmt is FlightGear's live-settable
+# GMT clock (confirmed via forum report - a user directly setting this
+# property "worked like a charm" for changing year/date at runtime,
+# unlike the read-only /sim/time/gmt/* int children); the colon-separated
+# "yyyy:mm:dd:hh:mm:ss" layout is confirmed for the same date/time family
+# via --start-date-gmt=/--start-date-lat=/--start-date-sys= (FlightGear's
+# own command-line docs). This specific runtime property hasn't been
+# confirmed live against a real FlightGear session the way the emitter
+# Nasal techniques have, so treat it as best-effort like the emitter
+# chase view.
+GMT_TIME_PATH = "/sim/time/gmt"
+
+# Approximate local hour of day each preset represents - deliberately
+# simple (not tied to actual sunrise/sunset tables, which vary by season
+# and latitude) since the ask was "morning noon evening night options",
+# not an exact astronomical calculator.
+TIME_OF_DAY_LOCAL_HOURS = {"morning": 8, "noon": 12, "evening": 18, "night": 0}
+
+# Used when no live aircraft position is available yet (e.g. before the
+# first telemetry sample arrives) - Greenwich itself, i.e. local time ==
+# GMT, a neutral fallback rather than guessing a specific airport. Public
+# (not a leading-underscore local) so MainWindow can reuse the exact same
+# fallback instead of hardcoding its own copy of "0.0" elsewhere.
+DEFAULT_TIME_OF_DAY_LONGITUDE_DEG = 0.0
+
+
+def compute_gmt_time_string(time_of_day: str, longitude_deg: float, now: datetime | None = None) -> str:
+    """Pure function of its inputs (mirrors build_launch_args's own "pure,
+    so directly testable" approach) - converts a "morning"/"noon"/"evening"/
+    "night" local-time preset plus the aircraft's longitude into the GMT
+    date/time string /sim/time/gmt expects. Longitude->GMT offset is the
+    standard rough approximation (15 degrees of longitude per hour of solar
+    time), not real time-zone boundaries - good enough for "make it roughly
+    that time of day at the aircraft's location", not an exact clock.
+    Keeps today's real-world calendar date (season/date doesn't matter much
+    for a simple day-part preset like this) and only changes the hour."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    local_hour = TIME_OF_DAY_LOCAL_HOURS[time_of_day]
+    gmt_hour_float = (local_hour - longitude_deg / 15.0) % 24.0
+    hour = int(gmt_hour_float)
+    minute = round((gmt_hour_float - hour) * 60.0)
+    if minute == 60:
+        minute = 0
+        hour = (hour + 1) % 24
+    return f"{now.year:04d}:{now.month:02d}:{now.day:02d}:{hour:02d}:{minute:02d}:00"
 
 
 _STOP = object()
@@ -652,6 +701,13 @@ class AutopilotController(QObject):
 
     def clear_all_clouds(self) -> None:
         self.set_cloud_layers([])
+
+    def set_time_of_day(self, time_of_day: str, longitude_deg: float) -> None:
+        """time_of_day is one of TIME_OF_DAY_LOCAL_HOURS's keys ("morning"/
+        "noon"/"evening"/"night"). See GMT_TIME_PATH's comment for why this
+        is best-effort rather than guaranteed."""
+        gmt_string = compute_gmt_time_string(time_of_day, longitude_deg)
+        self._submit(lambda client: client.set(GMT_TIME_PATH, gmt_string), f"time_of_day:{time_of_day}")
 
     def set_property(self, path: str, value) -> None:
         self._submit(lambda client: client.set(path, value), f"set:{path}")
