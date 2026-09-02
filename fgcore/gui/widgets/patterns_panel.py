@@ -286,21 +286,37 @@ class PatternsPanel(QWidget):
     # (EmittersPanel does, so there's still exactly one dialog per emitter
     # no matter which tab you reach it from); MainWindow bridges this.
     open_control_dialog_requested = Signal(int)
+    # Session 33 (user ask: "a clear button for the pattern for only
+    # emitters and sut separately") - two distinct, independent stop
+    # actions rather than one shared/ambiguous "Clear" that's unclear
+    # which side it affects.
+    sut_pattern_stop_requested = Signal()
+    all_emitter_patterns_clear_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._active_patterns: list[dict] = []
 
+        # Defaults raised session 33 (user ask: "points added in map is to
+        # small for aircraft to do the maneuver") - a fast aircraft's real
+        # achievable turn radius at typical pattern speeds is on the order
+        # of 1-3km even at a fairly steep bank, so the old 2-2.5km default
+        # radii left very little margin. Session 33 also replaced the
+        # SUT's polygon-chasing with real pursuit-guidance curve tracking
+        # (see MainWindow._update_sut_pattern_guidance), which removes the
+        # other half of the old problem - these bumps are now about
+        # comfortable margin/visibility, not working around a polygon-vs-
+        # arrival-threshold mismatch.
         circle_card = _PatternCard(
             "Circle", "circle",
-            [("diameter_km", "Diameter (km):", _spin(0.1, 500.0, 2, 5.0))],
+            [("diameter_km", "Diameter (km):", _spin(0.1, 500.0, 2, 10.0))],
         )
 
         racetrack_card = _PatternCard(
             "Racetrack", "racetrack",
             [
-                ("length_km", "Length (km):", _spin(0.1, 500.0, 2, 10.0)),
-                ("diameter_km", "Diameter (km):", _spin(0.1, 200.0, 2, 4.0)),
+                ("length_km", "Length (km):", _spin(0.1, 500.0, 2, 15.0)),
+                ("diameter_km", "Diameter (km):", _spin(0.1, 200.0, 2, 8.0)),
                 ("orientation_deg", "Orientation (deg):", _spin(0.0, 359.9, 1, 0.0)),
             ],
         )
@@ -308,7 +324,7 @@ class PatternsPanel(QWidget):
         figure8_card = _PatternCard(
             "Figure-8", "figure8",
             [
-                ("loop_diameter_km", "Loop diameter (km):", _spin(0.1, 200.0, 2, 3.0)),
+                ("loop_diameter_km", "Loop diameter (km):", _spin(0.1, 200.0, 2, 8.0)),
                 ("orientation_deg", "Orientation (deg):", _spin(0.0, 359.9, 1, 0.0)),
             ],
         )
@@ -353,14 +369,46 @@ class PatternsPanel(QWidget):
         for col in range(1, len(_LIVE_COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
-        live_group = QGroupBox("Active Patterns")
+        # SUT pattern status + its own dedicated stop button (session 33) -
+        # separate from the emitter live table below since the SUT isn't a
+        # marker/row in that table at all (see MainWindow._sut_pattern's
+        # own comment for why it's tracked independently).
+        self._sut_pattern_label = QLabel("SUT: not flying a pattern")
+        self._sut_pattern_label.setObjectName("hoverReadout")
+        sut_stop_btn = QPushButton("Stop SUT Pattern")
+        sut_stop_btn.setToolTip("Stops the main aircraft's pattern-following - it holds its last commanded heading.")
+        sut_stop_btn.clicked.connect(self.sut_pattern_stop_requested)
+        sut_row = QHBoxLayout()
+        sut_row.addWidget(self._sut_pattern_label, 1)
+        sut_row.addWidget(sut_stop_btn)
+        sut_group = QGroupBox("SUT Pattern")
+        sut_group_layout = QVBoxLayout(sut_group)
+        sut_group_layout.addLayout(sut_row)
+
+        clear_emitters_btn = QPushButton("Clear All Emitter Patterns")
+        clear_emitters_btn.setToolTip(
+            "Stops every airborne emitter currently flying a pattern (sets its speed to 0) - "
+            "doesn't remove the emitters themselves, use the Emitters tab or the map's right-click "
+            "Remove for that."
+        )
+        clear_emitters_btn.clicked.connect(self.all_emitter_patterns_clear_requested)
+
+        live_group = QGroupBox("Active Patterns (airborne emitters)")
         live_layout = QVBoxLayout(live_group)
         live_layout.addWidget(self._live_table)
+        live_layout.addWidget(clear_emitters_btn)
 
         layout = QVBoxLayout(self)
         layout.addWidget(hint)
         layout.addLayout(cards_column)
+        layout.addWidget(sut_group)
         layout.addWidget(live_group)
+
+    def set_sut_pattern_status(self, text: str) -> None:
+        self._sut_pattern_label.setText(text)
+
+    def clear_sut_pattern_status(self) -> None:
+        self._sut_pattern_label.setText("SUT: not flying a pattern")
 
     def set_aircraft_position_provider(self, provider) -> None:
         """provider is a zero-arg callable returning (lat, lon) or None -

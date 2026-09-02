@@ -321,6 +321,21 @@ class MapPanel(QWidget):
     def set_reference_markers(self, markers: list[MapMarker]) -> None:
         self.map_view.set_reference_markers(markers)
 
+    def set_sut_pattern_preview(self, points: list[tuple[float, float]]) -> None:
+        self.map_view.set_sut_pattern_preview(points)
+
+    def clear_sut_pattern_preview(self) -> None:
+        self.map_view.clear_sut_pattern_preview()
+
+    def set_emitter_pattern_preview(self, marker_id: int, points: list[tuple[float, float]]) -> None:
+        self.map_view.set_emitter_pattern_preview(marker_id, points)
+
+    def clear_emitter_pattern_preview(self, marker_id: int) -> None:
+        self.map_view.clear_emitter_pattern_preview(marker_id)
+
+    def clear_all_emitter_pattern_previews(self) -> None:
+        self.map_view.clear_all_emitter_pattern_previews()
+
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
 

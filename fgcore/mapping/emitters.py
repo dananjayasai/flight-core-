@@ -398,6 +398,41 @@ def position_at_elapsed_time(
     return start_lat, start_lon, start_heading_deg, 0, False
 
 
+def sample_flight_path(
+    start_lat: float, start_lon: float, start_heading_deg: float, segments: list[Segment], points_per_arc: int = 24
+) -> list[tuple[float, float]]:
+    """Dense (lat, lon) polyline tracing segments exactly - for DRAWING a
+    pattern's true shape on the map (session 33, user ask: "make it in a
+    way we can see how big a circle, figure of 8 and racetrack" is), not
+    for flight timing (see position_at_elapsed_time for that). A straight
+    segment only needs its two endpoints; an arc is sampled at
+    points_per_arc even steps so it actually looks curved rather than like
+    a straight line between its own two endpoints - 24 steps per full
+    360-degree turn (a 15-degree facet) is dense enough to look smooth at
+    ordinary map zoom levels without generating an excessive point count
+    for _draw_marker_glyph-style rendering.
+
+    Not a certified/traced calculation (see this module's own DO-178C
+    scope note) - this is a rendering aid, the actual flown path always
+    comes from position_at_elapsed_time/the real aircraft's own autopilot,
+    never from this function."""
+    points = [(start_lat, start_lon)]
+    lat, lon, heading = start_lat, start_lon, start_heading_deg
+    for segment in segments:
+        if segment.kind == "straight":
+            lat, lon, heading = _segment_end_state(lat, lon, heading, segment)
+            points.append((lat, lon))
+            continue
+        steps = max(1, round(points_per_arc * abs(segment.turn_deg) / 360.0))
+        for step in range(1, steps + 1):
+            partial_lat, partial_lon, _partial_heading = _arc_position(
+                lat, lon, segment.heading_deg, segment.radius_km, segment.turn_deg * step / steps
+            )
+            points.append((partial_lat, partial_lon))
+        lat, lon, heading = _segment_end_state(lat, lon, heading, segment)
+    return points
+
+
 def circle_flight_path(
     center_lat: float, center_lon: float, radius_km: float, clockwise: bool = True
 ) -> tuple[float, float, float, list[Segment]]:

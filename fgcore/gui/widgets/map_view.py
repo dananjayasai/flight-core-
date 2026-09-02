@@ -194,6 +194,16 @@ class MapView(QWidget):
         # never visually hidden; excluded from _marker_at on purpose so
         # they can never be selected for removal in the first place.
         self._reference_markers: list[MapMarker] = []
+        # Session 33 - true-shape pattern preview (user ask: "make it in a
+        # way we can see how big a circle, figure of 8 and racetrack" is).
+        # Dense polylines (fgcore.mapping.emitters.sample_flight_path), NOT
+        # the sparse waypoint markers a pattern also places - drawn as part
+        # of the static layer since they only change when a pattern starts/
+        # stops, not every frame. One shared SUT preview (it can only fly
+        # one pattern at a time) plus one per airborne emitter (several can
+        # each run their own pattern simultaneously).
+        self._sut_pattern_preview: list[tuple[float, float]] = []
+        self._emitter_pattern_previews: dict[int, list[tuple[float, float]]] = {}
         self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
         # Per-airborne-emitter trails (session 19, user's own explicit ask
         # for "trails for SUT and airborne emitter as well") - keyed by
@@ -400,6 +410,26 @@ class MapView(QWidget):
         called once with a static list, not on every marker refresh."""
         self._reference_markers = markers
         self._invalidate_static()
+
+    def set_sut_pattern_preview(self, points: list[tuple[float, float]]) -> None:
+        self._sut_pattern_preview = points
+        self._invalidate_static()
+
+    def clear_sut_pattern_preview(self) -> None:
+        self.set_sut_pattern_preview([])
+
+    def set_emitter_pattern_preview(self, marker_id: int, points: list[tuple[float, float]]) -> None:
+        self._emitter_pattern_previews[marker_id] = points
+        self._invalidate_static()
+
+    def clear_emitter_pattern_preview(self, marker_id: int) -> None:
+        if self._emitter_pattern_previews.pop(marker_id, None) is not None:
+            self._invalidate_static()
+
+    def clear_all_emitter_pattern_previews(self) -> None:
+        if self._emitter_pattern_previews:
+            self._emitter_pattern_previews = {}
+            self._invalidate_static()
 
     def set_show_aircraft_trail(self, enabled: bool) -> None:
         self._show_aircraft_trail = enabled
@@ -729,6 +759,7 @@ class MapView(QWidget):
         else:
             self._paint_background_image(painter)
         self._paint_graticule(painter)
+        self._paint_pattern_previews(painter)
         if self._show_markers:
             self._paint_markers(painter)
         painter.end()
@@ -1067,6 +1098,34 @@ class MapView(QWidget):
         painter.setFont(font)
         mid = QPointF((start.x() + end.x()) / 2, (start.y() + end.y()) / 2)
         painter.drawText(mid + QPointF(6, -6), self._target_label)
+
+    def _paint_pattern_previews(self, painter: QPainter) -> None:
+        """Draws each active pattern's TRUE shape (a dense polyline from
+        fgcore.mapping.emitters.sample_flight_path, not the sparse
+        waypoint markers a pattern also places) - session 33, user ask:
+        "make it in a way we can see how big a circle, figure of 8 and
+        racetrack" is, before/while it's actually flown. Part of the
+        static layer (only changes when a pattern starts/stops, not every
+        frame) - painted under everything else drawn after it in
+        _rebuild_static_layer (graticule already done, markers still to
+        come) so a marker glyph is never hidden underneath a preview line."""
+        if self._sut_pattern_preview:
+            self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
+        for points in self._emitter_pattern_previews.values():
+            self._paint_pattern_outline(painter, points, QColor(120, 200, 255))
+
+    def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor) -> None:
+        if len(points) < 2:
+            return
+        path = QPainterPath()
+        first = self._to_pixel(*points[0])
+        path.moveTo(first)
+        for lat, lon in points[1:]:
+            path.lineTo(self._to_pixel(lat, lon))
+        pen = QPen(color, 2, Qt.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(path)
 
     def _paint_markers(self, painter: QPainter) -> None:
         font = QFont()

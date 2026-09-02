@@ -85,6 +85,7 @@ from fgcore.mapping.emitters import (
     interpolate_recorded_trajectory,
     position_at_elapsed_time,
     racetrack_flight_path,
+    sample_flight_path,
     segment_duration_sec,
     waypoints_to_segments,
 )
@@ -144,6 +145,13 @@ _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
 # between two logged points to this, rather than the whole idle duration
 # (see _last_logged_emitter_time's own comment for the drift this fixes).
 _EMITTER_SNAPSHOT_KEEPALIVE_SEC = 2.0
+# Slot 0's "active" property always exists with a real boolean value
+# (0 or 1) once flightcore_emitters.nas has actually run
+# flightcore_init_emitters() - checked once per connect (session 33) as a
+# proxy for "is the script loaded at all", since a plain telnet `set`
+# against an emitter slot's properties succeeds regardless of whether
+# anything on the FlightGear side is actually listening.
+_EMITTER_SCRIPT_CHECK_PATH = "/ai/models/flightcore-emitter[0]/active"
 # Session replay (session 25) - its own timer, independent of the airborne
 # emitter one above, since replay runs whether or not any emitter exists.
 # 100ms (10Hz) for a reasonably smooth scrub/playhead on the map; the
@@ -173,6 +181,16 @@ _REPLAY_SUT_GHOST_KEY = "sut"
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
 _TARGET_ARRIVAL_THRESHOLD_KM = 1.5
+# How far ahead (in seconds of nominal flight time) _update_sut_pattern_
+# guidance aims the heading bug on a pattern's own curve - a pursuit-
+# guidance lead point, not the aircraft's own exact nominal position (see
+# that method's docstring for why a real, physically-turning aircraft
+# needs a lead point at all). 6s is short enough to hug the curve
+# reasonably tightly at typical pattern speeds, long enough that the lead
+# point doesn't sit right on top of the aircraft's own current position
+# (which would give a near-zero-distance bearing that's numerically noisy
+# and wouldn't actually lead the aircraft into an upcoming turn early).
+_SUT_PATTERN_LOOKAHEAD_SEC = 6.0
 
 logger = logging.getLogger(__name__)
 
@@ -231,11 +249,14 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
     turns, evaluated directly from elapsed time (no per-tick drift, however
     long a repeating pattern loops for) - see _on_airborne_emitter_tick.
 
-    _pattern_waypoints (flat waypoints) is unchanged and still used for
-    "fly this with the main aircraft" (_on_pattern_fly_with_sut_requested):
-    the main aircraft's heading-bug-based Fly To can only pursue discrete
-    points, not natively fly an arc, so that path still needs a point
-    list - this one is airborne-emitter-only."""
+    Session 33: _on_pattern_fly_with_sut_requested now ALSO uses this
+    function (previously it only used _pattern_waypoints's flat polygon,
+    flown via the plain Fly-To waypoint queue - see that method's own
+    docstring for the real bug that caused and how reusing this exact
+    curve fixed it). _pattern_waypoints is kept for its
+    center/kind_label/dims_text metadata (used for marker naming and the
+    live tables in both PatternsPanel and Navigation-adjacent displays),
+    not for flight geometry anymore on either entry point."""
     if kind == "custom":
         waypoints = params["waypoints"]
         start_lat, start_lon = waypoints[0]
@@ -372,6 +393,19 @@ class MainWindow(QMainWindow):
         # route-following built earlier this session (advance_along_route)
         # - just driven by real telemetry instead of dead reckoning.
         self._waypoint_queue: list[tuple[float, float, str, int | None]] = []
+
+        # SUT pattern-following (session 33 rewrite - see
+        # _on_pattern_fly_with_sut_requested/_update_sut_pattern_guidance).
+        # Deliberately separate state from _active_target/_waypoint_queue
+        # above, not a variant of it: those chase discrete points one at a
+        # time via an arrival threshold, which is the wrong tool for
+        # tracking a continuous curve (that mismatch was the real bug -
+        # see _update_sut_pattern_guidance's own docstring). Mutually
+        # exclusive with _active_target - starting one clears the other
+        # (see _set_active_target and _on_clear_sut_pattern) so the two
+        # mechanisms never fight over the heading bug at once. None when
+        # no pattern is being flown by the main aircraft.
+        self._sut_pattern: dict | None = None
 
         # Installed before anything else constructs, so even early startup
         # errors (e.g. a failed DB open below) land in the Console section.
@@ -610,6 +644,8 @@ class MainWindow(QMainWindow):
         self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
         self._patterns_panel.pattern_fly_with_sut_requested.connect(self._on_pattern_fly_with_sut_requested)
         self._patterns_panel.open_control_dialog_requested.connect(self._emitters_panel.open_control_dialog_for_marker)
+        self._patterns_panel.sut_pattern_stop_requested.connect(self._on_clear_sut_pattern)
+        self._patterns_panel.all_emitter_patterns_clear_requested.connect(self._on_clear_all_emitter_patterns)
         self._patterns_panel.set_aircraft_position_provider(lambda: self._last_aircraft_position)
 
         self._environment_panel.unlimited_fuel_toggled.connect(
@@ -1037,6 +1073,8 @@ class MainWindow(QMainWindow):
                     # given (wings level, not a hard disengage), instead of
                     # continuing to chase a point already behind it.
                     self._on_clear_target()
+        elif self._sut_pattern is not None:
+            self._update_sut_pattern_guidance(sample)
         if self._ils_approach_active and sample.altitude_agl_ft <= ILS_APPROACH_DECISION_HEIGHT_AGL_FT:
             # Safety floor - see AutopilotController.fly_ils_approach's
             # docstring: the generic autopilot has no flare/touchdown logic
@@ -1528,6 +1566,20 @@ class MainWindow(QMainWindow):
                 bearing = initial_bearing_deg(*self._last_aircraft_position, tgt_lat, tgt_lon)
                 self._engage_fly_to_heading(bearing)
 
+        # Real user report (session 33, "tried adding emitter on my office
+        # offline pc it didnt add the airborne emitter in the flight gear
+        # it was only showing in map not in flight gear") - the Nasal
+        # script (fgcore/protocol/flightcore_emitters.nas) is a manual,
+        # per-machine, one-time install (see INSTALL.md Step 7); nothing
+        # here fails loudly when it's missing since a plain telnet `set`
+        # against ai/models/flightcore-emitter[N]/... "succeeds" whether or
+        # not anything is actually listening on the FlightGear side - an
+        # emitter just silently never appears in the 3D world while still
+        # rendering fine on FlightCore's own map. Checking for it here
+        # (once per connect) surfaces that gap immediately instead of the
+        # user discovering it only when an emitter doesn't show up.
+        self._autopilot.get_property(_EMITTER_SCRIPT_CHECK_PATH)
+
     def _poll_autopilot_state(self) -> None:
         if self._autopilot is None:
             return
@@ -1542,9 +1594,33 @@ class MainWindow(QMainWindow):
         if not label.startswith("get:") or not isinstance(value, str):
             return
         path = label[len("get:") :]
+        if path == _EMITTER_SCRIPT_CHECK_PATH:
+            self._on_emitter_script_check_result(value)
+            return
         self._autopilot_panel.apply_live_value(path, value)
         self._autopilot_panel.apply_custom_result(path, value)
         self._route_manager_panel.apply_result(path, value)
+
+    def _on_emitter_script_check_result(self, value: str) -> None:
+        """See _EMITTER_SCRIPT_CHECK_PATH's own comment and
+        _on_autopilot_connected's call site - warns once per connect if
+        the FlightGear-side Nasal script clearly isn't loaded, instead of
+        an airborne emitter just silently never appearing in FlightGear's
+        3D world. Deliberately only warns on failure - a working script is
+        the expected, unremarkable case and doesn't need its own message,
+        same as "Autopilot telnet connected" already covers the happy
+        path. Checks "is this parseable as the bool-ish value
+        flightcore_init_emitters() always sets" rather than matching a
+        specific FlightGear error string, since that wording isn't stable
+        across versions - any reply that ISN'T one of those means nothing
+        is actually behind that property, which is all that matters here."""
+        if value.strip().lower() not in ("0", "1", "0.0", "1.0", "false", "true"):
+            self.statusBar().showMessage(
+                "Airborne emitter script not detected on this FlightGear session - emitters will show "
+                "on the map but won't appear in FlightGear itself. See Emitters panel -> "
+                "Install Emitter Control Script (then restart FlightGear).",
+                15000,
+            )
 
     # -- route manager ------------------------------------------------------------
 
@@ -1700,6 +1776,7 @@ class MainWindow(QMainWindow):
             if self._autopilot is not None:
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
+            self._map_panel.clear_emitter_pattern_preview(marker_id)
         self._marker_store.remove(marker_id)
         self._refresh_markers()
 
@@ -1825,44 +1902,134 @@ class MainWindow(QMainWindow):
             pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
             pattern_dims_text=dims_text,
         )
-        self.statusBar().showMessage(f"Started {kind_label} pattern - {len(segments)} segment(s)", 5000)
+        self._map_panel.set_emitter_pattern_preview(
+            marker.id, sample_flight_path(start_lat, start_lon, start_heading_deg, segments)
+        )
+        self.statusBar().showMessage(f"Started {kind_label} pattern - {dims_text}", 6000)
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
         """"These pre-made patterns should work for both SUT and airborne
         emitter" (session 16) - the main-aircraft equivalent of
-        _on_pattern_start_requested above, using the same
-        _pattern_waypoints() shape-generation so both entry points fly
-        identical geometry.
+        _on_pattern_start_requested above.
 
-        Deliberately reuses _on_point_added for each waypoint in order
-        rather than writing a second queueing mechanism: that's the exact
-        same "add a waypoint" path the map's right-click menu already
-        drives, now fixed (see _set_active_target's docstring) to actually
-        engage heading-bug pursuit, add to FlightGear's own route manager,
-        and auto-advance through _waypoint_queue as each one is reached -
-        every one of those behaviors is exactly what flying a pattern leg-
-        by-leg needs, so there's nothing pattern-specific left to build
-        beyond generating the point list and clearing whatever target/
-        queue existed before (a deliberate "fly this now" command should
-        replace what's queued, not queue up behind it).
+        Session 33 rewrite - REAL BUG found live (user report: "checked
+        with the sut pre made pattern... it feels like its not accurate
+        and it doesnt work at all, if i put circle it doesnt circle with
+        the points added on map" - same for racetrack/figure-8). The old
+        implementation generated a polygon of discrete waypoints
+        (_pattern_waypoints, ~16 sides for a circle) and flew them one at
+        a time via the plain Fly-To waypoint-queue/arrival-threshold
+        mechanism (_on_point_added/_waypoint_queue) - built for
+        cross-country navigation, where a 1.5km arrival radius
+        (_TARGET_ARRIVAL_THRESHOLD_KM) is reasonable slack. A default-sized
+        pattern's polygon legs are often SHORTER than that radius, so the
+        aircraft would register "arrived" at several consecutive corners
+        almost at once, and every leg was flown as a hard turn-then-
+        straight rather than a real curve - the flown shape looked nothing
+        like the intended one, exactly matching the report.
 
-        Note: unlike an airborne emitter's route, this does not loop -
-        "repeat" in params is accepted but ignored for the main aircraft.
-        Once the last waypoint is reached, the aircraft just holds that
-        heading (the same "hold the last commanded value" behavior as any
-        completed Fly To) - looping the real aircraft through a pattern
-        forever wasn't part of what was asked, and doing it via the
-        current per-waypoint marker approach would keep re-adding the same
-        map markers on every lap, which needs its own design rather than
-        being bolted on here."""
+        Fixed by reusing airborne emitters' own exact closed-form path math
+        (_pattern_flight_path -> Segment/position_at_elapsed_time, session
+        22) instead of a polygon: now driven by a proper lookahead pursuit
+        controller (see _update_sut_pattern_guidance) that continuously
+        aims the heading bug at a point some seconds AHEAD on the true
+        curve, the same principle a real pursuit-guidance autopilot uses
+        to track a path instead of chasing corners.
+
+        Deliberately separate from _active_target/_waypoint_queue (see
+        self._sut_pattern's own comment) - clears whatever plain Fly-To
+        target was active first (a deliberate "fly this pattern now"
+        command should replace whatever else the aircraft was doing, not
+        queue up behind it), same precedence the old implementation had.
+
+        Note: unlike an airborne emitter's route, "repeat" here means
+        "loop the pattern forever until Stop SUT Pattern is pressed" -
+        genuinely supported now (position_at_elapsed_time already handles
+        repeat exactly, no drift), unlike the old per-waypoint-marker
+        approach which couldn't loop the real aircraft without re-adding
+        the same map markers every lap."""
         if self._autopilot is None:
             self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
-        waypoints, _center_lat, _center_lon, kind_label, _dims_text = _pattern_waypoints(kind, params)
         self._on_clear_target()
-        for index, (lat, lon) in enumerate(waypoints):
-            self._on_point_added(lat, lon, f"{kind_label} WP{index + 1}")
-        self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {len(waypoints)} waypoint(s)", 5000)
+        start_lat, start_lon, start_heading_deg, segments = _pattern_flight_path(kind, params)
+        _waypoints, center_lat, center_lon, kind_label, dims_text = _pattern_waypoints(kind, params)
+        self._sut_pattern = {
+            "start_lat": start_lat, "start_lon": start_lon, "start_heading_deg": start_heading_deg,
+            "segments": segments, "speed_kt": params["speed_kt"], "repeat": bool(params["repeat"]),
+            "start_time": time.monotonic(), "kind_label": kind_label,
+            "center_lat": center_lat, "center_lon": center_lon, "dims_text": dims_text,
+        }
+        self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
+        self._patterns_panel.set_sut_pattern_status(
+            f"Flying {kind_label} with SUT - {dims_text} - {'looping' if params['repeat'] else 'one pass'}"
+        )
+        self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {dims_text}", 6000)
+
+    def _update_sut_pattern_guidance(self, sample: TelemetrySample) -> None:
+        """Called from _on_sample every telemetry sample while
+        self._sut_pattern is active - pursuit-guidance tracking of the
+        pattern's exact curve, replacing the old polygon/waypoint-queue
+        approach (see _on_pattern_fly_with_sut_requested's docstring for
+        the full story on why).
+
+        Aims the heading bug at the path's own position
+        _SUT_PATTERN_LOOKAHEAD_SEC ahead of the aircraft's CURRENT elapsed
+        time on the pattern, evaluated fresh from real elapsed time every
+        call (not accumulated) via position_at_elapsed_time - the exact
+        same evaluation airborne emitters use, just aimed at a lead point
+        instead of teleporting straight to the exact nominal position: a
+        real aircraft has to be steered into a curve, not snapped onto it,
+        and aiming ahead is what makes that steering actually converge
+        onto the path instead of endlessly chasing where it should
+        already be (classic pursuit/lookahead guidance). Self-correcting
+        by construction - whatever the aircraft's actual speed/position/
+        wind drift, the lead point is always genuinely further along the
+        real path, so steering toward it keeps pulling the aircraft back
+        onto that path rather than letting an error accumulate.
+
+        Completion uses the AIRCRAFT's own elapsed time, not the
+        lookahead-shifted one (a real bug caught while writing this: using
+        the lookahead evaluation's own `finished` flag would end the
+        pattern _SUT_PATTERN_LOOKAHEAD_SEC seconds before the aircraft
+        actually got there)."""
+        pattern = self._sut_pattern
+        elapsed_sec = time.monotonic() - pattern["start_time"]
+        _lat0, _lon0, _hdg0, _idx0, finished = position_at_elapsed_time(
+            pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
+            pattern["segments"], pattern["speed_kt"], elapsed_sec, pattern["repeat"],
+        )
+        if finished and not pattern["repeat"]:
+            self.statusBar().showMessage(f"{pattern['kind_label']} pattern complete", 6000)
+            self._on_clear_sut_pattern()
+            return
+        lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
+            pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
+            pattern["segments"], pattern["speed_kt"], elapsed_sec + _SUT_PATTERN_LOOKAHEAD_SEC, pattern["repeat"],
+        )
+        bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
+        # Same ~1/sec throttle and same full-reengage-sequence rationale as
+        # the plain Fly-To case (_engage_fly_to_heading's own docstring) -
+        # the heading bug itself tracks continuously between pushes via the
+        # aircraft's own autopilot/physics, this just keeps nudging the
+        # commanded value forward as the lead point advances along the curve.
+        if time.monotonic() - self._last_heading_bug_push_time >= 1.0:
+            self._engage_fly_to_heading(bearing)
+        self._map_panel.map_view.set_active_target(lookahead_lat, lookahead_lon, f"{pattern['kind_label']} (SUT)")
+
+    def _on_clear_sut_pattern(self) -> None:
+        """The dedicated "Stop SUT Pattern" button (session 33, user ask:
+        "we should have a clear button for the pattern for only emitters
+        and sut separately") - also called on natural pattern completion
+        and from _set_active_target/_on_clear_target for mutual exclusivity
+        (see self._sut_pattern's own comment)."""
+        if self._sut_pattern is None:
+            return
+        self._sut_pattern = None
+        self._map_panel.map_view.clear_active_target()
+        self._navigation_panel.clear()
+        self._map_panel.clear_sut_pattern_preview()
+        self._patterns_panel.clear_sut_pattern_status()
 
     def _on_pattern_context_requested(self, lat: float, lon: float, kind: str, fly_with_sut: bool) -> None:
         """The map's right-click "Fly Pattern Here" (session 16,
@@ -1941,6 +2108,25 @@ class MainWindow(QMainWindow):
         state = self._airborne_emitter_state.get(marker_id)
         if state is not None:
             state["speed_kt"] = 0.0
+        self._map_panel.clear_emitter_pattern_preview(marker_id)
+
+    def _on_clear_all_emitter_patterns(self) -> None:
+        """"Clear All Emitter Patterns" button (session 33, user ask: "a
+        clear button for the pattern for only emitters and sut
+        separately") - stops every currently-pattern-following airborne
+        emitter at once via the same "stop, don't delete" mechanism
+        _on_airborne_route_stop already uses for one at a time (sets
+        speed to 0; the emitter marker itself stays on the map, same as
+        stopping one manually)."""
+        stopped = 0
+        for marker_id, state in self._airborne_emitter_state.items():
+            if state.get("segments") and state["speed_kt"] > 0:
+                self._on_airborne_route_stop(marker_id)
+                stopped += 1
+        if stopped:
+            self.statusBar().showMessage(f"Stopped {stopped} emitter pattern(s)", 5000)
+        else:
+            self.statusBar().showMessage("No emitter patterns are currently active", 5000)
 
     def _on_airborne_emitter_tick(self) -> None:
         """Session 22 rewrite: a route/pattern-following emitter
@@ -2239,6 +2425,11 @@ class MainWindow(QMainWindow):
         removed is the one currently active and clear it, instead of
         leaving a stale target line/state pointing at a marker that no
         longer exists."""
+        # Mutual exclusivity with a SUT pattern (session 33) - see
+        # self._sut_pattern's own comment for why these two guidance
+        # mechanisms must never both be trying to steer the heading bug
+        # at once.
+        self._on_clear_sut_pattern()
         self._active_target = (lat, lon, name, marker_id)
         self._target_arrived_notified = False
         self._map_panel.map_view.set_active_target(lat, lon, name)
@@ -2264,6 +2455,12 @@ class MainWindow(QMainWindow):
         self._waypoint_queue = []
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
+        # Mutual exclusivity with a SUT pattern (session 33) - the general
+        # "Clear Target" button must also stop a pattern the SUT is
+        # flying, not just leave it silently fighting whatever the user
+        # actually meant by clicking Clear - see self._sut_pattern's own
+        # comment.
+        self._on_clear_sut_pattern()
 
     def _lookup_airport_coords(self, icao: str) -> tuple[float, float] | None:
         icao = icao.strip().upper()
@@ -2291,11 +2488,30 @@ class MainWindow(QMainWindow):
             # bug found in session 31 code review: this used to `return`
             # unconditionally here, skipping that fallback entirely).
             self._background_store.clear()
+        self._apply_default_map_background()
 
-        # No user-chosen custom image - prefer the real-world tile cache
-        # (scripts/fetch_map_tiles.py, session 13) if it's been fetched,
-        # since that's real high-resolution imagery covering wherever it
-        # was fetched for, not just India.
+    def _apply_default_map_background(self) -> None:
+        """Picks whatever real map source is actually available, in
+        priority order, with no user-chosen custom image in the way -
+        shared by _load_persisted_background() (startup) and
+        _on_background_changed(None) (the map's own "Clear Map" button).
+
+        REAL BUG found live (session 33, user report: "clear map doesn't
+        work correctly"): "Clear Map" used to only call
+        MapView.clear_background_image() - which resets the CUSTOM single-
+        image background, but does nothing when the tile cache is what's
+        actually rendering (the common case now that a real tile cache is
+        fetched), and even after clearing a custom image, never restored
+        the tile cache it had overridden - either way "Clear Map" visibly
+        did nothing, or left a blank map instead of the tile cache
+        reappearing. Re-running this same auto-detect after any clear
+        fixes both: it puts the map back in its natural default state
+        (tile cache + label overlay if fetched, else the bundled India
+        image, else genuinely blank if nothing has ever been fetched)."""
+        # Prefer the real-world tile cache (scripts/fetch_map_tiles.py,
+        # session 13) if it's been fetched, since that's real
+        # high-resolution imagery covering wherever it was fetched for,
+        # not just India.
         if _dir_has_content(DEFAULT_TILE_CACHE_DIR):
             self._map_panel.set_tile_cache_dir(str(DEFAULT_TILE_CACHE_DIR))
             # Overlay is optional - only set when it actually has content,
@@ -2311,10 +2527,20 @@ class MainWindow(QMainWindow):
         # whichever local file(s) those scripts produced, if any.
         if DEFAULT_INDIA_MAP_PATH.exists():
             self._map_panel.load_background(MapBackground(image_path=str(DEFAULT_INDIA_MAP_PATH), **INDIA_BOUNDS))
+            return
+
+        # Nothing has ever been fetched - explicitly clear the tile-cache
+        # dirs too (not just the single-image background MapPanel already
+        # cleared before emitting background_changed(None)), so a prior
+        # session's tile cache doesn't linger active if this machine's
+        # cache directories are genuinely empty at this exact moment.
+        self._map_panel.set_tile_cache_dir(None)
+        self._map_panel.set_label_tile_cache_dir(None)
 
     def _on_background_changed(self, background: MapBackground | None) -> None:
         if background is None:
             self._background_store.clear()
+            self._apply_default_map_background()
         else:
             self._background_store.save(background)
 

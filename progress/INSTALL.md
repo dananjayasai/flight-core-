@@ -152,10 +152,25 @@ a small FlightGear-side Nasal script:
    script.
 5. Add an Airborne Emitter via the map's right-click menu, then
    double-click its row in the Emitters table to set lat/lon/altitude/
-   heading/speed. Up to **8 airborne emitters** can be live-controlled at
-   once (a fixed number of pre-allocated slots in the script) - Static/
-   Marine/Ship emitters have no such limit, since they're just map
-   markers with no FlightGear-side resource behind them.
+   heading/speed. Up to **32 airborne emitters** can be live-controlled at
+   once (a fixed number of pre-allocated slots in the script - raised
+   from an original 8, session 16; see `AIRBORNE_EMITTER_SLOT_COUNT` in
+   `fgcore/autopilot/controller.py` and `FLIGHTCORE_EMITTER_SLOT_COUNT` in
+   the `.nas` script, which must always match) - Static/Marine/Ship
+   emitters have no such limit, since they're just map markers with no
+   FlightGear-side resource behind them.
+6. **If an airborne emitter shows on FlightCore's map but never appears
+   in FlightGear itself**, this script wasn't loaded by that FlightGear
+   session - almost always one of: the script was installed but
+   FlightGear wasn't restarted afterward (step 4 above, easy to miss),
+   `$FG_HOME` pointed at the wrong directory for this particular machine/
+   install (step 2 - check it explicitly on every new machine, don't
+   assume the default is right), or the script was never installed on
+   this machine at all (a fresh FlightCore install on a second PC needs
+   its own one-time Step 7, the same as the first). FlightCore now checks
+   for this automatically after Connect and shows a status-bar warning if
+   the script doesn't appear to be loaded - see "Airborne emitter script
+   not detected" in `HOW_TO_USE.md` if you see that message.
 
 ## Running across two machines
 
