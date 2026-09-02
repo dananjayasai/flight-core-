@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+
+<!-- FlightCore airborne-emitter chase view (session 33/34).
+
+     Loaded via fgfs.exe --config=<this file> (FlightGear merges a
+     --config file into the property tree exactly like preferences.xml -
+     see https://wiki.flightgear.org/FlightGear_configuration_via_XML).
+     Wired automatically by fgcore/launcher/flightgear_launcher.py when
+     the "Enable emitter chase view" setting (Emitters panel) is on -
+     opt-in and off by default, since unlike everything else this
+     project's FlightGear-side pieces do, this specific mechanism has NOT
+     been confirmed live against a real FlightGear session yet. Please
+     report back what happens (or doesn't) when you try it.
+
+     Defines ONE new view (n="101" - stock views occupy small numbers like
+     0-8, so this deliberately picks a high, unlikely-to-collide index,
+     the same convention used in FlightGear forum examples for custom
+     views) rather than one per emitter slot: type="lookat" with the eye
+     at the main aircraft's own position (so you're looking out at the
+     emitter from the SUT, like padlocking a bogey) and the target driven
+     by /sim/flightcore/chase-target/*-deg, a small property group
+     flightcore_emitters.nas mirrors every frame from whichever emitter
+     slot is currently selected (/sim/flightcore/chase-target/slot,
+     settable via AutopilotController.view_airborne_emitter - see that
+     method's own docstring for how a control-dialog button drives this).
+
+     Switch to this view at runtime by setting /sim/current-view/view-
+     number to 101 (the standard property FlightGear's own view-cycling
+     keys already use) - view_airborne_emitter() does this for you.
+-->
+<PropertyList>
+  <sim>
+    <view n="101">
+      <name>FlightCore: Follow Airborne Emitter</name>
+      <type>lookat</type>
+      <internal type="bool">true</internal>
+      <config>
+        <eye-lat-deg-path>/position/latitude-deg</eye-lat-deg-path>
+        <eye-lon-deg-path>/position/longitude-deg</eye-lon-deg-path>
+        <eye-alt-ft-path>/position/altitude-ft</eye-alt-ft-path>
+        <eye-heading-deg-path>/orientation/heading-deg</eye-heading-deg-path>
+        <eye-pitch-deg-path>/orientation/pitch-deg</eye-pitch-deg-path>
+        <eye-roll-deg-path>/orientation/roll-deg</eye-roll-deg-path>
+        <target-lat-deg-path>/sim/flightcore/chase-target/lat-deg</target-lat-deg-path>
+        <target-lon-deg-path>/sim/flightcore/chase-target/lon-deg</target-lon-deg-path>
+        <target-alt-ft-path>/sim/flightcore/chase-target/alt-ft</target-alt-ft-path>
+        <default-field-of-view-deg type="double">55.0</default-field-of-view-deg>
+      </config>
+    </view>
+  </sim>
+</PropertyList>

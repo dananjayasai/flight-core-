@@ -91,6 +91,11 @@ class MapPanel(QWidget):
     # MapView, same shape as pattern_context_requested above. See
     # MainWindow's wiring to EmittersPanel.add_route_waypoint.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
+    # Session 33 follow-up - map-based quick access to the Patterns tab's
+    # own Stop SUT Pattern / per-emitter stop actions. See MapView's
+    # identically-named signals for the full story.
+    sut_pattern_stop_requested = Signal()
+    emitter_pattern_stop_requested = Signal(int)  # marker id
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -114,6 +119,8 @@ class MapPanel(QWidget):
         self.map_view.marker_remove_requested.connect(self.marker_remove_requested)
         self.map_view.pattern_context_requested.connect(self.pattern_context_requested)
         self.map_view.emitter_waypoint_context_requested.connect(self.emitter_waypoint_context_requested)
+        self.map_view.sut_pattern_stop_requested.connect(self.sut_pattern_stop_requested)
+        self.map_view.emitter_pattern_stop_requested.connect(self.emitter_pattern_stop_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")

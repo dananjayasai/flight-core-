@@ -171,6 +171,23 @@ a small FlightGear-side Nasal script:
    for this automatically after Connect and shows a status-bar warning if
    the script doesn't appear to be loaded - see "Airborne emitter script
    not detected" in `HOW_TO_USE.md` if you see that message.
+7. **If only emitters past a certain slot number never appear** (session
+   35 - real live report, "still... 8 not working") while earlier ones
+   work fine, the *installed* copy of the script is older than this
+   repo's current one (e.g. from before session 16 raised the slot count
+   from 8 to 32) - re-running step 3 (**Install Emitter Control Script**)
+   overwrites it with the current version. FlightCore checks for this
+   mismatch too now and shows a distinct "Installed emitter script is out
+   of date" status-bar message when it detects it.
+8. **Optional - Enable emitter chase view** (session 35, experimental):
+   a checkbox in the Emitters panel, off by default, lets you view an
+   airborne emitter in 3rd person from FlightGear's own view (a "View
+   This Emitter" button appears in each emitter's control dialog).
+   Requires launching FlightGear via FlightCore's own Flight-tab launcher
+   (it adds a `--config=fgcore/protocol/flightcore_emitter_view.xml`
+   flag when this is on). Unlike every other FlightGear-side piece in
+   this project, this specific mechanism has not yet been confirmed
+   against a real FlightGear session - try it and report back.
 
 ## Running across two machines
 

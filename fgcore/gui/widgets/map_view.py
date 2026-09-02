@@ -162,6 +162,13 @@ class MapView(QWidget):
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
+    # Session 33 follow-up (user ask: "remove pattern or clear whenever we
+    # want for both sut and emitter") - quick map-based access to the same
+    # stop actions the Patterns tab's own "Stop SUT Pattern"/"Clear All
+    # Emitter Patterns" buttons already provide, offered right where
+    # you're looking instead of needing a trip to that tab.
+    sut_pattern_stop_requested = Signal()
+    emitter_pattern_stop_requested = Signal(int)  # marker id
     # "Add Route Waypoint To" (session 20/21, opened up to every airborne
     # emitter regardless of dialog state in a later fix) - appends the
     # right-clicked point to an already-placed airborne emitter's route,
@@ -659,8 +666,16 @@ class MapView(QWidget):
         menu = QMenu(self)
 
         remove_action = None
+        stop_emitter_pattern_action = None
         if marker is not None and marker.id is not None:
             remove_action = menu.addAction(f'Remove "{marker.name}"')
+            if marker.id in self._emitter_pattern_previews:
+                stop_emitter_pattern_action = menu.addAction(f'Stop "{marker.name}"\'s Pattern')
+            menu.addSeparator()
+
+        stop_sut_pattern_action = None
+        if self._sut_pattern_preview:
+            stop_sut_pattern_action = menu.addAction("Stop SUT Pattern")
             menu.addSeparator()
 
         add_waypoint_action = menu.addAction("Add Waypoint Here")
@@ -703,6 +718,10 @@ class MapView(QWidget):
             return
         if chosen is remove_action:
             self.marker_remove_requested.emit(marker.id)
+        elif chosen is stop_emitter_pattern_action:
+            self.emitter_pattern_stop_requested.emit(marker.id)
+        elif chosen is stop_sut_pattern_action:
+            self.sut_pattern_stop_requested.emit()
         elif chosen is add_waypoint_action:
             self.waypoint_context_requested.emit(lat, lon)
         elif chosen in emitter_actions:

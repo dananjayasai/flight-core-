@@ -121,8 +121,44 @@ var flightcore_emitter_slots = [];
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
+# Chase view (session 33/34, user ask: "can we view the airborne emitter
+# 3d person view") - see flightcore_emitter_view.xml's own header comment
+# for the full picture (view number, --config= loading, why eye=SUT/
+# target=this). /sim/flightcore/chase-target/slot is settable via
+# AutopilotController.view_airborne_emitter() - -1 means "nothing
+# selected", left at whatever it was (0,0 initially) so the view simply
+# has no meaningful target until a slot is actually chosen. Cached node
+# handles, resolved once in flightcore_init_emitters, same "don't
+# re-lookup in the per-frame path" rule as flightcore_emitter_slots
+# itself (see the REAL BUG note on that array for why this matters).
+var flightcore_chase_slot_node = nil;
+var flightcore_chase_lat_node = nil;
+var flightcore_chase_lon_node = nil;
+var flightcore_chase_alt_node = nil;
+
 var flightcore_init_emitters = func {
     flightcore_emitter_slots = [];
+    # Lets FlightCore's Python side tell "script not installed at all"
+    # (get_property on this path fails/errors) apart from "an OLDER copy
+    # of this script is installed" (this reports a smaller number than
+    # AIRBORNE_EMITTER_SLOT_COUNT expects) - session 34, live user report:
+    # emitters beyond a certain count ("8") silently never appeared in
+    # FlightGear, even though FlightCore itself believed all 32 slots
+    # existed. Root cause: FLIGHTCORE_EMITTER_SLOT_COUNT was raised from
+    # 8 to 32 back in session 16, but re-running "Install Emitter Control
+    # Script" (which is what actually copies a newer copy of this file
+    # into $FG_HOME/Nasal/) is a manual step nothing forces - an install
+    # from before that session is still sitting there with the OLD value,
+    # so this script only ever allocated 8 real slots no matter what the
+    # Python side (which reads the current controller.py constant, no
+    # install/restart needed) assumes is available.
+    props.globals.getNode("sim/flightcore/script-slot-count", 1).setIntValue(FLIGHTCORE_EMITTER_SLOT_COUNT);
+    var chase_node = props.globals.getNode("sim/flightcore/chase-target", 1);
+    flightcore_chase_slot_node = chase_node.getNode("slot", 1);
+    if (flightcore_chase_slot_node.getValue() == nil) flightcore_chase_slot_node.setIntValue(-1);
+    flightcore_chase_lat_node = chase_node.getNode("lat-deg", 1);
+    flightcore_chase_lon_node = chase_node.getNode("lon-deg", 1);
+    flightcore_chase_alt_node = chase_node.getNode("alt-ft", 1);
     for (var i = 0; i < FLIGHTCORE_EMITTER_SLOT_COUNT; i += 1) {
         var ai_node = props.globals.getNode("ai/models", 1).getChild("flightcore-emitter", i, 1);
         ai_node.getNode("active", 1).setBoolValue(0);
@@ -349,6 +385,22 @@ var flightcore_emitter_interp_tick = func {
             slot.display_hdg.setDoubleValue(math.mod(from_hdg + hdg_diff * t + 360, 360));
         }
     }
+
+    # Chase view target mirror (session 33/34) - copies whichever slot is
+    # currently selected's already-eased display position into the small
+    # property group flightcore_emitter_view.xml's view targets, so
+    # switching /sim/flightcore/chase-target/slot is all a viewer needs to
+    # do to retarget - no per-slot views, no property-path changes at
+    # runtime. -1 (nothing selected, or an out-of-range value) leaves the
+    # target properties untouched rather than indexing invalid.
+    var chase_slot = flightcore_chase_slot_node.getValue();
+    if (chase_slot != nil and chase_slot >= 0 and chase_slot < size(flightcore_emitter_slots)) {
+        var target_slot = flightcore_emitter_slots[chase_slot];
+        flightcore_chase_lat_node.setDoubleValue(target_slot.display_lat.getValue());
+        flightcore_chase_lon_node.setDoubleValue(target_slot.display_lon.getValue());
+        flightcore_chase_alt_node.setDoubleValue(target_slot.display_alt.getValue());
+    }
+
     settimer(flightcore_emitter_interp_tick, 0);
 };
 

@@ -169,6 +169,12 @@ class AirborneEmitterControlDialog(QDialog):
     route_set = Signal(int, list, bool, float)  # marker_id, waypoints, repeat, speed_kt
     route_start_requested = Signal(int)
     route_stop_requested = Signal(int)
+    # Chase view (session 33/34) - view_requested carries this dialog's own
+    # marker_id; stop_viewing_requested has no target since it just
+    # switches FlightGear back to its normal view regardless of which
+    # emitter (if any) was being viewed.
+    view_requested = Signal(int)
+    stop_viewing_requested = Signal()
 
     def __init__(self, marker_id: int, name: str, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float, parent=None):
         super().__init__(parent)
@@ -260,10 +266,30 @@ class AirborneEmitterControlDialog(QDialog):
         live_layout = QVBoxLayout(live_group)
         live_layout.addWidget(self._live_label)
 
+        # Chase view (session 33/34, user ask: "can we view the airborne
+        # emitter 3d person view") - experimental, requires the Emitters
+        # panel's "Enable emitter chase view" setting AND FlightGear
+        # having been launched via FlightCore's own launcher (see that
+        # setting's own tooltip) - a no-op otherwise, same as every other
+        # airborne-emitter telnet command without its prerequisite set up.
+        view_btn = QPushButton("View This Emitter (3rd Person)")
+        view_btn.setToolTip(
+            "Experimental - requires \"Enable emitter chase view\" (Emitters panel setup) and "
+            "FlightGear launched via FlightCore's own launcher. Switches FlightGear's view to "
+            "follow this emitter from the SUT's own vantage point."
+        )
+        view_btn.clicked.connect(lambda: self.view_requested.emit(self.marker_id))
+        stop_viewing_btn = QPushButton("Stop Viewing")
+        stop_viewing_btn.clicked.connect(self.stop_viewing_requested)
+        view_row = QHBoxLayout()
+        view_row.addWidget(view_btn)
+        view_row.addWidget(stop_viewing_btn)
+
         layout = QVBoxLayout(self)
         layout.addWidget(manual_group)
         layout.addWidget(route_group)
         layout.addWidget(live_group)
+        layout.addLayout(view_row)
 
     # -- manual -----------------------------------------------------------------
 
@@ -352,6 +378,7 @@ class AirborneEmitterControlDialog(QDialog):
 class EmittersPanel(QWidget):
     fg_home_path_changed = Signal(str)
     emitter_model_path_changed = Signal(str)
+    emitter_chase_view_enabled_changed = Signal(bool)
     install_script_requested = Signal()
     # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
     airborne_emitter_edited = Signal(int, float, float, float, float, float)
@@ -359,6 +386,10 @@ class EmittersPanel(QWidget):
     airborne_route_set = Signal(int, list, bool, float)
     airborne_route_start = Signal(int)
     airborne_route_stop = Signal(int)
+    # Chase view (session 33/34) - relayed straight through from whichever
+    # control dialog's own view_requested/stop_viewing_requested fired.
+    airborne_emitter_view_requested = Signal(int)
+    airborne_emitter_view_stop_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -401,9 +432,21 @@ class EmittersPanel(QWidget):
         install_btn.setToolTip(
             "One-time step: copies fgcore/protocol/flightcore_emitters.nas (with the model path "
             r"below baked in) into <FlightGear home>\Nasal\ so airborne emitters can be "
-            "live-controlled. Restart FlightGear afterward if it's already running."
+            "live-controlled. Restart FlightGear afterward if it's already installed."
         )
         install_btn.clicked.connect(self.install_script_requested)
+
+        # Chase view (session 33/34, user ask: "can we view the airborne
+        # emitter 3d person view") - off by default, since unlike the
+        # Nasal script above, this specific mechanism (a custom FlightGear
+        # view loaded via --config=) hasn't been confirmed live yet. Only
+        # takes effect when FlightGear is launched via FlightCore's own
+        # Flight tab launcher (adds the --config= flag there) - an
+        # externally-started FlightGear won't pick this up.
+        self._chase_view_checkbox = QCheckBox(
+            "Enable emitter chase view (experimental - only if FlightGear is launched via FlightCore)"
+        )
+        self._chase_view_checkbox.toggled.connect(self.emitter_chase_view_enabled_changed)
 
         fg_home_row = QHBoxLayout()
         fg_home_row.addWidget(QLabel("FlightGear home ($FG_HOME):"))
@@ -419,6 +462,7 @@ class EmittersPanel(QWidget):
         setup_layout.addLayout(fg_home_row)
         setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
+        setup_layout.addWidget(self._chase_view_checkbox)
 
         # -- live table -----------------------------------------------------
 
@@ -514,6 +558,9 @@ class EmittersPanel(QWidget):
     def set_emitter_model_path(self, path: str) -> None:
         self._model_path_edit.setText(path)
 
+    def set_emitter_chase_view_enabled(self, enabled: bool) -> None:
+        self._chase_view_checkbox.setChecked(enabled)
+
     def _on_browse_fg_home(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select FlightGear home directory", self._fg_home_edit.text())
         if path:
@@ -586,6 +633,8 @@ class EmittersPanel(QWidget):
         dialog.route_set.connect(self.airborne_route_set)
         dialog.route_start_requested.connect(self.airborne_route_start)
         dialog.route_stop_requested.connect(self.airborne_route_stop)
+        dialog.view_requested.connect(self.airborne_emitter_view_requested)
+        dialog.stop_viewing_requested.connect(self.airborne_emitter_view_stop_requested)
         dialog.destroyed.connect(lambda: self._open_control_dialogs.pop(marker.id, None))
         self._open_control_dialogs[marker.id] = dialog
         dialog.show()

@@ -31,6 +31,7 @@ _DEFAULT_AIRPORT_KEY = "default_airport"
 _AIRCRAFT_ID_KEY = "aircraft_id"
 _CUSTOM_AIRCRAFT_DIR_KEY = "custom_aircraft_dir_path"
 _EMITTER_MODEL_PATH_KEY = "emitter_model_path"
+_EMITTER_CHASE_VIEW_ENABLED_KEY = "emitter_chase_view_enabled"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
@@ -99,6 +100,18 @@ class AppSettingsStore:
 
     def set_emitter_model_path(self, path: str) -> None:
         self._set(_EMITTER_MODEL_PATH_KEY, path)
+
+    def get_emitter_chase_view_enabled(self) -> bool:
+        """Whether to pass --config=flightcore_emitter_view.xml when
+        launching FlightGear via FlightCore's own launcher (session
+        33/34, user ask: "can we view the airborne emitter 3d person
+        view") - off by default. Unlike the Nasal script, this specific
+        mechanism hasn't been confirmed live against a real FlightGear
+        session, so it's opt-in rather than always-on."""
+        return self._get(_EMITTER_CHASE_VIEW_ENABLED_KEY) == "1"
+
+    def set_emitter_chase_view_enabled(self, enabled: bool) -> None:
+        self._set(_EMITTER_CHASE_VIEW_ENABLED_KEY, "1" if enabled else "0")
 
     # -- generic key/value plumbing --------------------------------------------
 

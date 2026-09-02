@@ -172,6 +172,9 @@ _KAP140_BARO_CONFIRM_SETTLE_SEC = 0.3
 # constants in sync.
 AIRBORNE_EMITTER_SLOT_COUNT = 32
 _AIRBORNE_EMITTER_BASE_PATH = "/ai/models/flightcore-emitter"
+# Must match flightcore_emitter_view.xml's <view n="101"> - see that
+# file's own header comment for the whole chase-view mechanism.
+_EMITTER_CHASE_VIEW_NUMBER = 101
 
 
 def _airborne_emitter_path(slot: int, field: str) -> str:
@@ -436,6 +439,36 @@ class AutopilotController(QObject):
             client.set(_airborne_emitter_path(slot, "position/longitude-deg"), 0.0)
             client.set(_airborne_emitter_path(slot, "active"), "0")
         self._submit(action, f"airborne_emitter_clear:{slot}")
+
+    def view_airborne_emitter(self, slot: int) -> None:
+        """Switches FlightGear's active view to a chase view of airborne
+        emitter slot (session 33/34, user ask: "can we view the airborne
+        emitter 3d person view") - requires BOTH flightcore_emitters.nas
+        (already required for airborne emitters generally) AND
+        flightcore_emitter_view.xml loaded via --config= (the "Enable
+        emitter chase view" setting, off by default - see that file's own
+        header comment for the full mechanism and why this is opt-in/
+        experimental unlike everything else this project's FlightGear
+        side does). A no-op if either piece isn't present, same as every
+        other airborne-emitter telnet command on an aircraft/setup without
+        the Nasal script installed.
+
+        /sim/current-view/view-number is the same property FlightGear's
+        own view-cycling keys (e.g. Shift+V) already use - 101 matches
+        flightcore_emitter_view.xml's <view n="101">."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set("/sim/flightcore/chase-target/slot", slot)
+            client.set("/sim/current-view/view-number", _EMITTER_CHASE_VIEW_NUMBER)
+        self._submit(action, "airborne_emitter_view")
+
+    def stop_viewing_airborne_emitter(self) -> None:
+        """Switches back to the default view (0 - the aircraft's own main/
+        cockpit view, same as pressing Shift+V back around) and clears the
+        chase-target selection."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set("/sim/flightcore/chase-target/slot", -1)
+            client.set("/sim/current-view/view-number", 0)
+        self._submit(action, "airborne_emitter_view")
 
     def fly_ils_approach(self, enabled: bool) -> None:
         """Couples the generic autopilot to the tuned ILS (NAV1 CDI Course

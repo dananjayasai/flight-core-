@@ -209,6 +209,12 @@ selected** - a compact transport bar (only live once a session is loaded):
   it from the map immediately (no confirmation prompt). For an airborne
   emitter, this also frees its FlightGear slot and closes its control
   dialog if one's open, so nothing keeps controlling a marker that's gone.
+- **Stop a pattern from the map** (session 35) - right-clicking anywhere
+  offers **Stop SUT Pattern** whenever the main aircraft is flying one;
+  right-clicking directly on an airborne emitter that's flying one offers
+  **Stop "[name]"'s Pattern** next to Remove. Same actions as the Patterns
+  tab's own Stop SUT Pattern/Clear All Emitter Patterns buttons, just
+  reachable without leaving the map.
 - **+ / -** buttons zoom (same as mouse wheel, which still works too,
   anchored at the cursor either way).
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
@@ -352,6 +358,19 @@ submenu instead.
   this specific install - FlightCore checks for this automatically after
   Connect now and shows "Airborne emitter script not detected..." in the
   status bar if so, instead of the emitter just silently never showing up.
+  **If only SOME emitters (e.g. beyond the 8th) never appear** while
+  others work fine, a different message ("Installed emitter script is
+  out of date...") means the *installed copy* predates a slot-count
+  increase (session 35) - click **Install Emitter Control Script** again
+  and restart FlightGear to pick up the current version.
+- **Enable emitter chase view** (session 35, experimental, off by
+  default): lets you view an airborne emitter in 3rd person from
+  FlightGear's own 3D view (see the control dialog's **View This Emitter
+  (3rd Person)** button below) - only takes effect when FlightGear is
+  launched via FlightCore's own **Flight tab** launcher (adds a
+  `--config=` flag there), and unlike everything else on this page, this
+  specific mechanism hasn't been confirmed against a real FlightGear
+  session yet - please try it and report back what happens.
 - **Table**: every emitter you've added, with live **Range** and **AOA**
   (Angle of Arrival, degrees relative to your aircraft's nose - 0 = dead
   ahead, positive = right, negative = left) - updates every telemetry
@@ -380,6 +399,11 @@ submenu instead.
     turn radius (session 33 - a real coordinated-turn bank, pushed to
     FlightGear so the model visibly banks into the curve, not just level
     while turning) - blank/omitted on a straight leg or a stopped emitter.
+  - **View This Emitter (3rd Person)** / **Stop Viewing** (session 35,
+    experimental - see "Enable emitter chase view" above): switches
+    FlightGear's own view to follow this emitter from the SUT's vantage
+    point, like padlocking a bogey. A no-op unless the chase-view setting
+    is on and FlightGear was launched via FlightCore's own launcher.
 
   Up to **24 airborne emitters** can be live-controlled at once (32
   pre-allocated slots in the FlightGear-side script, minus 8 reserved for

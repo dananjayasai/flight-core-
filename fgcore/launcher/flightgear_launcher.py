@@ -97,6 +97,7 @@ def build_launch_args(
     vc_kt: float = DEFAULT_START_SPEED_KT,
     heading_deg: float = DEFAULT_START_HEADING_DEG,
     geometry: str = DEFAULT_GEOMETRY,
+    emitter_chase_view_config_path: str = "",
 ) -> list[str]:
     """Builds fgfs.exe's argument list - a pure function of its inputs, so
     it's directly testable without ever spawning a real process. Mirrors
@@ -132,6 +133,15 @@ def build_launch_args(
         args.append(f"--fg-aircraft={aircraft_dir}")
     if aircraft:
         args.append(f"--aircraft={aircraft}")
+    if emitter_chase_view_config_path:
+        # Session 33/34 - "Enable emitter chase view" setting, off by
+        # default. --config= merges a PropertyList XML file into the
+        # property tree exactly like preferences.xml (confirmed FlightGear
+        # behavior, not guessed - see flightcore_emitter_view.xml's own
+        # header comment) - this is what actually registers the new
+        # view flightcore_emitters.nas's chase-target mirror and
+        # AutopilotController.view_airborne_emitter() then drive.
+        args.append(f"--config={emitter_chase_view_config_path}")
     return args
 
 
@@ -173,11 +183,13 @@ class FlightGearLauncher(QObject):
         altitude_ft: float = DEFAULT_START_ALTITUDE_FT,
         vc_kt: float = DEFAULT_START_SPEED_KT,
         heading_deg: float = DEFAULT_START_HEADING_DEG,
+        emitter_chase_view_config_path: str = "",
     ) -> None:
         if self.is_running:
             return
         args = build_launch_args(
-            fg_root, airport, terrasync_dir, connection, aircraft, aircraft_dir, altitude_ft, vc_kt, heading_deg
+            fg_root, airport, terrasync_dir, connection, aircraft, aircraft_dir, altitude_ft, vc_kt, heading_deg,
+            emitter_chase_view_config_path=emitter_chase_view_config_path,
         )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)

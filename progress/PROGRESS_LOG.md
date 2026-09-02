@@ -7,7 +7,91 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 34) - Fixed airborne emitters going "start stop start stop" (session 33's roll_deg addition tipped an existing per-tick telnet cost over the model's interpolation window)
+## 2026-08-31 (session 35) - Map-based pattern stop actions, stale-emitter-script diagnostic, and an experimental airborne-emitter chase view
+
+Three user asks: "we should be able to remove pattern or clear whenever
+we want for both sut and emitter see some ideas for that", a live report
+("still figure if 8 not working") that turned out to be a genuinely
+useful new diagnostic, and "can we view the airborne emitter 3d person
+view".
+
+**1. Map-based pattern stop actions.** Session 33 already added "Stop SUT
+Pattern"/"Clear All Emitter Patterns" buttons to the Patterns tab: this
+adds the same actions to the map's own right-click menu, for quick access
+right where you're looking instead of a trip to that tab - "Stop SUT
+Pattern" appears whenever a SUT pattern is active (any right-click), and
+"Stop '[name]'s Pattern" appears when right-clicking directly on an
+airborne emitter that's currently flying one (next to the existing
+"Remove"). Both new `MapView` signals reuse the exact same `MainWindow`
+handlers the Patterns-tab buttons already call - no new stop logic, just
+a second way to reach it.
+
+**2. Real diagnosis of a live report that looked like confusion but
+wasn't.** User: "still figure if 8 not working check the application is
+live" - clarified as being about the airborne-emitter slot limit.
+Investigated and found a genuine, previously-undiagnosed gap: `AIRBORNE_
+EMITTER_SLOT_COUNT` was raised from 8 to 32 back in session 16, but
+picking that up in a running FlightGear session requires re-running
+"Install Emitter Control Script" (which is what actually copies a fresh
+copy of `flightcore_emitters.nas` into `$FG_HOME/Nasal/`) and restarting
+FlightGear - nothing forces that. An install from before session 16 (or
+before any later change to this file) silently keeps allocating only its
+own old, smaller slot count no matter what FlightCore's Python side
+assumes exists - emitters assigned a slot beyond that just never appear
+in FlightGear, indistinguishable from the "script not installed at all"
+case session 33's diagnostic already covers.
+
+Fixed by having the script report its own `FLIGHTCORE_EMITTER_SLOT_COUNT`
+via a new `/sim/flightcore/script-slot-count` property (set once at
+init), checked once per connect alongside the existing "is the script
+loaded at all" check - a mismatch now gets its own clear status-bar
+warning ("Installed emitter script is out of date... Install Emitter
+Control Script again"), distinct from "not detected at all". This is a
+genuinely new, previously-unknown failure mode this investigation
+surfaced, not a regression from prior sessions' own work.
+
+**3. Experimental airborne-emitter chase view** (user ask, verbatim: "can
+we view the airborne emitter 3d person view"). Unlike everything else
+this project's FlightGear-side pieces do, this specific mechanism -
+FlightGear's own view/camera configuration system - had never been used
+in this codebase before, so it was verified against FlightGear's actual
+documentation (wiki + real `preferences.xml` examples) rather than relied
+on from memory before writing anything: `--config=<file>` merges a
+PropertyList XML file into the property tree exactly like
+`preferences.xml` does, and a `type="lookat"` view can target ANY
+property path via `target-lat-deg-path`/`target-lon-deg-path`/
+`target-alt-ft-path`, not just the main aircraft.
+
+New `fgcore/protocol/flightcore_emitter_view.xml` defines one such view
+(`n="101"`, deliberately a high number unlikely to collide with a stock
+aircraft's own low-numbered views) - eye at the SUT's own position (so
+you're looking out at the emitter, like padlocking a bogey), target
+driven by a small `/sim/flightcore/chase-target/*` property group
+`flightcore_emitters.nas` mirrors every frame from whichever slot
+`AutopilotController.view_airborne_emitter(slot)` selects (switching
+`/sim/current-view/view-number` to 101, the same property FlightGear's
+own view-cycling keys use). "View This Emitter (3rd Person)"/"Stop
+Viewing" buttons in each airborne emitter's control dialog drive this.
+
+**Deliberately opt-in, off by default** (new "Enable emitter chase view"
+checkbox, Emitters panel) - unlike the Nasal script and every other
+FlightGear-side mechanism this project has built, this one has NOT been
+confirmed live against a real FlightGear session, and touches FlightGear's
+own startup view configuration rather than degrading silently like a
+plain telnet `set` against an unlistened-to property would. Only takes
+effect when FlightGear is launched via FlightCore's own launcher (adds
+`--config=` there) - confirmed with the user this is how they start
+FlightGear. **Please test and report back** - this is the one piece of
+FlightGear-side work this project has shipped without first watching it
+work live.
+
+Verified everything short of the live FlightGear pieces with 4 new test
+scripts (map pattern-stop actions reaching the right handlers; the
+stale-script diagnostic across current/stale/missing/newer-than-expected
+slot counts; `view_airborne_emitter`/`stop_viewing_airborne_emitter`'s
+exact telnet properties; `build_launch_args`'s `--config=` flag only
+appearing when the setting is on) plus the full 16-script regression
+suite, all green.
 
 Live user report, immediately after testing session 33's changes: "so the
 emitter is going like start stop start stop why is that".

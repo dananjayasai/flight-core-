@@ -154,6 +154,17 @@ _EMITTER_SNAPSHOT_KEEPALIVE_SEC = 2.0
 # against an emitter slot's properties succeeds regardless of whether
 # anything on the FlightGear side is actually listening.
 _EMITTER_SCRIPT_CHECK_PATH = "/ai/models/flightcore-emitter[0]/active"
+# Reports whichever FLIGHTCORE_EMITTER_SLOT_COUNT the INSTALLED copy of
+# flightcore_emitters.nas was built with - session 34, live user report
+# ("still... if 8 not working"): re-running "Install Emitter Control
+# Script" after this repo's own copy changes is a manual step nothing
+# forces, so an old install can still be sitting in $FG_HOME/Nasal/ with
+# a smaller slot count than AIRBORNE_EMITTER_SLOT_COUNT (raised from 8 to
+# 32 back in session 16) - FlightCore's Python side round-robins across
+# all 32 regardless, so an emitter assigned a slot beyond the STALE
+# script's smaller count silently never renders, indistinguishable from
+# the script being missing entirely without this separate check.
+_EMITTER_SCRIPT_SLOT_COUNT_PATH = "/sim/flightcore/script-slot-count"
 # Session replay (session 25) - its own timer, independent of the airborne
 # emitter one above, since replay runs whether or not any emitter exists.
 # 100ms (10Hz) for a reasonably smooth scrub/playhead on the map; the
@@ -607,6 +618,12 @@ class MainWindow(QMainWindow):
         self._map_panel.point_added_requested.connect(self._on_point_added)
         self._map_panel.emitter_added_requested.connect(self._on_emitter_added)
         self._map_panel.marker_remove_requested.connect(self._on_marker_remove_requested)
+        # Session 33 follow-up (user ask: "remove pattern or clear
+        # whenever we want for both sut and emitter") - map-based quick
+        # access, reusing the exact same handlers the Patterns tab's own
+        # Stop SUT Pattern / per-emitter stop already use.
+        self._map_panel.sut_pattern_stop_requested.connect(self._on_clear_sut_pattern)
+        self._map_panel.emitter_pattern_stop_requested.connect(self._on_airborne_route_stop)
         self._map_panel.background_changed.connect(self._on_background_changed)
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
 
@@ -626,13 +643,17 @@ class MainWindow(QMainWindow):
 
         self._emitters_panel.fg_home_path_changed.connect(self._on_fg_home_path_changed)
         self._emitters_panel.emitter_model_path_changed.connect(self._on_emitter_model_path_changed)
+        self._emitters_panel.emitter_chase_view_enabled_changed.connect(self._on_emitter_chase_view_enabled_changed)
         self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
         self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
         self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
         self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
+        self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
+        self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
         self._emitters_panel.set_emitter_model_path(self._settings_store.get_emitter_model_path())
+        self._emitters_panel.set_emitter_chase_view_enabled(self._settings_store.get_emitter_chase_view_enabled())
 
         # "Add Route Waypoint To" (session 20/21; opened up to every
         # airborne emitter regardless of dialog state in a later fix, per
@@ -1583,6 +1604,7 @@ class MainWindow(QMainWindow):
         # (once per connect) surfaces that gap immediately instead of the
         # user discovering it only when an emitter doesn't show up.
         self._autopilot.get_property(_EMITTER_SCRIPT_CHECK_PATH)
+        self._autopilot.get_property(_EMITTER_SCRIPT_SLOT_COUNT_PATH)
 
     def _poll_autopilot_state(self) -> None:
         if self._autopilot is None:
@@ -1600,6 +1622,9 @@ class MainWindow(QMainWindow):
         path = label[len("get:") :]
         if path == _EMITTER_SCRIPT_CHECK_PATH:
             self._on_emitter_script_check_result(value)
+            return
+        if path == _EMITTER_SCRIPT_SLOT_COUNT_PATH:
+            self._on_emitter_script_slot_count_result(value)
             return
         self._autopilot_panel.apply_live_value(path, value)
         self._autopilot_panel.apply_custom_result(path, value)
@@ -1623,6 +1648,28 @@ class MainWindow(QMainWindow):
                 "Airborne emitter script not detected on this FlightGear session - emitters will show "
                 "on the map but won't appear in FlightGear itself. See Emitters panel -> "
                 "Install Emitter Control Script (then restart FlightGear).",
+                15000,
+            )
+
+    def _on_emitter_script_slot_count_result(self, value: str) -> None:
+        """See _EMITTER_SCRIPT_SLOT_COUNT_PATH's own comment - warns when
+        an OLDER copy of the script (fewer slots than this repo's current
+        AIRBORNE_EMITTER_SLOT_COUNT) is what's actually installed, a
+        different failure mode than "not installed at all"
+        (_on_emitter_script_check_result already covers that one; this
+        property simply won't exist either in that case, and a value that
+        doesn't parse as an int here is silently ignored rather than
+        double-warning about the same root cause)."""
+        try:
+            installed_slot_count = int(float(value.strip()))
+        except ValueError:
+            return
+        if installed_slot_count < AIRBORNE_EMITTER_SLOT_COUNT:
+            self.statusBar().showMessage(
+                f"Installed emitter script is out of date (supports {installed_slot_count} slots, "
+                f"this version needs {AIRBORNE_EMITTER_SLOT_COUNT}) - emitters beyond slot "
+                f"{installed_slot_count} won't appear in FlightGear. See Emitters panel -> "
+                "Install Emitter Control Script again (then restart FlightGear).",
                 15000,
             )
 
@@ -2119,6 +2166,28 @@ class MainWindow(QMainWindow):
             state["speed_kt"] = 0.0
         self._map_panel.clear_emitter_pattern_preview(marker_id)
 
+    def _on_airborne_emitter_view_requested(self, marker_id: int) -> None:
+        """"View This Emitter (3rd Person)" (session 33/34, user ask: "can
+        we view the airborne emitter 3d person view") - experimental, see
+        AutopilotController.view_airborne_emitter's own docstring for the
+        full mechanism and why it's opt-in."""
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        state = self._airborne_emitter_state.get(marker_id)
+        if state is None:
+            return
+        self._autopilot.view_airborne_emitter(state["slot"])
+        self.statusBar().showMessage(
+            "Switched FlightGear's view - requires \"Enable emitter chase view\" to actually take effect "
+            "(Emitters panel setup); otherwise this is a no-op.",
+            8000,
+        )
+
+    def _on_airborne_emitter_view_stop_requested(self) -> None:
+        if self._autopilot is not None:
+            self._autopilot.stop_viewing_airborne_emitter()
+
     def _on_clear_all_emitter_patterns(self) -> None:
         """"Clear All Emitter Patterns" button (session 33, user ask: "a
         clear button for the pattern for only emitters and sut
@@ -2328,6 +2397,9 @@ class MainWindow(QMainWindow):
     def _on_emitter_model_path_changed(self, path: str) -> None:
         self._settings_store.set_emitter_model_path(path)
 
+    def _on_emitter_chase_view_enabled_changed(self, enabled: bool) -> None:
+        self._settings_store.set_emitter_chase_view_enabled(enabled)
+
     def _on_install_emitter_script_requested(self) -> None:
         fg_home = self._settings_store.get_fg_home_path()
         if not fg_home:
@@ -2419,8 +2491,12 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 QMessageBox.critical(self, "Launch FlightGear", f"Could not create TerraSync folder {terrasync_dir}:\n{exc}")
                 return
+        chase_view_config_path = ""
+        if self._settings_store.get_emitter_chase_view_enabled():
+            chase_view_config_path = str(Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitter_view.xml")
         self._flightgear_launcher.launch(
-            fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir
+            fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
+            emitter_chase_view_config_path=chase_view_config_path,
         )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
