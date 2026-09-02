@@ -30,6 +30,12 @@ _TERRASYNC_DIR_PATH_KEY = "terrasync_dir_path"
 _DEFAULT_AIRPORT_KEY = "default_airport"
 _AIRCRAFT_ID_KEY = "aircraft_id"
 _CUSTOM_AIRCRAFT_DIR_KEY = "custom_aircraft_dir_path"
+_EMITTER_MODEL_PATH_KEY = "emitter_model_path"
+# fgcore/protocol/flightcore_emitters.nas's own built-in default
+# (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
+# default for the settings field, so the field starts showing exactly
+# what "Install Emitter Control Script" would write if never touched.
+DEFAULT_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml"
 
 
 class AppSettingsStore:
@@ -77,6 +83,22 @@ class AppSettingsStore:
 
     def set_custom_aircraft_dir(self, path: str) -> None:
         self._set(_CUSTOM_AIRCRAFT_DIR_KEY, path)
+
+    def get_emitter_model_path(self) -> str:
+        """The FlightGear model (relative to FG_ROOT, or an add-on
+        aircraft's own -set.xml-relative Models/ path) airborne emitters
+        render as - session 33, user ask: "can we use the jaguar model
+        itself or any other custom model". Applies to ALL emitter slots
+        uniformly (see flightcore_emitters.nas's own FLIGHTCORE_EMITTER_
+        MODEL_PATH comment for why it can't be per-emitter without a much
+        larger redesign) - written into the installed .nas script by
+        MainWindow._on_install_emitter_script_requested, so changing this
+        needs a re-install + FlightGear restart to take effect, same as
+        every other one-time setup step this script already needs."""
+        return self._get(_EMITTER_MODEL_PATH_KEY) or DEFAULT_EMITTER_MODEL_PATH
+
+    def set_emitter_model_path(self, path: str) -> None:
+        self._set(_EMITTER_MODEL_PATH_KEY, path)
 
     # -- generic key/value plumbing --------------------------------------------
 

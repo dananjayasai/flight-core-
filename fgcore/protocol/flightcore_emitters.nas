@@ -104,6 +104,20 @@ var flightcore_emitter_slots = [];
 # see that constant's comment for why this number, not GPU/CPU power, is
 # what actually caps concurrent emitters, and why both need to change
 # together (raised from 8 to 32, session 16).
+# Session 33: user ask - "can we use the jaguar model itself or any other
+# custom model". FlightGear's model manager loads whatever this path
+# points to (relative to FG_ROOT, or an add-on aircraft's own directory)
+# ONCE, at flightcore_init_emitters() time - unlike position/heading/roll
+# above, it isn't a live-settable property, so changing it means editing
+# this line (FlightCore's "Install Emitter Control Script" step now
+# offers to write a chosen model path in here for you - see
+# MainWindow._on_install_emitter_script_requested) and reinstalling +
+# restarting FlightGear, same one-time-setup flow the script itself
+# already needs. Applies to ALL 32 slots uniformly - every emitter placed
+# after that looks like this model, not a per-emitter choice (a genuinely
+# different, larger feature: FlightGear doesn't support swapping an
+# already-loaded model's file at runtime, only which position/orientation
+# properties drive it).
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
@@ -116,10 +130,19 @@ var flightcore_init_emitters = func {
         var lon_node = ai_node.getNode("position/longitude-deg", 1);
         var alt_node = ai_node.getNode("position/altitude-ft", 1);
         var hdg_node = ai_node.getNode("orientation/true-heading-deg", 1);
+        # roll-deg (session 33, user ask: the emitter "should be like real
+        # aircraft... how it turns... roll") - AutopilotController.
+        # set_airborne_emitter_position now pushes a coordinated-turn bank
+        # angle here (fgcore.mapping.emitters.compute_bank_deg), 0 while
+        # flying straight. No matching pitch property - emitters fly at
+        # constant altitude today (no climb feature), so pitch would
+        # always be exactly 0, the model's own default already.
+        var roll_node = ai_node.getNode("orientation/roll-deg", 1);
         lat_node.setDoubleValue(0);
         lon_node.setDoubleValue(0);
         alt_node.setDoubleValue(0);
         hdg_node.setDoubleValue(0);
+        roll_node.setDoubleValue(0);
 
         # interp/display-*-deg (session 22) - what the model actually
         # renders at, eased toward position/*-deg every frame by
@@ -131,10 +154,12 @@ var flightcore_init_emitters = func {
         var display_lon_node = interp_node.getNode("display-lon-deg", 1);
         var display_alt_node = interp_node.getNode("display-alt-ft", 1);
         var display_hdg_node = interp_node.getNode("display-heading-deg", 1);
+        var display_roll_node = interp_node.getNode("display-roll-deg", 1);
         display_lat_node.setDoubleValue(0);
         display_lon_node.setDoubleValue(0);
         display_alt_node.setDoubleValue(0);
         display_hdg_node.setDoubleValue(0);
+        display_roll_node.setDoubleValue(0);
 
         # Cache every node this slot's per-frame tick will ever touch,
         # resolved by name/index exactly once - see the REAL BUG note
@@ -144,18 +169,22 @@ var flightcore_init_emitters = func {
             target_lon: lon_node,
             target_alt: alt_node,
             target_hdg: hdg_node,
+            target_roll: roll_node,
             display_lat: display_lat_node,
             display_lon: display_lon_node,
             display_alt: display_alt_node,
             display_hdg: display_hdg_node,
+            display_roll: display_roll_node,
             from_lat: interp_node.getNode("from-lat-deg", 1),
             from_lon: interp_node.getNode("from-lon-deg", 1),
             from_alt: interp_node.getNode("from-alt-ft", 1),
             from_hdg: interp_node.getNode("from-heading-deg", 1),
+            from_roll: interp_node.getNode("from-roll-deg", 1),
             last_target_lat: interp_node.getNode("last-target-lat-deg", 1),
             last_target_lon: interp_node.getNode("last-target-lon-deg", 1),
             last_target_alt: interp_node.getNode("last-target-alt-ft", 1),
             last_target_hdg: interp_node.getNode("last-target-heading-deg", 1),
+            last_target_roll: interp_node.getNode("last-target-roll-deg", 1),
             t: interp_node.getNode("t", 1),
         });
 
@@ -179,6 +208,10 @@ var flightcore_init_emitters = func {
         model_node.getNode("longitude-deg-prop", 1).setValue(display_lon_node.getPath());
         model_node.getNode("elevation-ft-prop", 1).setValue(display_alt_node.getPath());
         model_node.getNode("heading-deg-prop", 1).setValue(display_hdg_node.getPath());
+        # Session 33 - same *-deg-prop indirection as heading above, for
+        # the coordinated-turn bank angle AutopilotController now pushes
+        # (see this file's own roll_node comment above).
+        model_node.getNode("roll-deg-prop", 1).setValue(display_roll_node.getPath());
         # REAL BUG, found and fixed by live-testing (session 13): setting
         # path/*-prop siblings alone does NOT make FlightGear's model
         # manager actually instantiate the model into the 3D scene -
@@ -223,11 +256,13 @@ var flightcore_emitter_interp_tick = func {
         var target_lon = slot.target_lon.getValue() or 0;
         var target_alt = slot.target_alt.getValue() or 0;
         var target_hdg = slot.target_hdg.getValue() or 0;
+        var target_roll = slot.target_roll.getValue() or 0;
 
         var last_target_lat = slot.last_target_lat.getValue();
         var last_target_lon = slot.last_target_lon.getValue();
         var last_target_alt = slot.last_target_alt.getValue();
         var last_target_hdg = slot.last_target_hdg.getValue();
+        var last_target_roll = slot.last_target_roll.getValue();
 
         if (last_target_lat == nil) {
             # Never seen this slot before (right after flightcore_init_emitters,
@@ -238,11 +273,13 @@ var flightcore_emitter_interp_tick = func {
             slot.display_lon.setDoubleValue(target_lon);
             slot.display_alt.setDoubleValue(target_alt);
             slot.display_hdg.setDoubleValue(target_hdg);
+            slot.display_roll.setDoubleValue(target_roll);
             slot.t.setDoubleValue(1.0);
         } elsif (target_lat != last_target_lat or target_lon != last_target_lon
-                 or target_alt != last_target_alt or target_hdg != last_target_hdg) {
+                 or target_alt != last_target_alt or target_hdg != last_target_hdg
+                 or target_roll != last_target_roll) {
             # FlightCore pushed a fresh authoritative position/heading/
-            # altitude this frame - start a new interpolation leg from
+            # altitude/roll this frame - start a new interpolation leg from
             # wherever the model is CURRENTLY displayed, not from the
             # previous target, so a new update landing before the last leg
             # finished easing in still can't produce a visible
@@ -250,28 +287,31 @@ var flightcore_emitter_interp_tick = func {
             #
             # REAL BUG, found live (session 23, same day as the caching
             # fix above): this used to only check lat/lon. AutopilotController.
-            # set_airborne_emitter_position sends lat/lon/alt/heading as 4
-            # SEPARATE, non-atomic telnet round trips (~0.3-0.4s apart
-            # each) - if the lat/lon-triggered ease finished (t already
-            # reached 1.0) before the heading write landed on its own,
-            # later frame, there was no heading-only trigger to start a
-            # new ease for it - display-heading-deg just froze at whatever
+            # set_airborne_emitter_position sends lat/lon/alt/heading(/roll,
+            # session 33) as SEPARATE, non-atomic telnet round trips
+            # (~0.3-0.4s apart each) - if the lat/lon-triggered ease
+            # finished (t already reached 1.0) before a later field's write
+            # landed on its own, later frame, there was no trigger to start
+            # a new ease for it - that display value just froze at whatever
             # it was, never catching up to the real target at all.
-            # Confirmed live: pushed a new lat/lon/heading together, lat/
-            # lon eased in and settled correctly, heading never moved from
-            # its old value. Checking all four fields fixes it generically
-            # - any one of them changing on its own now correctly restarts
-            # the ease for all four together.
+            # Confirmed live (heading, before roll existed): pushed a new
+            # lat/lon/heading together, lat/lon eased in and settled
+            # correctly, heading never moved from its old value. Checking
+            # every field fixes it generically - any one of them changing
+            # on its own now correctly restarts the ease for all of them
+            # together.
             slot.from_lat.setDoubleValue(slot.display_lat.getValue());
             slot.from_lon.setDoubleValue(slot.display_lon.getValue());
             slot.from_alt.setDoubleValue(slot.display_alt.getValue());
             slot.from_hdg.setDoubleValue(slot.display_hdg.getValue());
+            slot.from_roll.setDoubleValue(slot.display_roll.getValue());
             slot.t.setDoubleValue(0.0);
         }
         slot.last_target_lat.setDoubleValue(target_lat);
         slot.last_target_lon.setDoubleValue(target_lon);
         slot.last_target_alt.setDoubleValue(target_alt);
         slot.last_target_hdg.setDoubleValue(target_hdg);
+        slot.last_target_roll.setDoubleValue(target_roll);
 
         var t = slot.t.getValue();
         if (t == nil) t = 1.0;
@@ -284,10 +324,18 @@ var flightcore_emitter_interp_tick = func {
             var from_lon = slot.from_lon.getValue();
             var from_alt = slot.from_alt.getValue();
             var from_hdg = slot.from_hdg.getValue();
+            var from_roll = slot.from_roll.getValue();
 
             slot.display_lat.setDoubleValue(from_lat + (target_lat - from_lat) * t);
             slot.display_lon.setDoubleValue(from_lon + (target_lon - from_lon) * t);
             slot.display_alt.setDoubleValue(from_alt + (target_alt - from_alt) * t);
+            # Roll is a plain lerp, not wraparound like heading below - a
+            # coordinated-turn bank angle (compute_bank_deg) stays well
+            # within +-90deg in normal flight and never crosses the +-180
+            # wrap boundary, so there's no shortest-path ambiguity to
+            # resolve here the way there is for a heading that can cross
+            # 0/360.
+            slot.display_roll.setDoubleValue(from_roll + (target_roll - from_roll) * t);
             # Heading needs shortest-path wraparound interpolation, not a
             # naive lerp - e.g. 350 -> 10 is a 20 degree turn through
             # 360/0, not a 340 degree turn backwards through 180. Same

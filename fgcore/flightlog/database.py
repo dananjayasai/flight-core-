@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS emitter_samples (
     lon REAL NOT NULL,
     altitude_ft REAL,
     heading_deg REAL,
-    speed_kt REAL
+    speed_kt REAL,
+    bank_deg REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
@@ -110,6 +111,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(telemetry_samples)")}
     if "turn_radius_ft" not in columns:
         conn.execute("ALTER TABLE telemetry_samples ADD COLUMN turn_radius_ft REAL")
+    # bank_deg (session 33, user ask: airborne emitters "should be like
+    # real aircraft... roll... should also be shown and logged") -
+    # fgcore.mapping.emitters.compute_bank_deg's coordinated-turn bank
+    # angle, 0 for a straight leg or a non-airborne emitter kind.
+    emitter_columns = {row[1] for row in conn.execute("PRAGMA table_info(emitter_samples)")}
+    if "bank_deg" not in emitter_columns:
+        conn.execute("ALTER TABLE emitter_samples ADD COLUMN bank_deg REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -164,18 +172,20 @@ def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sql
 def insert_emitter_samples(
     conn: sqlite3.Connection,
     session_id: int,
-    rows: list[tuple[float, int, str, str, float, float, float, float, float]],
+    rows: list[tuple[float, int, str, str, float, float, float, float, float, float]],
 ) -> None:
     """rows: (wall_time, marker_id, kind, name, lat, lon, altitude_ft,
-    heading_deg, speed_kt) tuples - one snapshot per currently-placed
-    emitter, logged periodically (MainWindow._log_emitter_snapshot)
-    alongside ordinary telemetry so a later Replay can show "everything
-    that was there", not just the main aircraft's own path."""
+    heading_deg, speed_kt, bank_deg) tuples - one snapshot per
+    currently-placed emitter, logged periodically (MainWindow._log_
+    emitter_snapshot) alongside ordinary telemetry so a later Replay can
+    show "everything that was there", not just the main aircraft's own
+    path. bank_deg added session 33 - see this table's own schema
+    comment/_migrate for existing databases created before that."""
     if not rows:
         return
     conn.executemany(
         "INSERT INTO emitter_samples (session_id, wall_time, marker_id, kind, name, "
-        "lat, lon, altitude_ft, heading_deg, speed_kt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "lat, lon, altitude_ft, heading_deg, speed_kt, bank_deg) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [(session_id, *row) for row in rows],
     )
     conn.commit()

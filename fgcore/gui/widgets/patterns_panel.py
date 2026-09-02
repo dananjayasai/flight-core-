@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 
 _LIVE_COLUMNS = (
     "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Speed (kt)", "Waypoint", "Distance to Next (km)",
+    "Bank (deg)",
 )
 _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
@@ -438,6 +439,8 @@ class PatternsPanel(QWidget):
             self._live_table.setItem(row, 6, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}"))
             distance = entry["distance_to_next_km"]
             self._live_table.setItem(row, 7, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+            bank_deg = entry.get("bank_deg", 0.0)
+            self._live_table.setItem(row, 8, QTableWidgetItem(f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level"))
 
     def _on_row_double_clicked(self, row: int, _column: int) -> None:
         if row < 0 or row >= len(self._active_patterns):

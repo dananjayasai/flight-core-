@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -76,6 +77,7 @@ from fgcore.mapping.emitters import (
     RecordedSample,
     advance_airborne_position,
     circle_flight_path,
+    compute_bank_deg,
     compute_emitter_cross_readings,
     compute_emitter_readings,
     figure8_flight_path,
@@ -623,12 +625,14 @@ class MainWindow(QMainWindow):
         self._route_manager_panel.ils_approach_requested.connect(self._on_ils_approach_requested)
 
         self._emitters_panel.fg_home_path_changed.connect(self._on_fg_home_path_changed)
+        self._emitters_panel.emitter_model_path_changed.connect(self._on_emitter_model_path_changed)
         self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
         self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
         self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
         self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
+        self._emitters_panel.set_emitter_model_path(self._settings_store.get_emitter_model_path())
 
         # "Add Route Waypoint To" (session 20/21; opened up to every
         # airborne emitter regardless of dialog state in a later fix, per
@@ -1843,6 +1847,10 @@ class MainWindow(QMainWindow):
             "path_start_time": time.monotonic(),
             "route_index": 0,
             "route_repeat": True,
+            # Coordinated-turn bank angle (session 33) - always level until
+            # the first tick of an actual route/pattern computes a real
+            # value; see compute_bank_deg.
+            "bank_deg": 0.0,
         }
         # Starts the trail from the placement point (session 19) rather
         # than only after the first tick moves it - a stationary emitter
@@ -2164,16 +2172,25 @@ class MainWindow(QMainWindow):
                 state["heading_deg"] = new_heading
                 if reached_final:
                     state["speed_kt"] = 0.0
+                # Coordinated-turn bank angle for whichever segment it's
+                # currently on (0 on a straight leg) - session 33, user
+                # ask: the emitter "should be like real aircraft... how it
+                # turns... roll". See compute_bank_deg's own docstring.
+                bank_deg = compute_bank_deg(segments[new_index], state["speed_kt"])
             else:
                 new_lat, new_lon = advance_airborne_position(
                     state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], manual_tick_elapsed_sec,
                 )
+                # A manually-driven emitter flies a constant heading, not a
+                # turn - always level.
+                bank_deg = 0.0
             state["lat"], state["lon"] = new_lat, new_lon
+            state["bank_deg"] = bank_deg
             self._marker_store.update_position(marker_id, new_lat, new_lon)
             self._map_panel.map_view.record_emitter_position(marker_id, new_lat, new_lon)
             if self._autopilot is not None:
                 self._autopilot.set_airborne_emitter_position(
-                    state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"]
+                    state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"], roll_deg=bank_deg
                 )
             moved = True
             distance_to_next_km = None
@@ -2190,6 +2207,7 @@ class MainWindow(QMainWindow):
                     "speed_kt": state["speed_kt"],
                     "repeat": state["route_repeat"],
                     "distance_to_next_km": distance_to_next_km,
+                    "bank_deg": bank_deg,
                 })
                 # Only routes started from the Patterns tab carry this
                 # metadata (see _on_pattern_start_requested) - a route
@@ -2209,10 +2227,12 @@ class MainWindow(QMainWindow):
                         "route_index": state["route_index"],
                         "route_len": len(segments),
                         "distance_to_next_km": distance_to_next_km,
+                        "bank_deg": bank_deg,
                     })
             self._emitters_panel.push_live_update(
                 marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],
                 state["route_index"] if segments else None, len(segments) if segments else 0, distance_to_next_km,
+                bank_deg,
             )
         self._emitters_panel.refresh_active_routes(active_routes)
         self._patterns_panel.refresh_active_patterns(active_patterns)
@@ -2277,7 +2297,8 @@ class MainWindow(QMainWindow):
             altitude_ft = state["altitude_ft"] if state else 0.0
             heading_deg = state["heading_deg"] if state else 0.0
             speed_kt = state["speed_kt"] if state else 0.0
-            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt)
+            bank_deg = state.get("bank_deg", 0.0) if state else 0.0
+            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, bank_deg)
             unchanged = self._last_logged_emitter_state.get(marker.id) == current
             fresh = now - self._last_logged_emitter_time.get(marker.id, 0.0) < _EMITTER_SNAPSHOT_KEEPALIVE_SEC
             if unchanged and fresh:
@@ -2293,6 +2314,7 @@ class MainWindow(QMainWindow):
                 "altitude_ft": altitude_ft,
                 "heading_deg": heading_deg,
                 "speed_kt": speed_kt,
+                "bank_deg": bank_deg,
             })
         if entries:
             self._logger.log_emitter_snapshot(now, entries)
@@ -2301,6 +2323,9 @@ class MainWindow(QMainWindow):
 
     def _on_fg_home_path_changed(self, path: str) -> None:
         self._settings_store.set_fg_home_path(path)
+
+    def _on_emitter_model_path_changed(self, path: str) -> None:
+        self._settings_store.set_emitter_model_path(path)
 
     def _on_install_emitter_script_requested(self) -> None:
         fg_home = self._settings_store.get_fg_home_path()
@@ -2312,16 +2337,42 @@ class MainWindow(QMainWindow):
         source = Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitters.nas"
         dest_dir = Path(fg_home) / "Nasal"
         dest = dest_dir / "flightcore_emitters.nas"
+        # Session 33, user ask: "can we use the jaguar model itself or any
+        # other custom model" - the .nas script's FLIGHTCORE_EMITTER_MODEL_
+        # PATH constant isn't a live-settable telnet property (see that
+        # constant's own comment), so the only way to change it is
+        # templating the chosen path into the file at install time, same
+        # as this step already is a one-time "regenerate and reinstall"
+        # action for any other change to the script.
+        model_path = self._settings_store.get_emitter_model_path().replace('"', '\\"')
+        content = source.read_text(encoding="utf-8")
+        content, substitutions = re.subn(
+            r'var FLIGHTCORE_EMITTER_MODEL_PATH = "[^"]*";',
+            f'var FLIGHTCORE_EMITTER_MODEL_PATH = "{model_path}";',
+            content,
+        )
+        if substitutions != 1:
+            # Defensive - only reachable if flightcore_emitters.nas's own
+            # source is ever edited in a way that changes this line's
+            # exact shape without updating this regex to match. Fails
+            # loudly rather than silently installing the wrong model path.
+            QMessageBox.critical(
+                self, "Install Emitter Control Script",
+                "Could not find the model-path line in flightcore_emitters.nas to customize - "
+                "installing was aborted rather than risk installing the wrong model.",
+            )
+            return
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
-            dest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            dest.write_text(content, encoding="utf-8")
         except OSError as exc:
             QMessageBox.critical(self, "Install Emitter Control Script", f"Could not install to {dest}:\n{exc}")
             return
         QMessageBox.information(
             self,
             "Install Emitter Control Script",
-            f"Installed to:\n{dest}\n\nRestart FlightGear if it's already running - it loads this on startup.",
+            f"Installed to:\n{dest}\n(model: {self._settings_store.get_emitter_model_path()})\n\n"
+            "Restart FlightGear if it's already running - it loads this on startup.",
         )
 
     # -- FlightGear launch/stop -------------------------------------------------

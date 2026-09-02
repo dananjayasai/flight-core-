@@ -15,6 +15,7 @@ from fgcore.mapping.geo import angle_diff_deg, destination_point_deg, haversine_
 from fgcore.mapping.models import MapMarker
 
 _KT_TO_KMH = 1.852
+_GRAVITY_MS2 = 9.80665
 
 
 def compute_range_km(aircraft_lat: float, aircraft_lon: float, emitter_lat: float, emitter_lon: float) -> float:
@@ -292,6 +293,46 @@ def segment_duration_sec(segment: Segment, speed_kt: float) -> float:
     else:
         distance_km = segment.radius_km * abs(math.radians(segment.turn_deg))
     return distance_km / speed_kmh * 3600.0
+
+
+def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
+    """Coordinated-turn bank angle a real aircraft would need to hold to
+    fly segment's own turn radius at speed_kt - straight segments, a
+    stopped emitter (speed_kt <= 0), or a manually-driven emitter with no
+    segment at all (segment=None) are always level (0.0). Signed: a
+    positive (right/clockwise) segment.turn_deg gives a positive (right)
+    bank, negative gives a left bank - the same sign convention Segment.
+    turn_deg itself already uses.
+
+    tan(bank) = v^2 / (g * r) is the standard coordinated-turn relation
+    (the net lift vector's horizontal component supplies exactly the
+    centripetal acceleration the turn radius/speed require, its vertical
+    component still supports weight) - used here purely so an airborne
+    emitter LOOKS like it's actually banking into the curve it's flying
+    instead of sliding around it flat (session 33, user ask: the emitter
+    "should be like real aircraft what it does how it turns... roll,
+    pitch"). Not a certified/traced calculation (see this module's own
+    DO-178C scope note above) - a visual/telemetry-display aid, nothing
+    else in this app depends on it for correctness."""
+    if segment is None or segment.kind != "arc" or speed_kt <= 0 or segment.radius_km <= 0:
+        return 0.0
+    speed_ms = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0
+    radius_m = segment.radius_km * 1000.0
+    bank_deg = math.degrees(math.atan((speed_ms**2) / (_GRAVITY_MS2 * radius_m)))
+    return bank_deg if segment.turn_deg >= 0 else -bank_deg
+
+
+def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:
+    """Inverse of compute_bank_deg's coordinated-turn relation - r = v^2 /
+    (g * tan(bank)) - for display purposes (session 33): showing a live
+    "turn radius ~X km" reading next to a bank angle is more concretely
+    meaningful than the angle alone. None for level flight (bank ~0, no
+    turn radius - not "an infinite circle") or a stopped emitter."""
+    if abs(bank_deg) < 0.05 or speed_kt <= 0:
+        return None
+    speed_ms = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0
+    radius_m = (speed_ms**2) / (_GRAVITY_MS2 * math.tan(math.radians(abs(bank_deg))))
+    return radius_m / 1000.0
 
 
 def _arc_position(

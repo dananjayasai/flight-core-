@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 from fgcore.mapping.emitters import (
     CrossReading,
     EmitterReading,
+    bank_to_turn_radius_km,
     generate_circle_waypoints,
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
@@ -332,9 +333,15 @@ class AirborneEmitterControlDialog(QDialog):
 
     def update_live(
         self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
-        route_index: int | None, route_len: int, distance_to_next_km: float | None,
+        route_index: int | None, route_len: int, distance_to_next_km: float | None, bank_deg: float = 0.0,
     ) -> None:
         text = f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
+        # Bank/turn radius (session 33, user ask: the emitter "should be
+        # like real aircraft... roll") - only shown while actually turning,
+        # a constant "Bank 0" on every straight leg would just be noise.
+        turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt)
+        if turn_radius_km is not None:
+            text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{turn_radius_km:.2f} km)"
         if route_len:
             text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
             if distance_to_next_km is not None:
@@ -344,6 +351,7 @@ class AirborneEmitterControlDialog(QDialog):
 
 class EmittersPanel(QWidget):
     fg_home_path_changed = Signal(str)
+    emitter_model_path_changed = Signal(str)
     install_script_requested = Signal()
     # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
     airborne_emitter_edited = Signal(int, float, float, float, float, float)
@@ -373,11 +381,27 @@ class EmittersPanel(QWidget):
         )
         browse_btn = QPushButton("Browse...")
         browse_btn.clicked.connect(self._on_browse_fg_home)
+        # Model path (session 33, user ask: "can we use the jaguar model
+        # itself or any other custom model") - a path FlightGear can
+        # resolve to a model .xml, relative to FG_ROOT (e.g. an aircraft's
+        # own "Aircraft/jaguar/Models/jaguar.xml", or a stock model like
+        # the default below). Applies to every emitter slot uniformly -
+        # see flightcore_emitters.nas's own FLIGHTCORE_EMITTER_MODEL_PATH
+        # comment for why a per-emitter choice would need a much larger
+        # redesign. Written into the installed script by "Install Emitter
+        # Control Script" below, not live-settable - needs a re-install +
+        # FlightGear restart to take effect, same as $FG_HOME itself.
+        self._model_path_edit = QLineEdit()
+        self._model_path_edit.setPlaceholderText("Models/Aircraft/F-15-lowpoly.xml")
+        self._model_path_edit.editingFinished.connect(
+            lambda: self.emitter_model_path_changed.emit(self._model_path_edit.text().strip())
+        )
+
         install_btn = QPushButton("Install Emitter Control Script")
         install_btn.setToolTip(
-            "One-time step: copies fgcore/protocol/flightcore_emitters.nas into "
-            r"<FlightGear home>\Nasal\ so airborne emitters can be live-controlled. "
-            "Restart FlightGear afterward if it's already running."
+            "One-time step: copies fgcore/protocol/flightcore_emitters.nas (with the model path "
+            r"below baked in) into <FlightGear home>\Nasal\ so airborne emitters can be "
+            "live-controlled. Restart FlightGear afterward if it's already running."
         )
         install_btn.clicked.connect(self.install_script_requested)
 
@@ -386,9 +410,14 @@ class EmittersPanel(QWidget):
         fg_home_row.addWidget(self._fg_home_edit, stretch=1)
         fg_home_row.addWidget(browse_btn)
 
+        model_path_row = QHBoxLayout()
+        model_path_row.addWidget(QLabel("Emitter model (relative to FG_ROOT):"))
+        model_path_row.addWidget(self._model_path_edit, stretch=1)
+
         setup_group = QGroupBox("Airborne Emitter Setup (one-time)")
         setup_layout = QVBoxLayout(setup_group)
         setup_layout.addLayout(fg_home_row)
+        setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
 
         # -- live table -----------------------------------------------------
@@ -481,6 +510,9 @@ class EmittersPanel(QWidget):
 
     def set_fg_home_path(self, path: str) -> None:
         self._fg_home_edit.setText(path)
+
+    def set_emitter_model_path(self, path: str) -> None:
+        self._model_path_edit.setText(path)
 
     def _on_browse_fg_home(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select FlightGear home directory", self._fg_home_edit.text())
@@ -662,11 +694,13 @@ class EmittersPanel(QWidget):
 
     def push_live_update(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
-        route_index: int | None, route_len: int, distance_to_next_km: float | None,
+        route_index: int | None, route_len: int, distance_to_next_km: float | None, bank_deg: float = 0.0,
     ) -> None:
         """No-ops if no control dialog is currently open for marker_id -
         called unconditionally by MainWindow every airborne-emitter tick,
         cheaper than MainWindow needing to know whether a dialog exists."""
         dialog = self._open_control_dialogs.get(marker_id)
         if dialog is not None:
-            dialog.update_live(lat, lon, altitude_ft, heading_deg, speed_kt, route_index, route_len, distance_to_next_km)
+            dialog.update_live(
+                lat, lon, altitude_ft, heading_deg, speed_kt, route_index, route_len, distance_to_next_km, bank_deg
+            )

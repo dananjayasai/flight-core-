@@ -325,19 +325,33 @@ class AutopilotController(QObject):
     # -- airborne emitters ---------------------------------------------------
 
     def set_airborne_emitter_position(
-        self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float
+        self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float, roll_deg: float = 0.0
     ) -> None:
         """Moves airborne emitter slot (0..AIRBORNE_EMITTER_SLOT_COUNT-1) to
-        the given position/heading - requires flightcore_emitters.nas
+        the given position/heading/bank - requires flightcore_emitters.nas
         installed in FlightGear's $FG_HOME/Nasal/ (see that file's header
         comment). A no-op set of property writes if it isn't installed,
-        same as the KAP 140 methods on an aircraft without one."""
+        same as the KAP 140 methods on an aircraft without one.
+
+        roll_deg (session 33, user ask: the emitter "should be like real
+        aircraft... how it turns... roll") - fgcore.mapping.emitters.
+        compute_bank_deg's coordinated-turn bank angle, so a turning
+        emitter visibly banks into the curve in FlightGear's own 3D view
+        instead of sliding around it flat. Deliberately NOT also sending a
+        pitch property here: emitters fly at constant altitude today (no
+        climb feature exists), so pitch is always exactly 0 - the model's
+        own default - and pushing a constant value every tick would only
+        add another real telnet round-trip's worth of cost (see _submit's
+        own docstring on how tight that budget already is) for zero
+        visible effect. Add it here if a climb-capable pattern is ever
+        built."""
         def action(client: TelnetPropertyClient):
             client.set(_airborne_emitter_path(slot, "active"), "1")
             client.set(_airborne_emitter_path(slot, "position/latitude-deg"), lat_deg)
             client.set(_airborne_emitter_path(slot, "position/longitude-deg"), lon_deg)
             client.set(_airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft)
             client.set(_airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg)
+            client.set(_airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg)
         self._submit(action, f"airborne_emitter_set:{slot}")
 
     def clear_airborne_emitter(self, slot: int) -> None:
