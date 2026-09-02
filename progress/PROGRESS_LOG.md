@@ -7,7 +7,181 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 32) - Code review of session 31's map-labels/airports feature: 6 real bugs found and fixed
+## 2026-08-31 (session 33) - Real SUT pattern-following (replacing broken polygon-chasing), realistic emitter banking, custom emitter models, Clear Map fix, emitter-not-in-FlightGear diagnostic
+
+Large user ask, several distinct real bugs plus feature requests bundled
+together: "checked with the sut pre made pattern and after see it feels
+like its not accurate and it doesnt work at all... points added in map
+is to small for aircraft to do the maneuver make it in a way we can see
+how big a circle, figure of 8 and racestrack... the airborne emitter
+should be like real aircraft what it does how it turns everything just
+like the sut can we use the jaguar model itself or any other custom
+model... tried adding emitter on my office offline pc it didnt add the
+airborne emitter in the flight gear it was only showing in map not in
+the flight gear... clear map doesnt work correctly... a clear button
+for the pattern for only emitters and sut separately... patterns
+height width and radius all should be seen live for both sut and
+airborne emitters... check the logging for logging delays."
+
+**1. SUT pattern flying was genuinely broken - real root cause found by
+reading the code, not guessed.** `_on_pattern_fly_with_sut_requested`
+generated a ~16-sided polygon of waypoints (`_pattern_waypoints`) and
+flew them one at a time through the plain Fly-To mechanism
+(`_on_point_added`/`_waypoint_queue`/`_TARGET_ARRIVAL_THRESHOLD_KM` =
+1.5km) - built for cross-country navigation, where a 1.5km "close
+enough" radius is reasonable. A default-sized pattern's polygon legs
+were often SHORTER than 1.5km (a 5km-diameter circle's 16-sided polygon
+has ~1km legs), so the aircraft registered "arrived" at several
+consecutive corners almost at once and flew hard turn-then-straight
+instead of anything resembling a curve - exactly matching "doesn't
+circle at all."
+
+Airborne emitters had ALREADY solved this exact problem properly
+(session 22): `_pattern_flight_path` generates an exact closed-form
+curve (`Segment`/`position_at_elapsed_time` - real constant-radius
+arcs, not a polygon), evaluated directly from elapsed time with no
+drift. The SUT never used it because "the main aircraft's heading-bug-
+based Fly To can only pursue discrete points, not natively fly an arc"
+(an old comment, now removed) - true for a single static waypoint, but
+not actually a blocker for tracking a moving point.
+
+**Fix**: gave the SUT genuine pursuit/lookahead guidance
+(`_update_sut_pattern_guidance`, new `self._sut_pattern` state,
+mutually exclusive with `_active_target`) - reuses `_pattern_flight_
+path`'s exact curve, continuously evaluates a point
+`_SUT_PATTERN_LOOKAHEAD_SEC` (6s) ahead of the aircraft's actual
+elapsed time on the path, and aims the existing heading-bug mechanism
+(`_engage_fly_to_heading`) at that point instead of a static corner.
+Self-correcting by construction (whatever the aircraft's real speed/
+position, the lead point is always further along the true path, so
+steering toward it pulls the aircraft back onto it) - the same
+principle real pursuit-guidance autopilots use. A repeating pattern now
+genuinely loops the real aircraft forever (the old approach couldn't,
+without re-adding the same map markers every lap). Completion uses the
+aircraft's own elapsed time, not the lookahead-shifted one - a bug
+caught while writing this (the lookahead evaluation's own `finished`
+flag would end the pattern 6 seconds early).
+
+Verified with a 7-case test: `sample_flight_path` (see #2) produces
+points genuinely all within 50m of a circle's true radius; starting a
+pattern sets up guidance state, not the old waypoint queue; guidance
+actually engages the heading bug toward a lookahead point; a plain
+Fly-To target and a SUT pattern each cancel the other (mutual
+exclusivity in both directions); Stop SUT Pattern clears cleanly and
+idempotently; a non-repeating pattern completes using real elapsed
+time; a repeating one keeps guiding past multiple laps.
+
+**2. Pattern shape preview + bigger defaults** (user ask: "make it in a
+way we can see how big a circle, figure of 8 and racetrack" is).
+`fgcore.mapping.emitters.sample_flight_path` samples the exact curve
+geometry (24 steps per full turn) into a dense polyline, drawn as a
+dashed outline on the map (`MapView._paint_pattern_previews`) for
+whichever pattern is active - separately for the SUT (one at a time)
+and for each airborne emitter (several can run independently), cleared
+when a pattern stops/the emitter is removed. Default pattern
+dimensions raised too (circle 5->10km diameter, racetrack 10->15km
+length/4->8km diameter, figure-8 3->8km loop diameter) - a fast
+aircraft's real achievable turn radius at typical pattern speeds is
+1-3km even at a fairly steep bank, so the old defaults left very little
+margin (this concern is now secondary to fix #1's guidance rewrite, but
+still worth the margin).
+
+**3. Separate Clear buttons for SUT vs. emitter patterns** (user ask,
+verbatim). "Stop SUT Pattern" (Patterns tab) stops the main aircraft's
+guidance and holds its last commanded heading. "Clear All Emitter
+Patterns" stops every currently-pattern-following airborne emitter at
+once (speed to 0, same as the existing per-emitter stop) without
+deleting any of them. A live "SUT: Flying Circle - Diameter 10.00 km -
+Alt 5000 ft - looping" status label sits next to the existing
+per-emitter live table (which already showed dimensions live via its
+`dimensions_text` column - "seen live for both" was already true for
+emitters, only the SUT side was missing).
+
+**4. Realistic bank angle for airborne emitters** (user ask: "should be
+like real aircraft what it does how it turns... roll"). `compute_bank_
+deg` (new, `fgcore/mapping/emitters.py`) applies the standard
+coordinated-turn relation (`tan(bank) = v^2/(g*r)`) to whichever
+segment an emitter is currently flying - 0 on a straight leg, signed to
+match the turn direction. Pushed to FlightGear via a new
+`orientation/roll-deg` property (`AutopilotController.
+set_airborne_emitter_position`'s new `roll_deg` param) and interpolated
+smoothly by `flightcore_emitters.nas` (same per-frame easing technique
+already built for position/heading, session 22 - extended to cover
+roll too, including the "any field changing restarts the ease for all
+of them" fix that already existed for heading). No matching pitch
+property: emitters fly level (no climb feature exists), so pitch is
+always exactly 0 already - not worth another real telnet round-trip
+(this channel sustains only ~2-3 round-trips/sec total, see `_submit`'s
+own docstring) to push a constant. Shown live (bank angle + a derived
+"turn radius ~X km", `bank_to_turn_radius_km`) in the per-emitter
+control dialog and as a new "Bank (deg)" column in the Patterns tab's
+live table. Logged to a new `emitter_samples.bank_deg` column, with a
+migration (`_migrate` in `fgcore/flightlog/database.py`) for databases
+created before this session - verified the migration adds the column
+without losing existing rows.
+
+**5. Custom aircraft model for airborne emitters** (user ask: "can we
+use the jaguar model itself or any other custom model"). A new
+"Emitter model (relative to FG_ROOT)" field (Emitters panel, next to
+$FG_HOME), persisted via `AppSettingsStore.get/set_emitter_model_path`
+(default: the existing stock `Models/Aircraft/F-15-lowpoly.xml`).
+"Install Emitter Control Script" now templates this path into the
+copied `.nas` file (regex-substituting `FLIGHTCORE_EMITTER_MODEL_PATH`)
+instead of copying the source verbatim - the model path isn't a
+live-settable telnet property (FlightGear loads a model's file once, at
+script-init time), so changing it needs the same one-time re-install +
+FlightGear-restart flow the script itself already requires. **Known,
+documented scope boundary**: this applies to all 32 emitter slots
+uniformly, not per-emitter - true per-emitter model choice would need
+FlightGear to support swapping an already-loaded model's file at
+runtime, which it doesn't; a real Jaguar model file path (e.g.
+`Aircraft/jaguar/Models/jaguar.xml`, the user's own install-specific
+path - ask them for it, don't guess) can be entered in the new field
+today, just as the one model every emitter uses.
+
+**6. Airborne-emitter-not-appearing-in-FlightGear, diagnosed and made
+diagnosable.** Live user report on a second ("office") PC - emitters
+showed on FlightCore's map but never in FlightGear itself. Root cause:
+`fgcore/protocol/flightcore_emitters.nas` is a manual, per-machine,
+one-time install (INSTALL.md Step 7) - a plain telnet `set` against its
+properties succeeds whether or not the script is actually loaded on
+that FlightGear session, so a missing install, a forgotten FlightGear
+restart after installing, or a wrong `$FG_HOME` for that specific
+machine all fail completely silently. Fixed by checking for the
+script's presence once per connect (`get`-ing a property the script
+always sets a real value for - `/ai/models/flightcore-emitter[0]/
+active` - and checking the reply is parseable as the bool-ish value the
+script always writes, not matching a specific error string, since
+that's not stable across FlightGear versions) and showing a clear
+status-bar warning if it's missing, instead of an emitter just quietly
+never showing up. Also fixed INSTALL.md's stale "8 airborne emitters"
+claim (the real limit has been 32 since session 16) and added an
+explicit troubleshooting note for exactly this failure mode.
+
+**7. Clear Map bug, root-caused and fixed.** `MapPanel._on_clear_map_
+clicked` only ever called `MapView.clear_background_image()` - resets
+a custom SINGLE-IMAGE background, but does nothing when the tile cache
+(the common case now that a full India tile cache is fetched) is
+what's actually rendering, and never restored the tile cache after
+clearing a custom image either way (no memory of what was active
+before the image was loaded). Fixed by extracting `_load_persisted_
+background`'s tile-cache/label-cache/bundled-image auto-detect chain
+into a shared `_apply_default_map_background()`, called both at
+startup and from `_on_background_changed(None)` (the Clear Map path) -
+Clear Map now genuinely restores the map to its natural default state
+in both directions, verified directly (load a custom image over an
+active tile cache, then Clear Map, confirm the tile cache reappears).
+
+**8. Logging latency - reviewed, no change needed.** `FlightLogger`
+already enqueues every sample non-blockingly (`queue.put`, a background
+QThread does the actual disk I/O) and flushes to SQLite every 1 second
+or 50 samples, whichever comes first - at the default 10Hz telemetry
+rate that's a worst-case ~1s durability lag with effectively zero cost
+on the telemetry/UI path, a deliberate and correct batching tradeoff,
+not a bug. Nothing changed here.
+
+Full pre-existing regression suite (12 scripts) plus 5 new ones covering
+every fix above, all green.
 
 User ask: "check for any bugs and glitches fix them all" - a 10-angle
 parallel review (line-by-line, removed-behavior, cross-file, language-

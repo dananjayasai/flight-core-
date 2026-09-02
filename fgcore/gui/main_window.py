@@ -1970,7 +1970,8 @@ class MainWindow(QMainWindow):
         }
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         self._patterns_panel.set_sut_pattern_status(
-            f"Flying {kind_label} with SUT - {dims_text} - {'looping' if params['repeat'] else 'one pass'}"
+            f"Flying {kind_label} with SUT - {dims_text} - Alt {params['altitude_ft']:.0f} ft - "
+            f"{'looping' if params['repeat'] else 'one pass'}"
         )
         self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {dims_text}", 6000)
 

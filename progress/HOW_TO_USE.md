@@ -157,7 +157,10 @@ selected** - a compact transport bar (only live once a session is loaded):
   for an area just show blank with a hint to run the script for that
   region - not an error. **Load Map...**/**Clear Map** still let you load
   a single custom image instead (takes priority over the tile cache while
-  loaded).
+  loaded) - **Clear Map** puts the map back in its natural default state
+  (tile cache + label overlay if fetched, else the bundled India image,
+  else blank) rather than just clearing the custom image and leaving the
+  map blank (a real bug, fixed session 33).
 - **Place names and borders overlay** (session 31): the same script with
   `--layer labels` added (e.g. `python scripts\fetch_map_tiles.py --region
   india --min-zoom 4 --max-zoom 11 --layer labels`) downloads a second,
@@ -223,9 +226,13 @@ selected** - a compact transport bar (only live once a session is loaded):
   while a session is loaded, including every emitter that was present
   during that session - see "Replay" below).
 
-Airports are **not** loaded onto the map as markers anymore - find and add
-them from the **Route Manager** section instead (see below). The map now
-only ever shows points you've added yourself (waypoints, emitters).
+(Stale note removed session 33: this used to say airports were no longer
+shown on the map at all - true from session 12 through session 30, but
+session 31 put major airports back as an always-on, zoom-gated reference
+layer per explicit user request - see "Airport names" above. Route
+Manager's airport search/add is still the only way to add one to a
+route, though - the map's own airport labels are read-only reference
+data, not something you place or remove.)
 
 ## Aircraft (SUT) tab
 
@@ -331,9 +338,20 @@ submenu instead.
 - **Airborne Emitter Setup**: one-time setup for live-controlled airborne
   emitters - see `INSTALL.md` Step 7. Set the **FlightGear home
   ($FG_HOME)** path (Browse if the default doesn't look right for this
-  machine) and click **Install Emitter Control Script**. Reinstall (same
-  button) any time this file changes - it needs a FlightGear restart to
-  take effect, since Nasal only loads it on startup.
+  machine) and, optionally, an **Emitter model** path (session 33 -
+  defaults to the stock `Models/Aircraft/F-15-lowpoly.xml`; enter any
+  other model path relative to FG_ROOT, e.g. an installed Jaguar's own
+  `Aircraft/jaguar/Models/jaguar.xml`, to make every airborne emitter
+  look like that instead - applies to all of them at once, not a
+  per-emitter choice). Click **Install Emitter Control Script**.
+  Reinstall (same button) any time either field changes - it needs a
+  FlightGear restart to take effect, since Nasal only loads it on
+  startup. **If an emitter shows on the map but never appears in
+  FlightGear itself**, this step either wasn't done on this machine, was
+  done but FlightGear wasn't restarted after, or $FG_HOME is wrong for
+  this specific install - FlightCore checks for this automatically after
+  Connect now and shows "Airborne emitter script not detected..." in the
+  status bar if so, instead of the emitter just silently never showing up.
 - **Table**: every emitter you've added, with live **Range** and **AOA**
   (Angle of Arrival, degrees relative to your aircraft's nose - 0 = dead
   ahead, positive = right, negative = left) - updates every telemetry
@@ -358,7 +376,10 @@ submenu instead.
     waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
     those fly an exact continuous arc now, not a polygon of waypoints) it's
     on and the distance remaining - updates every second the dialog stays
-    open.
+    open. While actually turning, also shows a **Bank** angle and derived
+    turn radius (session 33 - a real coordinated-turn bank, pushed to
+    FlightGear so the model visibly banks into the curve, not just level
+    while turning) - blank/omitted on a straight leg or a stopped emitter.
 
   Up to **24 airborne emitters** can be live-controlled at once (32
   pre-allocated slots in the FlightGear-side script, minus 8 reserved for
@@ -384,23 +405,40 @@ clicking Generate - each card shows exactly the dimensions that define its
 shape (diameter, or length/diameter, or loop diameter, plus orientation
 where relevant), a center lat/lon (**Use Aircraft Position** fills it from
 where you currently are, if connected), altitude, speed, and whether to
-**Repeat** forever or fly it once. Two buttons per card:
+**Repeat** forever or fly it once. Default dimensions were raised session
+33 (circle 10km diameter, racetrack 15km x 8km, figure-8 8km loop
+diameter) - room enough for a fast aircraft's real turn radius at typical
+pattern speeds. Two buttons per card:
 
 - **Start [X] Pattern Here (New Emitter)** - creates a brand-new airborne
   emitter and flies it immediately.
 - **Fly [X] With Main Aircraft (SUT)** - sends *your own* aircraft around
-  the same shape instead (via the normal Fly-To/waypoint-queue mechanism -
-  it doesn't loop even if Repeat is checked; the real aircraft holds the
-  last heading once it reaches the final point, same as any other
-  completed Fly-To).
+  the same shape instead. **Session 33 rewrite**: this used to chase a
+  ~16-sided polygon of waypoints via the plain Fly-To mechanism, sized for
+  cross-country navigation - a real bug, found live ("it doesn't circle
+  with the points added on map"), since a default-sized pattern's polygon
+  legs were often shorter than that mechanism's 1.5km "close enough"
+  radius. Now flies the exact same continuous curve an airborne emitter
+  does, tracked with real pursuit-guidance (aims the heading bug at a
+  point a few seconds ahead on the curve, not a fixed corner) - and now
+  genuinely **loops** if Repeat is checked (the old approach couldn't).
+  **Stop SUT Pattern** (next to a live status line showing what it's
+  currently flying, with dimensions/altitude) ends it early and holds
+  whatever heading the aircraft was last given, same as any other
+  completed Fly-To.
 
-All three presets fly an exact, continuous turn of the stated radius, not
-an approximated polygon - the same geometry whether started here or from
-the map's **Fly Pattern Here** right-click. **Active Patterns** below shows
-every pattern-tagged emitter's live progress, separate from the Emitters
-tab's more general Active Routes table (a hand-built route from the
-Emitters tab's own dialog doesn't have a single defining shape, so it
-never shows up here).
+Both entry points now fly the exact same real curve, whether started here
+or from the map's **Fly Pattern Here** right-click - and each active
+pattern's true shape is drawn on the map as a dashed outline (session 33 -
+"make it in a way we can see how big" it is) the moment it starts, so you
+can see the actual size before/while flying it. **Active Patterns** below
+shows every pattern-tagged emitter's live progress including its current
+bank angle - separate from the Emitters tab's more general Active Routes
+table (a hand-built route from the Emitters tab's own dialog doesn't have
+a single defining shape, so it never shows up here). **Clear All Emitter
+Patterns** (below that table) stops every currently-pattern-following
+emitter at once without deleting any of them - a bulk version of the
+per-emitter Stop Route already in each control dialog.
 
 ## Fuel & Weather tab
 
