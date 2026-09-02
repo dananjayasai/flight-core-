@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -64,7 +65,13 @@ from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
-from fgcore.gui.widgets.patterns_panel import PatternsPanel
+from fgcore.gui.widgets.patterns_panel import (
+    DEFAULT_PATTERN_ALTITUDE_FT,
+    DEFAULT_PATTERN_DIMENSIONS,
+    DEFAULT_PATTERN_SPEED_KT,
+    MapPatternParamsDialog,
+    PatternsPanel,
+)
 from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
@@ -194,16 +201,21 @@ _REPLAY_SUT_GHOST_KEY = "sut"
 # tracking - close enough that GPS/telemetry jitter wouldn't plausibly
 # still call it "en route".
 _TARGET_ARRIVAL_THRESHOLD_KM = 1.5
-# How far ahead (in seconds of nominal flight time) _update_sut_pattern_
-# guidance aims the heading bug on a pattern's own curve - a pursuit-
-# guidance lead point, not the aircraft's own exact nominal position (see
-# that method's docstring for why a real, physically-turning aircraft
-# needs a lead point at all). 6s is short enough to hug the curve
-# reasonably tightly at typical pattern speeds, long enough that the lead
-# point doesn't sit right on top of the aircraft's own current position
-# (which would give a near-zero-distance bearing that's numerically noisy
-# and wouldn't actually lead the aircraft into an upcoming turn early).
-_SUT_PATTERN_LOOKAHEAD_SEC = 6.0
+# How far ahead, in km of actual distance flown (session 36 - a fixed
+# TIME lookahead was the real bug found live, "figure 8... going in
+# circles" - see _update_sut_pattern_guidance's own docstring for the
+# full story), _update_sut_pattern_guidance aims the heading bug on a
+# pattern's own curve - a pursuit-guidance lead point, not the aircraft's
+# own exact current-progress position (see that method's docstring for
+# why a real, physically-turning aircraft needs a lead point at all).
+# 0.5km is short enough to hug the curve reasonably tightly even at the
+# smallest sensible pattern radius, long enough that the lead point
+# doesn't sit right on top of the aircraft's own current position (which
+# would give a near-zero-distance bearing that's numerically noisy and
+# wouldn't actually lead the aircraft into an upcoming turn early) -
+# and, being a distance rather than a time, it means the same thing
+# regardless of how fast the real aircraft actually flies.
+_SUT_PATTERN_LOOKAHEAD_KM = 0.5
 
 logger = logging.getLogger(__name__)
 
@@ -323,13 +335,15 @@ def _segment_remaining_distance_km(
 # circle here" means without asking for numbers first. Edit these (and the
 # matching spin box defaults in patterns_panel.py, so both stay in sync)
 # to change the out-of-the-box pattern size.
+# Built from patterns_panel.py's own DEFAULT_PATTERN_DIMENSIONS/ALTITUDE/
+# SPEED - a single source of truth shared with the Patterns tab's own
+# spin-box defaults, so the map's "Fly Pattern Here" shortcut can never
+# silently drift out of sync with the tab again (a real bug found session
+# 36: session 33 raised the tab's own defaults but missed this dict,
+# which kept handing out the old, smaller sizes indefinitely).
 _DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
-    "circle": {"altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True, "diameter_km": 5.0},
-    "racetrack": {
-        "altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True,
-        "length_km": 10.0, "diameter_km": 4.0, "orientation_deg": 0.0,
-    },
-    "figure8": {"altitude_ft": 3000.0, "speed_kt": 80.0, "repeat": True, "loop_diameter_km": 3.0, "orientation_deg": 0.0},
+    kind: {"altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT, "speed_kt": DEFAULT_PATTERN_SPEED_KT, "repeat": True, **dims}
+    for kind, dims in DEFAULT_PATTERN_DIMENSIONS.items()
 }
 
 
@@ -2012,8 +2026,16 @@ class MainWindow(QMainWindow):
         self._sut_pattern = {
             "start_lat": start_lat, "start_lon": start_lon, "start_heading_deg": start_heading_deg,
             "segments": segments, "speed_kt": params["speed_kt"], "repeat": bool(params["repeat"]),
-            "start_time": time.monotonic(), "kind_label": kind_label,
-            "center_lat": center_lat, "center_lon": center_lon, "dims_text": dims_text,
+            "kind_label": kind_label, "center_lat": center_lat, "center_lon": center_lon, "dims_text": dims_text,
+            # Progress is tracked by actual distance flown (see
+            # _update_sut_pattern_guidance's own docstring for the real
+            # bug this replaced), not wall-clock time - starts at the
+            # aircraft's own current position if known, else the path's
+            # own start point (only reachable if a pattern is somehow
+            # requested before the very first telemetry sample arrives).
+            "distance_flown_km": 0.0,
+            "last_lat": (self._last_aircraft_position or (start_lat, start_lon))[0],
+            "last_lon": (self._last_aircraft_position or (start_lat, start_lon))[1],
         }
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         self._patterns_panel.set_sut_pattern_status(
@@ -2027,41 +2049,64 @@ class MainWindow(QMainWindow):
         self._sut_pattern is active - pursuit-guidance tracking of the
         pattern's exact curve, replacing the old polygon/waypoint-queue
         approach (see _on_pattern_fly_with_sut_requested's docstring for
-        the full story on why).
+        that earlier story).
 
-        Aims the heading bug at the path's own position
-        _SUT_PATTERN_LOOKAHEAD_SEC ahead of the aircraft's CURRENT elapsed
-        time on the pattern, evaluated fresh from real elapsed time every
-        call (not accumulated) via position_at_elapsed_time - the exact
-        same evaluation airborne emitters use, just aimed at a lead point
-        instead of teleporting straight to the exact nominal position: a
-        real aircraft has to be steered into a curve, not snapped onto it,
-        and aiming ahead is what makes that steering actually converge
-        onto the path instead of endlessly chasing where it should
-        already be (classic pursuit/lookahead guidance). Self-correcting
-        by construction - whatever the aircraft's actual speed/position/
-        wind drift, the lead point is always genuinely further along the
-        real path, so steering toward it keeps pulling the aircraft back
-        onto that path rather than letting an error accumulate.
+        REAL BUG found live (session 36, user report: "figure 8 pattern
+        not working on sut its going circles"): the first version of this
+        method tracked progress by WALL-CLOCK elapsed time, converted to a
+        path position via position_at_elapsed_time's own speed_kt-based
+        timing model - which silently assumed the real aircraft flies at
+        exactly the pattern's configured speed_kt (Patterns tab default:
+        80kt). A Jaguar flown at, say, 250kt covers the path over 3x
+        faster than the nominal model expects, so the lookahead point
+        (only _SUT_PATTERN_LOOKAHEAD_KM ahead on that slow-crawling
+        nominal timeline) barely moves at all in real terms - confirmed
+        numerically: at 250kt vs an 80kt nominal model, the gap between
+        where the real aircraft would be and where the model thinks it
+        should be grows to several km within two minutes. The aircraft
+        just orbits tightly near the front of a point that's barely
+        advancing - for a figure-8 specifically, this reads as "stuck
+        going in circles" because it can spend its entire flight looping
+        near the very front of the FIRST loop, never getting far enough
+        along the nominal timeline to reach the second one.
 
-        Completion uses the AIRCRAFT's own elapsed time, not the
-        lookahead-shifted one (a real bug caught while writing this: using
-        the lookahead evaluation's own `finished` flag would end the
-        pattern _SUT_PATTERN_LOOKAHEAD_SEC seconds before the aircraft
-        actually got there)."""
+        Fixed by tracking progress via ACTUAL DISTANCE FLOWN (accumulated
+        from real consecutive position fixes, self._sut_pattern's own
+        distance_flown_km/last_lat/last_lon) instead of wall-clock time -
+        converted to an equivalent elapsed_sec via distance_km / speed_kmh
+        * 3600 purely so position_at_elapsed_time's existing speed_kt-based
+        segment-duration math can be reused unchanged; this is NOT assumed
+        to correlate with real wall-clock time at all anymore, so however
+        fast or slow the real aircraft actually flies relative to the
+        pattern's configured speed_kt, the model always represents exactly
+        how far the aircraft has REALLY traveled - no assumption to
+        violate, no gap to accumulate.
+
+        Lookahead is now a fixed DISTANCE (_SUT_PATTERN_LOOKAHEAD_KM) ahead
+        of that real progress, not a time - a real aircraft has to be
+        steered into a curve, not snapped onto it, and aiming a bit further
+        down the path than the aircraft has actually gotten is what makes
+        that steering converge onto the path instead of chasing where it
+        should already be (classic pursuit/lookahead guidance)."""
         pattern = self._sut_pattern
-        elapsed_sec = time.monotonic() - pattern["start_time"]
+        pattern["distance_flown_km"] += haversine_distance_km(
+            pattern["last_lat"], pattern["last_lon"], sample.latitude_deg, sample.longitude_deg
+        )
+        pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
+        speed_kmh = max(pattern["speed_kt"], 1.0) * 1.852  # 1 kt = 1.852 km/h
+        effective_elapsed_sec = pattern["distance_flown_km"] / speed_kmh * 3600.0
         _lat0, _lon0, _hdg0, _idx0, finished = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
-            pattern["segments"], pattern["speed_kt"], elapsed_sec, pattern["repeat"],
+            pattern["segments"], pattern["speed_kt"], effective_elapsed_sec, pattern["repeat"],
         )
         if finished and not pattern["repeat"]:
             self.statusBar().showMessage(f"{pattern['kind_label']} pattern complete", 6000)
             self._on_clear_sut_pattern()
             return
+        lookahead_elapsed_sec = (pattern["distance_flown_km"] + _SUT_PATTERN_LOOKAHEAD_KM) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
-            pattern["segments"], pattern["speed_kt"], elapsed_sec + _SUT_PATTERN_LOOKAHEAD_SEC, pattern["repeat"],
+            pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
         )
         bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
         # Same ~1/sec throttle and same full-reengage-sequence rationale as
@@ -2089,14 +2134,25 @@ class MainWindow(QMainWindow):
 
     def _on_pattern_context_requested(self, lat: float, lon: float, kind: str, fly_with_sut: bool) -> None:
         """The map's right-click "Fly Pattern Here" (session 16,
-        MapView.contextMenuEvent) - "right-click and go" with sensible
-        default dimensions (_DEFAULT_PATTERN_PARAMS) instead of the
-        Patterns tab's fuller form, for whoever just wants a pattern here
-        without tuning numbers first. Routes to the exact same two
-        handlers the Patterns tab's own two buttons per card use, so
-        there's no behavior difference between "the tab" and "the map
-        shortcut" beyond where the center/dimensions came from."""
-        params = dict(_DEFAULT_PATTERN_PARAMS[kind])
+        MapView.contextMenuEvent) - "right-click and go", for whoever
+        just wants a pattern here without a trip to the Patterns tab.
+        Routes to the exact same two handlers the Patterns tab's own two
+        buttons per card use, so there's no behavior difference between
+        "the tab" and "the map shortcut" beyond how the center/dimensions
+        were chosen.
+
+        Session 36, user ask: "make an option where can set how big the
+        pattern should be for both sut and airborne emitters" - this used
+        to always use _DEFAULT_PATTERN_PARAMS verbatim with no way to
+        change anything short of the Patterns tab's fuller form. Now pops
+        a small MapPatternParamsDialog (pre-filled from those same
+        defaults) so size/altitude/speed/repeat can be set right here,
+        for either "who flies it" choice - Cancel starts nothing, same as
+        dismissing the right-click menu itself would."""
+        dialog = MapPatternParamsDialog(kind, _DEFAULT_PATTERN_PARAMS[kind], self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        params = dialog.dimensions()
         params["center_lat"] = lat
         params["center_lon"] = lon
         if fly_with_sut:

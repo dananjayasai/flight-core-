@@ -26,6 +26,9 @@ driven emitter.
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -48,12 +51,64 @@ _LIVE_COLUMNS = (
 _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
 
+# Single source of truth for default pattern dimensions/altitude/speed -
+# MainWindow._DEFAULT_PATTERN_PARAMS (used by the map's "Fly Pattern
+# Here" shortcut, session 16) builds from these same values instead of
+# keeping its own separate copy, so the two entry points can never
+# silently drift apart again. REAL BUG found session 36: session 33
+# raised these tab defaults (5->10km circle, etc.) but missed updating
+# main_window.py's own hardcoded copy, so the map shortcut kept handing
+# out the OLD, smaller sizes indefinitely - a real, if minor, contributor
+# to reports of patterns looking wrong/too tight, since the map shortcut
+# is the more casual, "right-click and go" entry point.
+DEFAULT_PATTERN_DIMENSIONS: dict[str, dict[str, float]] = {
+    "circle": {"diameter_km": 10.0},
+    "racetrack": {"length_km": 15.0, "diameter_km": 8.0, "orientation_deg": 0.0},
+    "figure8": {"loop_diameter_km": 8.0, "orientation_deg": 0.0},
+}
+DEFAULT_PATTERN_ALTITUDE_FT = 3000.0
+DEFAULT_PATTERN_SPEED_KT = 80.0
+PATTERN_KIND_TITLES = {"circle": "Circle", "racetrack": "Racetrack", "figure8": "Figure-8"}
+
+# (params_key, label, min, max, decimals) per kind - shared by the
+# Patterns tab's own cards AND MapPatternParamsDialog (session 36, user
+# ask: "make an option where can set how big the pattern should be" -
+# the map's "Fly Pattern Here" shortcut used to have no way to set
+# dimensions at all, always using DEFAULT_PATTERN_DIMENSIONS verbatim),
+# so field ranges/precision can't drift between the two UIs either.
+DIMENSION_FIELD_SPECS: dict[str, list[tuple[str, str, float, float, int]]] = {
+    "circle": [("diameter_km", "Diameter (km):", 0.1, 500.0, 2)],
+    "racetrack": [
+        ("length_km", "Length (km):", 0.1, 500.0, 2),
+        ("diameter_km", "Diameter (km):", 0.1, 200.0, 2),
+        ("orientation_deg", "Orientation (deg):", 0.0, 359.9, 1),
+    ],
+    "figure8": [
+        ("loop_diameter_km", "Loop diameter (km):", 0.1, 200.0, 2),
+        ("orientation_deg", "Orientation (deg):", 0.0, 359.9, 1),
+    ],
+}
+
+
 def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubleSpinBox:
     s = QDoubleSpinBox()
     s.setRange(minimum, maximum)
     s.setDecimals(decimals)
     s.setValue(value)
     return s
+
+
+def _dimension_fields_for(kind: str, values: dict[str, float] | None = None) -> list[tuple[str, str, QDoubleSpinBox]]:
+    """Builds (key, label, spinbox) triples for kind from DIMENSION_FIELD_
+    SPECS, pre-filled from `values` (falling back to DEFAULT_PATTERN_
+    DIMENSIONS[kind] for any key values doesn't cover) - shared field
+    construction for _PatternCard and MapPatternParamsDialog."""
+    values = values or {}
+    defaults = DEFAULT_PATTERN_DIMENSIONS[kind]
+    return [
+        (key, label, _spin(mn, mx, dec, values.get(key, defaults[key])))
+        for key, label, mn, mx, dec in DIMENSION_FIELD_SPECS[kind]
+    ]
 
 
 class _PatternCard(QGroupBox):
@@ -80,8 +135,8 @@ class _PatternCard(QGroupBox):
         use_aircraft_btn.setToolTip("Fill the center from the main aircraft's current position, if connected.")
         use_aircraft_btn.clicked.connect(self._request_aircraft_position)
 
-        self.altitude_spin = _spin(0.0, 60000.0, 0, 3000.0)
-        self.speed_spin = _spin(0.0, 2000.0, 0, 80.0)
+        self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_PATTERN_ALTITUDE_FT)
+        self.speed_spin = _spin(0.0, 2000.0, 0, DEFAULT_PATTERN_SPEED_KT)
         self.repeat_spin = QSpinBox()
         self.repeat_spin.setRange(0, 1)
         self.repeat_spin.setValue(1)
@@ -191,8 +246,8 @@ class _CustomWaypointsCard(QGroupBox):
         table_buttons_row.addWidget(clear_btn)
         table_buttons_row.addStretch(1)
 
-        self.altitude_spin = _spin(0.0, 60000.0, 0, 3000.0)
-        self.speed_spin = _spin(0.0, 2000.0, 0, 80.0)
+        self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_PATTERN_ALTITUDE_FT)
+        self.speed_spin = _spin(0.0, 2000.0, 0, DEFAULT_PATTERN_SPEED_KT)
         self.repeat_spin = QSpinBox()
         self.repeat_spin.setRange(0, 1)
         self.repeat_spin.setValue(1)
@@ -272,6 +327,59 @@ class _CustomWaypointsCard(QGroupBox):
             self.fly_with_sut_requested.emit("custom", params)
 
 
+class MapPatternParamsDialog(QDialog):
+    """"Fly Pattern Here" (map right-click) used to always use fixed
+    default dimensions (DEFAULT_PATTERN_DIMENSIONS) with no way to change
+    them without a trip to the Patterns tab - session 36, user ask: "make
+    an option where can set how big the pattern should be for both sut
+    and airborne emitters". This dialog asks for the same dimension/
+    altitude/speed/repeat fields _PatternCard already does (via the same
+    DIMENSION_FIELD_SPECS - can't drift out of sync in range/precision
+    either), pre-filled from an optional `initial` dict (falling back to
+    the shared defaults), for whichever kind was actually right-clicked.
+    Center lat/lon comes from the click itself, not asked here."""
+
+    def __init__(self, kind: str, initial: dict | None = None, parent=None):
+        super().__init__(parent)
+        self._kind = kind
+        title = PATTERN_KIND_TITLES[kind]
+        self.setWindowTitle(f"Fly {title} Pattern Here - set size")
+        initial = initial or {}
+
+        self._dimension_fields = _dimension_fields_for(kind, initial)
+        self.altitude_spin = _spin(0.0, 60000.0, 0, initial.get("altitude_ft", DEFAULT_PATTERN_ALTITUDE_FT))
+        self.speed_spin = _spin(0.0, 2000.0, 0, initial.get("speed_kt", DEFAULT_PATTERN_SPEED_KT))
+        self.repeat_checkbox = QCheckBox("Repeat")
+        self.repeat_checkbox.setChecked(bool(initial.get("repeat", True)))
+        self.repeat_checkbox.setToolTip("Repeat the pattern indefinitely, or fly it once and stop.")
+
+        form = QFormLayout()
+        for _key, label, spin in self._dimension_fields:
+            form.addRow(label, spin)
+        form.addRow("Height / altitude (ft):", self.altitude_spin)
+        form.addRow("Speed (kt):", self.speed_spin)
+        form.addRow("Repeat:", self.repeat_checkbox)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def dimensions(self) -> dict:
+        """Just the size/shape fields (params still needs center_lat/lon
+        merged in by the caller, same as DEFAULT_PATTERN_DIMENSIONS[kind]
+        already required) plus altitude/speed/repeat."""
+        return {
+            **{key: spin.value() for key, _label, spin in self._dimension_fields},
+            "altitude_ft": self.altitude_spin.value(),
+            "speed_kt": self.speed_spin.value(),
+            "repeat": self.repeat_checkbox.isChecked(),
+        }
+
+
 class PatternsPanel(QWidget):
     """Three pattern cards (Circle/Racetrack/Figure-8) plus a live table of
     every pattern-tagged airborne emitter currently flying, each shown with
@@ -308,27 +416,9 @@ class PatternsPanel(QWidget):
         # other half of the old problem - these bumps are now about
         # comfortable margin/visibility, not working around a polygon-vs-
         # arrival-threshold mismatch.
-        circle_card = _PatternCard(
-            "Circle", "circle",
-            [("diameter_km", "Diameter (km):", _spin(0.1, 500.0, 2, 10.0))],
-        )
-
-        racetrack_card = _PatternCard(
-            "Racetrack", "racetrack",
-            [
-                ("length_km", "Length (km):", _spin(0.1, 500.0, 2, 15.0)),
-                ("diameter_km", "Diameter (km):", _spin(0.1, 200.0, 2, 8.0)),
-                ("orientation_deg", "Orientation (deg):", _spin(0.0, 359.9, 1, 0.0)),
-            ],
-        )
-
-        figure8_card = _PatternCard(
-            "Figure-8", "figure8",
-            [
-                ("loop_diameter_km", "Loop diameter (km):", _spin(0.1, 200.0, 2, 8.0)),
-                ("orientation_deg", "Orientation (deg):", _spin(0.0, 359.9, 1, 0.0)),
-            ],
-        )
+        circle_card = _PatternCard("Circle", "circle", _dimension_fields_for("circle"))
+        racetrack_card = _PatternCard("Racetrack", "racetrack", _dimension_fields_for("racetrack"))
+        figure8_card = _PatternCard("Figure-8", "figure8", _dimension_fields_for("figure8"))
 
         self._custom_card = _CustomWaypointsCard()
 

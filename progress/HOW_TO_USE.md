@@ -195,8 +195,11 @@ selected** - a compact transport bar (only live once a session is loaded):
     always starts stationary - see the Emitters/Patterns tab for moving
     ones.
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
-    (SUT)) - Circle/Racetrack/Figure-8 with sensible default dimensions,
-    right here, no trip to the Patterns tab needed.
+    (SUT)) - Circle/Racetrack/Figure-8, right here, no trip to the
+    Patterns tab needed. Picking one pops a small dialog (session 36,
+    user ask: "make an option where can set how big the pattern should
+    be") to set dimensions/altitude/speed/repeat before it starts,
+    pre-filled with sensible defaults - Cancel starts nothing.
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to

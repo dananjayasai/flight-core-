@@ -7,7 +7,83 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
-## 2026-08-31 (session 35) - Map-based pattern stop actions, stale-emitter-script diagnostic, and an experimental airborne-emitter chase view
+## 2026-08-31 (session 36) - Real fix for SUT patterns "going in circles"; pattern-size dialog for the map shortcut; default-dimension drift found and eliminated
+
+User report: "figure 8 pattern not working on sut its going circles check
+that", plus "can u make an option where can set how big the pattern should
+be for both sut and airborne emitters".
+
+**1. Real root cause of "going in circles", confirmed numerically before
+touching code.** Session 33's SUT pursuit-guidance (`_update_sut_pattern_
+guidance`) tracked progress by WALL-CLOCK elapsed time, converted to a
+path position via `position_at_elapsed_time`'s own speed_kt-based timing
+model - silently assuming the real aircraft flies at exactly the
+pattern's configured `speed_kt` (Patterns tab default: 80kt). A Jaguar
+flown at, say, 250kt covers the path 3x+ faster than that model expects.
+Verified live-report-matching behavior numerically first: at 250kt real
+vs an 80kt nominal model, the gap between where the real aircraft would
+be and where the slow-crawling nominal/lookahead point actually is grows
+to multiple km within two minutes - the real aircraft ends up circling
+tightly near the front of a point that's barely advancing. For a figure-8
+specifically this reads as "stuck in circles" because the aircraft can
+spend its entire flight orbiting near the front of the FIRST loop,
+never getting far enough along the slow nominal timeline to reach the
+second one at all.
+
+**Fixed at the root**: progress is now tracked by ACTUAL DISTANCE FLOWN
+(accumulated from real consecutive position fixes each telemetry sample -
+new `self._sut_pattern["distance_flown_km"]`/`"last_lat"`/`"last_lon"`),
+converted to an equivalent `elapsed_sec` (`distance_km / speed_kmh * 3600`)
+purely so `position_at_elapsed_time`'s existing speed_kt-based segment
+math can be reused unchanged - this is no longer assumed to correlate
+with real wall-clock time at all, so however fast or slow the real
+aircraft actually flies relative to the pattern's configured speed_kt,
+the model always represents exactly how far the aircraft has REALLY
+traveled. The lookahead itself is now a fixed DISTANCE
+(`_SUT_PATTERN_LOOKAHEAD_KM = 0.5`) instead of a fixed TIME, for the same
+reason - a time-based lookahead is exactly the same kind of
+speed-assumption bug in miniature.
+
+Verified with a new, direct regression test simulating the exact
+scenario: a "perfect tracker" aircraft flying a figure-8 (configured at
+80kt) at a real 250kt - confirmed it now reaches the second loop within
+the simulated flight, and that `distance_flown_km` correctly reflects the
+fast real speed rather than being gated by the slower configured one.
+Plus the existing pattern-guidance test suite, updated throughout to
+fake `distance_flown_km` directly instead of a wall-clock `start_time`
+that no longer exists.
+
+**2. Pattern-size dialog for the map's "Fly Pattern Here" shortcut**
+(user ask, verbatim: "make an option where can set how big the pattern
+should be for both sut and airborne emitters"). This entry point used to
+always use fixed default dimensions with no way to change them short of
+a trip to the Patterns tab - new `MapPatternParamsDialog` (`patterns_
+panel.py`) pops up with the same dimension/altitude/speed/repeat fields
+_PatternCard already has, pre-filled from the shared defaults, for
+whichever pattern kind was right-clicked - Cancel starts nothing, same
+as dismissing the menu itself would. Applies identically to both "New
+Airborne Emitter" and "Main Aircraft (SUT)", since both routes through
+the same dialog before dispatching.
+
+**3. A real, if minor, bug found while building that dialog: two
+separate copies of the default pattern dimensions had silently drifted
+apart.** Session 33 raised the Patterns tab's own spin-box defaults
+(circle 5->10km, racetrack 10x4->15x8km, figure-8 3->8km loop) but missed
+`main_window.py`'s own separate `_DEFAULT_PATTERN_PARAMS` dict (used only
+by the map shortcut), which kept silently handing out the OLD, smaller
+sizes indefinitely - a real, if minor, contributor to reports of tight/
+wrong-feeling patterns, since the map's "right-click and go" shortcut is
+the more casual, more commonly-used entry point. Fixed by moving the
+values into `patterns_panel.py` as `DEFAULT_PATTERN_DIMENSIONS`/
+`DEFAULT_PATTERN_ALTITUDE_FT`/`DEFAULT_PATTERN_SPEED_KT` - a single
+source of truth both the Patterns tab's cards and `main_window.py`'s
+dict now build from, plus `DIMENSION_FIELD_SPECS` (key/label/range/
+precision) shared the same way so the two UIs' field RANGES can't drift
+apart either, not just their default values.
+
+Full 17-script regression suite green, including 2 new scripts covering
+the size dialog (pre-fill, edited values round-trip, accept-uses-custom-
+size, cancel-starts-nothing) and the now-single-sourced defaults.
 
 Three user asks: "we should be able to remove pattern or clear whenever
 we want for both sut and emitter see some ideas for that", a live report
