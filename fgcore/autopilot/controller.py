@@ -225,18 +225,23 @@ CLOUD_LAYER_PATH_FMT = "/environment/clouds/layer[{index}]/{field}"
 CLOUD_LAYER_COUNT = 3
 CLOUD_COVERAGE_CLEAR = "clear"
 
-# Session 37, user ask: "time settings like morning noon evening night
-# options in fuel weather". /sim/time/gmt is FlightGear's live-settable
-# GMT clock (confirmed via forum report - a user directly setting this
-# property "worked like a charm" for changing year/date at runtime,
-# unlike the read-only /sim/time/gmt/* int children); the colon-separated
-# "yyyy:mm:dd:hh:mm:ss" layout is confirmed for the same date/time family
-# via --start-date-gmt=/--start-date-lat=/--start-date-sys= (FlightGear's
-# own command-line docs). This specific runtime property hasn't been
-# confirmed live against a real FlightGear session the way the emitter
-# Nasal techniques have, so treat it as best-effort like the emitter
-# chase view.
-GMT_TIME_PATH = "/sim/time/gmt"
+# Session 39 - session 37's original approach (writing a colon-separated
+# date/time string directly to /sim/time/gmt) was reported live as not
+# working at all ("timing is not working like its not changing") -
+# re-researched properly rather than re-guessing at the same property.
+# /sim/time/warp is the actual, confirmed mechanism: a plain integer/float
+# OFFSET IN SECONDS added to the real system clock to produce the
+# simulated time (simulated_time = real_system_time + warp) - this is
+# what FlightGear's OWN "Environment > Time Settings" menu presets and
+# its Shift+</Shift+> time-warp keyboard shortcuts are themselves built
+# on (confirmed via FlightGear's own devs' mailing-list description and
+# wiki: "the offset between local time and clock time is represented by
+# /sim/time/warp"). Unlike /sim/time/warp-delta (an incremental value
+# added to warp every second while active - for continuous fast-forward/
+# reverse, not a one-shot jump), writing /sim/time/warp directly sets an
+# absolute offset immediately - exactly the "jump straight to this time"
+# behavior these presets need.
+TIME_WARP_PATH = "/sim/time/warp"
 
 # Approximate local hour of day each preset represents - deliberately
 # simple (not tied to actual sunrise/sunset tables, which vary by season
@@ -252,16 +257,21 @@ TIME_OF_DAY_LOCAL_HOURS = {"morning": 8, "noon": 12, "evening": 18, "night": 0}
 DEFAULT_TIME_OF_DAY_LONGITUDE_DEG = 0.0
 
 
-def compute_gmt_time_string(time_of_day: str, longitude_deg: float, now: datetime | None = None) -> str:
+def compute_time_warp_seconds(time_of_day: str, longitude_deg: float, now: datetime | None = None) -> float:
     """Pure function of its inputs (mirrors build_launch_args's own "pure,
     so directly testable" approach) - converts a "morning"/"noon"/"evening"/
-    "night" local-time preset plus the aircraft's longitude into the GMT
-    date/time string /sim/time/gmt expects. Longitude->GMT offset is the
-    standard rough approximation (15 degrees of longitude per hour of solar
-    time), not real time-zone boundaries - good enough for "make it roughly
-    that time of day at the aircraft's location", not an exact clock.
-    Keeps today's real-world calendar date (season/date doesn't matter much
-    for a simple day-part preset like this) and only changes the hour."""
+    "night" local-time preset plus the aircraft's longitude into the
+    /sim/time/warp value (seconds to ADD to the real system clock) that
+    makes FlightGear's simulated GMT land on that target. Longitude->GMT
+    offset is the standard rough approximation (15 degrees of longitude
+    per hour of solar time), not real time-zone boundaries - good enough
+    for "make it roughly that time of day at the aircraft's location", not
+    an exact clock. Keeps today's real-world calendar date (season/date
+    doesn't matter much for a simple day-part preset like this) and only
+    changes the hour - the resulting warp can be negative (target earlier
+    today than right now) or positive (later today), both are exactly as
+    valid a warp offset as the other; there's no "must be in the future"
+    requirement for this mechanism."""
     if now is None:
         now = datetime.now(timezone.utc)
     local_hour = TIME_OF_DAY_LOCAL_HOURS[time_of_day]
@@ -271,7 +281,8 @@ def compute_gmt_time_string(time_of_day: str, longitude_deg: float, now: datetim
     if minute == 60:
         minute = 0
         hour = (hour + 1) % 24
-    return f"{now.year:04d}:{now.month:02d}:{now.day:02d}:{hour:02d}:{minute:02d}:00"
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return (target - now).total_seconds()
 
 
 _STOP = object()
@@ -704,10 +715,11 @@ class AutopilotController(QObject):
 
     def set_time_of_day(self, time_of_day: str, longitude_deg: float) -> None:
         """time_of_day is one of TIME_OF_DAY_LOCAL_HOURS's keys ("morning"/
-        "noon"/"evening"/"night"). See GMT_TIME_PATH's comment for why this
-        is best-effort rather than guaranteed."""
-        gmt_string = compute_gmt_time_string(time_of_day, longitude_deg)
-        self._submit(lambda client: client.set(GMT_TIME_PATH, gmt_string), f"time_of_day:{time_of_day}")
+        "noon"/"evening"/"night"). See TIME_WARP_PATH's own comment for the
+        confirmed mechanism this drives (session 39 - replaced session 37's
+        /sim/time/gmt string-write attempt, reported live as not working)."""
+        warp_seconds = compute_time_warp_seconds(time_of_day, longitude_deg)
+        self._submit(lambda client: client.set(TIME_WARP_PATH, warp_seconds), f"time_of_day:{time_of_day}")
 
     def set_property(self, path: str, value) -> None:
         self._submit(lambda client: client.set(path, value), f"set:{path}")

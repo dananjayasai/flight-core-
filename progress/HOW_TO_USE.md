@@ -519,16 +519,17 @@ version of the per-emitter Stop Route already in each control dialog.
 - **Clear Skies** / **Stormy Weather**: one-click presets (also turn
   Manual Weather Control on for you).
 - **Time of Day**: **Morning** / **Noon** / **Evening** / **Night** -
-  one-click buttons that set FlightGear's GMT clock so it's roughly that
-  time of day at the aircraft's current longitude (falls back to
-  Greenwich if no position is known yet, e.g. before FlightGear connects).
-  Independent of Manual Weather Control - works either way. Best-effort/
-  experimental: the exact live-runtime format FlightGear's `/sim/time/gmt`
-  property expects wasn't separately confirmed, only inferred from
-  FlightGear's own command-line date/time flags, so treat it the same as
-  the emitter chase view - try it, and if the sim's clock doesn't budge,
-  that's a real "still needs verification against a real FlightGear
-  session" gap rather than an intentional limitation.
+  one-click buttons that set FlightGear's clock so it's roughly that time
+  of day at the aircraft's current longitude (falls back to Greenwich if
+  no position is known yet, e.g. before FlightGear connects). Independent
+  of Manual Weather Control - works either way. **Session 39, real fix**:
+  the first version wrote a guessed date/time string directly to
+  `/sim/time/gmt` - reported live as not working at all ("timing is not
+  working like its not changing"). Re-researched properly: FlightGear's
+  own "Environment > Time Settings" menu and its Shift+</Shift+> time-warp
+  keys are themselves built on `/sim/time/warp` (a plain seconds-offset
+  added to the real system clock), not `/sim/time/gmt` - these buttons now
+  drive that same confirmed mechanism instead.
 - **Wind**, **Visibility**, **Temperature / Pressure**, **Turbulence**,
   **Clouds** (up to 3 layers, coverage/elevation/thickness each) - each
   group has its own **Apply** button, so you only push the values you

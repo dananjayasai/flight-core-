@@ -7,6 +7,37 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-03 (session 40) - Real fix: Time of Day presets used the wrong FlightGear property entirely
+
+User report, verbatim: "timing is not working like its not changing" -
+referring to session 37's Morning/Noon/Evening/Night presets.
+
+Session 37 wrote a guessed colon-separated date/time string directly to
+`/sim/time/gmt`, inferred from FlightGear's `--start-date-gmt=` command-
+line flag format but never independently confirmed for the LIVE property
+- flagged explicitly as experimental at the time, and the live report
+confirms that guess was simply wrong. Re-researched properly instead of
+guessing again: FlightGear's own "Environment > Time Settings" menu
+presets and its Shift+</Shift+> time-warp keyboard shortcuts are
+themselves built on **`/sim/time/warp`** - a plain seconds offset added
+to the real system clock to produce simulated time (`simulated = real +
+warp`), confirmed via FlightGear's own wiki/devs' description ("the
+offset between local time and clock time is represented by
+/sim/time/warp"). `/sim/time/warp-delta` is a different thing (an
+incremental value added to warp every second while active, for
+continuous fast-forward/reverse) - writing `/sim/time/warp` directly sets
+an absolute offset immediately, exactly the one-shot "jump to this time"
+behavior these buttons need.
+
+`compute_gmt_time_string` (produced a date string) replaced with
+`compute_time_warp_seconds` (produces the seconds-offset `/sim/time/warp`
+itself expects) - same longitude->local-hour math as before, just a
+different final unit/property. `AutopilotController.set_time_of_day`
+updated to match. Regression suite updated and green (45 scripts, same 3
+pre-existing unrelated failures).
+
+---
+
 ## 2026-09-03 (session 39) - Real fix: SUT patterns never engaged Speed Hold, so a stationary aircraft never moved
 
 User report, verbatim: "now its not working at all like im in airport
