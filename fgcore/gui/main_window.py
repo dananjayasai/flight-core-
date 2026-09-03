@@ -1146,7 +1146,20 @@ class MainWindow(QMainWindow):
             # separately or the user needing to notice and retry manually.
             # Cheap to repeat once already active - _kap140_activate only
             # sleeps on the one tick where a transition actually fires.
-            if self._autopilot is not None and time.monotonic() - self._last_heading_bug_push_time >= 1.0:
+            #
+            # Session 43: also gated on not sample.on_ground now - see the
+            # SUT pattern guidance's own identical fix/docstring below for
+            # the live-diagnosed mechanism (Heading Bug steers by banking,
+            # which is meaningless with weight on wheels and was found
+            # driving a real aircraft into a continuous ground spin
+            # instead). Same risk here for a plain Fly-To started/still
+            # active while grounded, even though this session's specific
+            # report was about a pattern.
+            if (
+                self._autopilot is not None
+                and not sample.on_ground
+                and time.monotonic() - self._last_heading_bug_push_time >= 1.0
+            ):
                 self._engage_fly_to_heading(bearing)
             # 1 kt = 1.852 km/h - below ~1 kt groundspeed there's no
             # meaningful ETA, so show "--" instead of a huge/divide-by-
@@ -2392,6 +2405,38 @@ class MainWindow(QMainWindow):
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
         )
         bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
+        # Session 43, second real live bug from the same report ("heading
+        # to it randomly going around map") - live read-only telnet
+        # diagnosis (same technique as session 41, against the user's own
+        # running session) showed the real heading cycling through the
+        # ENTIRE compass roughly every 4-5 seconds (a near-perfectly
+        # uniform ~80 deg/s rotation) while roll stayed near level (-1 to
+        # -2 degrees) and weight-on-wheels stayed true throughout - not a
+        # banked turn at all, a ground spin. Root cause: Heading Bug
+        # ("dg-heading-hold") steers by BANKING the aircraft, which is
+        # meaningless while the wheels are on the ground (real weight-on-
+        # wheels structurally prevents any real bank) - pushing it anyway
+        # apparently drives this aircraft's ground-handling model (rudder/
+        # nosewheel authority, a control channel this app's autopilot
+        # abstraction never touches at all) into a runaway, continuously-
+        # saturated turn instead, since the heading error a bank-based
+        # mode expects to resolve by rolling never actually resolves while
+        # grounded.
+        #
+        # Fixed the same way as session 42's Altitude Hold fix above -
+        # check the real state before commanding an axis that assumes a
+        # regime the aircraft isn't in yet. While genuinely on the ground,
+        # the heading bug is left alone entirely: Speed Hold/Altitude Hold
+        # (both already engaged at pattern start) are enough on their own
+        # to accelerate and climb the aircraft off the runway on whatever
+        # heading it already has, same as a real takeoff roll - pursuit
+        # steering into the actual pattern shape only resumes once
+        # telemetry confirms the aircraft is genuinely airborne.
+        if sample.on_ground:
+            self._patterns_panel.set_sut_pattern_status(
+                f"Flying {pattern['kind_label']} with SUT - accelerating for takeoff before steering into the pattern..."
+            )
+            return
         # Same ~1/sec throttle and same full-reengage-sequence rationale as
         # the plain Fly-To case (_engage_fly_to_heading's own docstring) -
         # the heading bug itself tracks continuously between pushes via the
@@ -2896,6 +2941,13 @@ class MainWindow(QMainWindow):
     def _on_view_toggle_changed(self, button, checked: bool) -> None:
         if not checked:
             return
+        # Session 43 cursor-glitch fix: leaving the FlightGear pane for
+        # either other pane needs the same cleanup (see
+        # FlightGearViewContainer.deactivate's own docstring) - checked
+        # unconditionally rather than per-branch since this handler only
+        # ever fires for the pane being switched TO, not away from.
+        if button is not self._flightgear_view_button:
+            self._flightgear_view_container.deactivate()
         if button is self._map_view_button:
             self._flight_view_stack.setCurrentWidget(self._map_panel)
         elif button is self._flightgear_view_button:

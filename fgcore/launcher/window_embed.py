@@ -25,6 +25,18 @@ import ctypes
 from ctypes import wintypes
 
 _user32 = ctypes.windll.user32
+_kernel32 = ctypes.windll.kernel32
+
+_kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+_user32.AttachThreadInput.restype = wintypes.BOOL
+_user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+_user32.SetFocus.restype = wintypes.HWND
+_user32.SetFocus.argtypes = [wintypes.HWND]
+_user32.ShowCursor.restype = ctypes.c_int
+_user32.ShowCursor.argtypes = [wintypes.BOOL]
+_user32.ReleaseCapture.restype = wintypes.BOOL
 
 # GetWindowLongPtrW/SetWindowLongPtrW return/accept a pointer-sized value
 # (LONG_PTR - 8 bytes on 64-bit Windows). ctypes.windll defaults every
@@ -67,6 +79,12 @@ def _get_window_process_id(hwnd: int) -> int:
     pid = wintypes.DWORD()
     _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
     return pid.value
+
+
+def _get_window_thread_id(hwnd: int) -> int:
+    pid = wintypes.DWORD()
+    thread_id = _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    return thread_id
 
 
 def _enumerate_top_level_windows() -> list[int]:
@@ -158,5 +176,98 @@ def set_window_focus(hwnd: int) -> None:
     focus system has no visibility into a window it didn't create, so
     without this, clicking into the embedded view doesn't actually hand
     FlightGear the keyboard and flight controls silently go nowhere (the
-    documented failure mode from VLC-in-Qt embedding prior art)."""
-    _user32.SetFocus(wintypes.HWND(hwnd))
+    documented failure mode from VLC-in-Qt embedding prior art).
+
+    Real live bug found this session: a plain `SetFocus(hwnd)` (the
+    original implementation) reliably did nothing the FIRST time - user
+    report: "whenever i launch flight gear i wont be able to do anything
+    in flight gear unless i go to map tab and go back". Root cause is
+    documented Win32 behavior, not a timing race (ruled out: this was
+    already being called twice back-to-back with no delay at launch -
+    once from FlightGearViewContainer.set_render_window, once more from
+    MainWindow's view-toggle handler - and both calls failed identically):
+    `SetFocus` can only move focus to a window on the CALLING thread's own
+    input queue. FlightGear's render window belongs to fgfs.exe's own
+    thread, a completely different queue, so the call was silently a
+    no-op every time - it only ever appeared to "start working" after a
+    Map-tab round trip because THAT round trip's own click is a real,
+    user-driven input event landing on FlightCore's own window, which
+    Windows' foreground-lock rules treat differently well enough, in
+    practice, to let the *next* thing move focus along - not because
+    anything here actually fixed it.
+
+    Fixed the standard, documented way (MSDN's own recommendation for
+    "set focus to a window owned by a different thread"): briefly attach
+    the two threads' input queues with AttachThreadInput before calling
+    SetFocus, then detach again immediately after - this is exactly the
+    shared-input-queue mechanism Windows requires for focus (and, not
+    coincidentally, mouse capture and cursor visibility - see the cursor-
+    vanishing bug fixed the same session) to move cleanly between windows
+    owned by different threads/processes, regardless of foreground-lock
+    timing. Detaching is unconditional (`finally`) so a failed attach or a
+    SetFocus exception never leaves the two threads permanently linked."""
+    target_thread_id = _get_window_thread_id(hwnd)
+    current_thread_id = _kernel32.GetCurrentThreadId()
+    attached = False
+    if target_thread_id and target_thread_id != current_thread_id:
+        attached = bool(_user32.AttachThreadInput(current_thread_id, target_thread_id, True))
+    try:
+        _user32.SetFocus(wintypes.HWND(hwnd))
+    finally:
+        if attached:
+            _user32.AttachThreadInput(current_thread_id, target_thread_id, False)
+
+
+def recover_cursor_from_embedded_window(hwnd: int) -> None:
+    """Real live bug found the same session as set_window_focus's fix
+    above: "at times my cursor vanishes in the app and i have to really
+    wiggle pull the cursor out then it would reappear". Click-and-drag
+    "look around" inside FlightGear's own 3D view is a standard built-in
+    feature (see this module's own docstring for the render window's real
+    class name literally encoding "with cursor"/"without cursor" - OSG
+    itself hides the OS cursor for this) that calls Win32's own
+    ShowCursor(FALSE)/SetCapture() to hide the pointer and capture mouse
+    movement for the duration of the drag, then is supposed to reverse
+    both on release. Those calls happen on FlightGear's OWN thread/window,
+    and - exactly like set_window_focus's bug above - Windows only
+    reliably delivers the follow-up focus-loss/button-release notification
+    that would normally trigger the reverse when the two threads' input
+    queues are attached; without that, the hide/capture can survive past
+    the drag and past the mouse leaving FlightGear's embedded area
+    entirely, into the rest of FlightCore's own UI, where the cursor stays
+    invisible and effectively still "belongs" to the foreign window until
+    enough raw movement eventually breaks it loose - exactly the reported
+    "wiggle it out" workaround.
+
+    Called whenever FlightCore's own UI regains the user's attention away
+    from the embedded view (see FlightGearViewContainer.deactivate/clear)
+    - does, deliberately by hand, what AttachThreadInput would otherwise
+    have let happen on its own: ReleaseCapture() (bridged the same way
+    set_window_focus bridges SetFocus, since capture is exactly the same
+    kind of per-thread-queue shared state) to force-drop any stray mouse
+    capture the embedded window might still be holding, then ShowCursor
+    (TRUE) enough times to guarantee Windows' own per-thread display
+    counter is back at zero-or-above on FlightCore's thread regardless of
+    how many times FlightGear's thread separately decremented its own -
+    harmless if the cursor was never actually hidden (each extra TRUE call
+    beyond zero is a no-op once the counter is non-negative), so this is
+    safe to call defensively any time the user's attention leaves the
+    embedded view, not just when the bug is suspected."""
+    target_thread_id = _get_window_thread_id(hwnd)
+    current_thread_id = _kernel32.GetCurrentThreadId()
+    attached = False
+    if target_thread_id and target_thread_id != current_thread_id:
+        attached = bool(_user32.AttachThreadInput(current_thread_id, target_thread_id, True))
+    try:
+        _user32.ReleaseCapture()
+    finally:
+        if attached:
+            _user32.AttachThreadInput(current_thread_id, target_thread_id, False)
+    # Bounded, not a single call: ShowCursor's per-thread counter can be
+    # decremented more than once by a single stuck drag (or by more than
+    # one), so one extra TRUE isn't guaranteed to cross back to >= 0 - 10
+    # is far more than any real click-drag sequence should ever need,
+    # cheap, and harmless once already non-negative (see docstring above).
+    for _ in range(10):
+        if _user32.ShowCursor(True) >= 0:
+            break

@@ -7,6 +7,117 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-04 (session 43) - Real fix: Heading Bug was spinning a grounded aircraft in circles (live-diagnosed); two Windows-embedding glitches (input lockout on launch, vanishing cursor)
+
+User reports, right after session 42's Altitude Hold fix: "no still not
+flying chekc this bug aswell same issue i put circle pattern its not
+flying and heading to it randomly going around map check the map if
+wanna understand whats happening" - plus, separately, two standing UI
+glitches: "whenever i launch flight gear i wont be able to do anything in
+flight gear unless i go to map tab and go back" and "at times my cursor
+vanishes in the app and i have to really wiggle pull the cursor out then
+it would reappear".
+
+**1. The pattern bug, confirmed LIVE again** (same read-only telnet
+technique as sessions 19/20/41/42, against the user's own running
+session): sampled once a second for 25s mid-pattern. Real heading cycled
+through the ENTIRE compass roughly every 4-5 seconds (306, 22, 98, 183,
+266, 342, 58, 140, ... - a near-perfectly uniform ~80 deg/s rotation)
+while roll stayed near level (-1 to -2 degrees, never actually banking)
+and weight-on-wheels (`/gear/gear[0]/wow`) stayed `true` the entire
+window - not a banked turn at all, a ground spin. Root cause: Heading Bug
+("dg-heading-hold") steers by BANKING the aircraft, which is meaningless
+with weight on the wheels (real gear contact structurally prevents any
+real bank) - pushing it anyway apparently drives this aircraft's ground-
+handling model (rudder/nosewheel authority, a control channel this app's
+autopilot abstraction never touches) into a runaway, continuously-
+saturated turn instead, since the heading error a bank-based mode expects
+to resolve by rolling never resolves while grounded.
+
+Fixed the same way as session 42's Altitude Hold fix - check the real
+state before commanding an axis that assumes a regime the aircraft isn't
+in: `_update_sut_pattern_guidance` and the plain Fly-To tick in
+`_on_sample` both now skip the Heading Bug push entirely while
+`sample.on_ground` is true, showing "accelerating for takeoff before
+steering into the pattern..." instead. Speed Hold/Altitude Hold (engaged
+at pattern start, session 42) are enough on their own to accelerate and
+climb the aircraft off the runway on whatever heading it already has,
+same as a real takeoff roll; pursuit steering resumes automatically the
+moment telemetry reports the aircraft airborne. Verified with a new
+`test_ground_spin_fix.py` (4 cases) and by rewriting
+`test_sut_pattern_speed_hold.py`'s Case 2 (it had enshrined the OLD,
+now-known-buggy "heading engages regardless of on_ground" behavior as
+correct - a stale test asserting the very bug this session fixed, updated
+to test the new gated behavior end-to-end instead).
+
+**2. Two Windows-embedding glitches, same underlying cause.** Neither
+symptom could be reproduced/verified pixel-for-pixel in this offscreen
+sandbox (no live FlightGear window to actually embed) - fixed on the
+strength of the Win32 mechanism, verified only at the "does the plumbing
+call the right APIs in the right order" level; **please confirm live**.
+
+- *Launch-time input lockout*: `window_embed.set_window_focus` (`fgcore/
+  launcher/window_embed.py`) was a bare `SetFocus(hwnd)` - a well-
+  documented Win32 restriction (not a timing race: this was already being
+  called twice back-to-back with no delay at launch, both silently
+  failing identically) is that `SetFocus` can only move focus to a window
+  on the CALLING thread's own input queue; FlightGear's render window
+  belongs to fgfs.exe's own separate thread entirely, so the call was
+  always a no-op. It only ever looked like "a Map-tab round trip fixes
+  it" because that round trip's click is a real user-driven input event
+  on FlightCore's own window, which incidentally satisfies enough of
+  Windows' foreground-lock rules for whatever comes next to work - not
+  because anything was actually being fixed. Fixed the documented way:
+  briefly `AttachThreadInput` the two threads before `SetFocus`, detach
+  right after (`finally`, so a failed attach or an exception never leaves
+  them linked).
+- *Vanishing cursor*: FlightGear's own render window literally encodes
+  cursor visibility in its class name (`window_embed.py`'s own docstring:
+  `"OSG Graphics Window for Win32 [<pid>] with cursor"`/`"... without
+  cursor"`) - its built-in click-drag "look around" feature hides the OS
+  cursor and captures the mouse for the duration, then is supposed to
+  reverse both on release. Exactly like the focus bug above, the
+  notification that would normally trigger that reversal depends on the
+  two threads' input state being synchronized, which nothing here was
+  doing - so the hide/capture can survive past the drag and past the
+  mouse leaving the embedded area entirely, staying invisible until
+  enough raw movement eventually breaks it loose (the reported "wiggle it
+  out"). New `window_embed.recover_cursor_from_embedded_window(hwnd)`:
+  `ReleaseCapture()` (bridged with the same AttachThreadInput pattern) to
+  force-drop any stray capture, then `ShowCursor(TRUE)` (bounded loop,
+  harmless once already non-negative) to guarantee the display counter is
+  back at zero-or-above regardless of how many times FlightGear's own
+  thread separately decremented it. Called from `FlightGearViewContainer.
+  deactivate()` (new - the mirror of the existing `activate()`), wired
+  into the Map/FlightGear/Replay view-toggle handler so leaving the
+  embedded pane for EITHER other pane cleans up, and from `clear()` so
+  FlightGear stopping/crashing does too.
+
+Verified the Qt-side wiring only (which methods call which, in what
+order) with a new `test_view_toggle_focus_cursor_fix.py` (5 cases,
+`window_embed`'s real Win32 calls monkeypatched to recorders - the real
+Win32 semantics were smoke-tested separately against a deliberately
+invalid handle to confirm the new ctypes signatures don't raise, but
+neither test can confirm the actual on-screen behavior without a live
+FlightGear window).
+
+Full regression suite: 48/51 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+**How to apply going forward**: (1) reinforced yet again - any code that
+carries real-world physical assumptions (a bank-based steering mode
+assumes airborne; a throttle target assumes a known current speed) needs
+an explicit state check before commanding, not just "does the API call
+succeed" - it succeeded here, and still caused a real crash-adjacent bug.
+(2) for Win32 interop bugs specifically: when a workaround shape is
+"doing X twice/with a manual round-trip fixes it" but a single
+programmatic retry doesn't, suspect a fundamental cross-thread/cross-
+process API restriction (missing AttachThreadInput) before suspecting
+timing - a real user-input event satisfying Windows' foreground-lock
+rules is a very different thing from "enough time passed".
+
+---
+
 ## 2026-09-04 (session 42) - Real fix: SUT patterns never engaged the Altitude axis at all, so a ground-started aircraft accelerated but never climbed
 
 User reports, right after session 41's crash fix landed: "now it has

@@ -105,6 +105,25 @@ crashes, that pane shows a placeholder ("FlightGear is not running...")
 instead of a dead/black area - switch back to **Map** any time,
 launching/stopping doesn't affect it.
 
+**Session 43 fixes for two embedding glitches** (both Windows-only Win32
+interop issues in how FlightGear's foreign window is embedded, not
+FlightCore's own Qt UI):
+- **"Won't respond to keyboard/flight controls right after launch"** -
+  clicking into the embedded 3D view right when FlightGear first finishes
+  loading could fail to actually hand it the keyboard, needing a trip to
+  **Map** and back before it worked. Root Windows API restriction, not a
+  timing issue - fixed properly (`AttachThreadInput`) rather than papered
+  over; **please confirm this is actually gone the next time you launch**,
+  since it couldn't be verified pixel-for-pixel outside a live session.
+- **"Cursor vanishes and I have to wiggle it out"** - FlightGear's own
+  click-drag "look around" feature inside its 3D view hides the mouse
+  cursor and could leave it stuck invisible even after moving back out
+  into the rest of FlightCore's UI, until enough mouse movement
+  eventually broke it loose on its own. Switching away from **FlightGear
+  View** to either **Map** or **Replay** (or FlightGear stopping/
+  crashing) now force-restores the cursor and drops any stray mouse
+  capture automatically - **also worth confirming live**.
+
 ### Replay
 
 Plays back a previously logged session's recorded flight - on the map, and
@@ -538,6 +557,20 @@ pattern speeds. Two buttons per card:
   target, so there's no equivalent stall risk to gate against. The
   Autopilot tab's **Altitude dropdown** now syncs to "Altitude Hold" too,
   same as Heading/Speed already did.
+  **Session 43, a fifth real live bug, confirmed via live telnet diagnosis
+  again**: even with Altitude Hold fixed above, a pattern started on the
+  ground could spin in place instead of taking off ("heading to it
+  randomly going around map") - Heading Bug steers by BANKING, which does
+  nothing useful with weight on the wheels, and was found live driving
+  the aircraft's ground-handling into a runaway spin (real heading
+  cycling through the entire compass every few seconds while roll stayed
+  near level). Starting a pattern (or a plain Fly-To) now leaves the
+  heading bug alone entirely while the aircraft is genuinely on the
+  ground - status line says "accelerating for takeoff before steering
+  into the pattern..." - and only starts steering once telemetry confirms
+  it's actually airborne. Speed Hold/Altitude Hold do the work of getting
+  it off the ground; pursuit steering picks up automatically the moment
+  it is.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

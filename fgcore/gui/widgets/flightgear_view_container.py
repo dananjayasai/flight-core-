@@ -70,6 +70,8 @@ class FlightGearViewContainer(QWidget):
 
     def clear(self) -> None:
         if self._container is not None:
+            if self._hwnd is not None:
+                window_embed.recover_cursor_from_embedded_window(self._hwnd)
             self._layout.removeWidget(self._container)
             self._container.setParent(None)
             self._container.deleteLater()
@@ -86,6 +88,17 @@ class FlightGearViewContainer(QWidget):
         handler)."""
         if self._hwnd is not None:
             window_embed.set_window_focus(self._hwnd)
+
+    def deactivate(self) -> None:
+        """Real live bug fix (see window_embed.recover_cursor_from_embedded_
+        window's own docstring for the full mechanism): called whenever
+        this pane STOPS being the visible one (main_window.py's Map/
+        FlightGear View toggle handler, the mirror image of activate()
+        above) so a stray mouse capture or hidden cursor left behind by
+        FlightGear's own click-drag "look around" feature doesn't follow
+        the user out into the rest of FlightCore's UI."""
+        if self._hwnd is not None:
+            window_embed.recover_cursor_from_embedded_window(self._hwnd)
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
