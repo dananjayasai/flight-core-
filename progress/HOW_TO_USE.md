@@ -209,11 +209,14 @@ selected** - a compact transport bar (only live once a session is loaded):
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to
-    only offer emitters with an already-open dialog) - appends the
-    clicked point to that emitter's route table, opening its control
-    dialog automatically if it wasn't already (see "Emitters" below).
-    Requires at least one live telemetry sample to have arrived since
-    launch, same as the Emitters tab's own table below.
+    only offer emitters with an already-open dialog) - pops a small
+    **Altitude for this waypoint / Speed for the whole route** prompt
+    (session 37, pre-filled from whatever's already in the control
+    dialog's own fields) before appending the clicked point to that
+    emitter's route table; opens its control dialog automatically if it
+    wasn't already (see "Emitters" below). Cancel adds nothing. Requires
+    at least one live telemetry sample to have arrived since launch, same
+    as the Emitters tab's own table below.
 - **Right-click directly on an existing marker** to **Remove** it - deletes
   it from the map immediately (no confirmation prompt). For an airborne
   emitter, this also frees its FlightGear slot and closes its control
@@ -380,10 +383,18 @@ submenu instead.
   `--config=` flag there), and unlike everything else on this page, this
   specific mechanism hasn't been confirmed against a real FlightGear
   session yet - please try it and report back what happens.
-- **Table**: every emitter you've added, with live **Range** and **AOA**
-  (Angle of Arrival, degrees relative to your aircraft's nose - 0 = dead
-  ahead, positive = right, negative = left) - updates every telemetry
-  sample.
+- **Table**: every emitter you've added, with live **Lat/Lon/Altitude/
+  Heading/Speed**, **Range** and **AOA** (Angle of Arrival, degrees
+  relative to your aircraft's nose - 0 = dead ahead, positive = right,
+  negative = left - works for every kind, static/marine/ship included,
+  since it's always measured from your own nose out to the emitter) -
+  updates every telemetry sample. **Roll / Pitch / Turn Radius** (session
+  37) round this out for actually-turning airborne emitters: Roll is the
+  same coordinated-turn bank the control dialog's Live tab already
+  showed, Turn Radius its derived radius in km, and Pitch is always a
+  real 0.0 - emitters don't climb or descend in this app yet, so level
+  IS the true answer. All three show "--" for a static/marine/ship
+  emitter, or an airborne one that isn't currently turning.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
@@ -456,9 +467,17 @@ pattern speeds. Two buttons per card:
   point a few seconds ahead on the curve, not a fixed corner) - and now
   genuinely **loops** if Repeat is checked (the old approach couldn't).
   **Stop SUT Pattern** (next to a live status line showing what it's
-  currently flying, with dimensions/altitude) ends it early and holds
-  whatever heading the aircraft was last given, same as any other
-  completed Fly-To.
+  currently flying, with dimensions/altitude, and - session 37 - a live
+  "tracking N m off the true curve" reading, updated every tick) ends it
+  early and holds whatever heading the aircraft was last given, same as
+  any other completed Fly-To. **Session 37, real fix**: the pursuit
+  guidance above tracked progress by raw distance flown with no feedback
+  about whether that distance was actually along the intended curve - it
+  could (and did, confirmed via simulation) converge onto a
+  smaller-than-configured circle, still reading as "it's not really
+  flying the shape I asked for." Now corrects progress against the
+  aircraft's real position on the curve every tick, closing that gap -
+  see PROGRESS_LOG.md's session 38 entry for the full story.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
@@ -466,12 +485,16 @@ pattern's true shape is drawn on the map as a dashed outline (session 33 -
 "make it in a way we can see how big" it is) the moment it starts, so you
 can see the actual size before/while flying it. **Active Patterns** below
 shows every pattern-tagged emitter's live progress including its current
-bank angle - separate from the Emitters tab's more general Active Routes
-table (a hand-built route from the Emitters tab's own dialog doesn't have
-a single defining shape, so it never shows up here). **Clear All Emitter
-Patterns** (below that table) stops every currently-pattern-following
-emitter at once without deleting any of them - a bulk version of the
-per-emitter Stop Route already in each control dialog.
+bank angle and derived turn radius, plus (session 37) separate **Diameter
+/ Length / Orientation** columns alongside the existing combined
+"Dimensions" text - whichever of those three don't apply to a given
+pattern's kind (a circle has no length or orientation) show blank rather
+than a fabricated value - separate from the Emitters tab's more general
+Active Routes table (a hand-built route from the Emitters tab's own
+dialog doesn't have a single defining shape, so it never shows up here).
+**Clear All Emitter Patterns** (below that table) stops every currently-
+pattern-following emitter at once without deleting any of them - a bulk
+version of the per-emitter Stop Route already in each control dialog.
 
 ## Fuel & Weather tab
 
@@ -522,9 +545,28 @@ own XML source files by hand.
 ### Data Logging
 
 Enter a session name, **Start Logging** to begin recording every
-telemetry sample to `flightgear_logs.sqlite3`, **Stop Logging** to close
-it. **Refresh** lists past sessions; pick one and **Export CSV / Export
-Excel / Export Text** to save it out.
+telemetry sample (plus a periodic snapshot of every placed emitter) to
+`flightgear_logs.sqlite3`, **Stop Logging** to close it. **Refresh** lists
+past sessions; pick one and **Export CSV / Export Excel / Export Text**
+to save it out.
+
+**Session 37**: every export now also covers emitter snapshots and a
+dedicated turn-analysis breakdown (user ask: "can we seperately log the
+turn radius... when the flight starts to turn we should be able to
+analyze that with all the data from SUT and airborne emitters").
+- **Export Excel** adds two more sheets to the same file: **Emitters**
+  (every logged emitter snapshot for the session) and **Turn Analysis**
+  (both the SUT's and every emitter's rows, filtered down to just the
+  moments something was actually turning, with a shared Source/Lat/Lon/
+  Heading/Roll/Pitch/Speed/Turn Radius column set so they can be scanned
+  side by side instead of hunting through the full flight for the
+  interesting parts). Either sheet is simply absent if there's nothing to
+  put in it (no emitters were placed, or nothing ever turned).
+- **Export CSV / Export Text** can't hold multiple sheets, so the same
+  data instead lands in separate companion files next to the one you
+  chose - `<name>_emitters.csv`/`<name>_turns.csv` (or `.txt`). The
+  "Export complete" dialog always says exactly what else was written, if
+  anything.
 
 ### Console
 

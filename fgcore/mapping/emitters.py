@@ -11,7 +11,13 @@ import bisect
 import math
 from dataclasses import dataclass
 
-from fgcore.mapping.geo import angle_diff_deg, destination_point_deg, haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import (
+    angle_diff_deg,
+    cross_track_and_along_track_km,
+    destination_point_deg,
+    haversine_distance_km,
+    initial_bearing_deg,
+)
 from fgcore.mapping.models import MapMarker
 
 _KT_TO_KMH = 1.852
@@ -278,21 +284,27 @@ class Segment:
     turn_deg: float = 0.0  # arc only
 
 
+def segment_length_km(segment: Segment) -> float:
+    """A straight leg's own distance_km, or an arc's arc length (radius *
+    angle-in-radians) - the speed-independent "how long is this segment"
+    both segment_duration_sec (divides by speed for timing) and
+    project_onto_path_km (pure geometry, no speed involved at all) build
+    on, factored out so the two can't independently drift on the same arc-
+    length formula."""
+    if segment.kind == "straight":
+        return segment.distance_km
+    return segment.radius_km * abs(math.radians(segment.turn_deg))
+
+
 def segment_duration_sec(segment: Segment, speed_kt: float) -> float:
-    """How long segment takes to fly at speed_kt, in seconds - a straight
-    leg's distance comes straight from distance_km; an arc's distance is
-    its arc length (radius * angle-in-radians). speed_kt <= 0 returns +inf
-    (nothing to divide by, and "never finishes" is the correct answer for
-    a stopped emitter anyway - see position_at_elapsed_time's own
-    speed_kt <= 0 short-circuit)."""
+    """How long segment takes to fly at speed_kt, in seconds. speed_kt <= 0
+    returns +inf (nothing to divide by, and "never finishes" is the
+    correct answer for a stopped emitter anyway - see
+    position_at_elapsed_time's own speed_kt <= 0 short-circuit)."""
     if speed_kt <= 0:
         return float("inf")
     speed_kmh = speed_kt * _KT_TO_KMH
-    if segment.kind == "straight":
-        distance_km = segment.distance_km
-    else:
-        distance_km = segment.radius_km * abs(math.radians(segment.turn_deg))
-    return distance_km / speed_kmh * 3600.0
+    return segment_length_km(segment) / speed_kmh * 3600.0
 
 
 def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
@@ -437,6 +449,108 @@ def position_at_elapsed_time(
     # Only reachable if every segment had zero duration (e.g. all
     # zero-length) - fall back to the path's own start rather than raising.
     return start_lat, start_lon, start_heading_deg, 0, False
+
+
+def _closest_point_on_arc_km(
+    lat0: float, lon0: float, segment: Segment, lat: float, lon: float
+) -> tuple[float, float]:
+    """Companion to cross_track_and_along_track_km for an ARC segment (that
+    function only handles straight great-circle legs) - returns
+    (perpendicular_distance_km, arc_length_km) of the point on segment
+    (which starts at (lat0, lon0)) closest to (lat, lon): the perpendicular
+    distance is how far (lat, lon) is from the constant-radius arc itself
+    (not from its center), and arc_length_km is clamped to the segment's
+    own [0, its own length] extent, same clamping principle
+    project_onto_path_km's straight-segment case uses.
+
+    Built from the exact same center-point/bearing-from-center geometry
+    _arc_position already uses (so this can't disagree with it on sign
+    convention) - the closest point on a circle to any external point is
+    simply the point on that circle at the SAME bearing from the center."""
+    sign = 1.0 if segment.turn_deg >= 0 else -1.0
+    center_lat, center_lon = destination_point_deg(lat0, lon0, (segment.heading_deg + 90 * sign) % 360, segment.radius_km)
+    dist_to_center_km = haversine_distance_km(lat, lon, center_lat, center_lon)
+    bearing_center_to_point = initial_bearing_deg(center_lat, center_lon, lat, lon)
+    bearing_center_to_start = (segment.heading_deg + 90 * sign + 180) % 360
+    # "how far around, in the direction of travel" the point's own bearing
+    # from center is from the segment's start bearing - same relationship
+    # _arc_position's own bearing_now = bearing_center_to_start +
+    # angle_flown_deg formula defines, solved for angle_flown_deg instead
+    # of bearing_now.
+    raw_angle_deg = (bearing_center_to_point - bearing_center_to_start) % 360.0
+    if sign < 0:
+        raw_angle_deg = (360.0 - raw_angle_deg) % 360.0
+    turn_extent_deg = abs(segment.turn_deg)
+    # A full loop (circle/figure-8, turn_extent==360) has no "before
+    # start"/"past end" gap at all - every raw_angle_deg is already a
+    # genuine position on the arc, so no clamping is needed or correct
+    # there. A partial arc (racetrack's 180-degree turns) does have such a
+    # gap; clamping to whichever end raw_angle_deg is closer to is a
+    # disclosed approximation right at the turn's own boundary (a point
+    # exactly opposite the arc, over 90 degrees automatically), not a
+    # position an autopilot would ever actually be lined up near.
+    angle_from_start_deg = raw_angle_deg if turn_extent_deg >= 360.0 else min(raw_angle_deg, turn_extent_deg)
+    perp_distance_km = abs(dist_to_center_km - segment.radius_km)
+    arc_length_km = segment.radius_km * math.radians(angle_from_start_deg)
+    return perp_distance_km, arc_length_km
+
+
+def project_onto_path_km(
+    lat: float, lon: float, start_lat: float, start_lon: float, start_heading_deg: float, segments: list[Segment]
+) -> tuple[float, float]:
+    """Returns (progress_km, cross_track_km): progress_km is the arc-length
+    distance along segments (starting at (start_lat, start_lon,
+    start_heading_deg)) of the point on the path CLOSEST to (lat, lon) -
+    i.e. answers "given where the aircraft actually is right now, how far
+    along the INTENDED curve has it really progressed", as opposed to raw
+    cumulative distance flown (which conflates genuine along-path progress
+    with sideways drift off the curve); cross_track_km is how far off that
+    true curve (lat, lon) actually is - a genuinely useful "how well is
+    this being tracked" figure in its own right, not just an intermediate
+    of the progress calculation. Checks every segment's own closest point
+    independently and keeps whichever is nearest overall - correct for any
+    segment count, though the three preset patterns this exists for
+    (circle/racetrack/figure-8) only ever need one segment considered at a
+    time in practice, since each of their segments is either a single full
+    loop or one straight leg with no ambiguity against its neighbors.
+
+    Session 37, real bug found via closed-loop simulation (not live
+    FlightGear - see fgcore/gui/main_window.py's
+    _update_sut_pattern_guidance docstring): pursuit guidance driven purely
+    off raw distance_flown_km (no position feedback at all) measurably
+    converges onto a SMALLER-radius circle than the one actually
+    configured - classic "pure pursuit cuts the corner" behavior. Feeding
+    THIS function's progress_km into the guidance loop instead closes that
+    feedback gap: if the aircraft drifts inside the curve, its projected
+    progress advances slower than raw distance flown would suggest (since
+    a lot of that raw motion is sideways, not along-track), which correctly
+    widens the commanded lookahead point back toward the true curve instead
+    of reinforcing the cut."""
+    lat0, lon0, heading0 = start_lat, start_lon, start_heading_deg
+    cumulative_km = 0.0
+    best_perp_km = float("inf")
+    best_progress_km = 0.0
+    for segment in segments:
+        seg_len_km = segment_length_km(segment)
+        if segment.kind == "straight":
+            cross_km, along_km = cross_track_and_along_track_km(lat0, lon0, segment.heading_deg, lat, lon)
+            clamped_along_km = max(0.0, min(seg_len_km, along_km))
+            perp_km = abs(cross_km)
+            if clamped_along_km != along_km:
+                # Beyond the segment's own extent, the along/cross-track
+                # decomposition describes distance to the infinite line,
+                # not to the (finite) segment - re-measure directly against
+                # the clamped endpoint instead.
+                clamp_lat, clamp_lon = destination_point_deg(lat0, lon0, segment.heading_deg, clamped_along_km)
+                perp_km = haversine_distance_km(lat, lon, clamp_lat, clamp_lon)
+        else:
+            perp_km, clamped_along_km = _closest_point_on_arc_km(lat0, lon0, segment, lat, lon)
+        if perp_km < best_perp_km:
+            best_perp_km = perp_km
+            best_progress_km = cumulative_km + clamped_along_km
+        cumulative_km += seg_len_km
+        lat0, lon0, heading0 = _segment_end_state(lat0, lon0, heading0, segment)
+    return best_progress_km, best_perp_km
 
 
 def sample_flight_path(

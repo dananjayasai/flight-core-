@@ -7,6 +7,168 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-03 (session 38) - Real fix for SUT patterns "still not working" (found via closed-loop simulation, not guessing); comprehensive live data (roll/pitch/turn radius for every emitter, separate pattern-dimension columns); turn-analysis logging + multi-sheet Excel export; waypoint altitude/speed prompt
+
+User report, verbatim: "its still not working the circle,figure 8 and
+racetrack" - the THIRD round of this exact complaint despite two earlier
+sessions' fixes (33, 36) that were each individually correct but didn't
+close the actual loop. Plus a long list of further asks in the same
+message - all addressed, detailed below.
+
+**1. The real, final root cause - found by finally closing the loop a
+test ever tried to close.** Every previous fix (and every previous test)
+verified the DISTANCE-TRACKING math using a "perfect tracker" - an
+aircraft that teleports exactly onto the true curve every sample. That
+proved the math was internally consistent, but could never reveal a bug
+in the actual STEERING - because a perfect tracker has no steering to get
+wrong. Built a real closed-loop simulation instead: a turn-rate-limited
+aircraft (standard-rate, 3 deg/s - the well-established GA/IFR reference
+rate) that only knows its own position/heading and the currently commanded
+Heading Bug bearing, exactly like the real autopilot. First run (after
+fixing the simulation's OWN bug - real time.monotonic() has to be driven
+in lockstep with simulated time, or the code's 1-second push throttle
+silently freezes after one push) showed something concrete and
+reproducible: even at a perfectly MATCHED configured/real speed, the
+aircraft settled onto a circle measurably SMALLER than the one actually
+configured (~3.4km actual vs 5.0km configured, stable, not still
+drifting) - classic "pure pursuit cuts the corner" behavior. Root cause:
+progress was tracked as raw cumulative distance FLOWN (real position
+fixes, accumulated) with zero feedback about whether that distance was
+actually flown ALONG the curve - a pursuit controller that's cutting the
+corner keeps getting full credit for a shorter path, which is exactly
+what let it keep flying a smaller, self-consistent, WRONG circle
+indefinitely.
+
+Fixed with a new `project_onto_path_km` (fgcore/mapping/emitters.py,
+built on a new `cross_track_and_along_track_km` in geo.py - the standard
+great-circle cross-track/along-track formulas): given the aircraft's
+REAL position, finds the closest point on the TRUE curve and returns how
+far along the curve that point is - genuine position feedback instead of
+raw odometry. Re-ran the same closed-loop simulation after the fix:
+cross-track error dropped from 4.7-96 km (effectively "doesn't work at
+all") down to 17-855 meters across circle/racetrack/figure-8 at 80/250/
+450kt - the worst cases (racetrack/figure-8 at 450kt) are a genuine
+physical limit, not a software bug: a standard-rate turn at 450kt needs
+~4.4km of radius, which exceeds those patterns' own 4km configured turn
+radius, so even a perfect autopilot can't hit it exactly at that speed -
+documented as such rather than chased further. One consequence handled
+explicitly: a CLOSED loop (circle/figure-8) returns to its own start
+point, so position alone can't tell "just started" from "just wrapped
+into another lap" - added lap-wrap detection (`laps_completed`, jumps
+whenever progress drops by more than half the path length) so a
+non-repeating pattern's "has it actually finished" question is still
+answered from real position, not raw odometry, without breaking a
+repeating pattern's indefinite guidance. Live cross-track error (in
+meters) now also shows in the Patterns tab's SUT status line, updated
+every tick - the direct, human-visible confirmation the fix is holding,
+not just "a pattern is running" with no way to tell if it's tracking
+well.
+
+Airborne emitter patterns (as opposed to the SUT's own pursuit-guided
+flying) were independently re-verified as unaffected by this whole class
+of bug - they're placed by direct closed-form evaluation every tick
+(`position_at_elapsed_time`), with no pursuit/feedback loop at all, so
+"cutting the corner" isn't something they can do in the first place.
+
+**2. Comprehensive live data, per emitter and per pattern** (user ask:
+"we should be able to see the height, width and diameter of all the
+patterns... along with lat, long, altitude, roll, pitch, turn radius of
+all emitters"):
+- Main Emitters table gained **Roll (deg) / Pitch (deg) / Turn Radius
+  (km)** columns for every emitter kind (lat/lon/altitude/heading/speed/
+  range/AOA were already there) - roll and turn radius come from the
+  same bank_deg tracking session 33 added (blank for static/marine/ship
+  or a non-turning airborne emitter); pitch is always shown as a real
+  0.0, not "--" - emitters have no climb/descend concept in this app at
+  all yet, so level flight IS the true, known answer, not missing data.
+- Patterns tab's Active Patterns table gained separate **Diameter (km) /
+  Length (km) / Orientation (deg) / Turn Radius (km)** columns alongside
+  the existing combined "Dimensions" text column (kept, not replaced -
+  the text still reads naturally at a glance; the new columns are what
+  actually let values be scanned/compared across many active patterns).
+  Not every column applies to every kind (a circle has no length/
+  orientation) - shown blank rather than a fabricated value.
+- **AOA of every emitter (static, airborne, marine, ship) relative to
+  the main aircraft's own nose already existed** (`compute_emitter_
+  readings`, the Emitters table's own "AOA (deg)" column, unchanged this
+  session) - worth calling out since it directly answers this ask too,
+  just under a name/location that may not have been obvious.
+
+**3. Turn-analysis logging + multi-sheet Excel export** (user ask: "can
+we seperately log the turn radius... when the flight starts to turn we
+should be able to analyze that with all the data from SUT and airborne
+emitters... logged in a diffrent slide of the excel"). Discovered this
+session that turn_radius_ft (SUT, from roll_deg/airspeed) and bank_deg
+(emitters, session 33) were both ALREADY logged into telemetry_samples/
+emitter_samples and already exportable to Excel/CSV/text (`fgcore/
+flightlog/exporters.py` already existed, apparently from an earlier,
+undocumented pass) - but emitter_samples was never actually exported
+anywhere, and there was no dedicated turn-focused view at all, just a
+column buried in the full-flight main sheet. Added:
+- An **"Emitters" sheet** (Excel) - every logged emitter snapshot for the
+  session, previously not exported in any format at all.
+- A **"Turn Analysis" sheet** (Excel) - both tables' rows filtered down to
+  only the moments something was actually turning (SUT: turn_radius_ft
+  is set; emitters: bank_to_turn_radius_km returns a value), reshaped
+  into one shared column set (source/time/lat/lon/heading/roll/pitch/
+  speed/turn radius in km for both) and sorted by time - lets the SUT's
+  turns and every emitter's turns be scanned/compared in one place
+  instead of hunting through a full flight's worth of straight-and-level
+  cruise for the interesting parts. Source is "SUT (Main Aircraft)" or
+  the emitter's own name; pitch is blank for emitter rows (no pitch
+  concept for emitters, same as point 2 above).
+- CSV/text can't hold multiple sheets, so they get companion files
+  instead (`<name>_emitters.csv`/`<name>_turns.csv` etc.) - the "same
+  cleanliness or the user has to know what's different" tradeoff the
+  user's own message already anticipated; the export-complete dialog now
+  says exactly what extra sheets/files were written for whichever format
+  was chosen.
+
+**4. Waypoint altitude/speed prompt** (user ask: "with the help of right
+click we should be able to set custom waypoints for the airborne
+emitters and also have another option where it will ask for what speed
+altitude should we set for it to move"). Right-click "Add Route Waypoint
+To" already existed (session 20/21) and already opened the target
+emitter's control dialog (whose Altitude/Speed fields were already
+editable there) - but nothing ever explicitly ASKED, so a right-click add
+silently reused whatever was last in those fields. New
+`WaypointAltitudeSpeedDialog` (`emitters_panel.py`) pops up right at the
+moment a waypoint is added via the map, pre-filled from the dialog's
+current values - same "ask right when it's needed" pattern
+MapPatternParamsDialog (session 36) already established for starting a
+pattern. Altitude applies to just the new waypoint (the route table
+already has its own per-row Altitude column); speed applies to the whole
+route (there's only ever one Speed field per route). Cancel adds nothing,
+same convention as the pattern-size dialog.
+
+**5. Smoother emitter movement - investigated, not code (a genuine
+open design question, answered directly to the user rather than guessed
+at in code)**: the existing per-frame Nasal interpolation (session 23)
+already eases toward each new position over ~0.4s rather than snapping,
+and this session's airborne-emitter re-verification (point 1 above)
+confirmed emitters are placed by EXACT closed-form geometry every tick -
+there's no inherent "runs in a separate instance" concept needed or used;
+one running FlightGear process already renders every emitter's model.
+Real remaining smoothness limits are: (a) the emitter tick interval
+(`_AIRBORNE_EMITTER_TICK_INTERVAL_MS`) vs. how fast FlightGear's own
+per-frame interpolation eases between updates - a faster tick (already
+250ms, safe per session 23's fix) narrows the gap further but can't
+close it to zero without either a shorter ease window (risks visible
+jitter instead of smoothness) or FlightGear-side velocity extrapolation
+(predicting ahead using heading/speed instead of only easing toward the
+last known point - a real option, not yet built); (b) telnet round-trip
+latency (~0.3-0.4s per session 22's own measurement) bounding how often
+NEW positions can even arrive. Not attempted this session (time went to
+the higher-priority items above) - flagged here as the concrete next
+step if smoothness is raised again.
+
+Full regression suite (34 scripts, several new this session) green
+except the same 3 pre-existing, unrelated stale scripts flagged in
+earlier sessions (schema/signature drift from before this session,
+untouched by this diff).
+
+---
+
 ## 2026-09-03 (session 37) - Auto Start Engine(s) launch option; Morning/Noon/Evening/Night time-of-day presets
 
 User ask, verbatim: "also can u add auto start button for sut and also

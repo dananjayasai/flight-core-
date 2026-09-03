@@ -124,6 +124,52 @@ def destination_point_deg(lat1: float, lon1: float, bearing_deg: float, distance
     return math.degrees(phi2), (math.degrees(lambda2) + 540) % 360 - 180
 
 
+def cross_track_and_along_track_km(
+    lat1: float, lon1: float, bearing_deg: float, lat3: float, lon3: float
+) -> tuple[float, float]:
+    """Given a great-circle path starting at point 1 heading bearing_deg,
+    and an arbitrary point 3 - returns (cross_track_km, along_track_km):
+    cross_track_km is the signed perpendicular distance from point 3 to
+    that path (positive = point 3 is to the right of the path, negative =
+    left, same left/right sense as Segment.turn_deg's own sign convention);
+    along_track_km is the signed distance from point 1, along the path, to
+    the point on the path closest to point 3 (negative if that closest
+    point is actually BEHIND point 1, i.e. point 3 is "before the start").
+
+    Standard great-circle cross-track/along-track formulas (Aviation
+    Formulary / movable-type.co.uk "Cross-track distance" - same reference
+    family this module's other functions already cite), extended with the
+    explicit along-track sign check the plain formula alone doesn't give:
+    acos always returns a value in [0, pi], so whether point 3 is ahead of
+    or behind point 1 has to be recovered separately by comparing the
+    bearing to point 3 against the path's own bearing (further than 90
+    degrees off means "behind").
+
+    Session 37 - added to let a pursuit-guidance controller (SUT pattern
+    following) measure how far off its intended curve the real aircraft
+    actually is, rather than only tracking raw cumulative distance flown
+    (which conflates genuine along-path progress with sideways drift - see
+    fgcore/gui/main_window.py's _update_sut_pattern_guidance for the real,
+    numerically-confirmed bug this closes: without this correction, a
+    pursuit-guidance aircraft measurably converges onto a smaller-radius
+    circle than the one actually configured, "cutting the corner" as
+    classic pure-pursuit tracking is known to do when steering purely by
+    odometry instead of correcting for actual position on the curve)."""
+    angular_dist_13 = haversine_distance_km(lat1, lon1, lat3, lon3) / _EARTH_RADIUS_KM
+    bearing_13 = math.radians(initial_bearing_deg(lat1, lon1, lat3, lon3))
+    bearing_12 = math.radians(bearing_deg)
+    cross_track_rad = math.asin(math.sin(angular_dist_13) * math.sin(bearing_13 - bearing_12))
+    # clamp() guards acos's domain against a floating-point nudge just past
+    # +-1.0 (e.g. cos(angular_dist_13)/cos(cross_track_rad) landing at
+    # 1.0000000000000002) - mathematically impossible, routinely happens in
+    # floating point for a point essentially ON the path.
+    cos_along = math.cos(angular_dist_13) / math.cos(cross_track_rad)
+    along_track_rad = math.acos(max(-1.0, min(1.0, cos_along)))
+    if abs(angle_diff_deg(math.degrees(bearing_12), math.degrees(bearing_13))) > 90.0:
+        along_track_rad = -along_track_rad
+    return cross_track_rad * _EARTH_RADIUS_KM, along_track_rad * _EARTH_RADIUS_KM
+
+
 def angle_diff_deg(from_deg: float, to_deg: float) -> float:
     """Signed shortest-path angular difference from from_deg to to_deg, in
     (-180, 180]: positive means to_deg is clockwise/right of from_deg,

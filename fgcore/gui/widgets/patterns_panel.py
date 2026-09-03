@@ -44,9 +44,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.mapping.emitters import bank_to_turn_radius_km
+
 _LIVE_COLUMNS = (
-    "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Speed (kt)", "Waypoint", "Distance to Next (km)",
-    "Bank (deg)",
+    "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Diameter (km)", "Length (km)",
+    "Orientation (deg)", "Speed (kt)", "Waypoint", "Distance to Next (km)", "Bank (deg)", "Turn Radius (km)",
 )
 _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
@@ -513,10 +515,23 @@ class PatternsPanel(QWidget):
     def refresh_active_patterns(self, active_patterns: list[dict]) -> None:
         """active_patterns is a list of {"marker_id", "name", "kind_label",
         "center_lat", "center_lon", "altitude_ft", "dimensions_text",
-        "speed_kt", "route_index", "route_len", "distance_to_next_km"}
+        "diameter_km", "length_km", "orientation_deg", "speed_kt",
+        "route_index", "route_len", "distance_to_next_km", "bank_deg"}
         dicts, rebuilt by MainWindow every airborne-emitter tick (1Hz) -
         same cadence/shape as EmittersPanel.refresh_active_routes, filtered
-        to only pattern-tagged emitters."""
+        to only pattern-tagged emitters.
+
+        diameter_km/length_km/orientation_deg (session 37, user ask: "we
+        should be able to see the height, width and diameter of all the
+        patterns... make it seperately") are shown as their own numeric
+        columns alongside the existing combined dimensions_text - not a
+        replacement for it, since the free-text column still reads
+        naturally at a glance ("Diameter 10.00 km"), while these separate
+        columns are what actually let the values be scanned/compared
+        across many active patterns at once, or sorted, without parsing
+        text. Not every column applies to every kind (a circle has no
+        length/orientation) - entry.get() leaves those blank rather than
+        showing a fabricated 0."""
         self._active_patterns = active_patterns
         self._live_table.setRowCount(len(active_patterns))
         for row, entry in enumerate(active_patterns):
@@ -525,12 +540,24 @@ class PatternsPanel(QWidget):
             self._live_table.setItem(row, 2, QTableWidgetItem(f"{entry['center_lat']:.5f}, {entry['center_lon']:.5f}"))
             self._live_table.setItem(row, 3, QTableWidgetItem(f"{entry['altitude_ft']:.0f}"))
             self._live_table.setItem(row, 4, QTableWidgetItem(entry["dimensions_text"]))
-            self._live_table.setItem(row, 5, QTableWidgetItem(f"{entry['speed_kt']:.0f}"))
-            self._live_table.setItem(row, 6, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}"))
+            diameter_km = entry.get("diameter_km")
+            length_km = entry.get("length_km")
+            orientation_deg = entry.get("orientation_deg")
+            self._live_table.setItem(row, 5, QTableWidgetItem(f"{diameter_km:.2f}" if diameter_km is not None else "--"))
+            self._live_table.setItem(row, 6, QTableWidgetItem(f"{length_km:.2f}" if length_km is not None else "--"))
+            self._live_table.setItem(
+                row, 7, QTableWidgetItem(f"{orientation_deg:.0f}" if orientation_deg is not None else "--")
+            )
+            self._live_table.setItem(row, 8, QTableWidgetItem(f"{entry['speed_kt']:.0f}"))
+            self._live_table.setItem(row, 9, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}"))
             distance = entry["distance_to_next_km"]
-            self._live_table.setItem(row, 7, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+            self._live_table.setItem(row, 10, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
             bank_deg = entry.get("bank_deg", 0.0)
-            self._live_table.setItem(row, 8, QTableWidgetItem(f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level"))
+            self._live_table.setItem(row, 11, QTableWidgetItem(f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level"))
+            turn_radius_km = bank_to_turn_radius_km(bank_deg, entry["speed_kt"])
+            self._live_table.setItem(
+                row, 12, QTableWidgetItem(f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            )
 
     def _on_row_double_clicked(self, row: int, _column: int) -> None:
         if row < 0 or row >= len(self._active_patterns):

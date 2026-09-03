@@ -52,7 +52,8 @@ from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker, MarkerKind
 
 _TABLE_COLUMNS = (
-    "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)"
+    "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)",
+    "Roll (deg)", "Pitch (deg)", "Turn Radius (km)",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -156,6 +157,53 @@ class _PatternGeneratorDialog(QDialog):
             self._figure8_orientation_spin.value(),
             self._figure8_radius_spin.value(),
         )
+
+
+class WaypointAltitudeSpeedDialog(QDialog):
+    """Session 37, user ask: "with the help of right click we should be
+    able to set custom waypoints for the airborne emitters and also have
+    another option where it will ask for what speed altitude should we
+    set for it to move". The control dialog's own Altitude/Speed fields
+    were already editable there before Start Route was pressed, but only
+    if the user noticed and changed them - this makes the choice explicit
+    at the exact moment a waypoint is added via the map's right-click "Add
+    Route Waypoint To", the same "ask right when it's needed" pattern
+    MapPatternParamsDialog (session 36) already established for starting a
+    pattern. Cancel adds nothing, same convention that dialog uses too.
+
+    Altitude applies to just the new waypoint (the route table already has
+    its own per-row Altitude column); speed applies to the WHOLE route
+    (there's only one Speed field for an emitter's route, not one per
+    waypoint - matches route_speed_spin's own existing meaning)."""
+
+    def __init__(self, altitude_ft: float, speed_kt: float, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New Waypoint")
+        self.altitude_spin = QDoubleSpinBox()
+        self.altitude_spin.setRange(0.0, 60000.0)
+        self.altitude_spin.setDecimals(0)
+        self.altitude_spin.setValue(altitude_ft)
+        self.altitude_spin.setSuffix(" ft")
+        self.speed_spin = QDoubleSpinBox()
+        self.speed_spin.setRange(0.0, 2000.0)
+        self.speed_spin.setDecimals(0)
+        self.speed_spin.setValue(speed_kt)
+        self.speed_spin.setSuffix(" kt")
+
+        form = QFormLayout()
+        form.addRow("Altitude for this waypoint:", self.altitude_spin)
+        form.addRow("Speed for the whole route:", self.speed_spin)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def values(self) -> tuple[float, float]:
+        return self.altitude_spin.value(), self.speed_spin.value()
 
 
 class AirborneEmitterControlDialog(QDialog):
@@ -595,6 +643,23 @@ class EmittersPanel(QWidget):
             self._table.setItem(row, 7, QTableWidgetItem(f"{state['speed_kt']:.0f}" if state else "--"))
             self._table.setItem(row, 8, QTableWidgetItem(f"{reading.range_km:.2f}"))
             self._table.setItem(row, 9, QTableWidgetItem(f"{reading.aoa_deg:+.1f}"))
+            # Roll/turn radius (session 33's bank_deg, session 37's own
+            # user ask: "roll pitch and turn radius of all emitters being
+            # added" as first-class columns here, not only in a control
+            # dialog's text blob) - only meaningful for an airborne emitter
+            # actually flying a route/pattern (bank_deg is always 0 for a
+            # manually-driven or stationary one, which reads identically to
+            # "not turning right now", a correct answer either way).
+            # Pitch is always level (0.0) - emitters have no climb/descend
+            # concept in this app at all yet, so there's nothing to derive
+            # a real pitch from; shown as an explicit 0.0 (not "--") since
+            # "flying level" IS the true, known answer, not missing data.
+            bank_deg = state.get("bank_deg", 0.0) if state else None
+            speed_kt = state.get("speed_kt", 0.0) if state else 0.0
+            turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
+            self._table.setItem(row, 10, QTableWidgetItem(f"{bank_deg:+.1f}" if bank_deg is not None else "--"))
+            self._table.setItem(row, 11, QTableWidgetItem("0.0" if state else "--"))
+            self._table.setItem(row, 12, QTableWidgetItem(f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--"))
 
     def clear(self) -> None:
         self._readings = []
@@ -721,7 +786,15 @@ class EmittersPanel(QWidget):
         same path PatternsPanel already uses to open a dialog from outside
         this panel, so there's still only ever one dialog per emitter no
         matter which of the three places (this table, Active Routes,
-        or now the map) opened it."""
+        or now the map) opened it.
+
+        Session 37 - now pops WaypointAltitudeSpeedDialog first (see its
+        own docstring for why), pre-filled from the control dialog's
+        current Altitude/Speed values rather than silently reusing them
+        unasked. Cancelling that prompt adds nothing, same as dismissing
+        the map's right-click menu itself would - the dialog is still
+        raised either way so the user can see/edit the route by hand if
+        they cancelled on purpose."""
         self.open_control_dialog_for_marker(marker_id)
         dialog = self._open_control_dialogs.get(marker_id)
         if dialog is None:
@@ -729,7 +802,11 @@ class EmittersPanel(QWidget):
             # and the menu selection) - open_control_dialog_for_marker's
             # own marker lookup already no-op'd, nothing more to do.
             return
-        dialog.add_waypoint_at(lat, lon)
+        prompt = WaypointAltitudeSpeedDialog(dialog.altitude_spin.value(), dialog.route_speed_spin.value(), self)
+        if prompt.exec() == QDialog.Accepted:
+            altitude_ft, speed_kt = prompt.values()
+            dialog.route_speed_spin.setValue(speed_kt)
+            dialog.add_waypoint_at(lat, lon, altitude_ft)
         dialog.raise_()
         dialog.activateWindow()
 

@@ -94,9 +94,11 @@ from fgcore.mapping.emitters import (
     generate_racetrack_waypoints,
     interpolate_recorded_trajectory,
     position_at_elapsed_time,
+    project_onto_path_km,
     racetrack_flight_path,
     sample_flight_path,
     segment_duration_sec,
+    segment_length_km,
     waypoints_to_segments,
 )
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
@@ -1168,16 +1170,34 @@ class MainWindow(QMainWindow):
     def _on_export_requested(self, session_id: int, fmt: str, out_path: str) -> None:
         try:
             if fmt == "csv":
-                count = exporters.export_csv(DB_PATH, session_id, out_path)
+                result = exporters.export_csv(DB_PATH, session_id, out_path)
             elif fmt == "excel":
-                count = exporters.export_excel(DB_PATH, session_id, out_path)
+                result = exporters.export_excel(DB_PATH, session_id, out_path)
             else:
-                count = exporters.export_text(DB_PATH, session_id, out_path)
+                result = exporters.export_text(DB_PATH, session_id, out_path)
         except Exception as exc:  # noqa: BLE001 - surface any export failure to the user
             logger.exception("Export failed (session %s, format %s)", session_id, fmt)
             QMessageBox.critical(self, "Export failed", str(exc))
             return
-        QMessageBox.information(self, "Export complete", f"Exported {count} samples to:\n{out_path}")
+        # Session 37 - export_* now also cover emitter snapshots and a
+        # dedicated turn-analysis breakdown (see exporters.py's own header
+        # comment for why). Excel folds those into extra sheets of the same
+        # file (nothing more to say); CSV/text write separate companion
+        # files instead, so this message says exactly what else was
+        # written - the "or else the user has to know what is different"
+        # half of the user's own ask.
+        message = f"Exported {result.primary_count} telemetry samples to:\n{out_path}"
+        if fmt == "excel":
+            if result.emitter_count:
+                message += f"\n\n+ {result.emitter_count} emitter snapshots on the 'Emitters' sheet"
+            if result.turn_count:
+                message += f"\n+ {result.turn_count} turning-moment rows on the 'Turn Analysis' sheet"
+        else:
+            for extra_path in result.extra_files:
+                label = "emitter snapshots" if extra_path.endswith(f"_emitters{Path(out_path).suffix}") else "turning-moment rows"
+                count = result.emitter_count if "emitter" in label else result.turn_count
+                message += f"\n\n+ {count} {label} in a separate file:\n{extra_path}"
+        QMessageBox.information(self, "Export complete", message)
 
     # -- session replay (session 25) -------------------------------------------
 
@@ -1976,6 +1996,16 @@ class MainWindow(QMainWindow):
             path_start_time=time.monotonic(),
             pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
             pattern_dims_text=dims_text,
+            # Raw params dict (session 37, user ask: "we should be able to
+            # see the height, width and diameter of all the patterns" as
+            # explicit fields, not just dims_text's single combined
+            # string) - kept as-is rather than picked apart into separate
+            # state keys so whichever dimension keys actually apply to
+            # `kind` (diameter_km/length_km/orientation_deg - see
+            # DIMENSION_FIELD_SPECS) are always available together,
+            # without _on_airborne_emitter_tick needing to know per-kind
+            # which keys exist.
+            pattern_params=dict(params),
         )
         self._map_panel.set_emitter_pattern_preview(
             marker.id, sample_flight_path(start_lat, start_lon, start_heading_deg, segments)
@@ -2042,6 +2072,21 @@ class MainWindow(QMainWindow):
             "distance_flown_km": 0.0,
             "last_lat": (self._last_aircraft_position or (start_lat, start_lon))[0],
             "last_lon": (self._last_aircraft_position or (start_lat, start_lon))[1],
+            # Lap-wrap tracking (session 37) - see _update_sut_pattern_
+            # guidance's own docstring for why this exists alongside the
+            # position-projected path_progress_km fix: a CLOSED loop
+            # (circle/figure-8) returns to its own start point, so position
+            # alone can never tell "just started lap 1" from "just wrapped
+            # into lap 2" - laps_completed is incremented whenever
+            # last_path_progress_km jumps from near-the-end back to
+            # near-the-start, letting a non-repeating pattern's "has it
+            # truly flown a complete pass" question still be answered from
+            # real position instead of falling back to raw, uncorrected
+            # odometry the way the very first version of this fix did.
+            "laps_completed": 0,
+            "last_path_progress_km": 0.0,
+            "cross_track_km": 0.0,
+            "pattern_params": dict(params),
         }
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         self._patterns_panel.set_sut_pattern_status(
@@ -2093,14 +2138,74 @@ class MainWindow(QMainWindow):
         steered into a curve, not snapped onto it, and aiming a bit further
         down the path than the aircraft has actually gotten is what makes
         that steering converge onto the path instead of chasing where it
-        should already be (classic pursuit/lookahead guidance)."""
+        should already be (classic pursuit/lookahead guidance).
+
+        Session 37, second real bug found and fixed - this one via a
+        closed-loop simulation (a turn-rate-limited aircraft model actually
+        steering off the commanded heading bug, unlike every earlier test
+        here which fed the guidance a "perfect tracker" already exactly on
+        the curve): even at a perfectly MATCHED configured/real speed, this
+        method's own progress metric (raw cumulative distance_flown_km,
+        with NO feedback about whether that distance was actually flown
+        ALONG the curve) let the aircraft settle onto a circle measurably
+        SMALLER than the one actually configured - simulated at ~3.4km
+        actual vs 5.0km configured, converged and stable, not still
+        drifting - classic "pure pursuit cuts the corner" behavior. Once
+        cutting the corner, the odometer-based progress kept crediting full
+        distance credit for that shorter, tighter path, which is exactly
+        what let the aircraft keep flying a smaller, self-consistent (but
+        WRONG) circle indefinitely instead of ever correcting back out to
+        the true one. Root cause: progress was answering "how far has it
+        driven", not "how far along the INTENDED curve is it" - those two
+        only agree if the aircraft is already exactly ON the curve, which a
+        pursuit controller never gets exactly right.
+
+        Fixed by computing progress via project_onto_path_km (fgcore/
+        mapping/emitters.py) instead - the arc-length position of the point
+        on the TRUE curve nearest the aircraft's actual position, not raw
+        odometry. This closes the feedback loop: cutting the corner now
+        measurably advances progress SLOWER (a lot of that motion is
+        sideways, not along-track), which widens the lookahead point back
+        toward the true curve instead of reinforcing the cut - the
+        self-correcting behavior real pure-pursuit path tracking is
+        supposed to have. distance_flown_km itself is left as the plain
+        raw-odometer total (still useful as its own "how far has it really
+        flown" figure) - only the value fed into the curve-position lookups
+        below changed.
+
+        One consequence had to be handled explicitly: project_onto_path_km
+        is periodic for a CLOSED loop (circle/figure-8 return to their own
+        start point), so position alone can't distinguish "just started"
+        from "just wrapped into another lap" - a non-repeating pattern's
+        "has it actually finished" check can no longer rely on raw
+        odometry for this (that's exactly the uncorrected signal being
+        removed), but pure position isn't enough either. Fixed by detecting
+        the wrap itself: whenever this tick's path_progress_km drops by
+        more than half the total path length from the last tick's (i.e. it
+        jumped from near-the-end back to near-the-start), laps_completed
+        increments - total_progress_km (laps_completed full laps plus the
+        current lap's own corrected position) is what actually feeds the
+        curve lookups below, so a repeating pattern behaves identically to
+        using path_progress_km alone (position_at_elapsed_time re-mods it
+        by the total path length anyway), while a non-repeating pattern's
+        completion is still answered from real position, not raw odometry."""
         pattern = self._sut_pattern
         pattern["distance_flown_km"] += haversine_distance_km(
             pattern["last_lat"], pattern["last_lon"], sample.latitude_deg, sample.longitude_deg
         )
         pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
         speed_kmh = max(pattern["speed_kt"], 1.0) * 1.852  # 1 kt = 1.852 km/h
-        effective_elapsed_sec = pattern["distance_flown_km"] / speed_kmh * 3600.0
+        path_progress_km, cross_track_km = project_onto_path_km(
+            sample.latitude_deg, sample.longitude_deg,
+            pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"], pattern["segments"],
+        )
+        pattern["cross_track_km"] = cross_track_km
+        total_path_length_km = sum(segment_length_km(s) for s in pattern["segments"])
+        if total_path_length_km > 0 and pattern["last_path_progress_km"] - path_progress_km > total_path_length_km / 2.0:
+            pattern["laps_completed"] += 1
+        pattern["last_path_progress_km"] = path_progress_km
+        total_progress_km = pattern["laps_completed"] * total_path_length_km + path_progress_km
+        effective_elapsed_sec = total_progress_km / speed_kmh * 3600.0
         _lat0, _lon0, _hdg0, _idx0, finished = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], effective_elapsed_sec, pattern["repeat"],
@@ -2109,7 +2214,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{pattern['kind_label']} pattern complete", 6000)
             self._on_clear_sut_pattern()
             return
-        lookahead_elapsed_sec = (pattern["distance_flown_km"] + _SUT_PATTERN_LOOKAHEAD_KM) / speed_kmh * 3600.0
+        lookahead_elapsed_sec = (total_progress_km + _SUT_PATTERN_LOOKAHEAD_KM) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
@@ -2123,6 +2228,15 @@ class MainWindow(QMainWindow):
         if time.monotonic() - self._last_heading_bug_push_time >= 1.0:
             self._engage_fly_to_heading(bearing)
         self._map_panel.map_view.set_active_target(lookahead_lat, lookahead_lon, f"{pattern['kind_label']} (SUT)")
+        # Live cross-track readout (session 37) - the direct, human-visible
+        # confirmation that the corner-cutting fix above is actually
+        # holding: how far the aircraft is from the TRUE curve right now,
+        # not just "a pattern is running" with no way to see whether it's
+        # tracking well or badly.
+        self._patterns_panel.set_sut_pattern_status(
+            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - "
+            f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+        )
 
     def _on_clear_sut_pattern(self) -> None:
         """The dedicated "Stop SUT Pattern" button (session 33, user ask:
@@ -2347,6 +2461,7 @@ class MainWindow(QMainWindow):
                 # single defining "kind", so it stays out of this list
                 # rather than showing up with blank dimensions.
                 if state.get("pattern_kind_label"):
+                    pattern_params = state.get("pattern_params") or {}
                     active_patterns.append({
                         "marker_id": marker_id,
                         "name": marker_names.get(marker_id, f"Emitter {marker_id}"),
@@ -2355,6 +2470,18 @@ class MainWindow(QMainWindow):
                         "center_lon": state["pattern_center_lon"],
                         "altitude_ft": state["altitude_ft"],
                         "dimensions_text": state["pattern_dims_text"],
+                        # Session 37, user ask: "we should be able to see
+                        # the height, width and diameter of all the
+                        # patterns" as their own separate fields - a
+                        # circle/figure-8 only ever has diameter_km,
+                        # racetrack additionally has length_km/
+                        # orientation_deg; .get() leaves the ones that
+                        # don't apply to this kind as None (shown blank),
+                        # matching DIMENSION_FIELD_SPECS's own per-kind
+                        # field lists rather than guessing a shared shape.
+                        "diameter_km": pattern_params.get("diameter_km") or pattern_params.get("loop_diameter_km"),
+                        "length_km": pattern_params.get("length_km"),
+                        "orientation_deg": pattern_params.get("orientation_deg"),
                         "speed_kt": state["speed_kt"],
                         "route_index": state["route_index"],
                         "route_len": len(segments),
