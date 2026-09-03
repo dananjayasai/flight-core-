@@ -94,6 +94,7 @@ from fgcore.mapping.emitters import (
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
     interpolate_recorded_trajectory,
+    min_achievable_turn_radius_km,
     position_at_elapsed_time,
     project_onto_path_km,
     racetrack_flight_path,
@@ -221,6 +222,31 @@ _TARGET_ARRIVAL_THRESHOLD_KM = 1.5
 # regardless of how fast the real aircraft actually flies.
 _SUT_PATTERN_LOOKAHEAD_KM = 0.5
 
+# Session 41, user ask: "it takes long time to stabalize... it should be
+# smooth" - the fixed _SUT_PATTERN_LOOKAHEAD_KM above is only a couple of
+# seconds ahead at a fast jet's real speed, far too short a horizon for
+# stable pursuit tracking (lookahead needs to scale with speed - standard
+# pure-pursuit tuning fact). This is the TIME headway used to compute a
+# speed-scaled lookahead distance instead, floored at the fixed KM value
+# above so slow/GA aircraft behave exactly as before - see
+# _update_sut_pattern_guidance's own comment where it's used.
+_SUT_PATTERN_LOOKAHEAD_SEC = 10.0
+
+# Session 40, real live bug report: engaging Speed Hold (session 39's fix
+# for "the SUT ain't moving" on a stationary aircraft) unconditionally
+# on EVERY pattern start meant an aircraft already flying at a real cruise
+# speed (a Jaguar at 250kt, say) had its throttle immediately yanked
+# toward whatever the pattern's own configured speed_kt was (Patterns
+# tab default: 80kt) - a huge, sudden deceleration that can stall/depart
+# controlled flight entirely, matching the report ("it just flew off away
+# from the set"). Below this groundspeed, the aircraft is taken to be
+# stationary/taxiing and genuinely needs the push; at or above it, it's
+# assumed to already be under way and its existing throttle/speed is left
+# alone entirely - the corner-cutting fix (project_onto_path_km) already
+# tracks the curve correctly at whatever real speed the aircraft actually
+# has, with no need to match the pattern's own configured speed at all.
+_SUT_PATTERN_STATIONARY_SPEED_KT = 20.0
+
 logger = logging.getLogger(__name__)
 
 
@@ -301,6 +327,33 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
             center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"]
         )
     return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
+
+
+def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
+    """Session 40, user ask: "if its set small it should be able to its
+    minimum like how a real flight would" - returns a human-readable note
+    (or "" if the pattern's fine) when segments' tightest arc is smaller
+    than min_achievable_turn_radius_km at speed_kt: a real aircraft asked
+    to turn tighter than that will fly the tightest circle it actually
+    can instead of the literal impossible geometry (exactly what the
+    pursuit-guidance fix in _update_sut_pattern_guidance already degrades
+    to gracefully) - this just surfaces that constraint up front instead
+    of only showing up afterward as "why doesn't it match the shape
+    exactly". Checks every arc segment (not just "the" radius) so it
+    works the same for any kind, present or future, without needing to
+    know per-kind which params key holds the radius."""
+    arc_radii_km = [s.radius_km for s in segments if s.kind == "arc" and s.radius_km > 0]
+    if not arc_radii_km:
+        return ""
+    tightest_km = min(arc_radii_km)
+    min_achievable_km = min_achievable_turn_radius_km(speed_kt)
+    if tightest_km >= min_achievable_km:
+        return ""
+    return (
+        f"note: this pattern's tightest turn ({tightest_km:.2f} km radius) is tighter than {speed_kt:.0f} kt "
+        f"can achieve without an unrealistically steep bank (~{min_achievable_km:.2f} km minimum) - "
+        "it'll fly the tightest turn it actually can instead"
+    )
 
 
 def _segment_remaining_distance_km(
@@ -510,6 +563,13 @@ class MainWindow(QMainWindow):
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
         self._last_aircraft_position: tuple[float, float] | None = None
+        # Last-known main-aircraft groundspeed, or None before any
+        # telemetry has arrived (session 40) - lets _on_pattern_fly_with_
+        # sut_requested decide whether the aircraft actually needs a
+        # throttle push to get moving, or is already flying at real speed
+        # and shouldn't have its throttle yanked toward a possibly very
+        # different (even stall-inducing) configured pattern speed.
+        self._last_aircraft_groundspeed_kt: float | None = None
         # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
         # instead of every telemetry sample (10Hz by default) - a GA
         # aircraft's bearing to a distant target doesn't change fast enough
@@ -1025,6 +1085,7 @@ class MainWindow(QMainWindow):
         self._autopilot_panel.clear_live_state()
         self._emitters_panel.clear()
         self._last_aircraft_position = None
+        self._last_aircraft_groundspeed_kt = None
         self._property_tree_panel.reset_root()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
@@ -1045,6 +1106,7 @@ class MainWindow(QMainWindow):
 
     def _on_sample(self, sample: TelemetrySample) -> None:
         self._last_aircraft_position = (sample.latitude_deg, sample.longitude_deg)
+        self._last_aircraft_groundspeed_kt = sample.groundspeed_kt
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
         self._map_panel.map_view.set_aircraft_position(
@@ -2011,7 +2073,9 @@ class MainWindow(QMainWindow):
         self._map_panel.set_emitter_pattern_preview(
             marker.id, sample_flight_path(start_lat, start_lon, start_heading_deg, segments)
         )
-        self.statusBar().showMessage(f"Started {kind_label} pattern - {dims_text}", 6000)
+        feasibility_note = _pattern_feasibility_note(segments, speed_kt)
+        status = f"Started {kind_label} pattern - {dims_text}"
+        self.statusBar().showMessage(f"{status} ({feasibility_note})" if feasibility_note else status, 10000)
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
         """"These pre-made patterns should work for both SUT and airborne
@@ -2088,8 +2152,13 @@ class MainWindow(QMainWindow):
             "last_path_progress_km": 0.0,
             "cross_track_km": 0.0,
             "pattern_params": dict(params),
+            # Set below once it's known whether Speed Hold was actually
+            # engaged (session 40) - used by _update_sut_pattern_guidance's
+            # own live status text so it doesn't just always claim "Speed
+            # Hold" regardless of which branch was actually taken.
+            "speed_hold_engaged": False,
         }
-        # Session 38, real live bug report: "im in airport engine running
+        # Session 39, real live bug report: "im in airport engine running
         # just put the figure 8 pattern on the map the sut aint moving" -
         # confirmed the aircraft was stationary (idle throttle) when the
         # pattern was started. Heading Bug mode (_engage_fly_to_heading,
@@ -2098,22 +2167,50 @@ class MainWindow(QMainWindow):
         # can't get a stopped aircraft moving. The pattern's own speed_kt
         # was already being used for the path-timing math but never
         # actually commanded to the real aircraft - engaging Speed Hold
-        # (Throttle) here closes that gap using the SAME mechanism the
+        # (Throttle) closes that gap, using the SAME mechanism the
         # Autopilot tab's own Speed Hold control already drives
         # (SPEED_MODES["Speed (Throttle)"], AutopilotController.
-        # set_axis_mode) - proven-live, not a new mechanism. Engaged once
-        # here (not re-pushed every tick like the heading bug) since the
-        # autopilot's own speed-hold PID runs continuously on its own once
-        # armed, same as the Autopilot tab's Apply button never needs
-        # re-clicking either.
-        speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
-        self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
+        # set_axis_mode) - proven-live, not a new mechanism.
+        #
+        # Session 40, second real live bug report: engaging it
+        # UNCONDITIONALLY meant an aircraft already flying at a real cruise
+        # speed (a fast jet at 250kt, say) had its throttle immediately
+        # yanked toward the pattern's own configured speed_kt (Patterns
+        # tab default: 80kt) - a huge, sudden deceleration that can
+        # stall/depart controlled flight ("it just flew off away from the
+        # set"). See _SUT_PATTERN_STATIONARY_SPEED_KT's own comment - only
+        # engaged when the aircraft is genuinely stationary/taxiing;
+        # otherwise its existing throttle/speed is left alone entirely,
+        # since the corner-cutting fix (project_onto_path_km) already
+        # tracks the curve correctly at whatever real speed the aircraft
+        # actually has. Engaged once here (not re-pushed every tick like
+        # the heading bug) since the autopilot's own speed-hold PID runs
+        # continuously on its own once armed.
+        current_groundspeed_kt = self._last_aircraft_groundspeed_kt
+        engaging_speed_hold = current_groundspeed_kt is None or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
+        if engaging_speed_hold:
+            speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+            self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
+            # Session 41 - see _engage_fly_to_heading's identical comment;
+            # same "keep the Autopilot tab's own controls in sync so
+            # people aren't confused" fix, for the Speed axis.
+            self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", params["speed_kt"])
+        self._sut_pattern["speed_hold_engaged"] = engaging_speed_hold
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
+        speed_status = f"Speed Hold {params['speed_kt']:.0f} kt" if engaging_speed_hold else "your own throttle (already flying)"
         self._patterns_panel.set_sut_pattern_status(
             f"Flying {kind_label} with SUT - {dims_text} - Alt {params['altitude_ft']:.0f} ft - "
-            f"Speed Hold {params['speed_kt']:.0f} kt - {'looping' if params['repeat'] else 'one pass'}"
+            f"{speed_status} - {'looping' if params['repeat'] else 'one pass'}"
         )
-        self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {dims_text}", 6000)
+        # Feasibility note (session 40) evaluated against whichever speed
+        # will actually govern the turn - the configured speed_kt if Speed
+        # Hold is being armed, or the aircraft's own real current speed if
+        # it's already flying and being left alone (see this method's own
+        # Speed Hold comment above).
+        feasibility_speed_kt = params["speed_kt"] if engaging_speed_hold else current_groundspeed_kt
+        feasibility_note = _pattern_feasibility_note(segments, feasibility_speed_kt or 0.0)
+        status = f"Flying {kind_label} pattern with the main aircraft - {dims_text}"
+        self.statusBar().showMessage(f"{status} ({feasibility_note})" if feasibility_note else status, 10000)
 
     def _update_sut_pattern_guidance(self, sample: TelemetrySample) -> None:
         """Called from _on_sample every telemetry sample while
@@ -2234,7 +2331,26 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{pattern['kind_label']} pattern complete", 6000)
             self._on_clear_sut_pattern()
             return
-        lookahead_elapsed_sec = (total_progress_km + _SUT_PATTERN_LOOKAHEAD_KM) / speed_kmh * 3600.0
+        # Session 41, user ask: "its very inaccurate its takes long time to
+        # stabalize the aircraft... need to make something that it
+        # transitons well when entering a new pattern... it should be
+        # smooth". _SUT_PATTERN_LOOKAHEAD_KM's own fixed 0.5km was tuned
+        # around the Patterns tab's 80kt default - at a real fast-jet
+        # speed (250-450kt), that same fixed DISTANCE is only a couple of
+        # SECONDS ahead, far too short a look-ahead horizon for stable
+        # pursuit tracking (classic pure-pursuit tuning fact: lookahead
+        # needs to scale with speed - a too-short lookahead at high speed
+        # causes exactly this "aggressive, oscillatory, slow to settle"
+        # symptom, since the commanded bearing has to swing harder and
+        # more often to keep chasing a near point that's moving fast
+        # relative to how tightly the aircraft can actually turn).
+        # Lookahead is now the LARGER of the original fixed floor (keeps
+        # slow/GA aircraft behaving exactly as before) and a fixed TIME
+        # headway at the aircraft's REAL current speed - the standard fix
+        # for this exact class of symptom.
+        real_speed_kmh = max(sample.groundspeed_kt, 1.0) * 1.852
+        lookahead_km = max(_SUT_PATTERN_LOOKAHEAD_KM, real_speed_kmh * _SUT_PATTERN_LOOKAHEAD_SEC / 3600.0)
+        lookahead_elapsed_sec = (total_progress_km + lookahead_km) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
@@ -2253,9 +2369,10 @@ class MainWindow(QMainWindow):
         # holding: how far the aircraft is from the TRUE curve right now,
         # not just "a pattern is running" with no way to see whether it's
         # tracking well or badly.
+        speed_status = f"Speed Hold {pattern['speed_kt']:.0f} kt" if pattern["speed_hold_engaged"] else "your own throttle"
         self._patterns_panel.set_sut_pattern_status(
-            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - "
-            f"Speed Hold {pattern['speed_kt']:.0f} kt - tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - {speed_status} - "
+            f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
         )
 
     def _on_clear_sut_pattern(self) -> None:
@@ -2792,11 +2909,24 @@ class MainWindow(QMainWindow):
         the KAP 140-specific engage sequence unconditionally (harmless on
         aircraft without one - see _on_heading_apply's identical comment),
         since the c172p's KAP 140 overlay may not read the generic lock at
-        all."""
+        all.
+
+        Session 41, user ask: "set it up everything in the autopilot for
+        the sut so people dont get confused with whats happening" - this
+        is the single choke point every Heading Bug engagement already
+        goes through (plain Fly-To, the waypoint queue, AND every SUT
+        pattern - see _update_sut_pattern_guidance), so syncing the
+        Autopilot tab's own Heading row here covers all of them in one
+        place: the dropdown now shows "Heading Bug" and the target value
+        whenever any of those engage it, instead of silently commanding
+        FlightGear while the tab's own controls kept showing whatever a
+        human last left them at (often "Off") - a real, confirmed source
+        of confusion, not just a cosmetic nicety."""
         mode_value = HEADING_MODES["Heading Bug"][0]
         self._autopilot.set_axis_mode(HEADING_LOCK_PATH, mode_value, HEADING_BUG_PATH, bearing_deg)
         self._autopilot.engage_kap140_heading(bearing_deg)
         self._last_heading_bug_push_time = time.monotonic()
+        self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Heading Bug", bearing_deg)
 
     def _on_clear_target(self) -> None:
         self._active_target = None

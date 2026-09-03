@@ -347,6 +347,36 @@ def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:
     return radius_m / 1000.0
 
 
+# A conservative "hard but sane" bank limit for the feasibility check below
+# - most GA/light aircraft and ordinary coordinated turns stay well under
+# this; a real pilot/autopilot COULD bank steeper still, but this is meant
+# to flag "this pattern is unrealistically tight for this speed", not to
+# be the actual last word on what any specific aircraft can do.
+_MAX_REASONABLE_BANK_DEG = 60.0
+
+
+def min_achievable_turn_radius_km(speed_kt: float, max_bank_deg: float = _MAX_REASONABLE_BANK_DEG) -> float:
+    """Inverse of bank_to_turn_radius_km, evaluated AT max_bank_deg - "the
+    tightest circle a coordinated turn can achieve at speed_kt without
+    exceeding max_bank_deg of bank." Session 40, user ask: "if its set
+    small it should be able to its minimum like how a real flight would" -
+    used to warn (not silently fail) when a configured pattern's own turn
+    radius is tighter than this: a real aircraft asked to turn tighter
+    than it physically can will fly the tightest circle IT can manage
+    instead (which is exactly what the pursuit-guidance fix already
+    degrades to gracefully - see fgcore/gui/main_window.py's
+    _update_sut_pattern_guidance docstring), not silently succeed at an
+    impossible geometry - this just makes that constraint visible ahead of
+    time instead of only showing up as "why doesn't it match the shape
+    exactly" after the fact. speed_kt <= 0 returns 0.0 (no meaningful
+    minimum for a stopped aircraft - nothing to warn about yet)."""
+    if speed_kt <= 0:
+        return 0.0
+    speed_ms = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0
+    radius_m = (speed_ms**2) / (_GRAVITY_MS2 * math.tan(math.radians(max_bank_deg)))
+    return radius_m / 1000.0
+
+
 def _arc_position(
     lat: float, lon: float, start_heading_deg: float, radius_km: float, angle_flown_deg: float
 ) -> tuple[float, float, float]:

@@ -95,6 +95,29 @@ class _AxisModeRow(QWidget):
         without implying a mode got engaged."""
         self._value_widget.setValue(value)
 
+    def set_mode_selection(self, name: str, target_value: float) -> None:
+        """Syncs this row's OWN dropdown+value fields to reflect a mode
+        engaged OUT-OF-BAND (Fly To / a SUT pattern engaging Heading Bug
+        or Speed Hold on this row's behalf, not the user pressing this
+        row's own Apply button) - session 41, user ask: "set it up
+        everything in the autopilot for the sut so people dont get
+        confused with whats happening". Without this, the dropdown stayed
+        wherever a human last left it (often "Off") even while the "FG:"
+        readout right next to it (set_live_lock_value, polled from
+        FlightGear's own real state) correctly showed the real engaged
+        mode - a real, confirmed source of "why does this say Off but
+        it's clearly doing something" confusion. blockSignals so this
+        never re-fires apply_clicked (would otherwise silently re-submit
+        the same command - harmless, but pointless and easy to mistake
+        for an infinite loop if it ever wasn't)."""
+        index = self._mode_combo.findText(name)
+        if index < 0:
+            return
+        self._mode_combo.blockSignals(True)
+        self._mode_combo.setCurrentIndex(index)
+        self._mode_combo.blockSignals(False)
+        self._value_widget.setValue(target_value)
+
     def set_live_lock_value(self, raw_lock: str) -> None:
         raw_lock = raw_lock.strip()
         if not raw_lock:
@@ -208,6 +231,15 @@ class AutopilotPanel(QGroupBox):
         row = self._rows.get(path)
         if row is not None:
             row.set_live_lock_value(raw_value)
+
+    def set_mode_selection(self, lock_path: str, name: str, target_value: float) -> None:
+        """Routes an out-of-band mode engagement (Fly To / a SUT pattern,
+        via lock_path - HEADING_LOCK_PATH/ALTITUDE_LOCK_PATH/
+        SPEED_LOCK_PATH) to the matching row's own set_mode_selection -
+        see that method's docstring for why this exists."""
+        row = self._rows.get(lock_path)
+        if row is not None:
+            row.set_mode_selection(name, target_value)
 
     def clear_live_state(self) -> None:
         for row in self._rows.values():

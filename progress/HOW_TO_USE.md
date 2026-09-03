@@ -477,18 +477,47 @@ pattern speeds. Two buttons per card:
   onto a smaller-than-configured circle. Now corrects progress against
   the aircraft's real position on the curve every tick, closing that gap
   - see PROGRESS_LOG.md's session 38 entry for the full story.
-  **Also session 38, a second real live bug** ("im in airport engine
-  running just put the figure 8 pattern on the map the sut aint moving"):
-  starting a pattern used to only ever command HEADING (via the Heading
-  Bug axis) - if the aircraft was stationary with idle throttle, nothing
-  would ever move it, no matter how correct the heading logic was.
-  Starting a pattern now ALSO engages **Speed Hold (Throttle)** at the
-  pattern's own configured speed - the same mechanism the Autopilot tab's
-  own Speed Hold control already uses - so the aircraft actually
-  throttles up and starts flying, not just turning in place. If you'd
-  rather manage throttle yourself, engage a different Speed mode (or
-  Off) from the Autopilot tab afterward - Speed Hold isn't re-armed by
-  anything else in the pattern loop, so your change sticks.
+  **Session 39, a second real live bug** ("im in airport engine running
+  just put the figure 8 pattern on the map the sut aint moving"): starting
+  a pattern used to only ever command HEADING (via the Heading Bug axis) -
+  if the aircraft was stationary with idle throttle, nothing would ever
+  move it, no matter how correct the heading logic was. Starting a
+  pattern now engages **Speed Hold (Throttle)** at the pattern's own
+  configured speed - but only when the aircraft is actually stationary/
+  taxiing (below 20 kt, or before the first telemetry sample). **Session
+  41, a third real live crash caused by that same fix**: engaging Speed
+  Hold UNCONDITIONALLY meant an aircraft already flying at real cruise
+  speed (a fast jet at 250kt+) had its throttle instantly yanked down
+  toward the pattern's own configured speed (Patterns tab default: 80kt)
+  - confirmed live (read directly off the running session) as a genuine
+  stall: groundspeed near 0, wild roll, nose pitched down, bouncing on
+  the ground. If you're already flying at or above 20 kt when you start a
+  pattern, your own throttle/speed is now left completely alone - the
+  status line says "your own throttle (already flying)" instead of
+  "Speed Hold N kt" in that case, and the corner-cutting fix above
+  already tracks the curve correctly at whatever real speed you're
+  actually flying, with no need to match the pattern's configured speed
+  at all.
+  **Also session 41**: a note now appears if a pattern's own tightest
+  turn is smaller than what its governing speed can achieve without an
+  unrealistically steep bank ("...it'll fly the tightest turn it
+  actually can instead") - the aircraft was always going to gracefully
+  fly the tightest circle it physically can rather than the literal
+  impossible geometry (that's what the corner-cutting fix already
+  degrades to), this just tells you up front instead of only showing up
+  afterward as "why doesn't it match the shape exactly."
+  **Also session 41**: the lookahead distance the pursuit guidance aims
+  ahead of the aircraft now scales with your REAL speed (was a fixed
+  0.5 km, tuned for the 80 kt default - far too short a horizon at a
+  fast jet's real speed, which made joining/tracking a pattern feel
+  aggressive and slow to settle) - smoother at any speed now, with slow/
+  GA aircraft unaffected (the fixed 0.5 km floor still applies there).
+  **Also session 41**: whichever mode a pattern (or a plain Fly-To)
+  actually engages now shows up in the **Autopilot tab's own Heading/
+  Speed dropdowns**, not just their separate live "FG:" readouts - so
+  the tab's controls always visibly match what's really happening,
+  instead of the dropdown silently sitting on "Off" while something else
+  drives the aircraft underneath it.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

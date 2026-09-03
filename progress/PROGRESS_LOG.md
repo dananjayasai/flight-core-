@@ -7,6 +7,94 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-04 (session 41) - Real fix: unconditional Speed Hold was stalling fast aircraft into the ground; smoother pattern entry at speed; Autopilot tab now reflects what's actually engaged
+
+User reports, same live session: circle pattern "flew off away from the
+set on the map" (same issue as figure-8, confirming it's systemic, not
+kind-specific); separately, mid-diagnosis, "flight just went down
+randomly"; plus explicit asks for smoother pattern entry ("any direction
+even if set behind... if its set small it should be able to its minimum
+like how a real flight would... it should be smooth both in flight gear
+and the map") and Autopilot-tab clarity ("set it up everything in the
+autopilot for the sut so people dont get confused with whats happening").
+
+**1. Root cause of the crash, confirmed LIVE, not theorized.** User
+invited checking the live, already-running session directly - connected
+read-only over telnet (same technique as sessions 19/20) and read the
+smoking gun straight off the real aircraft: `speed-with-throttle` engaged
+at a target of 80kt, but actual groundspeed ~0.2-3.3kt, roll swinging
+-40 to -56 degrees, pitch -13 degrees nose-down, gear weight-on-wheels
+flickering true/false - a stalled, crashed, bouncing wreck, not a flying
+pattern. Root cause: session 39's Speed Hold fix (for a genuinely
+stationary aircraft not moving at all) engaged UNCONDITIONALLY on every
+pattern start - if the aircraft was already flying at a real cruise speed
+(a fast jet at 250kt+), its throttle was instantly yanked down toward the
+pattern's own configured speed (Patterns tab default: 80kt), a violent
+enough deceleration to stall the airframe outright.
+
+Fixed with a groundspeed check: Speed Hold is now only engaged when the
+aircraft is genuinely stationary/taxiing (`_last_aircraft_groundspeed_kt
+< 20kt`, or unknown - no telemetry yet); at or above that, the aircraft's
+existing throttle/speed is left completely alone, and the status line
+says so ("your own throttle (already flying)"). This is safe precisely
+because of session 38's fix: the corner-cutting-corrected pursuit
+guidance already tracks the curve correctly at whatever real speed the
+aircraft has, with no need to match the pattern's configured speed at
+all - Speed Hold was only ever needed to get a STOPPED aircraft moving in
+the first place, never to keep an already-flying one on the curve.
+
+**2. Pattern feasibility warning** (user ask: "if its set small it should
+be able to its minimum like how a real flight would"). New
+`min_achievable_turn_radius_km` (fgcore/mapping/emitters.py, same
+coordinated-turn physics `compute_bank_deg` already uses, evaluated at a
+conservative 60-degree max-bank ceiling) plus `_pattern_feasibility_note`
+- checks every arc segment of a starting pattern against the governing
+speed (the pattern's configured speed if Speed Hold is being armed, or
+the aircraft's own real speed if it's already flying) and appends a note
+to the status message when the configured turn is tighter than
+achievable. The aircraft was always going to gracefully fly the tightest
+circle it actually can instead of the literal impossible geometry (that's
+exactly what the corner-cutting fix already degrades to) - this just
+surfaces the constraint up front instead of only showing up afterward as
+"why doesn't it match the shape."
+
+**3. Smoother pattern entry at speed** (user ask: "its very inaccurate
+its takes long time to stabalize... it should be smooth"). `_SUT_PATTERN_
+LOOKAHEAD_KM`'s fixed 0.5km lookahead - tuned around the 80kt default -
+is only a couple of REAL SECONDS ahead at a fast jet's actual speed, far
+too short a horizon for stable pursuit tracking (a well-established pure-
+pursuit tuning fact: lookahead must scale with speed, or tracking gets
+aggressive/oscillatory and slow to settle - exactly the reported
+symptom). Lookahead is now the larger of that same fixed floor (slow/GA
+aircraft behave identically to before) and a fixed 10-second time headway
+at the aircraft's REAL current speed. Verified via a new closed-loop
+simulation scenario this session's earlier ones didn't cover - starting
+the simulated aircraft OFFSET from the pattern's own start point/heading
+(every earlier test started exactly on the curve, never actually testing
+"joining a pattern from elsewhere") - confirming reasonable, non-diverging
+settle times across 80/250/450kt.
+
+**4. Autopilot tab now reflects reality** (user ask: "set it up
+everything in the autopilot for the sut so people dont get confused with
+whats happening"). Found the actual gap: the tab already polls
+FlightGear's real lock state into a separate "FG: <mode>" readout label
+per axis (existing, older feature) - but the DROPDOWN next to it stayed
+wherever a human last left it (usually "Off") even while a pattern or
+Fly-To was silently commanding the aircraft underneath, a real,
+confirmed "why does this say Off but it's clearly doing something"
+mismatch. New `_AxisModeRow.set_mode_selection`/`AutopilotPanel.
+set_mode_selection` sync the dropdown + target value themselves (without
+re-triggering Apply) whenever Heading Bug or Speed Hold is engaged out-
+of-band - wired into `_engage_fly_to_heading` (the single choke point
+already shared by plain Fly-To, the waypoint queue, AND every SUT
+pattern - covers all of them at once) and the Speed Hold engagement
+site above.
+
+Full regression suite (48 scripts) green except the same 3 pre-existing
+unrelated stale-script failures flagged in prior sessions.
+
+---
+
 ## 2026-09-03 (session 40) - Real fix: Time of Day presets used the wrong FlightGear property entirely
 
 User report, verbatim: "timing is not working like its not changing" -
