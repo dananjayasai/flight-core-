@@ -48,6 +48,7 @@ from fgcore.autopilot.controller import (
     ROUTE_MANAGER_ROUTE_WP_PATH_FMT,
     ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
     SPEED_LOCK_PATH,
+    SPEED_MODES,
     TARGET_ALTITUDE_PATH,
     AutopilotController,
 )
@@ -2088,10 +2089,29 @@ class MainWindow(QMainWindow):
             "cross_track_km": 0.0,
             "pattern_params": dict(params),
         }
+        # Session 38, real live bug report: "im in airport engine running
+        # just put the figure 8 pattern on the map the sut aint moving" -
+        # confirmed the aircraft was stationary (idle throttle) when the
+        # pattern was started. Heading Bug mode (_engage_fly_to_heading,
+        # every tick above) only ever commands ROLL/heading - it has never
+        # touched throttle, same as a real autopilot's heading mode alone
+        # can't get a stopped aircraft moving. The pattern's own speed_kt
+        # was already being used for the path-timing math but never
+        # actually commanded to the real aircraft - engaging Speed Hold
+        # (Throttle) here closes that gap using the SAME mechanism the
+        # Autopilot tab's own Speed Hold control already drives
+        # (SPEED_MODES["Speed (Throttle)"], AutopilotController.
+        # set_axis_mode) - proven-live, not a new mechanism. Engaged once
+        # here (not re-pushed every tick like the heading bug) since the
+        # autopilot's own speed-hold PID runs continuously on its own once
+        # armed, same as the Autopilot tab's Apply button never needs
+        # re-clicking either.
+        speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+        self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         self._patterns_panel.set_sut_pattern_status(
             f"Flying {kind_label} with SUT - {dims_text} - Alt {params['altitude_ft']:.0f} ft - "
-            f"{'looping' if params['repeat'] else 'one pass'}"
+            f"Speed Hold {params['speed_kt']:.0f} kt - {'looping' if params['repeat'] else 'one pass'}"
         )
         self.statusBar().showMessage(f"Flying {kind_label} pattern with the main aircraft - {dims_text}", 6000)
 
@@ -2235,7 +2255,7 @@ class MainWindow(QMainWindow):
         # tracking well or badly.
         self._patterns_panel.set_sut_pattern_status(
             f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - "
-            f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+            f"Speed Hold {pattern['speed_kt']:.0f} kt - tracking {cross_track_km * 1000.0:.0f} m off the true curve"
         )
 
     def _on_clear_sut_pattern(self) -> None:

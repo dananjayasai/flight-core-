@@ -467,17 +467,28 @@ pattern speeds. Two buttons per card:
   point a few seconds ahead on the curve, not a fixed corner) - and now
   genuinely **loops** if Repeat is checked (the old approach couldn't).
   **Stop SUT Pattern** (next to a live status line showing what it's
-  currently flying, with dimensions/altitude, and - session 37 - a live
-  "tracking N m off the true curve" reading, updated every tick) ends it
-  early and holds whatever heading the aircraft was last given, same as
-  any other completed Fly-To. **Session 37, real fix**: the pursuit
-  guidance above tracked progress by raw distance flown with no feedback
-  about whether that distance was actually along the intended curve - it
-  could (and did, confirmed via simulation) converge onto a
-  smaller-than-configured circle, still reading as "it's not really
-  flying the shape I asked for." Now corrects progress against the
-  aircraft's real position on the curve every tick, closing that gap -
-  see PROGRESS_LOG.md's session 38 entry for the full story.
+  currently flying, with dimensions/altitude, Speed Hold target, and - a
+  live "tracking N m off the true curve" reading, updated every tick)
+  ends it early and holds whatever heading/speed the aircraft was last
+  given, same as any other completed Fly-To. **Real fix (session 38)**:
+  the pursuit guidance above tracked progress by raw distance flown with
+  no feedback about whether that distance was actually along the
+  intended curve - it could (and did, confirmed via simulation) converge
+  onto a smaller-than-configured circle. Now corrects progress against
+  the aircraft's real position on the curve every tick, closing that gap
+  - see PROGRESS_LOG.md's session 38 entry for the full story.
+  **Also session 38, a second real live bug** ("im in airport engine
+  running just put the figure 8 pattern on the map the sut aint moving"):
+  starting a pattern used to only ever command HEADING (via the Heading
+  Bug axis) - if the aircraft was stationary with idle throttle, nothing
+  would ever move it, no matter how correct the heading logic was.
+  Starting a pattern now ALSO engages **Speed Hold (Throttle)** at the
+  pattern's own configured speed - the same mechanism the Autopilot tab's
+  own Speed Hold control already uses - so the aircraft actually
+  throttles up and starts flying, not just turning in place. If you'd
+  rather manage throttle yourself, engage a different Speed mode (or
+  Off) from the Autopilot tab afterward - Speed Hold isn't re-armed by
+  anything else in the pattern loop, so your change sticks.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

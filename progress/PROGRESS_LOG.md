@@ -7,6 +7,47 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-03 (session 39) - Real fix: SUT patterns never engaged Speed Hold, so a stationary aircraft never moved
+
+User report, verbatim: "now its not working at all like im in airport
+engine running just put the figure 8 pattern on the map the sut aint
+moving check for bugs." Asked one clarifying question rather than
+guessing - confirmed the aircraft was sitting still on the ground (engine
+idling, not rolling) when the pattern was started.
+
+**Real bug, not a repeat of session 38's fix**: `_on_pattern_fly_with_sut_
+requested`/`_update_sut_pattern_guidance` have only ever commanded the
+HEADING axis (Heading Bug mode) - correct and necessary for STEERING, but
+a real autopilot's heading mode alone has never controlled throttle. The
+pattern's own `speed_kt` field was already being used for the internal
+path-timing math (how fast the aircraft is assumed to cover the curve) but
+was never actually commanded to the real aircraft at all - a stationary,
+idle-throttle aircraft given only a heading command correctly stays
+exactly where it is, heading command or not, matching the report exactly.
+
+Fixed by also engaging **Speed Hold (Throttle)** (`SPEED_LOCK_PATH`/
+`SPEED_MODES["Speed (Throttle)"]`, the same mechanism the Autopilot tab's
+own Speed Hold control already drives, proven-live, not new) at the
+pattern's configured speed the moment a SUT pattern starts - engaged once
+(not re-pushed every tick like the heading bug), since the autopilot's own
+speed-hold PID runs continuously once armed. The SUT pattern status line
+(both the initial message and the live per-tick update) now shows
+"Speed Hold N kt" alongside the existing dimensions/tracking-error text,
+so this is visible, not a silent behavior change.
+
+Verified with a new dedicated test: starting a pattern engages BOTH axes
+(speed immediately, heading once telemetry starts flowing), the status
+line reflects it, and repeated stationary (`on_ground=True`, 0 kt)
+samples don't crash the guidance loop. Fixing this exposed two existing
+test scripts whose `FakeAutopilot` stubs didn't define `set_axis_mode` at
+all (never needed to be called during those specific scenarios before) -
+updated both to match the same stub shape already used elsewhere.
+
+Full regression suite (45 scripts) green except the same 3 pre-existing
+unrelated stale-script failures flagged in prior sessions.
+
+---
+
 ## 2026-09-03 (session 38) - Real fix for SUT patterns "still not working" (found via closed-loop simulation, not guessing); comprehensive live data (roll/pitch/turn radius for every emitter, separate pattern-dimension columns); turn-analysis logging + multi-sheet Excel export; waypoint altitude/speed prompt
 
 User report, verbatim: "its still not working the circle,figure 8 and
