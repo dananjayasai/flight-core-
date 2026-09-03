@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from fgcore.autopilot.controller import (
     AIRBORNE_EMITTER_SLOT_COUNT,
     ALTITUDE_LOCK_PATH,
+    ALTITUDE_MODES,
     DEFAULT_TIME_OF_DAY_LONGITUDE_DEG,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
@@ -2196,6 +2197,41 @@ class MainWindow(QMainWindow):
             # people aren't confused" fix, for the Speed axis.
             self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", params["speed_kt"])
         self._sut_pattern["speed_hold_engaged"] = engaging_speed_hold
+        # Session 42, real live bug report right after session 41's crash
+        # fix landed: "now it has trouble flying its stick to the land" -
+        # a pattern start had ALWAYS only ever engaged Heading Bug + Speed
+        # Hold, never anything on the Altitude axis at all - params
+        # ["altitude_ft"] was already being carried around and even shown
+        # in the status text below, but never actually commanded to the
+        # real autopilot. That was invisible while Speed Hold engaged
+        # unconditionally (session 39-40), because a stationary aircraft
+        # given full throttle with no pitch/altitude command just stalled
+        # and crashed (session 41's bug) - a different, louder symptom
+        # that happened to mask this one. With that crash fixed, the
+        # aircraft now accelerates cleanly on the ground exactly as
+        # commanded, which finally exposed the real gap underneath: with
+        # no Altitude axis mode engaged at all, nothing ever commands the
+        # elevator, so a ground-started aircraft just speeds along the
+        # runway forever ("stuck to the land") instead of climbing.
+        #
+        # Fixed by engaging Altitude Hold to the pattern's own configured
+        # altitude_ft using the exact same mechanism the Autopilot tab's
+        # own Altitude control already drives (ALTITUDE_MODES["Altitude
+        # Hold"], AutopilotController.set_axis_mode + engage_kap140_
+        # altitude) - proven-live, not a new mechanism, same precedent as
+        # session 39's Speed Hold fix. Engaged unconditionally (like
+        # Heading Bug, unlike the speed-hold gate above): Altitude Hold
+        # converges smoothly via pitch/elevator rather than snapping a
+        # throttle target, so there's no equivalent of session 40's
+        # violent-deceleration stall risk here - a real aircraft already
+        # near the target altitude just holds, one far below climbs, one
+        # far above descends, all through the same gentle capture logic
+        # the Autopilot tab's manual "Altitude Hold" mode already relies
+        # on today.
+        altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+        self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, params["altitude_ft"])
+        self._autopilot.engage_kap140_altitude(params["altitude_ft"])
+        self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", params["altitude_ft"])
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         speed_status = f"Speed Hold {params['speed_kt']:.0f} kt" if engaging_speed_hold else "your own throttle (already flying)"
         self._patterns_panel.set_sut_pattern_status(

@@ -7,6 +7,70 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-04 (session 42) - Real fix: SUT patterns never engaged the Altitude axis at all, so a ground-started aircraft accelerated but never climbed
+
+User reports, right after session 41's crash fix landed: "now it has
+trouble flying its stick to the land for some reason", then "its going
+left right on land not flying at all".
+
+**Root cause.** `_on_pattern_fly_with_sut_requested` had only ever
+engaged two of the three autopilot axes needed to actually fly a pattern
+- Heading Bug (every tick, via `_engage_fly_to_heading`) and, since
+session 39, Speed Hold (Throttle). The pattern's own `altitude_ft` field
+was already being carried around in `self._sut_pattern` and even printed
+in the status line ("Alt 6500 ft") - but never once actually commanded
+to the real autopilot. Nothing has ever told the elevator to do
+anything. This gap has existed since the SUT-pattern feature was first
+built, but was invisible until now: session 39-40's Speed Hold fix
+engaged unconditionally, so a stationary aircraft given full throttle
+with no altitude command simply stalled and crashed (session 41's much
+louder, more obviously-broken symptom) before this quieter one could
+ever show up on its own. With that crash fixed, a ground-started
+aircraft now accelerates cleanly exactly as commanded - and with no
+altitude/elevator command at all, it just weaves down the runway
+chasing a heading bug at low speed (explaining "going left right on
+land"), never climbing ("stick to the land").
+
+**Fix.** Starting a pattern now also engages **Altitude Hold**
+(`ALTITUDE_MODES["Altitude Hold"]`, target `TARGET_ALTITUDE_PATH`) at
+the pattern's own `altitude_ft`, using
+`AutopilotController.set_axis_mode` + `engage_kap140_altitude` - the
+exact same mechanism the Autopilot tab's own manual Altitude control
+already drives (`_on_altitude_apply`), proven-live, not a new mechanism,
+same precedent as session 39's Speed Hold fix. Unlike Speed Hold, this is
+engaged **unconditionally** regardless of the aircraft's current state:
+Altitude Hold converges smoothly via pitch/elevator toward a target
+rather than snapping a throttle value, so there's no equivalent of
+session 41's violent-deceleration stall risk to gate against - an
+aircraft already near the target altitude just holds, one far below
+climbs, one far above descends, the same gentle capture behavior the
+Autopilot tab's manual "Altitude Hold" mode already relies on today. The
+Autopilot tab's own **Altitude dropdown** is synced to "Altitude Hold"
+at the same time, via `AutopilotPanel.set_mode_selection` (same
+mechanism session 41 wired up for Heading/Speed).
+
+Verified with a new `test_sut_pattern_altitude_hold.py` (4 cases: a
+ground-started pattern engages all three axes including Altitude Hold at
+the configured altitude; the Autopilot tab's Altitude dropdown syncs to
+match; an already-flying aircraft still gets Altitude Hold armed even
+though session 41's Speed Hold gate correctly leaves its throttle
+alone). Full regression suite: 45/49 scripts green, same 3 pre-existing
+unrelated stale-script failures as every session since 38
+(`test_replay_emitter_only.py`, `test_replay_multi_emitter.py`,
+`test_replay_reconnect_fix.py`).
+
+**How to apply going forward**: when a live bug report changes shape
+right after a fix lands (a crash becomes "stuck on the ground" instead
+of going away), don't assume the new symptom is a regression in the
+just-shipped fix - it can just as easily be a second, previously-masked
+bug the first one was hiding. Also: any autopilot-driven feature that
+carries a target value around (altitude, speed, heading) needs an
+explicit check that the value is actually being COMMANDED somewhere, not
+just stored and displayed - "it's in the status line" is not the same as
+"it's wired to the autopilot."
+
+---
+
 ## 2026-09-04 (session 41) - Real fix: unconditional Speed Hold was stalling fast aircraft into the ground; smoother pattern entry at speed; Autopilot tab now reflects what's actually engaged
 
 User reports, same live session: circle pattern "flew off away from the

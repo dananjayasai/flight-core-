@@ -518,6 +518,26 @@ pattern speeds. Two buttons per card:
   the tab's controls always visibly match what's really happening,
   instead of the dropdown silently sitting on "Off" while something else
   drives the aircraft underneath it.
+  **Session 42, a fourth real live bug, found right after session 41's
+  crash fix** ("now it has trouble flying its stick to the land" /
+  "its going left right on land not flying at all"): starting a pattern
+  had NEVER engaged anything on the **Altitude** axis at all - the
+  pattern's own configured altitude was already shown in the status line
+  but never actually commanded to the real autopilot. That gap was
+  invisible while session 39-40's Speed Hold fix engaged unconditionally,
+  because a stationary aircraft given full throttle with no altitude
+  command just stalled and crashed (session 41's louder bug, masking this
+  quieter one underneath). With the crash fixed, a ground-started
+  aircraft now accelerates cleanly - and with nothing ever commanding the
+  elevator, it just weaves down the runway chasing the heading bug at low
+  speed, never climbing. Starting a pattern now also engages **Altitude
+  Hold** at the pattern's own configured altitude, using the exact same
+  mechanism the Autopilot tab's own Altitude control already drives -
+  unconditionally (unlike Speed Hold above), since Altitude Hold
+  converges smoothly via pitch/elevator rather than snapping a throttle
+  target, so there's no equivalent stall risk to gate against. The
+  Autopilot tab's **Altitude dropdown** now syncs to "Altitude Hold" too,
+  same as Heading/Speed already did.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
