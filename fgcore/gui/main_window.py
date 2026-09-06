@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 import time
 from datetime import datetime
@@ -248,7 +249,48 @@ _SUT_PATTERN_LOOKAHEAD_SEC = 10.0
 # has, with no need to match the pattern's own configured speed at all.
 _SUT_PATTERN_STATIONARY_SPEED_KT = 20.0
 
+# Session 46, real live bug found by live telnet diagnosis ("its not able
+# to predict the way and do the pattern correctly... not able to fly in
+# CIRCLE correctly"): a 45-second live trace of a ~540kt jet flying a
+# fairly tight circle showed the heading-bug TARGET's own rate of change
+# swinging between ~2 deg/s and ~14.6 deg/s second-to-second (not a steady
+# sweep at all), with real roll oscillating 11-30 degrees in step instead
+# of holding a clean, constant bank - the aircraft visibly hunting rather
+# than tracking a smooth curve. Root cause: session 41's speed-scaled
+# lookahead (_SUT_PATTERN_LOOKAHEAD_SEC) sizes the lookahead purely off
+# real speed, with no regard for how BIG the pattern itself is - at this
+# jet's speed the lookahead worked out to ~2.8km, and the circle's own
+# radius (backed out from ~45s per lap at 540kt) was only ~2km - i.e. the
+# lookahead point was swept ROUGHLY 80 DEGREES of arc ahead of the
+# aircraft's own position on the circle. Near a small/tight circle, the
+# SAME lookahead distance corresponds to a much larger swept angle than on
+# a big one, and how fast that aim point's bearing (as seen from the
+# aircraft) changes is what the autopilot's roll response actually has to
+# track - an aim point sweeping 80 degrees ahead moves at a wildly
+# uneven apparent rate as the geometry changes, which is exactly what
+# drove the observed hunting. This is capped below (_SUT_PATTERN_MAX_
+# LOOKAHEAD_ARC_DEG) at whatever KM value keeps the swept angle to a much
+# gentler ~25 degrees on the pattern's own TIGHTEST turn - comfortably
+# inside the roughly 20-30 degree lookahead angle standard pure-pursuit/L1
+# guidance schemes for orbit-following actually use, and a large
+# improvement over the ~80 degrees the live data showed - while leaving a
+# genuinely large pattern (where the speed-scaled lookahead was already a
+# small fraction of its own radius) completely unaffected.
+_SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG = 25.0
+
 logger = logging.getLogger(__name__)
+
+
+def _tightest_arc_radius_km(segments: list) -> float | None:
+    """The smallest arc radius among segments' own turns, or None if the
+    path has no arcs at all (straight-only - not a case any of the three
+    preset pattern kinds actually produce today, but kept general rather
+    than assuming one exists). Shared by _pattern_feasibility_note (session
+    40) and _update_sut_pattern_guidance's lookahead cap (session 46) so
+    the two can't independently drift on the same "what's the tightest
+    turn in this pattern" question."""
+    arc_radii_km = [s.radius_km for s in segments if s.kind == "arc" and s.radius_km > 0]
+    return min(arc_radii_km) if arc_radii_km else None
 
 
 def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float]], float, float, str, str]:
@@ -343,10 +385,9 @@ def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
     exactly". Checks every arc segment (not just "the" radius) so it
     works the same for any kind, present or future, without needing to
     know per-kind which params key holds the radius."""
-    arc_radii_km = [s.radius_km for s in segments if s.kind == "arc" and s.radius_km > 0]
-    if not arc_radii_km:
+    tightest_km = _tightest_arc_radius_km(segments)
+    if tightest_km is None:
         return ""
-    tightest_km = min(arc_radii_km)
     min_achievable_km = min_achievable_turn_radius_km(speed_kt)
     if tightest_km >= min_achievable_km:
         return ""
@@ -2417,6 +2458,24 @@ class MainWindow(QMainWindow):
         # for this exact class of symptom.
         real_speed_kmh = max(sample.groundspeed_kt, 1.0) * 1.852
         lookahead_km = max(_SUT_PATTERN_LOOKAHEAD_KM, real_speed_kmh * _SUT_PATTERN_LOOKAHEAD_SEC / 3600.0)
+        # Session 46 - see _SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG's own comment
+        # for the live-diagnosed oscillation this caps: capping the speed-
+        # scaled lookahead above at whatever distance sweeps at most
+        # _SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG of arc around the pattern's
+        # own TIGHTEST turn - a no-op for a pattern whose radius already
+        # dwarfs the speed-scaled lookahead (the normal case), but stops a
+        # fast aircraft on a small/tight pattern from being aimed so far
+        # around the curve that the required bearing sweeps unevenly and
+        # fast enough to hunt instead of tracking smoothly.
+        tightest_radius_km = _tightest_arc_radius_km(pattern["segments"])
+        if tightest_radius_km is not None:
+            # Never cap below the numerical-stability floor above (a near-
+            # zero lookahead on a truly tiny pattern would just trade one
+            # bad symptom for another - a noisy, ill-defined bearing).
+            max_lookahead_km = max(
+                tightest_radius_km * math.radians(_SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG), _SUT_PATTERN_LOOKAHEAD_KM
+            )
+            lookahead_km = min(lookahead_km, max_lookahead_km)
         lookahead_elapsed_sec = (total_progress_km + lookahead_km) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],

@@ -589,6 +589,20 @@ pattern speeds. Two buttons per card:
   Hold/Altitude Hold do the work of getting it off the ground with the
   ailerons genuinely neutral; pursuit steering picks up automatically the
   moment it's airborne.
+  **Session 46, live-diagnosed hunting/oscillation while actually flying a
+  pattern** ("not able to fly in CIRCLE correctly... the way its taking
+  turns"): a fast aircraft on a small/tight pattern could visibly hunt -
+  bank oscillating rather than holding steady - because the lookahead
+  point (session 41's speed-scaled distance) worked out to a much bigger
+  swept ANGLE around a small circle than a large one; confirmed live at
+  roughly 80 degrees of arc ahead on a ~2km-radius circle at ~540kt, well
+  outside the ~20-30 degree range that tracks smoothly. The lookahead is
+  now also capped at whatever distance keeps that swept angle around 25
+  degrees on the pattern's own tightest turn - a no-op for any pattern
+  whose size already dwarfs the speed-scaled lookahead (most patterns,
+  most speeds), only kicking in for a genuinely small/tight pattern flown
+  fast. Applies to circle, racetrack, and figure-8 alike (whichever
+  segment's own turn is tightest).
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

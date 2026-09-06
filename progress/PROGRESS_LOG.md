@@ -7,6 +7,87 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-06 (session 46) - Fixed pattern-entry hunting/oscillation: lookahead was sweeping ~80 degrees of arc around a tight circle at speed
+
+User report: "when its getting to pattern waypoint it should ease into it
+and get in correctly the flight is not able to predict the way and do the
+pattern correctly see the map the way its taking turns its not able to
+fly in CIRCLE coorectly ,maybe should check whats wrong with this and
+with all the other patterns aswell".
+
+**Confirmed live** (same read-only telnet technique, longer 45-sample
+trace this time specifically to reconstruct the flown SHAPE, not just
+single-tick snapshots): a ~540kt aircraft did complete something like a
+lap over the window, but its heading-bug TARGET's own rate of change
+swung between ~2 deg/s and ~14.6 deg/s second to second - not a steady
+sweep - while real roll oscillated 11-30 degrees in step instead of
+holding a clean, constant bank. The aircraft was visibly hunting rather
+than tracking a smooth curve, matching "not able to fly in CIRCLE
+correctly" exactly.
+
+**Root cause**: session 41's speed-scaled lookahead
+(`_SUT_PATTERN_LOOKAHEAD_SEC`) sizes the lookahead purely off the
+aircraft's real speed, with no regard for how BIG the pattern itself is.
+At 540kt it worked out to ~2.8km - and backing out the circle's own
+radius from ~45 seconds per lap at that speed put it at only ~2km,
+meaning the lookahead point was being aimed roughly **80 degrees of arc**
+ahead of the aircraft's own position on the circle. The same lookahead
+DISTANCE corresponds to a much larger swept ANGLE on a small/tight circle
+than a large one, and it's that angle - how fast the aim point's bearing
+changes as seen from the aircraft - that the real autopilot's roll
+response actually has to track. An 80-degree-ahead aim point moves at a
+wildly uneven apparent rate as the geometry changes near a small circle,
+which is exactly what was driving the observed hunting. (Standard pure-
+pursuit/L1 orbit-following guidance schemes generally keep this angle in
+the ~20-30 degree range for smooth tracking - 80 degrees is well outside
+that.)
+
+**Fix**: new `_tightest_arc_radius_km` helper (factored out of
+`_pattern_feasibility_note`'s own arc-radius scan, session 40, so the two
+can't independently drift) plus a cap - the speed-scaled lookahead is now
+also capped at whatever distance sweeps at most 25 degrees of arc around
+the pattern's own tightest turn (`_SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG`),
+floored so it never drops back below the original fixed numerical-
+stability floor for a truly tiny pattern. Shape-agnostic (works
+identically for circle/racetrack/figure-8, using whichever segment's
+radius is tightest) and a genuine no-op for any pattern whose own radius
+already dwarfs the speed-scaled lookahead - only kicks in exactly when a
+pattern is small/tight relative to how fast the aircraft is actually
+flying it, which is precisely the live-diagnosed failure mode.
+
+Verified precisely (not just "looks reasonable") with a new
+`test_lookahead_arc_cap.py`: feeds a sample exactly on the circle and
+checks the commanded bearing matches the literal expected geometry of the
+capped lookahead point, confirms the cap meaningfully changes the aim
+point on a small/fast circle (2km radius, 540kt - the live scenario) and
+is a complete no-op on a large one (50km radius, same speed). Existing
+`sim_pattern_entry_transient.py` (a 5km-radius circle) is essentially
+unaffected, as expected - its lookahead/radius ratio was already close to
+the new 25-degree boundary, confirming the cap only bites in the tighter-
+than-that regime this session's live data actually hit.
+
+**Noted, not fixed this session**: `sim_pattern_entry_transient.py`'s own
+metrics (a small, separate, geometric pure-pursuit "cuts the corner
+slightly" residual bias, on the order of a few hundred meters on a 5km
+circle at high speed, previously measured analytically) are unchanged by
+this fix - it targets the OSCILLATION mechanism specifically, not that
+smaller residual steady-state offset. Worth a follow-up if a future
+report is specifically "it's smooth now but consistently N meters off
+the circle" rather than the hunting/instability reported this session.
+
+Full regression suite: 50/53 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+**How to apply going forward**: a lookahead tuned as a pure function of
+SPEED alone (this project's own session-41 fix) can still be wrong if it
+ignores the PATH's own scale - the right question for any lookahead-based
+pursuit tuning isn't just "how far ahead in distance/time" but "how far
+ahead in terms of the path's own geometry (swept angle on a curve)",
+since a fixed distance means wildly different things on a tight vs a
+sweeping curve.
+
+---
+
 ## 2026-09-06 (session 45) - Fixed "doesnt exit correctly": closing FlightCore never actually stopped FlightGear
 
 User report: "doesnt exit correctly" (no further detail given).
