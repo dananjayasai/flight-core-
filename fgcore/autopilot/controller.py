@@ -333,7 +333,21 @@ class AutopilotController(QObject):
     def stop(self) -> None:
         self._queue.put(_STOP)
         self._thread.quit()
-        self._thread.wait(2000)
+        if not self._thread.wait(2000):
+            # Defensive hardening, same session as the "doesnt exit
+            # correctly" fix in flightgear_launcher.py - _run's loop only
+            # sees the _STOP sentinel between commands; if the worker was
+            # genuinely still blocked inside a telnet round trip (a slow/
+            # unresponsive FlightGear - see this module's own notes on
+            # real round-trip latency) when asked to stop, this wait can
+            # time out with the thread still actually running. Leaving a
+            # live, non-daemon QThread behind is exactly the kind of thing
+            # that stops the whole process from exiting cleanly.
+            # terminate() is normally unsafe mid-execution, but by this
+            # point the app is exiting either way - a hard stop here beats
+            # hanging on shutdown.
+            self._thread.terminate()
+            self._thread.wait(1000)
 
     # -- high level autopilot actions -----------------------------------------
 

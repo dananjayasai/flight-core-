@@ -3173,4 +3173,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._disconnect()
         self._logger.stop()
+        # Real live bug ("doesnt exit correctly") - this never stopped
+        # FlightGear itself at all; see FlightGearLauncher.force_stop's
+        # own docstring for why it's specifically that method (not the
+        # in-app Stop button's graceful stop()) that belongs here.
+        self._flightgear_launcher.force_stop()
         super().closeEvent(event)

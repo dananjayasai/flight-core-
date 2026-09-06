@@ -217,6 +217,35 @@ class FlightGearLauncher(QObject):
         if self.is_running:
             self._process.kill()
 
+    def force_stop(self) -> None:
+        """Real live bug found this session ("doesnt exit correctly"):
+        closing FlightCore's own window never stopped FlightGear at all -
+        MainWindow.closeEvent only tore down the telnet/UDP connections
+        and the logger, leaving fgfs.exe running (or, once it noticed its
+        own window is gone, in an undefined state) in the background.
+        Matches a class of incident already flagged once before (session
+        24's orphan fgfs.exe, found independently of this fix) - a process
+        that outlives what looked like a clean shutdown.
+
+        Deliberately NOT just stop() (the in-app "Stop" button's graceful
+        terminate()-then-kill()-after-5s): that 5-second fallback needs
+        the Qt event loop to still be alive for its QTimer to ever fire,
+        which app exit does not guarantee (MainWindow closing can end
+        app.exec() immediately, with nothing left to run that timer).
+        Separately, terminate() itself (WM_CLOSE on Windows) targets a
+        real top-level window - once FlightGear's render window has been
+        embedded (window_embed.strip_window_decorations +
+        FlightGearViewContainer.set_render_window reparent it as a CHILD
+        of FlightCore's own window and strip its title bar/system menu),
+        there may be no top-level window of fgfs.exe's own left for
+        terminate() to reach at all, independent of the timing issue.
+        kill() (TerminateProcess on Windows) doesn't depend on window
+        messaging in any way, so it's used directly here instead - blunt,
+        but this is app-exit, not a moment to wait and hope."""
+        self._render_window_timer.stop()
+        if self.is_running:
+            self._process.kill()
+
     def _on_started(self) -> None:
         self.status_changed.emit("Running")
         self._render_window_poll_deadline = time.monotonic() + _RENDER_WINDOW_POLL_TIMEOUT_SEC

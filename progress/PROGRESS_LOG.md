@@ -7,6 +7,67 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-06 (session 45) - Fixed "doesnt exit correctly": closing FlightCore never actually stopped FlightGear
+
+User report: "doesnt exit correctly" (no further detail given).
+
+**Real gap found by tracing `MainWindow.closeEvent`**: it tore down the
+telnet/UDP connections and stopped the logger, but never touched
+`FlightGearLauncher` at all - closing FlightCore's window left `fgfs.exe`
+running in the background regardless, matching the same class of "orphan
+fgfs.exe outlives what looked like a clean shutdown" incident already
+flagged once before (session 24, found independently that time via CPU
+monitoring). There's a manual **Stop** button on the Flight tab that
+correctly calls `FlightGearLauncher.stop()` - closing the window was
+simply never wired to call anything equivalent.
+
+**Why the existing `stop()` couldn't just be reused as-is for this**:
+`stop()` is a graceful `terminate()` (WM_CLOSE) followed by `kill()` only
+if the process hasn't exited 5 seconds later, timed via `QTimer.
+singleShot` - fine for the in-app Stop button, where the event loop stays
+alive to let that timer fire. At app-exit time that's not guaranteed at
+all: `MainWindow` closing can end `app.exec()` immediately, with nothing
+left to run the delayed fallback. Separately, and independent of timing:
+FlightGear's render window, once embedded (`window_embed.
+strip_window_decorations` removes its title bar/system menu, and
+`FlightGearViewContainer.set_render_window` reparents it as a CHILD of
+FlightCore's own window), may have no real top-level window left of its
+own for a `WM_CLOSE`-based `terminate()` to even target.
+
+**Fix**: new `FlightGearLauncher.force_stop()` - stops the render-window
+poll timer and calls `kill()` (`TerminateProcess` on Windows) directly,
+which doesn't depend on window messaging or a surviving event loop at
+all. Wired into `MainWindow.closeEvent`, which now calls it before the
+window actually finishes closing.
+
+**Also hardened, same investigation**: `AutopilotController.stop()`'s own
+shutdown wait (`self._thread.wait(2000)`) had no fallback if the worker
+thread was genuinely still blocked inside a real telnet round trip (this
+project's own documented ~0.3-0.4s-per-op, occasionally much slower,
+latency - see [[flightcore-environment]]) when asked to stop - a timed-
+out wait just returned, silently leaving a live, non-daemon QThread
+behind, exactly the kind of thing that can stop a process from exiting
+cleanly on its own. Now falls back to `terminate()` (unsafe mid-execution
+in general, but this is shutdown time - a hard stop beats a hang) plus a
+second bounded wait.
+
+Verified with a new `test_exit_fixes.py` (5 cases: `force_stop()` kills
+directly without going through `terminate()`, is a safe no-op when not
+running, `closeEvent` actually calls it, and the autopilot thread's
+`terminate()` fallback fires only when the graceful wait times out, never
+in the normal clean-shutdown case). Full regression suite: 49/52 scripts
+green, same 3 pre-existing unrelated stale-script failures as every
+session since 38.
+
+**How to apply going forward**: a graceful-shutdown-with-a-delayed-
+fallback pattern (terminate, then kill after N seconds via a timer) is
+only as reliable as the assumption that something will still be alive to
+run the delayed part - that assumption holds for an in-app button but not
+for app-exit itself, which needs its own direct, immediate path instead
+of reusing the "normal" stop function unmodified.
+
+---
+
 ## 2026-09-06 (session 44) - Correction: session 43's ground-spin fix wasn't enough - Heading Bug had to be actively DISENGAGED while grounded, not just left un-pushed
 
 User reports, two days later, after restarting and retesting: "so its not

@@ -75,6 +75,13 @@ the same telemetry/telnet/TerraSync/airborne-start flags
    usual - launching doesn't auto-connect FlightCore's own telemetry/telnet
    link.
 
+**Session 45 fix ("doesnt exit correctly")**: closing FlightCore's own
+window used to leave FlightGear running in the background regardless -
+only the dedicated **Stop** button actually stopped it. Closing FlightCore
+now always stops FlightGear too (an immediate stop, not the 5-second
+grace period above - appropriate for "the whole app is closing right
+now").
+
 The old `scripts\Launch-FlightGear-India.ps1` still works too, if you'd
 rather launch from a terminal.
 
