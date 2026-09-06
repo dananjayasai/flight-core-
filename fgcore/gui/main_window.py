@@ -577,6 +577,12 @@ class MainWindow(QMainWindow):
         # to need pushing more often than that, and matches the airborne
         # emitter tick's own 1Hz cadence (_AIRBORNE_EMITTER_TICK_INTERVAL_MS).
         self._last_heading_bug_push_time = 0.0
+        # Session 44 - see _on_sample's plain Fly-To block for why this
+        # exists: tracks whether the heading axis has already been
+        # actively disengaged for the current grounded stretch (so it's
+        # done once, not every tick), re-armed the moment telemetry
+        # reports the aircraft airborne again.
+        self._flyto_heading_disengaged_for_ground = False
 
         # Session replay (session 25, extended session 28 to also replay
         # every emitter present at the time - "everything should be shown
@@ -1147,20 +1153,26 @@ class MainWindow(QMainWindow):
             # Cheap to repeat once already active - _kap140_activate only
             # sleeps on the one tick where a transition actually fires.
             #
-            # Session 43: also gated on not sample.on_ground now - see the
-            # SUT pattern guidance's own identical fix/docstring below for
-            # the live-diagnosed mechanism (Heading Bug steers by banking,
-            # which is meaningless with weight on wheels and was found
-            # driving a real aircraft into a continuous ground spin
-            # instead). Same risk here for a plain Fly-To started/still
-            # active while grounded, even though this session's specific
-            # report was about a pattern.
-            if (
-                self._autopilot is not None
-                and not sample.on_ground
-                and time.monotonic() - self._last_heading_bug_push_time >= 1.0
-            ):
-                self._engage_fly_to_heading(bearing)
+            # Session 43/44: also gated on not sample.on_ground now - see
+            # the SUT pattern guidance's own identical fix/docstring below
+            # for the live-diagnosed mechanism (Heading Bug steers by
+            # banking, which is meaningless with weight on wheels and was
+            # found driving a real aircraft into a continuous ground spin/
+            # fight instead). Same risk here for a plain Fly-To started/
+            # still active while grounded. Session 44 correction: merely
+            # skipping the push isn't enough if Heading Bug was already
+            # engaged before touchdown - actively disengage it (once per
+            # grounded stretch) rather than leaving a stale target armed.
+            if self._autopilot is not None:
+                if sample.on_ground:
+                    if not self._flyto_heading_disengaged_for_ground:
+                        self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
+                        self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)
+                        self._flyto_heading_disengaged_for_ground = True
+                else:
+                    self._flyto_heading_disengaged_for_ground = False
+                    if time.monotonic() - self._last_heading_bug_push_time >= 1.0:
+                        self._engage_fly_to_heading(bearing)
             # 1 kt = 1.852 km/h - below ~1 kt groundspeed there's no
             # meaningful ETA, so show "--" instead of a huge/divide-by-
             # near-zero number.
@@ -2171,6 +2183,12 @@ class MainWindow(QMainWindow):
             # own live status text so it doesn't just always claim "Speed
             # Hold" regardless of which branch was actually taken.
             "speed_hold_engaged": False,
+            # Session 44 - see _update_sut_pattern_guidance's own docstring:
+            # tracks whether the heading axis has already been actively
+            # disengaged for the CURRENT grounded stretch, so that gets
+            # done once (not spammed every tick) and re-armed the moment
+            # the aircraft is airborne again.
+            "heading_disengaged_for_ground": False,
         }
         # Session 39, real live bug report: "im in airport engine running
         # just put the figure 8 pattern on the map the sut aint moving" -
@@ -2423,20 +2441,42 @@ class MainWindow(QMainWindow):
         # mode expects to resolve by rolling never actually resolves while
         # grounded.
         #
-        # Fixed the same way as session 42's Altitude Hold fix above -
-        # check the real state before commanding an axis that assumes a
-        # regime the aircraft isn't in yet. While genuinely on the ground,
-        # the heading bug is left alone entirely: Speed Hold/Altitude Hold
-        # (both already engaged at pattern start) are enough on their own
-        # to accelerate and climb the aircraft off the runway on whatever
-        # heading it already has, same as a real takeoff roll - pursuit
-        # steering into the actual pattern shape only resumes once
-        # telemetry confirms the aircraft is genuinely airborne.
+        # Session 44 correction, found via a SECOND live telnet read after
+        # session 43's fix shipped: merely not PUSHING a new heading-bug
+        # value while grounded wasn't enough - if Heading Bug had already
+        # been engaged (e.g. the pattern was started while briefly
+        # airborne, or a bounce/touch-and-go re-grounds mid-pattern), the
+        # MODE stayed active, still continuously commanding aileron toward
+        # whatever bearing was last pushed before touchdown. The live data
+        # showed exactly that: `hdg_lock` stuck on `dg-heading-hold` and
+        # `hdg_bug` frozen at one value for 20+ seconds on the ground, real
+        # heading still swinging +-25 degrees the whole time - the same
+        # ground-handling fight as before, just against a stale target
+        # instead of a continuously-advancing one. Not commanding a NEW
+        # value isn't the same as not commanding at all.
+        #
+        # Fixed by actually DISENGAGING the heading axis (mode "") the
+        # moment the aircraft is found on the ground, not just freezing
+        # it - done once per grounded stretch (pattern["heading_disengaged_
+        # for_ground"]) rather than every tick, resetting the moment
+        # telemetry reports airborne again so a later touch-and-go
+        # re-disengages too. Speed Hold/Altitude Hold (engaged at pattern
+        # start, session 42) are enough on their own to accelerate and
+        # climb the aircraft off the runway on whatever heading it already
+        # has, same as a real takeoff roll, with the ailerons left
+        # completely neutral until there's something for them to actually
+        # do - pursuit steering re-engages fresh once telemetry confirms
+        # the aircraft is genuinely airborne.
         if sample.on_ground:
+            if not pattern["heading_disengaged_for_ground"]:
+                self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
+                self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)
+                pattern["heading_disengaged_for_ground"] = True
             self._patterns_panel.set_sut_pattern_status(
                 f"Flying {pattern['kind_label']} with SUT - accelerating for takeoff before steering into the pattern..."
             )
             return
+        pattern["heading_disengaged_for_ground"] = False
         # Same ~1/sec throttle and same full-reengage-sequence rationale as
         # the plain Fly-To case (_engage_fly_to_heading's own docstring) -
         # the heading bug itself tracks continuously between pushes via the

@@ -7,6 +7,82 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-06 (session 44) - Correction: session 43's ground-spin fix wasn't enough - Heading Bug had to be actively DISENGAGED while grounded, not just left un-pushed
+
+User reports, two days later, after restarting and retesting: "so its not
+flying at alll" / "and not following then pattern which i set see the app
+is running".
+
+**Confirmed live again** (same read-only telnet technique, same running
+session): a second 25-second sample showed the aircraft had been briefly
+airborne in a hard 24-degree bank near zero altitude, then hit the ground
+hard (groundspeed collapsed from ~58kt to ~0 in one tick, weight-on-wheels
+flipped true) - and for the entire ~20 seconds after that, `hdg_lock`
+stayed on `dg-heading-hold` with `hdg_bug` FROZEN at one value (287.003...,
+unchanged the whole time), while the real heading still swung +-25 degrees
+around it and groundspeed fluctuated 45-77kt without ever settling into a
+clean straight takeoff roll.
+
+**Root cause of why session 43's fix wasn't enough**: that fix stopped
+PUSHING a new heading-bug bearing every tick while grounded, but never
+actually turned the axis mode itself off. If Heading Bug was already
+engaged before touchdown (as it was here - the pattern was evidently
+started, or continued, while briefly airborne), the autopilot kept
+actively commanding aileron toward whatever bearing was last set, forever,
+regardless of whether new values were being pushed. Not commanding a NEW
+value is not the same as not commanding at all - the live data proved it:
+a frozen target, still fighting for a bank the grounded aircraft
+structurally can't achieve, producing the same real symptom (erratic
+heading, no clean climb-out) as session 43's original spin, just shaped
+differently (jittering around a fixed point instead of a clean, near-
+uniform 80 deg/s rotation, most likely because the earlier live read
+caught a CONTINUOUSLY advancing pursuit target while this one caught a
+STATIC one).
+
+**Fix**: `_update_sut_pattern_guidance` and the plain Fly-To tick in
+`_on_sample` now actively call `set_axis_mode(HEADING_LOCK_PATH, "", None,
+None)` (the same "Off" mechanism the Autopilot tab's own dropdown uses)
+the moment the aircraft is found on the ground - once per grounded
+stretch (`heading_disengaged_for_ground`/`_flyto_heading_disengaged_for_
+ground`, not spammed every tick), re-armed the moment telemetry reports
+airborne again so a later touch-and-go re-disengages too. The Autopilot
+tab's Heading dropdown is synced to "Off" at the same time, consistent
+with session 41/42's "so people don't get confused" precedent. With the
+ailerons genuinely neutral (not fighting a stale target) while grounded,
+Speed Hold/Altitude Hold (session 42) are what's left to actually get the
+aircraft moving straight and climbing.
+
+Verified by extending `test_ground_spin_fix.py` (5 cases now, including a
+"touch-and-go re-disengages a second time" case proving the once-per-
+grounded-stretch flag correctly re-arms) and correcting two now-outdated
+tests that had asserted the OLD ("never touch the heading axis at all
+while grounded") behavior as correct:
+`test_sut_pattern_speed_hold.py` and `test_autopilot_panel_sync.py`.
+
+**Also noted, not a code bug**: both live reads happened to show a very
+high configured pattern speed (1000kt, then 499kt) - within the Patterns
+dialog's actual 0-2000kt spinbox range, so almost certainly direct user
+input (or an accidental scroll-wheel run-up on the spinbox) rather than
+anything mapping a wrong field - flagged for the user to double-check,
+not changed in code.
+
+Full regression suite: 48/51 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+**How to apply going forward**: "stop actively re-commanding X" and "turn
+X off" are different fixes with different failure modes - a control mode
+that's already engaged keeps running on its LAST commanded value even if
+nothing pushes a new one; disengaging the mode itself (not just freezing
+its target) is the only way to actually stop it from continuing to act.
+When a live-diagnosed fix's live-diagnosed follow-up shows the SAME class
+of symptom in a different shape, re-examine whether the fix addressed the
+mechanism (the axis was actively driving inappropriate behavior) or only
+one symptom of it (the target kept advancing) - the two are easy to
+conflate when a rate-limited push and full engagement look almost
+identical from the calling code's point of view.
+
+---
+
 ## 2026-09-04 (session 43) - Real fix: Heading Bug was spinning a grounded aircraft in circles (live-diagnosed); two Windows-embedding glitches (input lockout on launch, vanishing cursor)
 
 User reports, right after session 42's Altitude Hold fix: "no still not

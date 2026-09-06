@@ -564,13 +564,24 @@ pattern speeds. Two buttons per card:
   nothing useful with weight on the wheels, and was found live driving
   the aircraft's ground-handling into a runaway spin (real heading
   cycling through the entire compass every few seconds while roll stayed
-  near level). Starting a pattern (or a plain Fly-To) now leaves the
-  heading bug alone entirely while the aircraft is genuinely on the
-  ground - status line says "accelerating for takeoff before steering
-  into the pattern..." - and only starts steering once telemetry confirms
-  it's actually airborne. Speed Hold/Altitude Hold do the work of getting
-  it off the ground; pursuit steering picks up automatically the moment
-  it is.
+  near level). Starting a pattern (or a plain Fly-To) stops pushing new
+  heading-bug bearings while the aircraft is genuinely on the ground -
+  status line says "accelerating for takeoff before steering into the
+  pattern..." - and only starts steering once telemetry confirms it's
+  actually airborne.
+  **Session 44 correction, confirmed live a THIRD time**: not pushing a
+  new bearing turned out not to be enough - if Heading Bug was already
+  engaged before touching down, the autopilot kept fighting for a bank
+  toward whatever bearing was last set, forever, live data showed it
+  frozen for 20+ seconds while the real heading still swung +-25 degrees.
+  Starting a pattern (or a plain Fly-To) now actually turns the heading
+  axis OFF the moment the aircraft is found on the ground (visible on the
+  **Autopilot tab's Heading dropdown**, which now shows "Off" during this
+  phase instead of a stale "Heading Bug"), and re-engages it fresh once
+  airborne - including after a later touch-and-go mid-pattern. Speed
+  Hold/Altitude Hold do the work of getting it off the ground with the
+  ailerons genuinely neutral; pursuit steering picks up automatically the
+  moment it's airborne.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
