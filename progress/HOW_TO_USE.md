@@ -629,6 +629,19 @@ pattern speeds. Two buttons per card:
   start steering - a normal climb-out clears that in a couple of seconds
   and is barely affected; a bounce or a wheel briefly leaving the runway
   no longer triggers a premature, dangerous bank.
+  **Session 49, root cause found for a real crash**: an unrealistically
+  high configured **Speed** (494-1000kt in live testing - far beyond what
+  most aircraft can fly) pins the throttle at maximum forever, since the
+  speed-with-throttle autopilot can never stop asking for more power - a
+  full-power ground roll with no rudder correction (this app has never
+  modeled rudder/nosewheel steering on any axis) is a real, well-known
+  cause of an uncontrollable takeoff swerve, and that's exactly what live
+  data showed before it crashed. **If your Speed field is set far above
+  what your loaded aircraft can actually fly, lower it** - a typical GA
+  aircraft is comfortable around 80-150kt, even a fast jet rarely needs
+  more than ~500-600kt. Starting a pattern with an unrealistic speed now
+  shows a standing warning in the status bar ("N kt is unusually fast for
+  most aircraft...") so this doesn't just get noticed once and forgotten.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

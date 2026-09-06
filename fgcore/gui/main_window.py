@@ -394,6 +394,30 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
     return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
 
 
+
+# Session 49, real live CRASH found by live telnet diagnosis ("no flying
+# at all just running on land only" -> checked live -> the aircraft had
+# already crashed AGAIN): the configured pattern speed read 494kt (an
+# earlier live read this same investigation caught 1000kt, then 499kt -
+# see session 42/44's own notes on this) - commanding Speed Hold toward a
+# target most real aircraft can never physically reach means the
+# speed-with-throttle PID has no way to ever stop calling for more power
+# and pins the throttle at maximum indefinitely. A full-power ground roll
+# with no rudder/nosewheel correction (a control channel this app has
+# never modeled at all - see _update_sut_pattern_guidance's own ground-
+# handling notes) is a well-understood real-aviation hazard (torque/
+# P-factor swerve) with nothing here to counteract it, and live data
+# showed exactly that shape: real heading swinging +-20 degrees every
+# second while stuck around 50kt with the heading axis genuinely OFF (not
+# this app's steering - confirmed live, ruling that out), ending in
+# another full crash (every value frozen solid, throttle pinned at 100%,
+# engine RPM near zero). Not a guess: 1000/499/494kt appeared in three
+# separate live reads across two sessions, so this isn't a one-off typo -
+# worth a visible, standing warning, not just something noticed once and
+# never resurfaced.
+_UNREALISTIC_SPEED_KT_WARNING_THRESHOLD = 300.0
+
+
 def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
     """Session 40, user ask: "if its set small it should be able to its
     minimum like how a real flight would" - returns a human-readable note
@@ -406,18 +430,33 @@ def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
     of only showing up afterward as "why doesn't it match the shape
     exactly". Checks every arc segment (not just "the" radius) so it
     works the same for any kind, present or future, without needing to
-    know per-kind which params key holds the radius."""
+    know per-kind which params key holds the radius.
+
+    Session 49 addition: also warns when speed_kt itself is unrealistically
+    high for most aircraft (see _UNREALISTIC_SPEED_KT_WARNING_THRESHOLD's
+    own comment for the live crash this was found from) - a genuinely fast
+    jet is a legitimate use of this app, so this is a warning to double-
+    check, not a block, but it's real enough (found live, more than once)
+    to always show rather than only being caught by chance."""
+    notes = []
+    if speed_kt > _UNREALISTIC_SPEED_KT_WARNING_THRESHOLD:
+        notes.append(
+            f"{speed_kt:.0f} kt is unusually fast for most aircraft - if this one can't actually reach it, "
+            "the throttle will stay pinned at maximum, which can cause serious ground-handling problems on "
+            "takeoff (this app doesn't control rudder/nosewheel steering) - double-check this is intended"
+        )
     tightest_km = _tightest_arc_radius_km(segments)
-    if tightest_km is None:
+    if tightest_km is not None:
+        min_achievable_km = min_achievable_turn_radius_km(speed_kt)
+        if tightest_km < min_achievable_km:
+            notes.append(
+                f"this pattern's tightest turn ({tightest_km:.2f} km radius) is tighter than {speed_kt:.0f} kt "
+                f"can achieve without an unrealistically steep bank (~{min_achievable_km:.2f} km minimum) - "
+                "it'll fly the tightest turn it actually can instead"
+            )
+    if not notes:
         return ""
-    min_achievable_km = min_achievable_turn_radius_km(speed_kt)
-    if tightest_km >= min_achievable_km:
-        return ""
-    return (
-        f"note: this pattern's tightest turn ({tightest_km:.2f} km radius) is tighter than {speed_kt:.0f} kt "
-        f"can achieve without an unrealistically steep bank (~{min_achievable_km:.2f} km minimum) - "
-        "it'll fly the tightest turn it actually can instead"
-    )
+    return "note: " + "; ".join(notes)
 
 
 def _segment_remaining_distance_km(

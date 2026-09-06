@@ -7,6 +7,81 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-07 (session 49) - Root cause found: an unrealistically high configured speed was pinning the throttle at maximum and crashing the aircraft on the ground roll
+
+User: "NO FLYING AT ALL JUST RUNNING ON LAND ONLY" / "EVEN AFTER ADDING
+WAYPOINT ITS NOT FLYING AT ALL" / "ITS NOT HEADIN TO WAYPOINT OR DOING
+PATTERN ALSO NOW VERY BAD".
+
+**Checked live immediately, twice.** First read: real heading swinging
++-20 degrees EVERY SECOND while stuck around 50kt for 17 straight
+seconds - but critically, `hdg_lock` was blank (Heading Bug genuinely OFF)
+the entire time, ruling out this app's own steering as the cause outright.
+A large position jump partway through the trace (~5km in one second, far
+beyond anything flight can cover at ~55kt) matches a manual respawn.
+Second, more detailed read (added target speed, throttle, rudder,
+aileron, elevator, RPM): the aircraft had ALREADY CRASHED AGAIN by the
+time this connected - every single value frozen bit-for-bit identical
+across 25 straight one-second samples (the same unmistakable signature as
+session 48's crash), throttle pinned at 100%, engine RPM near zero
+(consistent with a dead/wrecked engine), rudder/aileron/elevator all
+exactly 0. Target speed read **494 kt**.
+
+**Root cause.** This is the third time an implausibly high configured
+pattern speed has shown up in live data this project (1000kt, then 499kt,
+now 494kt - not a one-off typo). Commanding Speed Hold toward a target
+most real aircraft can never reach means the speed-with-throttle PID's
+error never shrinks, so it has no reason to ever back off - the throttle
+stays pinned at maximum indefinitely. A full-power takeoff roll with NO
+rudder/nosewheel correction (a control channel this app has never
+modeled, at all, on any axis) is a well-understood real-aviation hazard
+(torque/P-factor swerve) with nothing here to counteract it - matching
+the live data exactly: real heading swinging wildly while heading-bug
+steering was confirmed OFF, stuck at low speed (energy bleeding off
+sideways from the swerve instead of building forward speed), ending in a
+crash.
+
+**Fix - a standing, visible warning, not a silent guess.**
+`_pattern_feasibility_note` (session 40's existing "is this pattern
+physically achievable" check) now also flags when the configured speed
+itself is unrealistically high (>300kt - generous enough that a genuinely
+fast jet pattern doesn't trip it, but well below the 494-1000kt values
+actually seen live), independent of whether the turn radius is otherwise
+fine: "N kt is unusually fast for most aircraft - if this one can't
+actually reach it, the throttle will stay pinned at maximum, which can
+cause serious ground-handling problems on takeoff (this app doesn't
+control rudder/nosewheel steering) - double-check this is intended." Both
+warnings combine into one note when both apply, rather than one silently
+dropping the other. Shown in the same status-bar note both pattern entry
+points (Patterns tab and map right-click) already display for the
+turn-radius warning - a real, live-confirmed hazard now gets a permanent,
+visible flag instead of only being caught by chance during a diagnosis
+session.
+
+New `test_unrealistic_speed_warning.py` (4 cases: normal GA speed - no
+warning; exactly at the threshold - no warning; the exact live-diagnosed
+494kt value warns on its own even with a roomy turn radius; an
+unrealistic speed AND an infeasible turn radius combine into one note).
+Full regression suite: 54/57 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+**What the user should do right now**: lower the Patterns tab's Speed
+field to something realistic for the aircraft actually loaded (the
+default GA aircraft this project has used throughout is comfortable
+around 80-150kt; even a fast jet rarely exceeds ~500-600kt) before
+retrying - this is the single most likely fix for the crash itself, no
+code change can make an aircraft fly at a speed it's not capable of.
+
+**How to apply going forward**: when the same suspicious value keeps
+surfacing across multiple independent live diagnoses (1000/499/494kt,
+three separate reads, two separate sessions) without ever being the
+explicit subject of the bug report, stop treating it as an aside/
+observation and promote it to an actual, permanent, code-level check -
+noticing something once and moving on let it keep causing real crashes
+in the background.
+
+---
+
 ## 2026-09-07 (session 48) - Fixed a real CRASH: weight-on-wheels alone was too noisy a signal for "safe to bank now"
 
 User: "SEE NOW LIVE FEED" - checked the live session immediately.
