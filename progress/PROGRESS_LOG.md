@@ -7,6 +7,95 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-06 (session 47) - Smooth pattern entry: tangent-point capture phase, the same "straight-then-curve" join real holding-pattern entries use
+
+User ask: "make the transition when getting into a pattern smoooth it
+should know and be ready when it gets in the pattern how would u do it".
+
+**Design**: the ordinary pursuit aim point ("wherever the aircraft
+currently projects onto the path, plus a lookahead") has no particular
+relationship to a GOOD intercept geometry - it can point almost anywhere,
+including nearly opposite the aircraft's current heading, when starting
+far from the curve. Real aviation has a well-known answer for exactly
+this ("holding pattern entry" procedures, chosen to avoid a needlessly
+large turn depending on approach direction) and so does robotic path
+planning (Dubins "straight-then-curve" paths): fly a straight line at the
+true TANGENT POINT onto the curve, so the join itself needs zero
+additional correction, then peel smoothly into the curve.
+
+**New geometry** (`fgcore/mapping/emitters.py`): `tangent_intercept_point_
+km` - given an aircraft position and a FULL-LOOP arc segment (a circle, or
+one loop of a figure-8; a racetrack's turns are partial and deliberately
+out of scope), solves the classic right-triangle tangent-point
+construction (two candidates, symmetric across the center-aircraft line)
+and picks whichever needs the LESS additional heading change immediately
+on arrival - self-verifying by construction (a true tangent point needs
+~0 degrees of correction, the wrong one close to 180) rather than trusting
+a hand-derived sign convention. `nearest_full_loop_tangent_km` walks a
+pattern's segments to find whichever full-loop arc is closest to entering
+and returns its tangent point.
+
+**Wired into `_update_sut_pattern_guidance`**: while cross-track is bigger
+than the tracking lookahead itself covers, aim at the tangent point
+instead of the ordinary pursuit point; once close enough, hand back to
+normal tracking (naturally continuous - a true tangent point IS the
+ordinary aim point at the exact moment cross-track reaches zero). Status
+line now says "joining - intercepting the curve (N m out)" during this
+phase instead of the ordinary tracking wording, directly answering "it
+should know" - the app's own internal awareness of this phase is now
+visible.
+
+**Two real bugs caught before shipping, via closed-loop simulation** (the
+session-37 lesson - never trust "should work" without running it):
+
+1. Recomputing the tangent point fresh every tick, from the aircraft's
+   own moving position, is unstable for a small/tight loop - the same
+   "small circle exaggerates angular effects" principle session 46's own
+   lookahead cap had to account for. A 2km-radius circle at 540kt hunted
+   at up to 70 deg/s recomputing every tick - worse than the bug session
+   46 fixed. Fixed by solving the tangent point ONCE per capture phase and
+   caching it (`pattern["capture_tangent_point"]`), flying a genuinely
+   straight line at that fixed point instead of a continuously-re-aimed
+   target.
+2. Even with a fixed target, deciding "close enough to resume normal
+   tracking" via the ordinary path-wide cross-track (distance from ANY
+   part of the curve) was wrong while still approaching from an angle -
+   the aircraft's own turning arc en route can pass close to some OTHER
+   part of the circle first, handing back to a wildly different bearing
+   mid-turn. Fixed by measuring proximity to the cached point specifically
+   instead.
+
+**Also caught (test methodology, not an app bug)**: an early stress-test
+reading of "70 deg/s, never converges" on a 2km-radius circle at 540kt
+turned out to be two separate false alarms - first, a diagnostic script
+comparing against a placeholder pre-first-command heading (not something
+the guidance ever actually commanded); second, once that was fixed, the
+scenario itself was a circle SMALLER than 540kt can achieve at all
+(confirmed against session 40's own `min_achievable_turn_radius_km` - already
+flagged separately by the feasibility-note warning) - not a smoothness
+regression, an already-known-infeasible geometry. Re-tested with an
+achievable radius (6km) at the same speed: cross-track converges from 3km
+to near-zero within 40 seconds, smoothly, with a max commanded-bearing
+rate of 9.84 deg/s - comfortably under session 46's own 14.6 deg/s problem
+threshold.
+
+New `test_tangent_intercept.py` (pure geometry - confirms the chosen point
+is genuinely on the circle and genuinely needs ~0 degrees of correction on
+arrival) and `test_capture_tangent_intercept.py` (4 cases: capture arms
+and the status line reflects it, the cached point stays fixed across
+ticks, reaching it hands off cleanly to normal tracking, a racetrack never
+engages capture at all). Full regression suite: 52/55 scripts green, same
+3 pre-existing unrelated stale-script failures as every session since 38.
+
+**Honest limits, not oversold**: this does not make a large required turn
+instantaneous - if the aircraft starts pointed nearly opposite a distant
+pattern, it still needs real time to turn around and cover real distance,
+exactly like a real aircraft would. What this fixes is the SHAPE of the
+entry (a clean straight line at a genuine intercept point, not a
+continuously-drifting chase), not the laws of physics.
+
+---
+
 ## 2026-09-06 (session 46) - Fixed pattern-entry hunting/oscillation: lookahead was sweeping ~80 degrees of arc around a tight circle at speed
 
 User report: "when its getting to pattern waypoint it should ease into it

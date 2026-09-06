@@ -97,6 +97,7 @@ from fgcore.mapping.emitters import (
     generate_racetrack_waypoints,
     interpolate_recorded_trajectory,
     min_achievable_turn_radius_km,
+    nearest_full_loop_tangent_km,
     position_at_elapsed_time,
     project_onto_path_km,
     racetrack_flight_path,
@@ -2230,6 +2231,12 @@ class MainWindow(QMainWindow):
             # done once (not spammed every tick) and re-armed the moment
             # the aircraft is airborne again.
             "heading_disengaged_for_ground": False,
+            # Session 46 follow-up - see _update_sut_pattern_guidance's own
+            # docstring: the tangent-intercept capture-phase target,
+            # solved ONCE and cached (not recomputed every tick, which
+            # proved unstable on a small/tight loop) - None whenever not
+            # currently in a capture phase.
+            "capture_tangent_point": None,
         }
         # Session 39, real live bug report: "im in airport engine running
         # just put the figure 8 pattern on the map the sut aint moving" -
@@ -2482,6 +2489,78 @@ class MainWindow(QMainWindow):
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
         )
         bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
+        # Session 46 follow-up, user ask: "make the transition when getting
+        # into a pattern smoooth it should know and be ready when it gets
+        # in the pattern... how would u do it". Simulation showed the
+        # nearest-point+lookahead aim point above, while itself smooth and
+        # non-oscillating (session 46's own fix), can still demand an
+        # unnecessarily large initial turn when starting far from the
+        # curve - its aim point is always "wherever the aircraft currently
+        # projects onto the path", which has no particular relationship to
+        # a GOOD intercept geometry. While genuinely far from the curve
+        # (cross-track bigger than the tracking lookahead itself even
+        # covers - beyond that, "nearest point + lookahead" is operating
+        # outside the regime it was tuned for anyway), aim at the TRUE
+        # TANGENT POINT onto whichever full-loop arc (a circle, or one
+        # loop of a figure-8) is closest to entering instead - see
+        # tangent_intercept_point_km's own docstring for why that's the
+        # textbook-smoothest possible join.
+        #
+        # TWO real bugs caught before shipping, via the SAME closed-loop
+        # simulation discipline session 37's own lesson established (never
+        # trust "should work" without running it):
+        #
+        # 1. Recomputing the tangent point fresh every tick, from the
+        # aircraft's own constantly-moving position, is NOT the same
+        # problem as ordinary pursuit and can be badly UNSTABLE for a
+        # small/tight loop - a small change in position shifts a small
+        # circle's own tangent point by a much bigger ANGLE than the same
+        # shift would on a large one (the same "small circle exaggerates
+        # angular effects" principle session 46's own lookahead-arc-cap
+        # fix already had to account for). Fixed by computing the tangent
+        # point ONCE per capture phase and flying a genuinely straight
+        # line at that FIXED point (pattern["capture_tangent_point"]) -
+        # exactly the textbook Dubins "straight-then-curve" join, not a
+        # continuously-re-aimed pursuit target.
+        #
+        # 2. Even with a fixed target point, deciding "close enough to
+        # switch back to normal tracking" via the ordinary path-wide
+        # cross_track_km (how far from ANY part of the curve) rather than
+        # distance to the SPECIFIC point being flown to is wrong while
+        # still approaching it from an angle: the aircraft's own turning
+        # arc en route can pass close enough to some OTHER part of the
+        # circle to trip that threshold well before actually reaching the
+        # intended tangent point, handing back to a normal-tracking bearing
+        # that can be wildly different from the one just being flown -
+        # reproduced directly: a 2km-radius circle at 540kt (this session's
+        # own stress case) hunted at up to 70 deg/s from exactly this
+        # premature handback, not from the tangent math itself. Fixed by
+        # measuring proximity to the CACHED point specifically instead.
+        #
+        # Re-arms for a later touch-and-go/overshoot the same way the
+        # on-ground heading-disengage flag does (sessions 43/44). Falls
+        # back to the plain lookahead aim point whenever no full-loop arc
+        # applies (a racetrack's turns are partial, not full loops; a
+        # custom route has no arcs) or the aircraft is already inside it.
+        joining_pattern = False
+        if pattern["capture_tangent_point"] is not None:
+            distance_to_tangent_km = haversine_distance_km(
+                sample.latitude_deg, sample.longitude_deg, *pattern["capture_tangent_point"]
+            )
+            if distance_to_tangent_km > lookahead_km:
+                bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, *pattern["capture_tangent_point"])
+                joining_pattern = True
+            else:
+                pattern["capture_tangent_point"] = None
+        elif cross_track_km > lookahead_km:
+            tangent_point = nearest_full_loop_tangent_km(
+                sample.latitude_deg, sample.longitude_deg,
+                pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"], pattern["segments"],
+            )
+            if tangent_point is not None:
+                pattern["capture_tangent_point"] = tangent_point
+                bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, *tangent_point)
+                joining_pattern = True
         # Session 43, second real live bug from the same report ("heading
         # to it randomly going around map") - live read-only telnet
         # diagnosis (same technique as session 41, against the user's own
@@ -2550,9 +2629,18 @@ class MainWindow(QMainWindow):
         # not just "a pattern is running" with no way to see whether it's
         # tracking well or badly.
         speed_status = f"Speed Hold {pattern['speed_kt']:.0f} kt" if pattern["speed_hold_engaged"] else "your own throttle"
+        # "it should know and be ready when it gets in the pattern" - the
+        # status line now says so explicitly during the tangent-intercept
+        # capture phase above, instead of using the same "tracking N m off
+        # the true curve" wording a smoothly-converging capture and a
+        # genuinely bad tracking problem would otherwise share.
+        progress_status = (
+            f"joining - intercepting the curve ({cross_track_km * 1000.0:.0f} m out)"
+            if joining_pattern
+            else f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+        )
         self._patterns_panel.set_sut_pattern_status(
-            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - {speed_status} - "
-            f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - {speed_status} - {progress_status}"
         )
 
     def _on_clear_sut_pattern(self) -> None:

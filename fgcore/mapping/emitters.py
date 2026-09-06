@@ -481,6 +481,17 @@ def position_at_elapsed_time(
     return start_lat, start_lon, start_heading_deg, 0, False
 
 
+def _arc_center_km(lat0: float, lon0: float, segment: Segment) -> tuple[float, float, float]:
+    """(center_lat, center_lon, sign) of the constant-radius turn segment
+    starts at (lat0, lon0) - the same center-point/sign geometry
+    _arc_position, _closest_point_on_arc_km, and tangent_intercept_point_km
+    all need, factored out once so none of them can independently disagree
+    on the turn's own center or rotational sign convention."""
+    sign = 1.0 if segment.turn_deg >= 0 else -1.0
+    center_lat, center_lon = destination_point_deg(lat0, lon0, (segment.heading_deg + 90 * sign) % 360, segment.radius_km)
+    return center_lat, center_lon, sign
+
+
 def _closest_point_on_arc_km(
     lat0: float, lon0: float, segment: Segment, lat: float, lon: float
 ) -> tuple[float, float]:
@@ -497,8 +508,7 @@ def _closest_point_on_arc_km(
     _arc_position already uses (so this can't disagree with it on sign
     convention) - the closest point on a circle to any external point is
     simply the point on that circle at the SAME bearing from the center."""
-    sign = 1.0 if segment.turn_deg >= 0 else -1.0
-    center_lat, center_lon = destination_point_deg(lat0, lon0, (segment.heading_deg + 90 * sign) % 360, segment.radius_km)
+    center_lat, center_lon, sign = _arc_center_km(lat0, lon0, segment)
     dist_to_center_km = haversine_distance_km(lat, lon, center_lat, center_lon)
     bearing_center_to_point = initial_bearing_deg(center_lat, center_lon, lat, lon)
     bearing_center_to_start = (segment.heading_deg + 90 * sign + 180) % 360
@@ -523,6 +533,117 @@ def _closest_point_on_arc_km(
     perp_distance_km = abs(dist_to_center_km - segment.radius_km)
     arc_length_km = segment.radius_km * math.radians(angle_from_start_deg)
     return perp_distance_km, arc_length_km
+
+
+def tangent_intercept_point_km(
+    lat: float, lon: float, lat0: float, lon0: float, segment: Segment
+) -> tuple[float, float] | None:
+    """The point on a FULL-LOOP arc segment's own circle (segment.turn_deg
+    magnitude >= 360 - a circle, or one loop of a figure-8) where a
+    straight line from (lat, lon) is TANGENT to it, chosen specifically so
+    that continuing past that point in the segment's own rotational
+    direction (segment.turn_deg's sign) needs no further heading change at
+    all right at the moment of joining - the textbook-smoothest possible
+    way to join a circular path from outside it (the same "straight-then-
+    curve" construction real holding-pattern entry procedures and robotic
+    path planning both use, and for the same reason: the OTHER tangent
+    point would need an abrupt extra turn immediately after arriving).
+
+    Returns None when it doesn't apply - not a full loop (a racetrack's
+    180-degree turn has a "before start"/"past end" boundary a tangent
+    point could easily fall the wrong side of; the existing nearest-point/
+    lookahead pursuit already handles a partial arc's entry reasonably,
+    see this function's own caller), or (lat, lon) is already inside/on
+    the circle (no tangent line exists - nothing to intercept, already
+    time to just track normally).
+
+    Session 46 follow-up, user ask: "make the transition when getting
+    into a pattern smoooth it should know and be ready when it gets in
+    the pattern... how would u do it". Closed-loop simulation showed the
+    existing nearest-point+lookahead pursuit, while itself smooth and non-
+    oscillating (session 46 already fixed actual hunting), can still need
+    an unnecessarily large initial turn when starting far from the curve -
+    purely because its aim point is always "wherever (lat, lon) currently
+    projects onto the circle", which bears no relationship to a GOOD
+    intercept geometry at all. Aiming at the true tangent point instead
+    means the very FIRST commanded heading already anticipates the curve
+    ahead, rather than only correcting into it once nearly on top of it.
+
+    Geometry: in the right triangle formed by the aircraft, the circle's
+    center, and a tangent point (the tangent line is perpendicular to the
+    radius at the point of tangency, so the right angle is AT the tangent
+    point), the angle at the center between "bearing to aircraft" and
+    "bearing to tangent point" is acos(radius / distance-to-center) - two
+    solutions (the two tangent points, symmetric across the center-to-
+    aircraft line). Whichever one is picked, computes BOTH and keeps
+    whichever needs the LESS additional heading change immediately after
+    arrival (comparing the straight-line approach bearing against the
+    curve's own direction of travel at that exact point) - self-verifying
+    by construction rather than trusting a hand-derived sign convention
+    for which of the two candidates is "the right one": a true tangent
+    point needs ~0 degrees of correction on arrival, the other one needs
+    close to 180."""
+    if segment.kind != "arc" or segment.radius_km <= 0 or abs(segment.turn_deg) < 360.0:
+        return None
+    center_lat, center_lon, sign = _arc_center_km(lat0, lon0, segment)
+    dist_to_center_km = haversine_distance_km(lat, lon, center_lat, center_lon)
+    if dist_to_center_km <= segment.radius_km:
+        return None
+    half_angle_deg = math.degrees(math.acos(segment.radius_km / dist_to_center_km))
+    bearing_center_to_aircraft = initial_bearing_deg(center_lat, center_lon, lat, lon)
+    best_point = None
+    best_diff_deg = None
+    for candidate_bearing in (
+        (bearing_center_to_aircraft + half_angle_deg) % 360.0,
+        (bearing_center_to_aircraft - half_angle_deg) % 360.0,
+    ):
+        candidate_lat, candidate_lon = destination_point_deg(center_lat, center_lon, candidate_bearing, segment.radius_km)
+        # Direction of travel AT this point, moving in the segment's own
+        # rotational sense - _arc_center_km's own "center is 90*sign to
+        # the side of the direction of travel" relationship, solved for
+        # direction of travel given the point's own bearing from center
+        # instead of the other way around.
+        path_heading_at_point = (candidate_bearing - 180.0 - 90.0 * sign) % 360.0
+        straight_line_bearing = initial_bearing_deg(lat, lon, candidate_lat, candidate_lon)
+        diff_deg = abs(angle_diff_deg(straight_line_bearing, path_heading_at_point))
+        if best_diff_deg is None or diff_deg < best_diff_deg:
+            best_diff_deg = diff_deg
+            best_point = (candidate_lat, candidate_lon)
+    return best_point
+
+
+def nearest_full_loop_tangent_km(
+    lat: float, lon: float, start_lat: float, start_lon: float, start_heading_deg: float, segments: list[Segment]
+) -> tuple[float, float] | None:
+    """Walks segments (the same start-point accumulation project_onto_
+    path_km/position_at_elapsed_time already do) looking for whichever
+    FULL-LOOP arc segment (a circle, or one loop of a figure-8 - see
+    tangent_intercept_point_km's own scope note for why a racetrack's
+    partial arcs don't qualify) (lat, lon) is currently closest to
+    entering, and returns its tangent intercept point - or None if no such
+    segment applies at all (a racetrack/custom route) or (lat, lon) is
+    already inside every full-loop arc present (nothing left to intercept,
+    ordinary nearest-point/lookahead pursuit already handles that
+    correctly).
+
+    "Closest to entering" is measured by GAP (distance to that loop's own
+    center, minus its own radius) rather than raw distance to center, so a
+    figure-8's two differently-radiused loops are compared on equal
+    footing."""
+    lat0, lon0 = start_lat, start_lon
+    best_gap_km = float("inf")
+    best_point = None
+    for segment in segments:
+        if segment.kind == "arc" and abs(segment.turn_deg) >= 360.0 and segment.radius_km > 0:
+            center_lat, center_lon, _sign = _arc_center_km(lat0, lon0, segment)
+            gap_km = haversine_distance_km(lat, lon, center_lat, center_lon) - segment.radius_km
+            if 0.0 < gap_km < best_gap_km:
+                candidate = tangent_intercept_point_km(lat, lon, lat0, lon0, segment)
+                if candidate is not None:
+                    best_gap_km = gap_km
+                    best_point = candidate
+        lat0, lon0, _heading0 = _segment_end_state(lat0, lon0, 0.0, segment)
+    return best_point
 
 
 def project_onto_path_km(

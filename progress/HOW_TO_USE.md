@@ -603,6 +603,22 @@ pattern speeds. Two buttons per card:
   most speeds), only kicking in for a genuinely small/tight pattern flown
   fast. Applies to circle, racetrack, and figure-8 alike (whichever
   segment's own turn is tightest).
+  **Session 47, "make the transition when getting into a pattern
+  smoooth... it should know and be ready"**: starting a circle or figure-8
+  pattern from far away now aims at the true TANGENT POINT onto the curve
+  first - the same "straight line, then curve" join real aviation holding-
+  pattern entries use - instead of a pursuit point with no particular
+  relationship to a good approach angle. You'll see "joining - intercepting
+  the curve (N m out)" in the pattern status during this phase, switching
+  to the normal "tracking N m off the true curve" wording the moment it's
+  actually on the curve - the app now visibly knows which phase it's in.
+  Honest limit: this doesn't make a big required turn instant - if you
+  start pointed nearly opposite a distant pattern, it still needs real
+  time to turn around, same as a real aircraft; what changed is the SHAPE
+  of the approach (one clean straight line at a real intercept point), not
+  the physics of how fast it can turn. Doesn't apply to a racetrack (its
+  turns are partial, not full loops) - those still use the ordinary
+  pursuit approach, which already tracks smoothly on its own.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
