@@ -250,6 +250,27 @@ _SUT_PATTERN_LOOKAHEAD_SEC = 10.0
 # has, with no need to match the pattern's own configured speed at all.
 _SUT_PATTERN_STATIONARY_SPEED_KT = 20.0
 
+# Session 48, real live CRASH found by live telnet diagnosis (the user's
+# own live session, sampled at the moment of takeoff): weight-on-wheels
+# flipped false at a mere ~7-8 ft AGL, held there for three straight
+# seconds first (not a clean, steadily-climbing takeoff - a marginal
+# bounce right at the edge of flying speed) - and the instant telemetry
+# reported "airborne", Heading Bug re-engaged immediately (sessions 43/44)
+# and banked hard (roll snapped to -20.8 degrees) while still essentially
+# skimming the runway, crashing outright (altitude then reads NEGATIVE,
+# roll/heading/position frozen solid for the rest of the sample window -
+# every value bit-for-bit identical for 28+ straight seconds, the
+# unmistakable signature of a wrecked, no-longer-simulating airframe).
+# Plain weight-on-wheels is too noisy a signal to trust alone for "safe to
+# bank now" - it can read false for one bounce while genuinely still at
+# ground-effect height, not real, sustained flight. altitude_agl_ft is a
+# direct, real distance-to-ground measurement, immune to a single noisy
+# gear-contact sample - required to clear this margin (a modest cushion
+# above realistic ground-effect/bounce noise, well below any real cruise
+# or pattern altitude) IN ADDITION TO on_ground being false before
+# Heading Bug is trusted to re-engage.
+_SUT_PATTERN_SAFE_AGL_FT = 100.0
+
 # Session 46, real live bug found by live telnet diagnosis ("its not able
 # to predict the way and do the pattern correctly... not able to fly in
 # CIRCLE correctly"): a 45-second live trace of a ~540kt jet flying a
@@ -1205,8 +1226,15 @@ class MainWindow(QMainWindow):
             # skipping the push isn't enough if Heading Bug was already
             # engaged before touchdown - actively disengage it (once per
             # grounded stretch) rather than leaving a stale target armed.
+            # Session 48 correction: on_ground alone can read false for one
+            # noisy bounce while still essentially skimming the ground - see
+            # _SUT_PATTERN_SAFE_AGL_FT's own comment for the live-diagnosed
+            # crash this caused (Heading Bug re-engaging into a hard bank
+            # the instant weight-on-wheels blipped false at ~7-8ft AGL).
+            # Also requires a real altitude_agl_ft margin before trusting
+            # "airborne" enough to re-engage.
             if self._autopilot is not None:
-                if sample.on_ground:
+                if sample.on_ground or sample.altitude_agl_ft < _SUT_PATTERN_SAFE_AGL_FT:
                     if not self._flyto_heading_disengaged_for_ground:
                         self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
                         self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)
@@ -2605,7 +2633,18 @@ class MainWindow(QMainWindow):
         # completely neutral until there's something for them to actually
         # do - pursuit steering re-engages fresh once telemetry confirms
         # the aircraft is genuinely airborne.
-        if sample.on_ground:
+        #
+        # Session 48 correction, found via a THIRD live telnet read - this
+        # time an actual crash: "genuinely airborne" needs more than a bare
+        # on_ground==False for one sample - see _SUT_PATTERN_SAFE_AGL_FT's
+        # own comment for the live sequence (a marginal ~7-8ft-AGL bounce,
+        # Heading Bug re-engaging into a hard bank the instant weight-on-
+        # wheels blipped false, crashing outright before ever gaining real
+        # altitude). Held to the same "not safely airborne yet" state (and
+        # the same status message) until altitude_agl_ft clears a real
+        # margin too, not just until the gear sensor's own single noisy
+        # sample says so.
+        if sample.on_ground or sample.altitude_agl_ft < _SUT_PATTERN_SAFE_AGL_FT:
             if not pattern["heading_disengaged_for_ground"]:
                 self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
                 self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)

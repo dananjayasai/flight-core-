@@ -619,6 +619,16 @@ pattern speeds. Two buttons per card:
   the physics of how fast it can turn. Doesn't apply to a racetrack (its
   turns are partial, not full loops) - those still use the ordinary
   pursuit approach, which already tracks smoothly on its own.
+  **Session 48, a real live CRASH found and fixed**: a bounce right at the
+  edge of flying speed (weight-on-wheels briefly reading "airborne" while
+  still only ~7-8 ft off the ground) could get Heading Bug re-engaged into
+  a hard bank before the aircraft had genuinely climbed away, crashing it.
+  Taking off during a pattern (or a plain Fly-To) now also requires a real
+  100 ft altitude-AGL margin, not just a single "not on the ground" sensor
+  reading, before it trusts the aircraft is actually flying enough to
+  start steering - a normal climb-out clears that in a couple of seconds
+  and is barely affected; a bounce or a wheel briefly leaving the runway
+  no longer triggers a premature, dangerous bank.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

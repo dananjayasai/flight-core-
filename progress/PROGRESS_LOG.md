@@ -7,6 +7,63 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-07 (session 48) - Fixed a real CRASH: weight-on-wheels alone was too noisy a signal for "safe to bank now"
+
+User: "SEE NOW LIVE FEED" - checked the live session immediately.
+
+**Confirmed live: an actual crash, not a hypothesis.** A 45-second live
+telnet trace showed weight-on-wheels flip to `false` at a mere ~7-8 ft
+AGL, held there for three straight seconds first (not a clean, steadily-
+climbing takeoff - a marginal bounce right at the edge of flying speed).
+The INSTANT telemetry reported "airborne", Heading Bug re-engaged
+(sessions 43/44's own fix) and banked hard - roll snapped to -20.8 degrees
+- while the aircraft was still essentially skimming the runway. It
+crashed outright: altitude then reads NEGATIVE, and every single value
+(position, heading, roll, groundspeed) is bit-for-bit IDENTICAL for 28
+straight one-second samples afterward - the unmistakable signature of a
+wrecked, no-longer-simulating airframe, not sensor noise.
+
+**Root cause**: plain weight-on-wheels (`on_ground`) is too noisy a
+signal to trust alone for "safe to bank now" - it can read `false` for a
+single bounce while the aircraft is still, for all practical purposes, at
+ground-effect height, nowhere near stable flight. Sessions 43/44 treated
+any `on_ground == False` reading as license to immediately re-engage a
+banking heading mode, with no margin for the gear sensor being
+momentarily wrong about what "airborne" really means.
+
+**Fix**: `_SUT_PATTERN_SAFE_AGL_FT` (100 ft) - both the SUT pattern
+guidance and the plain Fly-To tick now also require `altitude_agl_ft` to
+clear this real, direct ground-clearance margin before trusting
+"airborne" enough to re-engage Heading Bug, not just a single `on_ground
+== False` sample. Held in the same "accelerating for takeoff..." state
+(heading disengaged, status line unchanged) until genuinely clear of the
+ground - a modest cushion well below any real cruise/pattern altitude, so
+a genuine climb-out is barely delayed at all, but immune to a single
+noisy gear-contact sample.
+
+New `test_safe_agl_before_heading.py` (5 cases: a bounce at 7.5ft AGL
+withholds heading despite `on_ground=False`, still withheld at 50ft
+(below the 100ft margin), engages cleanly once comfortably above it, and
+the same for plain Fly-To). `test_ground_spin_fix.py`'s sample builder
+updated to give its "airborne" test samples a real AGL margin too (it
+previously hardcoded `altitude_agl_ft=0.0` regardless of `on_ground`,
+which would have failed under the new stricter gate). Full regression
+suite: 53/56 scripts green, same 3 pre-existing unrelated stale-script
+failures as every session since 38.
+
+**How to apply going forward**: reinforces sessions 43/44's own lesson
+from a new angle - a boolean sensor reading (weight-on-wheels) can be
+correct AT THE INSTANT it's read while still being the wrong basis for a
+"safe to do X now" decision, if X (banking hard) needs more margin than
+the sensor alone guarantees. Whenever gating a maneuver on "has some
+transition happened yet" (grounded->airborne, disconnected->connected,
+etc.), ask whether a SINGLE sample flipping is really sufficient evidence,
+or whether a more direct/robust measurement (real altitude here, not a
+gear-contact switch) or a sustained-transition check is needed before
+trusting it.
+
+---
+
 ## 2026-09-06 (session 47) - Smooth pattern entry: tangent-point capture phase, the same "straight-then-curve" join real holding-pattern entries use
 
 User ask: "make the transition when getting into a pattern smoooth it
