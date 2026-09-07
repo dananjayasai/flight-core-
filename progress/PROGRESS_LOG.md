@@ -7,6 +7,58 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 52) - Pattern speed now defaults to the aircraft's own current speed; racetrack "locks at one turn" investigated, could not reproduce with today's fixes
+
+**User ask**: "the speed depends on each flight what it will do at that
+speed so instance the one which i am using is jaguar which running
+sloghtly better at 200 seems like its doing it right so like for other
+flight should be able to know whats its optimal speed so we dont face
+the issue". There's no real way to know an arbitrary aircraft's
+"optimal" pattern speed in the abstract - this app has no performance
+database to consult, and never will for every possible aircraft someone
+loads. But there IS a good, always-available proxy: **whatever speed
+you're already flying it at**. If you found 200kt works well for the
+Jaguar by flying it, that IS the optimal-speed answer for that aircraft -
+the app just needed to actually use it.
+
+**Fix**: the map's right-click "Fly Pattern Here" dialog now defaults its
+Speed field to the aircraft's own current groundspeed whenever you're
+about to fly the pattern WITH the main aircraft and it's genuinely
+airborne (not stationary/taxiing, and not before the first telemetry
+sample - same threshold session 40's Speed Hold gate already uses) -
+still fully editable, just a better starting point than a fixed generic
+number. Left unchanged for a brand-new airborne emitter (which has no
+"current speed" of its own to borrow) and for the Patterns tab's own
+permanent form cards (a general-purpose form filled out independent of
+whether you're currently flying at all).
+
+New `test_pattern_dialog_default_speed.py` (4 cases: flying fast defaults
+to that speed, stationary/no-telemetry falls back to the generic
+default, a new emitter always uses the generic default regardless of the
+SUT's own speed).
+
+**Racetrack "locks when taking a turn"**: user screenshot showed the
+aircraft's trail looping back on itself repeatedly at one of a
+racetrack's two 180-degree turns ("other turns are fine except for this
+one"). Investigated via the same closed-loop simulation methodology used
+for the figure-8 fix above (a full racetrack lap, 200kt, 10km legs, 6km-
+diameter turns) - progress tracked cleanly through all 4 segments in
+order, both turns handled identically (no asymmetry in `racetrack_
+flight_path`'s own generation either), cross-track stayed small and
+converged on the straight legs, and a full second lap completed
+correctly. **Could not reproduce the reported locking with today's
+already-shipped fixes** (this same session's segment-tracking rewrite,
+plus session 46's lookahead-arc-cap) - the screenshot most likely predates
+one or both of those. Not marked resolved without live confirmation:
+please retest after restarting with today's build and let me know if it
+still happens, ideally with the pattern's own size/speed settings so it
+can be reproduced exactly if it does.
+
+Full regression suite: 58/61 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-08 (session 51) - Fixed figure-8 getting stuck re-flying loop 1 forever - a full-loop-to-full-loop transition the pursuit tracker had no way to detect
 
 User: "figure 8 has issues see scrrenshot shared almost did 8 but next

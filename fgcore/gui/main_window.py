@@ -2796,8 +2796,33 @@ class MainWindow(QMainWindow):
         a small MapPatternParamsDialog (pre-filled from those same
         defaults) so size/altitude/speed/repeat can be set right here,
         for either "who flies it" choice - Cancel starts nothing, same as
-        dismissing the right-click menu itself would."""
-        dialog = MapPatternParamsDialog(kind, _DEFAULT_PATTERN_PARAMS[kind], self)
+        dismissing the right-click menu itself would.
+
+        Session 51 addition, user ask: "the speed depends on each flight
+        what it will do at that speed... like for other flight should be
+        able to know whats its optimal speed" - there's no real way to
+        know a given aircraft's "optimal" pattern speed in the abstract
+        (no performance database this app can reach), but if you're
+        flying this SUT pattern with the main aircraft and it's already
+        genuinely airborne, the speed IT IS ALREADY FLYING AT is a far
+        better default than a fixed generic number - you already found
+        that speed by flying it, which is exactly what "know its optimal
+        speed" is really asking for. Pre-fills the dialog's Speed field
+        with the aircraft's own current groundspeed instead of the static
+        default whenever that applies (fly_with_sut, and genuinely
+        airborne - see _SUT_PATTERN_STATIONARY_SPEED_KT's own threshold);
+        still fully editable, and untouched for a brand-new airborne
+        emitter (which has no "current speed" of its own to borrow) or a
+        stationary/not-yet-connected aircraft."""
+        default_params = _DEFAULT_PATTERN_PARAMS[kind]
+        if (
+            fly_with_sut
+            and self._last_aircraft_groundspeed_kt is not None
+            and self._last_aircraft_groundspeed_kt >= _SUT_PATTERN_STATIONARY_SPEED_KT
+        ):
+            default_params = dict(default_params)
+            default_params["speed_kt"] = round(self._last_aircraft_groundspeed_kt)
+        dialog = MapPatternParamsDialog(kind, default_params, self)
         if dialog.exec() != QDialog.Accepted:
             return
         params = dialog.dimensions()

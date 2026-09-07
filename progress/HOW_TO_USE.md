@@ -662,6 +662,18 @@ pattern speeds. Two buttons per card:
   which leg it's on) and correctly hands off at the crossing - verified
   flying a full figure-8 and back around for a second lap in simulation.
   Circle and racetrack were never affected by this specific bug.
+  **Session 52, "should be able to know whats its optimal speed"**: the
+  map's right-click pattern dialog now defaults its **Speed** field to
+  whatever speed the aircraft is ALREADY flying at (when you're flying
+  the pattern with the main aircraft and it's genuinely airborne) instead
+  of a fixed generic number - if 200kt works well for your Jaguar, that's
+  now what the dialog starts at instead of making you re-type it every
+  time. Still fully editable; a brand-new airborne emitter (with no
+  "current speed" of its own) and the Patterns tab's own permanent form
+  cards are unaffected. Also investigated a reported racetrack "locks at
+  one turn" issue - couldn't reproduce it in simulation with today's
+  fixes; if you still see it after restarting, let me know with the
+  pattern's exact size/speed settings so it can be pinned down.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
