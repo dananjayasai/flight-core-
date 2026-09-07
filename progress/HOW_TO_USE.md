@@ -50,6 +50,17 @@ that right now - it's an intentional trade for always starting clean.
   flying (all start collapsed). (Replay moved to the Flight tab in session
   28 - see below - it's no longer here.)
 
+## Look & feel (session 53)
+
+The whole app runs on a single "Night Glass Cockpit" theme now: a deep
+navy background, a cyan accent for the active tab/primary actions/focus
+states, and teal for section titles and secondary readouts. Every numeric
+telemetry/autopilot readout is set in a monospace font so digits don't
+jitter or shift width as values change. Clicking a collapsible section
+header (Route Manager, Patterns, System's tools, etc.) now animates
+open/closed instead of snapping instantly - purely cosmetic, doesn't
+change what any section does.
+
 ## The Flight tab
 
 ### FlightGear launch/stop

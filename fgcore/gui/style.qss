@@ -1,68 +1,155 @@
-/* Dark "glass cockpit" theme for FlightCore. */
+/* ==========================================================================
+   FlightCore - "Night Glass Cockpit" theme
+
+   Design language: a real avionics multi-function display, not a generic
+   dark-mode app skin. Deep void backgrounds, instrument-panel bezels (raised
+   surfaces built from layered tone steps + subtle gradients, since Qt style
+   sheets have no box-shadow), a single confident cyan accent for anything
+   live/primary, and the standard three-color annunciator set (green/amber/
+   red) already used throughout this app's status labels for OK/pending/
+   error - kept and sharpened here rather than reinvented, since that
+   mapping is already meaningful (session history: apLiveReadout's
+   status="ok"/"pending"/"error" property).
+
+   Typography: Bahnschrift for headings/labels (a geometric, technical
+   Windows-native face - the same family used on real signage/instrument
+   lettering, miles from generic Arial/Segoe-everywhere), Segoe UI for
+   dense body text (still the most legible default at small sizes on
+   Windows), Cascadia Mono for every live numeric readout (a distinctive,
+   modern monospace that ships with Windows 11/Windows Terminal - falls
+   back to Consolas on older systems, never to a proportional font, so
+   numbers stay tabular and glanceable). All three ship with Windows 10/11
+   by default - no bundled font files, no network fetch, no missing-font
+   risk on this user's own machine.
+
+   Performance note: gradients/borders below are all STATIC per-widget
+   background art, not per-frame animated - safe on labels that update at
+   10Hz (telemetry) since only the text repaints, not the chrome. Deliberately
+   NOT applied to the map canvas (fgcore/gui/widgets/map_view.py paints its
+   own dark-navy gradient background directly - already tonally matched to
+   the palette below, kept untouched here since it isn't a style-sheet
+   surface at all). */
+
+* {
+    outline: none;
+}
 
 QWidget {
-    background-color: #0f1620;
+    background-color: #070b11;
     color: #dce6ef;
-    font-family: "Segoe UI", "Consolas", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-size: 10pt;
 }
 
-QMainWindow, QScrollArea, QSplitter {
-    background-color: #0f1620;
+QMainWindow, QScrollArea, QSplitter, QStackedWidget {
+    background-color: #070b11;
 }
 
+QToolTip {
+    background-color: #101a26;
+    color: #eaf2fa;
+    border: 1px solid #3a5875;
+    border-radius: 4px;
+    padding: 5px 8px;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 9pt;
+}
+
+/* -- group boxes (the app's primary "instrument panel" surface) ------------
+   A subtle top-lit gradient instead of a flat fill gives every panel a
+   faint sense of a raised, bezeled surface - the cheapest real depth cue
+   Qt style sheets can produce without a QGraphicsDropShadowEffect per
+   widget. */
+
 QGroupBox {
-    border: 1px solid #26364a;
-    border-radius: 6px;
-    margin-top: 14px;
-    padding: 10px 8px 8px 8px;
-    background-color: #131d29;
+    border: 1px solid #23374a;
+    border-radius: 8px;
+    margin-top: 16px;
+    padding: 12px 10px 10px 10px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #131f2c, stop:1 #0e1720);
+    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
     font-weight: 600;
-    color: #7fd7c4;
+    font-size: 10.5pt;
+    letter-spacing: 0.3px;
+    color: #7fe8d4;
 }
 
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 10px;
-    padding: 0 6px;
-    color: #7fd7c4;
+    left: 12px;
+    top: 2px;
+    padding: 0 8px;
+    color: #7fe8d4;
+    background-color: transparent;
+}
+
+QGroupBox QGroupBox {
+    /* A group box nested inside another reads as one step MORE raised
+       (a flat, slightly lighter tone), so nesting stays visible against
+       the outer panel's own gradient. */
+    background-color: #182635;
 }
 
 QLabel {
     color: #cfd9e3;
+    background-color: transparent;
 }
 
 QLabel#hoverReadout {
-    color: #7fd7c4;
-    font-family: Consolas, monospace;
+    color: #7fe8d4;
+    font-family: "Cascadia Mono", Consolas, monospace;
 }
 
+/* -- inputs ------------------------------------------------------------- */
+
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
-    background-color: #0b121a;
-    border: 1px solid #2c3f54;
-    border-radius: 4px;
-    padding: 4px 6px;
-    color: #e8f1f8;
+    background-color: #0a1119;
+    border: 1px solid #2c4258;
+    border-radius: 5px;
+    padding: 5px 7px;
+    color: #eaf2fa;
     selection-background-color: #2f6f8f;
+    selection-color: #ffffff;
+}
+
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {
+    border-color: #3d5b78;
 }
 
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
-    border: 1px solid #4fc3d9;
+    border: 1px solid #52dcf5;
+    background-color: #0c1521;
+}
+
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+    color: #4c5c6c;
+    border-color: #1c2a38;
+    background-color: #0a0f16;
+}
+
+QLineEdit[status="error"] {
+    border: 1px solid #ff6b60;
 }
 
 /* Default OS-native spin/dropdown arrows are light-themed and clash badly
-   against this dark theme - drawn here as plain CSS triangles instead of
-   needing new icon assets. */
+   against this dark theme - drawn here as plain geometric triangles
+   instead of needing new icon assets. */
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {
-    background-color: #17222f;
-    border-left: 1px solid #2c3f54;
-    width: 16px;
+    background-color: #131f2c;
+    border-left: 1px solid #2c4258;
+    width: 18px;
 }
 
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
-    background-color: #234057;
+    background-color: #1f3549;
+}
+
+QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed,
+QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {
+    background-color: #16222f;
 }
 
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
@@ -74,6 +161,10 @@ QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
     border-bottom: 5px solid #9fb3c4;
 }
 
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled {
+    border-bottom-color: #3a4655;
+}
+
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
     image: none;
     width: 0;
@@ -83,138 +174,182 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
     border-top: 5px solid #9fb3c4;
 }
 
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {
+    border-top-color: #3a4655;
+}
+
 QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
-    width: 20px;
-    border-left: 1px solid #2c3f54;
+    width: 22px;
+    border-left: 1px solid #2c4258;
 }
 
 QComboBox::down-arrow {
     image: none;
     width: 0;
     height: 0;
-    margin-right: 6px;
+    margin-right: 7px;
     border-left: 4px solid transparent;
     border-right: 4px solid transparent;
     border-top: 5px solid #9fb3c4;
 }
 
-QTableWidget::item:selected, QListWidget::item:selected {
-    background-color: #2f6f8f;
-    color: #ffffff;
+QComboBox QAbstractItemView {
+    background-color: #0d1520;
+    border: 1px solid #3d5b78;
+    border-radius: 4px;
+    padding: 2px;
+    outline: none;
+    selection-background-color: #1f4f66;
+    selection-color: #eaf2fa;
 }
 
+/* -- buttons --------------------------------------------------------------
+   Plain buttons read as a physical toggle switch on the panel (a flat
+   bezel that lifts slightly on hover, presses flush on click); primary
+   buttons get the theme's one confident accent fill so the one or two
+   buttons per screen that actually START something never blend in with
+   the rest. */
+
 QPushButton {
-    background-color: #1b2c3d;
-    border: 1px solid #345170;
-    border-radius: 5px;
-    padding: 6px 14px;
-    color: #e8f1f8;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1e3042, stop:1 #172636);
+    border: 1px solid #37546e;
+    border-radius: 6px;
+    padding: 7px 16px;
+    color: #eaf2fa;
     font-weight: 600;
 }
 
 QPushButton:hover {
-    background-color: #234057;
-    border-color: #4fc3d9;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #294863, stop:1 #1f3548);
+    border-color: #52dcf5;
 }
 
 QPushButton:pressed {
-    background-color: #14212e;
+    background: #12202c;
+    border-color: #3d5b78;
+    padding-top: 8px;
+    padding-bottom: 6px;
+}
+
+QPushButton:checked {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2a5068, stop:1 #1e3a4c);
+    border-color: #52dcf5;
+    color: #eaf6ff;
 }
 
 QPushButton:disabled {
-    color: #5b6a78;
-    border-color: #223142;
-    background-color: #131d29;
+    color: #4c5c6c;
+    border-color: #1c2a38;
+    background: #0e161e;
 }
 
-/* -- primary actions (Connect, Launch FlightGear, Start Pattern) ------------
-   Everything else uses the plain QPushButton style above; these are the
-   one or two buttons per screen that actually start something, so they get
-   the theme's accent fill instead of blending in with every other button. */
+QPushButton:default {
+    border-color: #52dcf5;
+}
 
 QPushButton#primaryButton {
-    background-color: #1f6e8c;
-    border: 1px solid #4fc3d9;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2586a8, stop:1 #1a5e7a);
+    border: 1px solid #52dcf5;
     color: #ffffff;
 }
 
 QPushButton#primaryButton:hover {
-    background-color: #2a86a8;
-    border-color: #7fe0f2;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #35a4c8, stop:1 #237893);
+    border-color: #8ef0ff;
 }
 
 QPushButton#primaryButton:pressed {
-    background-color: #185870;
+    background: #175164;
+    padding-top: 8px;
+    padding-bottom: 6px;
 }
 
 QPushButton#primaryButton:disabled {
-    background-color: #16222c;
-    border-color: #2c3f54;
-    color: #5b6a78;
+    background: #142029;
+    border-color: #2c4258;
+    color: #4c5c6c;
 }
 
+/* -- tables / lists ------------------------------------------------------- */
+
 QTableWidget, QListWidget {
-    background-color: #0b121a;
-    alternate-background-color: #101a25;
-    gridline-color: #22303f;
-    border: 1px solid #26364a;
-    border-radius: 4px;
+    background-color: #0a1119;
+    alternate-background-color: #0e1721;
+    gridline-color: #1c2c3c;
+    border: 1px solid #23374a;
+    border-radius: 6px;
+    selection-background-color: #235a76;
+    selection-color: #ffffff;
+}
+
+QTableWidget::item, QListWidget::item {
+    padding: 3px 4px;
+    border: none;
+}
+
+QTableWidget::item:selected, QListWidget::item:selected {
+    background-color: #2a7396;
+    color: #ffffff;
+}
+
+QTableWidget::item:hover, QListWidget::item:hover {
+    background-color: #142433;
 }
 
 QHeaderView::section {
-    background-color: #182636;
-    color: #9fb3c4;
+    background-color: #14202c;
+    color: #9fc2d6;
     border: none;
-    border-bottom: 1px solid #2c3f54;
-    padding: 4px;
+    border-right: 1px solid #1c2c3c;
+    border-bottom: 2px solid #2c4258;
+    padding: 5px 6px;
+    font-weight: 600;
 }
 
+QTableCornerButton::section {
+    background-color: #14202c;
+    border: none;
+}
+
+/* -- scrollbars ------------------------------------------------------------ */
+
 QScrollBar:vertical {
-    background: #0f1620;
-    width: 12px;
+    background: transparent;
+    width: 13px;
+    margin: 2px;
 }
 
 QScrollBar::handle:vertical {
-    background: #2c3f54;
+    background: #2c4258;
     border-radius: 5px;
-    min-height: 24px;
+    min-height: 28px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #4fc3d9;
-}
-
-QStatusBar {
-    background-color: #131d29;
-    color: #7fd7c4;
-    border-top: 1px solid #26364a;
-}
-
-QSplitter::handle {
-    background-color: #1b2c3d;
-}
-
-QComboBox QAbstractItemView {
-    background-color: #0b121a;
-    border: 1px solid #2c3f54;
-    selection-background-color: #234057;
+    background: #52dcf5;
 }
 
 QScrollBar:horizontal {
-    background: #0f1620;
-    height: 12px;
+    background: transparent;
+    height: 13px;
+    margin: 2px;
 }
 
 QScrollBar::handle:horizontal {
-    background: #2c3f54;
+    background: #2c4258;
     border-radius: 5px;
-    min-width: 24px;
+    min-width: 28px;
 }
 
 QScrollBar::handle:horizontal:hover {
-    background: #4fc3d9;
+    background: #52dcf5;
 }
 
 QScrollBar::add-line, QScrollBar::sub-line {
@@ -224,58 +359,176 @@ QScrollBar::add-line, QScrollBar::sub-line {
     background: none;
 }
 
-/* -- tabs (Flight / Console) ------------------------------------------- */
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: none;
+}
+
+/* -- status bar / splitters -------------------------------------------- */
+
+QStatusBar {
+    background-color: #0c141d;
+    color: #7fe8d4;
+    border-top: 1px solid #23374a;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 9pt;
+}
+
+QStatusBar::item {
+    border: none;
+}
+
+QSplitter::handle {
+    background-color: #17222f;
+}
+
+QSplitter::handle:hover {
+    background-color: #2c4258;
+}
+
+/* -- tabs (Flight / Aircraft (SUT) / Emitters / Fuel & Weather / System) --- */
 
 QTabWidget::pane {
-    border: 1px solid #26364a;
-    border-radius: 6px;
+    border: 1px solid #23374a;
+    border-radius: 8px;
     top: -1px;
-    background-color: #0f1620;
+    background-color: #0a0f16;
+}
+
+QTabBar {
+    background-color: transparent;
 }
 
 QTabBar::tab {
-    background-color: #131d29;
-    color: #8fa2b3;
-    border: 1px solid #26364a;
+    background-color: #0e1620;
+    color: #7c8fa0;
+    border: 1px solid #23374a;
     border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    padding: 7px 18px;
-    margin-right: 2px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 8px 20px;
+    margin-right: 3px;
+    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
     font-weight: 600;
+    letter-spacing: 0.3px;
 }
 
 QTabBar::tab:selected {
-    background-color: #0f1620;
-    color: #7fd7c4;
-    border-color: #345170;
+    background-color: #0a0f16;
+    color: #7fe8d4;
+    border-color: #37546e;
+    border-bottom: 2px solid #52dcf5;
+    padding-bottom: 6px;
 }
 
 QTabBar::tab:hover:!selected {
-    color: #cfd9e3;
-    background-color: #182636;
+    color: #cfe3ee;
+    background-color: #142433;
 }
 
 /* -- dialogs / message boxes -------------------------------------------- */
 
 QDialog, QMessageBox {
-    background-color: #0f1620;
+    background-color: #0a0f16;
 }
 
 QMessageBox QLabel {
     color: #dce6ef;
 }
 
+/* -- context menus (map right-click, etc.) ---------------------------------
+   Left unstyled before, this fell back to a stark light OS menu popping up
+   over a dark cockpit UI - one of the more jarring gaps a first pass like
+   this exists to close. */
+
+QMenu {
+    background-color: #101a26;
+    border: 1px solid #3a5875;
+    border-radius: 6px;
+    padding: 4px;
+    color: #eaf2fa;
+}
+
+QMenu::item {
+    padding: 6px 24px 6px 14px;
+    border-radius: 4px;
+}
+
+QMenu::item:selected {
+    background-color: #235a76;
+    color: #ffffff;
+}
+
+QMenu::item:disabled {
+    color: #4c5c6c;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #23374a;
+    margin: 4px 8px;
+}
+
+/* -- sliders (Replay transport bar's scrub bar) ---------------------------- */
+
+QSlider::groove:horizontal {
+    height: 5px;
+    background: #17222f;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #2a86a8;
+    border-radius: 2px;
+}
+
+QSlider::add-page:horizontal {
+    background: #17222f;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    width: 15px;
+    height: 15px;
+    margin: -6px 0;
+    border-radius: 7px;
+    background: #7fe8d4;
+    border: 1px solid #0a0f16;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #a0f5e6;
+}
+
+QSlider::handle:horizontal:pressed {
+    background: #52dcf5;
+}
+
+/* -- progress bars (none in use today, styled for whenever one is) -------- */
+
+QProgressBar {
+    background-color: #0a1119;
+    border: 1px solid #2c4258;
+    border-radius: 5px;
+    text-align: center;
+    color: #eaf2fa;
+}
+
+QProgressBar::chunk {
+    background-color: #2a86a8;
+    border-radius: 4px;
+}
+
 /* -- console tab ---------------------------------------------------------- */
 
 QPlainTextEdit#consoleOutput {
-    background-color: #0a1017;
-    border: 1px solid #26364a;
-    border-radius: 4px;
-    color: #9fe6c8;
-    font-family: Consolas, monospace;
+    background-color: #070c12;
+    border: 1px solid #23374a;
+    border-radius: 6px;
+    color: #a3f0d1;
+    font-family: "Cascadia Mono", Consolas, monospace;
     font-size: 9.5pt;
-    padding: 6px;
+    padding: 8px;
+    selection-background-color: #235a76;
 }
 
 /* -- checkboxes ------------------------------------------------------------ */
@@ -286,40 +539,58 @@ QCheckBox {
     font-weight: 600;
 }
 
+QCheckBox:disabled {
+    color: #4c5c6c;
+}
+
 QCheckBox::indicator {
-    width: 15px;
-    height: 15px;
-    border: 1px solid #345170;
-    border-radius: 3px;
-    background-color: #0b121a;
+    width: 16px;
+    height: 16px;
+    border: 1px solid #37546e;
+    border-radius: 4px;
+    background-color: #0a1119;
 }
 
 QCheckBox::indicator:hover {
-    border-color: #4fc3d9;
+    border-color: #52dcf5;
 }
 
 QCheckBox::indicator:checked {
     background-color: #2f9e78;
-    border-color: #4fd9a9;
+    border-color: #52e0ac;
     image: url({ICONS_DIR}/checkbox_check.png);
 }
 
-/* -- live telemetry / autopilot readouts ------------------------------------ */
+QCheckBox::indicator:disabled {
+    border-color: #1c2a38;
+    background-color: #0a0f16;
+}
+
+/* -- live telemetry / autopilot readouts ------------------------------------
+   The one place a second, monospace font family matters most - every real
+   number in the app lives here, and tabular figures (Cascadia Mono/Consolas)
+   keep a fast-changing value from visually jittering column-to-column the
+   way a proportional font would. */
 
 QLabel#telemetryValue {
     color: #eaf6ff;
-    font-family: Consolas, monospace;
-    font-size: 13pt;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 13.5pt;
     font-weight: 600;
 }
 
 QLabel#telemetryTitle {
-    color: #9fb3c4;
-    font-size: 11pt;
+    color: #8fa2b3;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 9pt;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
 }
 
 QLabel#apLiveReadout {
     color: #7fa8c9;
+    font-family: "Cascadia Mono", Consolas, monospace;
     font-size: 9pt;
     padding-left: 2px;
 }
@@ -333,57 +604,71 @@ QLabel#apLiveReadout {
    static QSS alone. */
 
 QLabel#apLiveReadout[status="ok"] {
-    color: #4fd9a9;
-    font-weight: 600;
+    color: #4fe0a8;
+    font-weight: 700;
 }
 
 QLabel#apLiveReadout[status="pending"] {
-    color: #e0c15c;
-    font-weight: 600;
+    color: #f0c14b;
+    font-weight: 700;
 }
 
 QLabel#apLiveReadout[status="error"] {
-    color: #e2685f;
-    font-weight: 600;
+    color: #ff6b60;
+    font-weight: 700;
 }
 
 QLabel#apAxisLabel {
-    color: #7fd7c4;
+    color: #7fe8d4;
+    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
     font-weight: 700;
+    letter-spacing: 0.3px;
 }
 
-/* -- collapsible sections (Map screen sidebar) ------------------------------ */
+/* -- collapsible sections (Map/Emitters screen sidebar) ---------------------
+   Sessions later than this one added a smooth expand/collapse animation in
+   Python (CollapsibleSection - QPropertyAnimation on maximumHeight); this
+   part is purely the header's own resting/hover/expanded look. */
 
 QToolButton#collapsibleSectionHeader {
-    background-color: #182636;
-    border: 1px solid #26364a;
-    border-radius: 5px;
-    padding: 7px 10px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #182636, stop:1 #131f2c);
+    border: 1px solid #23374a;
+    border-radius: 6px;
+    padding: 8px 12px;
     text-align: left;
+    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
     font-weight: 700;
-    color: #7fd7c4;
+    letter-spacing: 0.3px;
+    color: #7fe8d4;
 }
 
 QToolButton#collapsibleSectionHeader:hover {
-    background-color: #234057;
-    border-color: #4fc3d9;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #234057, stop:1 #1b3244);
+    border-color: #52dcf5;
 }
 
 QToolButton#collapsibleSectionHeader:checked {
-    background-color: #1b2c3d;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1e3042, stop:1 #172636);
     color: #eaf6ff;
+    border-color: #37546e;
 }
 
-/* -- Map/FlightGear screen switcher ------------------------------------------ */
+/* -- Map/FlightGear View/Replay screen switcher ----------------------------- */
 
 QPushButton#screenSwitchButton {
     border-radius: 0px;
-    padding: 8px 22px;
+    padding: 9px 24px;
+    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
     font-size: 10.5pt;
+    letter-spacing: 0.3px;
 }
 
 QPushButton#screenSwitchButton:checked {
-    background-color: #2f6f8f;
-    border-color: #4fc3d9;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2a86a8, stop:1 #1f6280);
+    border-color: #52dcf5;
     color: #ffffff;
 }

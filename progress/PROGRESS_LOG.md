@@ -7,6 +7,77 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 53) - Whole-app UI/UX redesign: "Night Glass Cockpit" theme, animated collapsible sections
+
+**User ask**: "improve the UI make it professional way like a senior UI/UX
+designer would do it... Avoid generic, timid, on-distribution AI-slop
+aesthetic... whole app on one go do it." A full-app visual pass, not a
+single-tab pilot.
+
+**Scope decision**: rewrote `fgcore/gui/style.qss` in full rather than
+touching every widget-construction call site in Python - QSS is pure
+presentation, so a stylesheet-only pass reaches every screen at once with
+zero risk to the flight/guidance logic. Added exactly one small,
+contained Python-side enhancement (`CollapsibleSection`'s expand/collapse
+animation) since Qt has no CSS-equivalent for animating that. Deliberately
+did NOT add drop-shadow effects widget-by-widget or animate every button -
+disproportionate effort/risk for this pass given QSS has no `box-shadow`
+and each one needs a `QGraphicsDropShadowEffect` wired up in Python
+per-widget.
+
+**Typography**: "Bahnschrift SemiBold"/"Segoe UI Semibold" for all
+headers, titles, group-box titles, tab labels, and section headers;
+"Segoe UI" for body text; "Cascadia Mono"/Consolas (monospace) for every
+numeric/telemetry readout (`#telemetryValue`, `#apLiveReadout`,
+`#hoverReadout`, the status bar, the console) - numbers in a monospace
+face read faster and don't visually jitter as digits change.
+
+**Color & depth**: deepened the dark palette (`#070b11` app background)
+around a cyan (`#52dcf5`) primary accent and teal (`#7fe8d4`) text accent,
+brightened the existing ok/pending/error status colors for contrast.
+Added top-lit `qlineargradient` fills to group boxes, buttons, the
+primary button, collapsible-section headers, and the active screen-switch
+button - Qt QSS has no `box-shadow` at all, so gradients are the only
+available depth cue.
+
+**New coverage that didn't exist before**: `QToolTip` (was defaulting to
+a jarring light OS tooltip), `QMenu`/`QMenu::item`/`QMenu::separator`
+(the map's right-click context menu was unstyled/default-light),
+`QSlider` (the Replay transport scrub bar was unstyled), `QProgressBar`
+(styled defensively, not currently used anywhere), table/list item
+hover+selected states, refined header sections, and a global
+`*{outline:none;}` to kill Qt's default focus-rect look. Every pre-
+existing object-name hook (`#telemetryValue`, `#primaryButton`,
+`#apLiveReadout[status=...]`, `#collapsibleSectionHeader`, etc.) was
+confirmed via `grep -n "setObjectName("` across the whole package and
+preserved exactly - no Python widget files needed changes for the
+stylesheet itself.
+
+**Motion**: `CollapsibleSection` (`fgcore/gui/widgets/collapsible_section.py`)
+now animates its body's `maximumHeight` (180ms, `QEasingCurve.OutCubic`)
+instead of an instant show/hide jump-cut - the standard Qt idiom, since
+there's no built-in "AnimatedVisibility" to target directly.
+
+**Verification**: confirmed zero Qt stylesheet parse warnings via
+`qInstallMessageHandler`; smoke test confirms `MainWindow` still builds/
+shows and the new animation runs without exception; full regression
+suite re-run clean (same pre-existing unrelated failures, zero new
+regressions - QSS/animation changes touch no flight-logic code at all);
+visually verified via genuine offscreen screenshots of all 5 tabs
+(Flight, Aircraft/SUT, Emitters, Fuel & Weather, System) - confirmed
+cohesive dark theme, gradient depth, and no unstyled/default-light
+corners anywhere (including the table-heavy Emitters screen and the
+console on the System tab).
+
+**Known limitation of the verification method, not the app**: the
+offscreen Qt platform plugin used for sandboxed self-testing renders all
+text as placeholder ("tofu") boxes - a font-backend gap specific to
+`QT_QPA_PLATFORM=offscreen`, not a real defect. The actual Windows app
+renders Segoe UI/Bahnschrift/Cascadia Mono normally; recommend the user
+confirm the on-screen look after restarting.
+
+---
+
 ## 2026-09-08 (session 52) - Pattern speed now defaults to the aircraft's own current speed; racetrack "locks at one turn" investigated, could not reproduce with today's fixes
 
 **User ask**: "the speed depends on each flight what it will do at that
