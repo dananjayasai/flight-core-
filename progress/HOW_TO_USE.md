@@ -653,6 +653,15 @@ pattern speeds. Two buttons per card:
   more than ~500-600kt. Starting a pattern with an unrealistic speed now
   shows a standing warning in the status bar ("N kt is unusually fast for
   most aircraft...") so this doesn't just get noticed once and forgotten.
+  **Session 51, "figure 8 has issues... almost did 8 but next half it
+  circled around"**: confirmed and fixed - a figure-8's two loops share
+  one crossing point, and the pattern tracker had no way to tell "just
+  finished loop 1" apart from "still on loop 1", so it kept re-flying the
+  first loop forever instead of ever reaching the second. Now tracks
+  progress through each loop explicitly (the same way a route tracks
+  which leg it's on) and correctly hands off at the crossing - verified
+  flying a full figure-8 and back around for a second lap in simulation.
+  Circle and racetrack were never affected by this specific bug.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active

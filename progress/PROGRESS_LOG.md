@@ -7,6 +7,93 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 51) - Fixed figure-8 getting stuck re-flying loop 1 forever - a full-loop-to-full-loop transition the pursuit tracker had no way to detect
+
+User: "figure 8 has issues see scrrenshot shared almost did 8 but next
+half it circled around". Also noted: speed needs to be tuned per aircraft
+(a Jaguar flies well at 200kt) - this session's fix doesn't touch that,
+noted for a future session.
+
+**Confirmed via closed-loop simulation** (the same "aircraft's real
+turning" methodology every pursuit-guidance fix in this project has used):
+a figure-8's progress climbed cleanly through loop 1's own ~31.4km length,
+then reset to ~0km and repeated loop 1 again - forever. Loop 2 was never
+reached even once across a long simulated flight.
+
+**Root cause.** `project_onto_path_km`'s "check every segment, keep
+whichever is globally nearest" search works fine for a circle (one
+segment) or a racetrack (whose arcs are PARTIAL 180-degree turns with a
+real "before start"/"past end" boundary), but breaks for a figure-8: its
+two loops are both FULL 360-degree arcs sharing one tangent crossing
+point, and a full loop has no "past the end" of its own - every angle in
+[0, 360) is a valid position on it. Once the aircraft reaches the
+crossing (just having finished loop 1), it's still geometrically sitting
+on loop 1's own circle too (the two circles touch there), so the search
+keeps re-attributing its position to loop 1, reading progress as wrapping
+back to loop 1's own start instead of ever recognizing "this is now loop
+2's start".
+
+**First fix attempt, caught wrong by simulation before shipping**:
+tracking an explicit "which segment" pointer and advancing once the NEXT
+segment's perpendicular distance is smaller by a real margin sounds
+reasonable, but is fundamentally unreliable right at a tangent point - a
+real aircraft's ordinary pursuit "cuts the corner" slightly (the same
+known residual bias documented in earlier sessions), which consistently
+favors whichever loop it's currently flying even as it approaches the
+crossing, since the bias pulls it toward that loop's own side of the
+shared tangent line. Confirmed directly: logging both distances all the
+way to the crossing point showed loop 1 staying marginally closer than
+loop 2 for the entire approach, by design of the bias - the gap shrinks
+smoothly toward zero but never actually flips sign.
+
+**Real fix**: new `project_onto_path_tracked_km` (fgcore/mapping/
+emitters.py) tracks how far along the CURRENT segment specifically the
+aircraft is (not comparing different segments' geometry against each
+other at all), and detects that segment's own completion two ways: a FULL
+LOOP wraps (a big backward jump in its own progress, the exact same
+signal the existing whole-path lap-completion logic already uses, just
+scoped to one segment), and a BOUNDED segment (straight leg, or a
+racetrack's partial turn) CLAMPS at its own full length instead (caught
+via a tight epsilon, since a genuine clamp lands EXACTLY at the boundary,
+never merely close to it) - a second real gap caught mid-fix: the wrap-
+only check alone left a racetrack pinned at its first straight leg's own
+length, never reaching its first turn, since a clamped value never
+"wraps" on its own. This works because every segment in every one of
+these preset patterns is visited exactly once per lap by construction -
+exactly how a real flight computer advances through a route's legs one
+at a time, not re-derived from position alone every tick.
+
+Verified via a proper multi-lap closed-loop simulation (200kt, 5km-radius
+figure-8, 1300 simulated seconds): loop 1 -> loop 2 -> back to loop 1 for
+a genuine second lap, `laps_completed` incrementing correctly, cross-track
+staying at the same healthy ~90m steady-state bias every other pattern
+shape already has - no lockup, no divergence. A rare, disclosed, self-
+correcting residual noted in the function's own docstring: a full-loop-
+to-full-loop transition lands the re-measurement exactly at the 0/360-
+degree seam, and floating-point noise can occasionally land the very next
+tick on the wrong side of it before immediately correcting itself - seen
+once in the extended simulation, no lasting effect, not a repeat of the
+original bug.
+
+New `test_project_onto_path_tracked.py` (5 cases, walking realistic
+stateful sequences rather than isolated calls, since the state-carrying
+is the entire point of the fix). Full regression suite: 57/60 scripts
+green, same 3 pre-existing unrelated stale-script failures as every
+session since 38.
+
+**How to apply going forward**: reinforces the session 37/41/47 lesson
+from a new angle - a "looks reasonable" fix for a pursuit-tracking
+ambiguity needs to be RE-VERIFIED by simulation, not just re-derived by
+inspection, even when the reasoning sounds sound; the actual behavior of
+"cutting the corner" near a tangent point is subtle enough that only
+running it caught the flaw. Also: when a path's own segments have
+different "am I done with this one" mechanics (full loops wrap, bounded
+legs clamp), a tracker built around only one of those mechanics will
+silently break for the other kind - check both before considering
+"stateless per-segment progress" solved for a pattern type.
+
+---
+
 ## 2026-09-07 (session 50) - Plain Fly-To/waypoint never engaged Speed Hold or Altitude Hold at all - the same gap sessions 39/40/42 closed for patterns, ported over
 
 User: "btw the sut is going left and right without taking off at all" ->

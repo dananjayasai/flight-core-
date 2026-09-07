@@ -99,7 +99,7 @@ from fgcore.mapping.emitters import (
     min_achievable_turn_radius_km,
     nearest_full_loop_tangent_km,
     position_at_elapsed_time,
-    project_onto_path_km,
+    project_onto_path_tracked_km,
     racetrack_flight_path,
     sample_flight_path,
     segment_duration_sec,
@@ -2316,6 +2316,18 @@ class MainWindow(QMainWindow):
             # proved unstable on a small/tight loop) - None whenever not
             # currently in a capture phase.
             "capture_tangent_point": None,
+            # Session 51 - see project_onto_path_tracked_km's own docstring:
+            # an explicit "which segment of the path are we on" pointer,
+            # carried forward tick to tick (not re-derived from scratch
+            # each time) so a figure-8's two full-loop segments can't get
+            # permanently stuck being measured against the first one.
+            "current_segment_index": 0,
+            # Session 51 - see project_onto_path_tracked_km's own
+            # docstring: how far along ONLY the current segment (not the
+            # whole path) the aircraft was last measured at - detecting
+            # THIS specific value wrapping backward is what tells the
+            # tracker "this segment just finished, move to the next one".
+            "current_segment_along_km": 0.0,
         }
         # Session 39, real live bug report: "im in airport engine running
         # just put the figure 8 pattern on the map the sut aint moving" -
@@ -2506,9 +2518,30 @@ class MainWindow(QMainWindow):
         )
         pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
         speed_kmh = max(pattern["speed_kt"], 1.0) * 1.852  # 1 kt = 1.852 km/h
-        path_progress_km, cross_track_km = project_onto_path_km(
+        # Session 51, real live bug ("figure 8 has issues... almost did 8
+        # but next half it circled around") - see project_onto_path_
+        # tracked_km's own docstring for the full mechanism: a stateless
+        # "nearest segment overall" search (project_onto_path_km) can get
+        # permanently stuck re-attributing progress to a figure-8's FIRST
+        # loop forever, since both loops are full 360-degree arcs that
+        # touch at one shared point, and a full loop has no "past the end"
+        # of its own to signal "you've left me now". Tracking an explicit
+        # current-segment pointer (pattern["current_segment_index"]) AND
+        # how far along that one specific segment the aircraft is
+        # (pattern["current_segment_along_km"]) across ticks - the same
+        # way a real flight computer tracks "which leg of the route", not
+        # re-derived from position alone every time - fixes it; harmless
+        # no-op for circle/racetrack (confirmed via simulation), which
+        # never had this ambiguity to begin with.
+        (
+            path_progress_km,
+            cross_track_km,
+            pattern["current_segment_index"],
+            pattern["current_segment_along_km"],
+        ) = project_onto_path_tracked_km(
             sample.latitude_deg, sample.longitude_deg,
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"], pattern["segments"],
+            pattern["current_segment_index"], pattern["current_segment_along_km"],
         )
         pattern["cross_track_km"] = cross_track_km
         total_path_length_km = sum(segment_length_km(s) for s in pattern["segments"])

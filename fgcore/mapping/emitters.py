@@ -683,25 +683,184 @@ def project_onto_path_km(
     best_progress_km = 0.0
     for segment in segments:
         seg_len_km = segment_length_km(segment)
-        if segment.kind == "straight":
-            cross_km, along_km = cross_track_and_along_track_km(lat0, lon0, segment.heading_deg, lat, lon)
-            clamped_along_km = max(0.0, min(seg_len_km, along_km))
-            perp_km = abs(cross_km)
-            if clamped_along_km != along_km:
-                # Beyond the segment's own extent, the along/cross-track
-                # decomposition describes distance to the infinite line,
-                # not to the (finite) segment - re-measure directly against
-                # the clamped endpoint instead.
-                clamp_lat, clamp_lon = destination_point_deg(lat0, lon0, segment.heading_deg, clamped_along_km)
-                perp_km = haversine_distance_km(lat, lon, clamp_lat, clamp_lon)
-        else:
-            perp_km, clamped_along_km = _closest_point_on_arc_km(lat0, lon0, segment, lat, lon)
+        perp_km, clamped_along_km = _closest_point_on_segment_km(lat0, lon0, segment, lat, lon)
         if perp_km < best_perp_km:
             best_perp_km = perp_km
             best_progress_km = cumulative_km + clamped_along_km
         cumulative_km += seg_len_km
         lat0, lon0, heading0 = _segment_end_state(lat0, lon0, heading0, segment)
     return best_progress_km, best_perp_km
+
+
+def _closest_point_on_segment_km(
+    lat0: float, lon0: float, segment: Segment, lat: float, lon: float
+) -> tuple[float, float]:
+    """Shared per-segment "closest point" logic for BOTH straight and arc
+    segments, factored out of project_onto_path_km so
+    project_onto_path_tracked_km (session 51) can reuse the exact same
+    per-segment geometry without duplicating it - returns
+    (perpendicular_distance_km, along_segment_km), the latter clamped to
+    the segment's own [0, its own length] extent."""
+    seg_len_km = segment_length_km(segment)
+    if segment.kind == "straight":
+        cross_km, along_km = cross_track_and_along_track_km(lat0, lon0, segment.heading_deg, lat, lon)
+        clamped_along_km = max(0.0, min(seg_len_km, along_km))
+        perp_km = abs(cross_km)
+        if clamped_along_km != along_km:
+            # Beyond the segment's own extent, the along/cross-track
+            # decomposition describes distance to the infinite line, not
+            # to the (finite) segment - re-measure directly against the
+            # clamped endpoint instead.
+            clamp_lat, clamp_lon = destination_point_deg(lat0, lon0, segment.heading_deg, clamped_along_km)
+            perp_km = haversine_distance_km(lat, lon, clamp_lat, clamp_lon)
+        return perp_km, clamped_along_km
+    return _closest_point_on_arc_km(lat0, lon0, segment, lat, lon)
+
+
+# How close along_km has to sit to a BOUNDED segment's own full length to
+# count as "clamped at the end" (see project_onto_path_tracked_km's own
+# docstring) - tiny relative to any realistic segment length, so it can
+# only ever match a genuine clamp (which lands EXACTLY at the boundary,
+# not merely close to it), never a full loop still legitimately
+# progressing around at, say, 99.9% of its own length.
+_SEGMENT_CLAMP_EPSILON_KM = 0.001
+
+
+def project_onto_path_tracked_km(
+    lat: float,
+    lon: float,
+    start_lat: float,
+    start_lon: float,
+    start_heading_deg: float,
+    segments: list[Segment],
+    current_segment_index: int,
+    last_along_segment_km: float,
+) -> tuple[float, float, int, float]:
+    """Session 51, real live bug found from a user report ("figure 8 has
+    issues... almost did 8 but next half it circled around") and confirmed
+    via closed-loop simulation: project_onto_path_km's plain "check every
+    segment, keep whichever is globally nearest" search works fine for a
+    circle (only one segment, nothing to confuse it with) or a racetrack
+    (whose arcs are PARTIAL 180-degree turns with a real "before start"/
+    "past end" boundary - see _closest_point_on_arc_km's own clamping
+    comment), but breaks down for a figure-8: its two loops are both FULL
+    360-degree arcs sharing one tangent crossing point, and a full loop has
+    no "past the end" region at all (every angle in [0, 360) is a valid
+    position on it) - so once the aircraft reaches that crossing point
+    (having just finished loop 1), it is still, geometrically, sitting
+    essentially ON loop 1's own circle too (the two circles touch there),
+    and the plain nearest-point search keeps re-attributing its position
+    to loop 1, measuring progress as wrapping back to loop 1's own START
+    instead of ever recognizing "this position is now the START of loop
+    2". Confirmed directly via simulation: progress climbed to ~31km (loop
+    1's own ~31.4km length) then reset to ~0km, forever, on every single
+    lap - loop 2 was never reached even once in a long simulated flight.
+
+    FIRST fix attempt caught wrong by simulation before shipping: comparing
+    perpendicular distance to the current vs. next segment (advancing once
+    the next one is closer by a real margin) sounds reasonable, but is
+    fundamentally unreliable right at a tangent point - a real aircraft's
+    ordinary pursuit-tracking "cuts the corner" slightly (the same known,
+    already-accepted residual bias other sessions have documented), which
+    consistently favors whichever circle it's currently flying even as it
+    approaches the crossing, since the bias pulls it toward that circle's
+    OWN side of the shared tangent line - the perpendicular-distance gap
+    shrinks smoothly toward zero right at the crossing but empirically
+    never actually flips sign. Confirmed directly: simulated logging of
+    both distances all the way to the crossing point showed loop 1 staying
+    marginally closer than loop 2 for the entire approach, by design of
+    the bias, not by chance.
+
+    Fixed properly by not comparing DIFFERENT segments' geometry against
+    each other at all - instead tracks how far along the CURRENT segment
+    the aircraft is (last_along_segment_km, carried in from the previous
+    tick) and detects that SEGMENT's own completion the exact same way the
+    existing whole-path lap-completion logic already does (a large
+    backward jump in progress = wrapped) - just scoped to one segment
+    instead of the whole path. This works because every segment in every
+    one of these preset patterns (circle/racetrack/figure-8) is visited
+    exactly once per lap by construction - a wrap of the CURRENT segment's
+    own progress always means "move on to the next segment in the
+    sequence", exactly how a real flight computer advances through a
+    route's legs one at a time rather than re-deriving "which leg" from
+    position alone every tick.
+
+    Returns (progress_km, cross_track_km, next_segment_index, next_along_
+    segment_km) - the last two are what the CALLER passes back in as
+    current_segment_index/last_along_segment_km on the following tick (the
+    whole point of this being "tracked" rather than stateless); progress_km
+    is the true along-the-ENTIRE-path distance (previous segments' full
+    lengths, in path order, plus how far into the now-current segment).
+    Falls back to segment 0 if segments is empty (defensive only - the
+    pattern dict this feeds is always built with a valid initial state).
+
+    Known minor residual, disclosed rather than hidden: a full-loop-to-
+    full-loop transition (figure-8 only) lands the re-measured along_km
+    exactly at the 0/360-degree seam, and ordinary floating-point noise in
+    the aircraft's real (not-exactly-on-the-crossing-point) position can
+    occasionally put that re-measurement on either side of the seam - seen
+    once in an extended (multiple-lap) simulation as a single tick briefly
+    re-reading the just-finished loop before immediately correcting itself
+    on the very next tick, with no lasting effect on tracking and no
+    repeat of the original "never reaches loop 2" bug. Not fully eliminated
+    here since it's a one-tick, self-correcting artifact of exact-boundary
+    floating point, not the structural bug this function exists to fix."""
+    if not segments:
+        return 0.0, 0.0, 0, 0.0
+    current_segment_index = current_segment_index % len(segments)
+
+    def _segment_start(index: int) -> tuple[float, float]:
+        seg_lat, seg_lon, seg_heading = start_lat, start_lon, start_heading_deg
+        for segment in segments[:index]:
+            seg_lat, seg_lon, seg_heading = _segment_end_state(seg_lat, seg_lon, seg_heading, segment)
+        return seg_lat, seg_lon
+
+    current_start_lat, current_start_lon = _segment_start(current_segment_index)
+    current_segment = segments[current_segment_index]
+    perp_km, along_km = _closest_point_on_segment_km(current_start_lat, current_start_lon, current_segment, lat, lon)
+    current_length_km = segment_length_km(current_segment)
+
+    # Two different ways a segment signals "I'm done", handled together:
+    # a FULL LOOP (a circle, or a figure-8 loop) never clamps - its own
+    # along_km wraps back from near its full length to near zero, the same
+    # "a big backward jump means it wrapped" signal the existing whole-
+    # path laps_completed logic already uses, just scoped to one segment.
+    # A BOUNDED segment (a straight leg, or a racetrack's PARTIAL 180-
+    # degree turn) instead CLAMPS at its own full length for any position
+    # past its end (see _closest_point_on_segment_km/_closest_point_on_
+    # arc_km's own clamping) - it never "wraps" on its own at all, so a
+    # backward-jump check alone would never fire for it (confirmed by
+    # simulation: a racetrack got stuck pinned at a straight leg's own
+    # full length instead of ever reaching its first turn). Caught via a
+    # tight epsilon on "am I sitting exactly at this segment's own clamped
+    # end" instead - a full loop practically never lands there exactly
+    # (it wraps via modulo well before floating-point could coincide with
+    # the boundary), so this can't be confused with genuinely still
+    # progressing around one.
+    wrapped = current_length_km > 0 and last_along_segment_km - along_km > current_length_km / 2.0
+    clamped_at_end = current_length_km > 0 and along_km >= current_length_km - _SEGMENT_CLAMP_EPSILON_KM
+    if wrapped or clamped_at_end:
+        next_index = (current_segment_index + 1) % len(segments)
+        next_start_lat, next_start_lon = _segment_start(next_index)
+        next_segment = segments[next_index]
+        # Re-measure against the segment we've actually just moved onto,
+        # for this same tick - the aircraft's real position hasn't
+        # changed, only which segment it's now correctly attributed to.
+        perp_km, along_km = _closest_point_on_segment_km(next_start_lat, next_start_lon, next_segment, lat, lon)
+        if next_index == 0:
+            # Wrapped all the way back to the FIRST segment - a genuine
+            # full-PATH lap just completed. Reset progress small (not
+            # prior_lengths_km + ..., which would just keep climbing past
+            # the whole path's own total length) so the caller's existing
+            # laps_completed logic (a big DROP in total progress) still
+            # sees exactly the signal it's already built to recognize -
+            # unchanged by this fix.
+            return along_km, perp_km, next_index, along_km
+        prior_lengths_km = sum(segment_length_km(s) for s in segments[:next_index])
+        return prior_lengths_km + along_km, perp_km, next_index, along_km
+
+    prior_lengths_km = sum(segment_length_km(s) for s in segments[:current_segment_index])
+    return prior_lengths_km + along_km, perp_km, current_segment_index, along_km
 
 
 def sample_flight_path(
