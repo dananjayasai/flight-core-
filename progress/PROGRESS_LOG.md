@@ -7,6 +7,70 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-07 (session 50) - Plain Fly-To/waypoint never engaged Speed Hold or Altitude Hold at all - the same gap sessions 39/40/42 closed for patterns, ported over
+
+User: "btw the sut is going left and right without taking off at all" ->
+live-diagnosed further -> "EVEN AFTER ADDING WAYPOINT ITS NOT FLYING AT
+ALL".
+
+**Root cause.** `_set_active_target` (the plain "Fly To"/waypoint
+mechanism - map right-click, Route Manager, custom waypoints) has only
+ever engaged Heading Bug, since session 16. It never engaged Speed Hold
+or Altitude Hold at all - the exact same "heading-only guidance never
+gets a stopped aircraft moving or climbing" gap sessions 39/40/42 found
+and fixed for SUT patterns specifically was simply never ported to this,
+the OTHER place the real aircraft gets steered. A stationary aircraft
+given a plain waypoint would correctly never go anywhere, no matter how
+correct the heading math was - matching the report exactly.
+
+**Fix.** `_set_active_target` now also engages Speed Hold (Throttle) and
+Altitude Hold, at the same generic Patterns-tab defaults
+(`DEFAULT_PATTERN_SPEED_KT`/`DEFAULT_PATTERN_ALTITUDE_FT`), gated on the
+aircraft being genuinely stationary/taxiing - mirroring session 40's
+exact stationary-speed gate (a plain waypoint has no speed/altitude field
+of its own to honor, unlike a pattern's explicit dialog values, so there's
+nothing more specific to reach for). An aircraft already flying somewhere
+keeps its own real speed/altitude completely untouched, same as before -
+only heading changes for it.
+
+**A second real bug caught while wiring this in, before it shipped**:
+`_set_active_target`'s own one-time INITIAL heading-bug engage was never
+covered by sessions 43/44/48's ground-spin/crash fixes - those only ever
+patched `_on_sample`'s RECURRING per-tick push, leaving this call site
+free to immediately bank a grounded or too-low aircraft the instant a
+waypoint is set, the exact same hazard already closed everywhere else.
+Added `_last_aircraft_on_ground`/`_last_aircraft_agl_ft` tracking
+(mirroring the existing `_last_aircraft_groundspeed_kt` pattern) and
+gated the initial engage the same way: actively DISENGAGES (not just
+skips, matching session 44's own "not commanding a new value isn't the
+same as not commanding at all" lesson) when not genuinely safe to steer,
+falls through to the recurring per-tick logic to pick it up once
+conditions are met.
+
+Fixed two now-outdated tests that had exercised the OLD unconditional-
+heading-engage behavior directly rather than through real telemetry
+(`test_autopilot_panel_sync.py`, `test_flyto_speed_altitude_parity.py`);
+new `test_flyto_speed_altitude_and_ground_gate.py` (4 cases). Full
+regression suite: 56/59 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+**Process note**: mid-session, another Claude session working the same
+repo concurrently found the same live bug independently and was editing
+the same file - coordinated via a cross-session message rather than both
+committing conflicting changes; it stood down and let this session land
+the fix once it confirmed the in-progress work (the safe_to_steer gate in
+particular) was already correct and more complete than its own version.
+
+**How to apply going forward**: whenever a fix closes a real gap for ONE
+entry point into shared steering logic (patterns, here), check whether
+the OTHER entry points into that same logic (plain Fly-To) have the
+identical gap - "heading-only guidance can't move/climb a stopped
+aircraft" and "banking a grounded aircraft is dangerous" were both true
+of _set_active_target the whole time, just never reported against it
+directly because pattern testing happened to surface both first.
+
+---
+
 ## 2026-09-07 (session 49) - Root cause found: an unrealistically high configured speed was pinning the throttle at maximum and crashing the aircraft on the ground roll
 
 User: "NO FLYING AT ALL JUST RUNNING ON LAND ONLY" / "EVEN AFTER ADDING

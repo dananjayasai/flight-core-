@@ -673,6 +673,14 @@ class MainWindow(QMainWindow):
         # and shouldn't have its throttle yanked toward a possibly very
         # different (even stall-inducing) configured pattern speed.
         self._last_aircraft_groundspeed_kt: float | None = None
+        # Session 50 - see _set_active_target's own docstring: needed there
+        # to gate its one-time INITIAL heading-bug engage the same way
+        # _on_sample's own recurring engage is already gated (sessions
+        # 43/44/48) - setting a waypoint while genuinely on the ground/too
+        # low must not immediately bank the aircraft either, the exact
+        # same hazard those sessions fixed for the recurring push.
+        self._last_aircraft_on_ground: bool | None = None
+        self._last_aircraft_agl_ft: float | None = None
         # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
         # instead of every telemetry sample (10Hz by default) - a GA
         # aircraft's bearing to a distant target doesn't change fast enough
@@ -1195,6 +1203,8 @@ class MainWindow(QMainWindow):
         self._emitters_panel.clear()
         self._last_aircraft_position = None
         self._last_aircraft_groundspeed_kt = None
+        self._last_aircraft_on_ground = None
+        self._last_aircraft_agl_ft = None
         self._property_tree_panel.reset_root()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
@@ -1216,6 +1226,8 @@ class MainWindow(QMainWindow):
     def _on_sample(self, sample: TelemetrySample) -> None:
         self._last_aircraft_position = (sample.latitude_deg, sample.longitude_deg)
         self._last_aircraft_groundspeed_kt = sample.groundspeed_kt
+        self._last_aircraft_on_ground = sample.on_ground
+        self._last_aircraft_agl_ft = sample.altitude_agl_ft
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
         self._map_panel.map_view.set_aircraft_position(
@@ -3242,7 +3254,34 @@ class MainWindow(QMainWindow):
         _on_marker_remove_requested recognize when the marker being
         removed is the one currently active and clear it, instead of
         leaving a stale target line/state pointing at a marker that no
-        longer exists."""
+        longer exists.
+
+        Session 50, real live bug report: "even adding waypoint doesnt
+        work its doesnt go to waypoint or do anything" - the exact same
+        gap sessions 39/40/42 already closed for SUT patterns (Heading
+        Bug alone commands ROLL only - it has never touched throttle or
+        elevator, so a stationary aircraft correctly never went anywhere
+        no matter how correct the heading math was) was never ported to
+        this, the OTHER place the real aircraft gets steered. A plain
+        waypoint has no speed/altitude field of its own the way a pattern
+        does (nothing here to honor if the aircraft is already flying), so
+        Speed Hold/Altitude Hold are only engaged, at the same generic
+        defaults the Patterns tab itself defaults to, when the aircraft is
+        genuinely stationary/taxiing - mirroring session 40's exact
+        stationary-speed gate. An aircraft already flying somewhere keeps
+        its own real speed/altitude entirely untouched; only its heading
+        changes, same as before this fix.
+
+        Also gated the same way _on_sample's own recurring heading push
+        already is (sessions 43/44/48) - this method's OWN one-time
+        initial engage was never covered by those fixes, since they only
+        ever touched the per-tick push, leaving this call site free to
+        immediately bank a grounded/too-low aircraft the instant a
+        waypoint is set, the exact same hazard those sessions closed
+        everywhere else. Actively disengages (not just skips) when unsafe,
+        for the same reason session 44 does: a stale prior engagement left
+        armed would keep fighting for a bank on its own even without a new
+        push."""
         # Mutual exclusivity with a SUT pattern (session 33) - see
         # self._sut_pattern's own comment for why these two guidance
         # mechanisms must never both be trying to steer the heading bug
@@ -3254,7 +3293,32 @@ class MainWindow(QMainWindow):
         self._navigation_panel.set_target(name)
         if self._autopilot is not None and self._last_aircraft_position is not None:
             bearing = initial_bearing_deg(*self._last_aircraft_position, lat, lon)
-            self._engage_fly_to_heading(bearing)
+            safe_to_steer = (
+                self._last_aircraft_on_ground is False
+                and self._last_aircraft_agl_ft is not None
+                and self._last_aircraft_agl_ft >= _SUT_PATTERN_SAFE_AGL_FT
+            )
+            if safe_to_steer:
+                self._engage_fly_to_heading(bearing)
+                self._flyto_heading_disengaged_for_ground = False
+            else:
+                self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
+                self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)
+                self._flyto_heading_disengaged_for_ground = True
+            current_groundspeed_kt = self._last_aircraft_groundspeed_kt
+            if current_groundspeed_kt is None or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT:
+                speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+                self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, DEFAULT_PATTERN_SPEED_KT)
+                self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", DEFAULT_PATTERN_SPEED_KT)
+                altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+                self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, DEFAULT_PATTERN_ALTITUDE_FT)
+                self._autopilot.engage_kap140_altitude(DEFAULT_PATTERN_ALTITUDE_FT)
+                self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", DEFAULT_PATTERN_ALTITUDE_FT)
+                self.statusBar().showMessage(
+                    f"{name}: also engaging Speed Hold ({DEFAULT_PATTERN_SPEED_KT:.0f} kt) and Altitude Hold "
+                    f"({DEFAULT_PATTERN_ALTITUDE_FT:.0f} ft) to get the stationary aircraft moving",
+                    8000,
+                )
 
     def _engage_fly_to_heading(self, bearing_deg: float) -> None:
         """Heading Bug mode is what actually makes a generic-autopilot

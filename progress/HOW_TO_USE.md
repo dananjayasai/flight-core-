@@ -339,6 +339,17 @@ visible as a sustained, never-resolving bank angle well after "arriving".
 Reaching one queued waypoint still correctly advances to the next one, as
 before - only the last/only target in the queue now auto-clears.
 
+**Session 50, real live bug fixed**: "even adding waypoint doesnt work
+its doesnt go to waypoint or do anything" - setting a waypoint only ever
+engaged Heading Bug, the same gap sessions 39/40/42 had already fixed for
+patterns specifically but never ported here. A stationary aircraft given
+a waypoint now also gets Speed Hold and Altitude Hold engaged (at the
+same generic defaults the Patterns tab itself defaults to) to actually
+get it moving and climbing - an aircraft already flying keeps its own
+real speed/altitude untouched, only its heading changes, same as before.
+Also picked up the same "don't bank a grounded or too-low aircraft"
+protection sessions 43/44/48 already gave the SUT pattern feature.
+
 ### Route Manager
 
 Drives FlightGear's own built-in Route Manager (not a custom flight-plan
