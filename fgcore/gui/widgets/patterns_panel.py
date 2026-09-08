@@ -44,11 +44,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fgcore.mapping.emitters import bank_to_turn_radius_km
+from fgcore.gui.widgets.table_utils import set_cell
+from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
+from fgcore.mapping.emitters import bank_to_turn_radius_km, format_cycle_duration
 
 _LIVE_COLUMNS = (
     "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Diameter (km)", "Length (km)",
     "Orientation (deg)", "Speed (kt)", "Waypoint", "Distance to Next (km)", "Bank (deg)", "Turn Radius (km)",
+    # Session 54, user ask: "add accurate pattern timing... Cycle: 4,
+    # Status: RUNNING, Elapsed: 00:47.32, Last Duration: 01:45.46,
+    # Completed Cycles: 3" - see MainWindow._on_airborne_emitter_tick's
+    # own pattern_cycle_status call for where this is actually computed.
+    "Cycle", "Status", "Elapsed", "Last Duration", "Completed Cycles",
 )
 _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
@@ -407,6 +414,10 @@ class PatternsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._active_patterns: list[dict] = []
+        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
+        # owns (see fgcore/mapping/emitter_identity.py's own module
+        # docstring). None until MainWindow calls set_identity_registry.
+        self._identity_registry: EmitterIdentityRegistry | None = None
 
         # Defaults raised session 33 (user ask: "points added in map is to
         # small for aircraft to do the maneuver") - a fast aircraft's real
@@ -512,14 +523,19 @@ class PatternsPanel(QWidget):
             card.set_position_provider(provider)
         self._custom_card.set_position_provider(provider)
 
+    def set_identity_registry(self, registry: EmitterIdentityRegistry) -> None:
+        """Called once by MainWindow right after constructing both this
+        panel and its shared EmitterIdentityRegistry."""
+        self._identity_registry = registry
+
     def refresh_active_patterns(self, active_patterns: list[dict]) -> None:
         """active_patterns is a list of {"marker_id", "name", "kind_label",
         "center_lat", "center_lon", "altitude_ft", "dimensions_text",
         "diameter_km", "length_km", "orientation_deg", "speed_kt",
-        "route_index", "route_len", "distance_to_next_km", "bank_deg"}
-        dicts, rebuilt by MainWindow every airborne-emitter tick (1Hz) -
-        same cadence/shape as EmittersPanel.refresh_active_routes, filtered
-        to only pattern-tagged emitters.
+        "route_index", "route_len", "distance_to_next_km", "bank_deg",
+        "cycle_status"} dicts, rebuilt by MainWindow every airborne-emitter
+        tick (1Hz) - same cadence/shape as EmittersPanel.refresh_active_
+        routes, filtered to only pattern-tagged emitters.
 
         diameter_km/length_km/orientation_deg (session 37, user ask: "we
         should be able to see the height, width and diameter of all the
@@ -531,33 +547,57 @@ class PatternsPanel(QWidget):
         across many active patterns at once, or sorted, without parsing
         text. Not every column applies to every kind (a circle has no
         length/orientation) - entry.get() leaves those blank rather than
-        showing a fabricated 0."""
+        showing a fabricated 0.
+
+        cycle_status (session 54, a PatternCycleStatus or None - see
+        fgcore.mapping.emitters.pattern_cycle_status's own docstring) adds
+        Cycle/Status/Elapsed/Last Duration/Completed Cycles - user ask:
+        "add accurate pattern timing... Cycle: 4, Status: RUNNING,
+        Elapsed: 00:47.32, Last Duration: 01:45.46, Completed Cycles: 3".
+        None only for a route not yet evaluated once (the very first tick
+        after Start Pattern) - shown as blanks, not fabricated zeros.
+
+        Session 54 perf fix: uses the same in-place set_cell (see
+        table_utils.py) as EmittersPanel's own tables, for the same
+        reason - this table is rebuilt every airborne-emitter tick (4Hz)
+        regardless of whether anything in it actually changed."""
         self._active_patterns = active_patterns
-        self._live_table.setRowCount(len(active_patterns))
+        if self._live_table.rowCount() != len(active_patterns):
+            self._live_table.setRowCount(len(active_patterns))
         for row, entry in enumerate(active_patterns):
-            self._live_table.setItem(row, 0, QTableWidgetItem(entry["name"]))
-            self._live_table.setItem(row, 1, QTableWidgetItem(entry["kind_label"]))
-            self._live_table.setItem(row, 2, QTableWidgetItem(f"{entry['center_lat']:.5f}, {entry['center_lon']:.5f}"))
-            self._live_table.setItem(row, 3, QTableWidgetItem(f"{entry['altitude_ft']:.0f}"))
-            self._live_table.setItem(row, 4, QTableWidgetItem(entry["dimensions_text"]))
+            identity = (
+                self._identity_registry.get(entry["marker_id"]) if self._identity_registry is not None else None
+            )
+            set_cell(self._live_table, row, 0, entry["name"], identity.color_rgb if identity else None)
+            set_cell(self._live_table, row, 1, entry["kind_label"])
+            set_cell(self._live_table, row, 2, f"{entry['center_lat']:.5f}, {entry['center_lon']:.5f}")
+            set_cell(self._live_table, row, 3, f"{entry['altitude_ft']:.0f}")
+            set_cell(self._live_table, row, 4, entry["dimensions_text"])
             diameter_km = entry.get("diameter_km")
             length_km = entry.get("length_km")
             orientation_deg = entry.get("orientation_deg")
-            self._live_table.setItem(row, 5, QTableWidgetItem(f"{diameter_km:.2f}" if diameter_km is not None else "--"))
-            self._live_table.setItem(row, 6, QTableWidgetItem(f"{length_km:.2f}" if length_km is not None else "--"))
-            self._live_table.setItem(
-                row, 7, QTableWidgetItem(f"{orientation_deg:.0f}" if orientation_deg is not None else "--")
-            )
-            self._live_table.setItem(row, 8, QTableWidgetItem(f"{entry['speed_kt']:.0f}"))
-            self._live_table.setItem(row, 9, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}"))
+            set_cell(self._live_table, row, 5, f"{diameter_km:.2f}" if diameter_km is not None else "--")
+            set_cell(self._live_table, row, 6, f"{length_km:.2f}" if length_km is not None else "--")
+            set_cell(self._live_table, row, 7, f"{orientation_deg:.0f}" if orientation_deg is not None else "--")
+            set_cell(self._live_table, row, 8, f"{entry['speed_kt']:.0f}")
+            set_cell(self._live_table, row, 9, f"{entry['route_index'] + 1} of {entry['route_len']}")
             distance = entry["distance_to_next_km"]
-            self._live_table.setItem(row, 10, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+            set_cell(self._live_table, row, 10, f"{distance:.2f}" if distance is not None else "--")
             bank_deg = entry.get("bank_deg", 0.0)
-            self._live_table.setItem(row, 11, QTableWidgetItem(f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level"))
+            set_cell(self._live_table, row, 11, f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level")
             turn_radius_km = bank_to_turn_radius_km(bank_deg, entry["speed_kt"])
-            self._live_table.setItem(
-                row, 12, QTableWidgetItem(f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
-            )
+            set_cell(self._live_table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+
+            cycle_status = entry.get("cycle_status")
+            if cycle_status is None:
+                for col in (13, 14, 15, 16, 17):
+                    set_cell(self._live_table, row, col, "--")
+            else:
+                set_cell(self._live_table, row, 13, str(cycle_status.cycle_number))
+                set_cell(self._live_table, row, 14, "RUNNING" if entry["speed_kt"] > 0 else "STOPPED")
+                set_cell(self._live_table, row, 15, format_cycle_duration(cycle_status.elapsed_in_cycle_sec))
+                set_cell(self._live_table, row, 16, format_cycle_duration(cycle_status.last_cycle_duration_sec))
+                set_cell(self._live_table, row, 17, str(cycle_status.completed_cycles))
 
     def _on_row_double_clicked(self, row: int, _column: int) -> None:
         if row < 0 or row >= len(self._active_patterns):

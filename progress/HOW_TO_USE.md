@@ -718,6 +718,16 @@ dialog doesn't have a single defining shape, so it never shows up here).
 pattern-following emitter at once without deleting any of them - a bulk
 version of the per-emitter Stop Route already in each control dialog.
 
+**Session 54 - pattern cycle/timing**: a repeating pattern's **Cycle**
+(1-based - the very first pass is Cycle 1), **Status** (RUNNING/STOPPED),
+**Elapsed** (time flown so far in the current cycle, resets to ~0 when a
+new cycle begins), **Last Duration** (how long the previous cycle took -
+blank until the first one actually finishes), and **Completed Cycles**
+now show as their own columns in Active Patterns, and the SUT's own
+**Stop SUT Pattern** status line now includes the same information
+(lap-counting already existed internally for the SUT since session 51,
+but was never actually shown anywhere before this).
+
 ## Fuel & Weather tab
 
 - **Fuel**: **Unlimited Fuel** toggle (freezes fuel burn), **Refuel All

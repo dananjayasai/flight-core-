@@ -17,7 +17,6 @@ what was asked for.
 """
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -41,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     CrossReading,
@@ -52,42 +52,6 @@ from fgcore.mapping.emitters import (
 )
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker, MarkerKind
-
-
-def _readable_text_color(rgb: tuple[int, int, int]) -> QColor:
-    """Black or white, whichever contrasts better against rgb - standard
-    relative-luminance threshold, used so an "E3" badge's own text stays
-    legible regardless of how bright/dark that emitter's assigned color
-    happens to be."""
-    r, g, b = rgb
-    luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return QColor(20, 20, 20) if luminance > 140 else QColor(245, 245, 245)
-
-
-def _set_cell(table: QTableWidget, row: int, col: int, text: str, bg_rgb: tuple[int, int, int] | None = None) -> None:
-    """Updates one cell in place instead of replacing its QTableWidgetItem
-    every call (session 54 perf fix - see refresh()'s own docstring for the
-    measured cost this was having with several airborne emitters active:
-    every telemetry sample was tearing down and recreating every cell of
-    every row, whether or not anything in it had actually changed). Only
-    touches .setText()/.setBackground() when the new value actually
-    differs from what's already displayed - QTableWidgetItem has no cheap
-    way to ask "would this change anything", so the comparison happens
-    here instead."""
-    item = table.item(row, col)
-    if item is None:
-        item = QTableWidgetItem(text)
-        table.setItem(row, col, item)
-    elif item.text() != text:
-        item.setText(text)
-    if bg_rgb is not None:
-        color = QColor(*bg_rgb)
-        if item.background().color() != color:
-            item.setBackground(QBrush(color))
-            item.setForeground(_readable_text_color(bg_rgb))
-    elif item.background() != QBrush():
-        item.setBackground(QBrush())
-        item.setForeground(QBrush())
 
 _TABLE_COLUMNS = (
     "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)",
@@ -709,16 +673,16 @@ class EmittersPanel(QWidget):
             # "Unique ID/number... combine emitter ID + name + color" -
             # not color alone), a plain 1-based row number for everything
             # else (unchanged from before this session).
-            _set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
-            _set_cell(self._table, row, 1, marker.kind.display_name)
-            _set_cell(self._table, row, 2, marker.name)
-            _set_cell(self._table, row, 3, f"{marker.lat:.5f}")
-            _set_cell(self._table, row, 4, f"{marker.lon:.5f}")
-            _set_cell(self._table, row, 5, f"{state['altitude_ft']:.0f}" if state else "--")
-            _set_cell(self._table, row, 6, f"{state['heading_deg']:.0f}" if state else "--")
-            _set_cell(self._table, row, 7, f"{state['speed_kt']:.0f}" if state else "--")
-            _set_cell(self._table, row, 8, f"{reading.range_km:.2f}")
-            _set_cell(self._table, row, 9, f"{reading.aoa_deg:+.1f}")
+            set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
+            set_cell(self._table, row, 1, marker.kind.display_name)
+            set_cell(self._table, row, 2, marker.name)
+            set_cell(self._table, row, 3, f"{marker.lat:.5f}")
+            set_cell(self._table, row, 4, f"{marker.lon:.5f}")
+            set_cell(self._table, row, 5, f"{state['altitude_ft']:.0f}" if state else "--")
+            set_cell(self._table, row, 6, f"{state['heading_deg']:.0f}" if state else "--")
+            set_cell(self._table, row, 7, f"{state['speed_kt']:.0f}" if state else "--")
+            set_cell(self._table, row, 8, f"{reading.range_km:.2f}")
+            set_cell(self._table, row, 9, f"{reading.aoa_deg:+.1f}")
             # Roll/turn radius (session 33's bank_deg, session 37's own
             # user ask: "roll pitch and turn radius of all emitters being
             # added" as first-class columns here, not only in a control
@@ -733,9 +697,9 @@ class EmittersPanel(QWidget):
             bank_deg = state.get("bank_deg", 0.0) if state else None
             speed_kt = state.get("speed_kt", 0.0) if state else 0.0
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
-            _set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
-            _set_cell(self._table, row, 11, "0.0" if state else "--")
-            _set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
+            set_cell(self._table, row, 11, "0.0" if state else "--")
+            set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
 
     def clear(self) -> None:
         self._readings = []
@@ -816,12 +780,12 @@ class EmittersPanel(QWidget):
             self._active_routes_table.setRowCount(len(active_routes))
         for row, entry in enumerate(active_routes):
             identity = self._identity_registry.get(entry["marker_id"]) if self._identity_registry is not None else None
-            _set_cell(self._active_routes_table, row, 0, entry["name"], identity.color_rgb if identity else None)
-            _set_cell(self._active_routes_table, row, 1, f"{entry['route_index'] + 1} of {entry['route_len']}")
-            _set_cell(self._active_routes_table, row, 2, f"{entry['speed_kt']:.0f}")
-            _set_cell(self._active_routes_table, row, 3, "Yes" if entry["repeat"] else "No")
+            set_cell(self._active_routes_table, row, 0, entry["name"], identity.color_rgb if identity else None)
+            set_cell(self._active_routes_table, row, 1, f"{entry['route_index'] + 1} of {entry['route_len']}")
+            set_cell(self._active_routes_table, row, 2, f"{entry['speed_kt']:.0f}")
+            set_cell(self._active_routes_table, row, 3, "Yes" if entry["repeat"] else "No")
             distance = entry["distance_to_next_km"]
-            _set_cell(self._active_routes_table, row, 4, f"{distance:.2f}" if distance is not None else "--")
+            set_cell(self._active_routes_table, row, 4, f"{distance:.2f}" if distance is not None else "--")
 
     def refresh_cross_readings(self, cross_readings: list[CrossReading]) -> None:
         """Populates the Emitter Cross-Reference table - rebuilt by
@@ -839,15 +803,15 @@ class EmittersPanel(QWidget):
         for row, reading in enumerate(cross_readings):
             identity_a = self._identity_registry.get(reading.marker_a.id) if self._identity_registry is not None else None
             identity_b = self._identity_registry.get(reading.marker_b.id) if self._identity_registry is not None else None
-            _set_cell(self._cross_table, row, 0, reading.marker_a.name, identity_a.color_rgb if identity_a else None)
-            _set_cell(self._cross_table, row, 1, reading.marker_b.name, identity_b.color_rgb if identity_b else None)
-            _set_cell(self._cross_table, row, 2, f"{reading.range_km:.2f}")
-            _set_cell(self._cross_table, row, 3, f"{reading.bearing_a_to_b_deg:.1f}")
-            _set_cell(self._cross_table, row, 4, f"{reading.bearing_b_to_a_deg:.1f}")
+            set_cell(self._cross_table, row, 0, reading.marker_a.name, identity_a.color_rgb if identity_a else None)
+            set_cell(self._cross_table, row, 1, reading.marker_b.name, identity_b.color_rgb if identity_b else None)
+            set_cell(self._cross_table, row, 2, f"{reading.range_km:.2f}")
+            set_cell(self._cross_table, row, 3, f"{reading.bearing_a_to_b_deg:.1f}")
+            set_cell(self._cross_table, row, 4, f"{reading.bearing_b_to_a_deg:.1f}")
             aoa_a = reading.aoa_from_a_deg
             aoa_b = reading.aoa_from_b_deg
-            _set_cell(self._cross_table, row, 5, f"{aoa_a:+.1f}" if aoa_a is not None else "--")
-            _set_cell(self._cross_table, row, 6, f"{aoa_b:+.1f}" if aoa_b is not None else "--")
+            set_cell(self._cross_table, row, 5, f"{aoa_a:+.1f}" if aoa_a is not None else "--")
+            set_cell(self._cross_table, row, 6, f"{aoa_b:+.1f}" if aoa_b is not None else "--")
 
     def airborne_emitter_names(self) -> dict[int, str]:
         """marker_id -> name for every currently-placed airborne emitter,

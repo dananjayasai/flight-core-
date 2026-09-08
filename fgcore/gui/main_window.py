@@ -97,8 +97,10 @@ from fgcore.mapping.emitters import (
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
     interpolate_recorded_trajectory,
+    format_cycle_duration,
     min_achievable_turn_radius_km,
     nearest_full_loop_tangent_km,
+    pattern_cycle_status,
     position_at_elapsed_time,
     project_onto_path_tracked_km,
     racetrack_flight_path,
@@ -639,6 +641,7 @@ class MainWindow(QMainWindow):
         self._emitter_identity_registry = EmitterIdentityRegistry()
         self._map_panel.map_view.set_identity_registry(self._emitter_identity_registry)
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
+        self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = AppSettingsStore(DB_PATH)
         # marker_id -> {"slot": int, "lat": float, "lon": float,
         # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
@@ -2810,8 +2813,22 @@ class MainWindow(QMainWindow):
             if joining_pattern
             else f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
         )
+        # Session 54, user ask: "add accurate pattern timing... When a
+        # repeating pattern starts another cycle, do not hide the timing
+        # information" - laps_completed (session 51) was already tracked
+        # but never actually surfaced anywhere in the UI until now.
+        cycle_status = pattern_cycle_status(
+            pattern["laps_completed"], path_progress_km, total_path_length_km, pattern["speed_kt"], pattern["repeat"],
+        )
+        cycle_status_text = (
+            f"Cycle {cycle_status.cycle_number}" + (" (repeating)" if cycle_status.repeating else " (single pass)")
+            + f" - Elapsed {format_cycle_duration(cycle_status.elapsed_in_cycle_sec)}"
+            + f" - Last {format_cycle_duration(cycle_status.last_cycle_duration_sec)}"
+            + f" - Completed {cycle_status.completed_cycles}"
+        )
         self._patterns_panel.set_sut_pattern_status(
-            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - {speed_status} - {progress_status}"
+            f"Flying {pattern['kind_label']} with SUT - {pattern['dims_text']} - {speed_status} - "
+            f"{progress_status} - {cycle_status_text}"
         )
 
     def _on_clear_sut_pattern(self) -> None:
@@ -3017,12 +3034,38 @@ class MainWindow(QMainWindow):
             segments = state.get("segments")
             if segments:
                 elapsed_sec = now - state["path_start_time"]
+                speed_kt_for_cycle = state["speed_kt"]
                 new_lat, new_lon, new_heading, new_index, reached_final = position_at_elapsed_time(
                     state["path_start_lat"], state["path_start_lon"], state["path_start_heading_deg"],
                     segments, state["speed_kt"], elapsed_sec, repeat=state["route_repeat"],
                 )
                 state["route_index"] = new_index
                 state["heading_deg"] = new_heading
+                # Session 54 - pattern cycle/timing info (see
+                # pattern_cycle_status's own docstring for the full
+                # rationale) - derived purely from elapsed_sec/segments/
+                # speed_kt_for_cycle (captured above, before reached_final
+                # can zero state["speed_kt"] below), no new persisted
+                # "when did this cycle start" clock of its own. An
+                # airborne emitter's path is flown as an exact elapsed-
+                # time evaluation (position_at_elapsed_time), so
+                # laps_completed here is an exact floor-division, not an
+                # accumulated/estimated count.
+                total_length_km = sum(segment_length_km(s) for s in segments)
+                cycle_duration_sec = sum(segment_duration_sec(s, speed_kt_for_cycle) for s in segments)
+                if state["route_repeat"] and 0 < cycle_duration_sec < float("inf"):
+                    laps_completed = int(elapsed_sec // cycle_duration_sec)
+                    elapsed_in_cycle_sec = elapsed_sec % cycle_duration_sec
+                else:
+                    laps_completed = 1 if reached_final else 0
+                    elapsed_in_cycle_sec = cycle_duration_sec if reached_final else elapsed_sec
+                path_progress_km = (
+                    total_length_km * (elapsed_in_cycle_sec / cycle_duration_sec)
+                    if 0 < cycle_duration_sec < float("inf") else 0.0
+                )
+                state["cycle_status"] = pattern_cycle_status(
+                    laps_completed, path_progress_km, total_length_km, speed_kt_for_cycle, state["route_repeat"],
+                )
                 if reached_final:
                     state["speed_kt"] = 0.0
                 # Coordinated-turn bank angle for whichever segment it's
@@ -3094,6 +3137,7 @@ class MainWindow(QMainWindow):
                         "route_len": len(segments),
                         "distance_to_next_km": distance_to_next_km,
                         "bank_deg": bank_deg,
+                        "cycle_status": state.get("cycle_status"),
                     })
             self._emitters_panel.push_live_update(
                 marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],

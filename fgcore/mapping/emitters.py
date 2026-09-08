@@ -307,6 +307,85 @@ def segment_duration_sec(segment: Segment, speed_kt: float) -> float:
     return segment_length_km(segment) / speed_kmh * 3600.0
 
 
+@dataclass(frozen=True)
+class PatternCycleStatus:
+    """Live pattern-timing/cycle-count info (session 54, user ask: "add
+    accurate pattern timing for both airborne emitters and SUT... Cycle:
+    4, Status: RUNNING, Elapsed: 00:47.32, Last Duration: 01:45.46,
+    Completed Cycles: 3... when a repeating pattern starts another cycle,
+    do not hide the timing information"). Deliberately a pure function of
+    already-tracked state (laps_completed, path_progress_km,
+    total_path_length_km, speed_kt) rather than new persisted timer state
+    of its own - both the SUT (MainWindow._sut_pattern's existing
+    laps_completed, session 51) and an airborne emitter (derived fresh
+    every tick from its own exact elapsed-time evaluation - see
+    pattern_cycle_status's own docstring) already have everything this
+    needs, so there's no second "when did this cycle start" clock to drift
+    out of sync with the path-following logic that already exists.
+
+    cycle_number: 1-based - the very first pass is "Cycle 1", not 0.
+    completed_cycles: laps_completed itself, unchanged (0 until the first
+    full lap actually finishes).
+    elapsed_in_cycle_sec: time flown so far in the CURRENT (still in
+    progress) cycle - resets to ~0 the instant a new cycle begins, per the
+    user's own "reset the current-cycle timer while preserving the
+    previous cycle's duration" ask.
+    cycle_duration_sec: how long one full lap takes at speed_kt - None for
+    a stopped pattern (speed_kt <= 0, nothing to divide by) or a
+    non-repeating one that hasn't finished its single pass yet.
+    last_cycle_duration_sec: cycle_duration_sec once at least one cycle
+    has completed, else None ("Last Duration" has no real value yet, not
+    a fabricated 0:00) - since every cycle of an exact closed-form path
+    flown at a constant speed takes the identical duration, this doesn't
+    need its own separate "remember the previous cycle's actual timing"
+    state either.
+    repeating: echoes the pattern's own repeat flag, so a display can show
+    "Cycle 1 (single pass)" instead of implying more cycles are coming."""
+
+    cycle_number: int
+    completed_cycles: int
+    elapsed_in_cycle_sec: float
+    cycle_duration_sec: float | None
+    last_cycle_duration_sec: float | None
+    repeating: bool
+
+
+def pattern_cycle_status(
+    laps_completed: int, path_progress_km: float, total_path_length_km: float, speed_kt: float, repeat: bool
+) -> PatternCycleStatus:
+    """See PatternCycleStatus's own docstring for the fields and why this
+    needs no new persisted state. total_path_length_km <= 0 (a
+    zero-length/degenerate path - shouldn't normally happen, but a
+    negative-dimension pattern config could produce one) or speed_kt <= 0
+    (stopped) both return a "nothing timed yet" status rather than
+    dividing by zero."""
+    if speed_kt <= 0 or total_path_length_km <= 0:
+        return PatternCycleStatus(
+            cycle_number=laps_completed + 1, completed_cycles=laps_completed,
+            elapsed_in_cycle_sec=0.0, cycle_duration_sec=None, last_cycle_duration_sec=None, repeating=repeat,
+        )
+    speed_kmh = speed_kt * _KT_TO_KMH
+    cycle_duration_sec = total_path_length_km / speed_kmh * 3600.0
+    elapsed_in_cycle_sec = path_progress_km / speed_kmh * 3600.0
+    return PatternCycleStatus(
+        cycle_number=laps_completed + 1,
+        completed_cycles=laps_completed,
+        elapsed_in_cycle_sec=elapsed_in_cycle_sec,
+        cycle_duration_sec=cycle_duration_sec,
+        last_cycle_duration_sec=cycle_duration_sec if laps_completed > 0 else None,
+        repeating=repeat,
+    )
+
+
+def format_cycle_duration(seconds: float | None) -> str:
+    """mm:ss.cc (matches the user's own example format, "00:47.32") - "--"
+    for None (nothing timed yet)."""
+    if seconds is None:
+        return "--"
+    minutes, remainder = divmod(max(0.0, seconds), 60.0)
+    return f"{int(minutes):02d}:{remainder:05.2f}"
+
+
 def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
     """Coordinated-turn bank angle a real aircraft would need to hold to
     fly segment's own turn radius at speed_kt - straight segments, a

@@ -7,6 +7,53 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 54, milestone 2) - Pattern execution timing/cycle tracking for both SUT and airborne emitters, shared table-refresh perf helper
+
+Continuation of the same session's multi-part optimization brief (section
+4: "Add accurate pattern timing for BOTH airborne emitters and SUT...
+Cycle: 4, Status: RUNNING, Elapsed: 00:47.32, Last Duration: 01:45.46,
+Completed Cycles: 3").
+
+**New `fgcore/mapping/emitters.py`: `PatternCycleStatus`/
+`pattern_cycle_status`/`format_cycle_duration`.** Deliberately a pure
+function of state BOTH sides already track (laps_completed, path
+progress, total path length, speed) rather than a new persisted "when did
+this cycle start" clock of its own - the SUT's own `laps_completed` has
+existed since session 51 but was never actually shown anywhere in the UI
+until now; an airborne emitter's laps_completed is derived fresh every
+tick via exact floor-division against its own closed-form elapsed-time
+evaluation (no accumulated drift, since the underlying path evaluation
+was already exact).
+
+**Wired in two places:**
+- The SUT's own **Stop SUT Pattern** status line (Patterns tab) now
+  includes Cycle/Elapsed/Last Duration/Completed Cycles alongside the
+  existing dimensions/speed/cross-track readout.
+- The **Active Patterns** table (airborne emitters, Patterns tab) gained
+  5 new columns: Cycle, Status, Elapsed, Last Duration, Completed Cycles.
+
+**New `fgcore/gui/widgets/table_utils.py`** - extracted the in-place
+`set_cell` helper (session 54 milestone 1's EmittersPanel perf fix) into
+its own shared module instead of leaving a private copy in
+emitters_panel.py, so PatternsPanel's own Active Patterns table (also
+rebuilt every airborne-emitter tick, same perf class as the tables
+milestone 1 already fixed) gets the identical in-place-update treatment
+rather than a second, possibly-drifting copy of the same logic. Also
+gave the Active Patterns table's Name column the same per-emitter
+identity color (session 54 milestone 1's EmitterIdentityRegistry) as
+every other table.
+
+New `test_pattern_cycle_status.py` (5 cases: the pure function's cycle-2
+mid-way/cycle-1-no-history/stopped-pattern-no-divide-by-zero behavior,
+format_cycle_duration's mm:ss.cc formatting, and an end-to-end real-tick
+test confirming a repeating circle pattern's cycle count actually
+increments correctly after 2.5 simulated laps with no drift).
+
+Full regression suite: 60/63 scripts green, same 3 pre-existing
+unrelated stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-08 (session 54) - Milestone 1 of the multi-emitter optimization pass: per-emitter identity/color/legend, chase-view lifecycle fix, emitter-table perf fix, export column trim
 
 **User ask**: an 18-section brief covering emitter identity/color, map
