@@ -7,6 +7,122 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 54) - Milestone 1 of the multi-emitter optimization pass: per-emitter identity/color/legend, chase-view lifecycle fix, emitter-table perf fix, export column trim
+
+**User ask**: an 18-section brief covering emitter identity/color, map
+layering, turn-radius accuracy, pattern timing, logging performance,
+replay smoothness, chase view, and Emitters-tab performance at 8+
+emitters - "inspect the existing architecture first... do not blindly
+rewrite working systems." This session inspected every area named before
+touching anything (see each item below for what was actually found), then
+implemented and tested the highest-confidence, most clearly-broken items
+as a first, independently-committed milestone - the rest are listed as
+still open at the bottom, not silently dropped.
+
+**1. Per-emitter identity (E1/E2/E3...) + stable per-instance color +
+map legend - real gap confirmed by reading the code, not assumed.**
+Before this session, EVERY airborne emitter shared exactly one color
+(`_MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]` in map_view.py) for its
+marker glyph, its trail, AND its planned-pattern preview - two or more
+emitters on the map were genuinely indistinguishable from each other, not
+just hard to tell apart. New `fgcore/mapping/emitter_identity.py`
+(`EmitterIdentityRegistry`) assigns each airborne emitter a permanent
+"E<n>" label and one of 12 mutually-distinct colors (cycling with reduced
+lightness past 12) the instant it's created, kept stable for its entire
+lifetime even as other emitters are added/removed around it - one shared
+instance (`MainWindow._emitter_identity_registry`) consumed by map_view.py
+(marker/trail/pattern-preview color + "E<n> name" label) and
+emitters_panel.py (an "E<n>" badge with matching background in the "#"
+column of the main table, plus the Active Routes/Cross-Reference tables'
+Name columns) - one source of truth, not independently-computed colors
+that could drift apart. Added a dynamic map legend (top-right overlay:
+AIRBORNE EMITTERS with each E<n>/name/color swatch, SUT, PATHS) that only
+appears once there's something to explain. Verified via a 5-emitter
+offscreen map screenshot - 5 visibly distinct marker/trail/legend colors,
+SUT still visually distinct from all of them.
+
+**2. Emitters-tab performance at several emitters active - real, measured
+bug, matches the user's own reported symptom exactly.** Found by reading
+`EmittersPanel.refresh`/`refresh_active_routes`/`refresh_cross_readings`:
+every one of them called `QTableWidgetItem(...)` fresh for every cell of
+every row on every call, with NO change detection - `refresh` is called
+from `_on_sample`, i.e. once per telemetry packet (10Hz default), so with
+8 airborne emitters that was ~1000+ new QTableWidgetItem allocations a
+second for the main table alone, plus the Cross-Reference table's O(n^2)
+row count (28 pairs at 8 emitters) rebuilt the same way every 250ms. This
+is exactly "with approximately 8 emitters: scrolling becomes slow...
+controls respond with noticeable delay." Fixed with a shared `_set_cell`
+helper that updates a cell's text/background in place and is a no-op when
+nothing actually changed, plus a row-count guard so `setRowCount` itself
+only fires when the count changes. No columns removed, no functionality
+changed - same data, same three tables, cheaper to keep in sync.
+
+**3. Chase-view lifecycle bug - real bug, found by inspection.** User
+report: chase view "producing an error for emitters... check camera
+target lifecycle, emitter creation/removal." Found it:
+`_on_marker_remove_requested` cleared a removed emitter's FlightGear slot
+(parking its model at 0,0) but never checked whether that slot was the
+one the chase view was currently pointed at - removing the emitter you
+were actively viewing left FlightGear's camera locked onto a slot that
+had just been zeroed out, with no way back except manually cycling views.
+Fixed by tracking which emitter (if any) is currently chased
+(`_chased_emitter_marker_id`) and automatically switching back to the
+default view when THAT specific emitter is removed (verified: removing a
+*different*, non-chased emitter correctly leaves the view alone) - also
+cleared on disconnect. New `test_emitter_identity_and_chase_reset.py` (4
+cases) covers both this and the identity-stability behavior above.
+
+**4. Export column trim** - user ask: "Remove the wall time, fuel and on
+ground we dont need that to be logged wasting resources." Removed from
+`fgcore/flightlog/exporters.py`'s `EXPORT_COLUMNS` (the exported CSV/
+Excel/text report) specifically - NOT from the underlying database or
+live logging path, since `wall_time` there is what session Replay's own
+time-based playback is built on; removing it from the database would have
+broken replay. `sim_time_sec` already gives every exported row its own
+time reference.
+
+**Investigated and found to be ALREADY CORRECT, not touched (avoiding the
+"blindly rewrite working systems" trap the brief itself warned against):**
+- Section 3's "turn-radius/motion analysis is incorrect... treats emitter
+  as a simple 2D point" - read `fgcore/mapping/emitters.py`'s
+  `compute_bank_deg`/`bank_to_turn_radius_km` (the standard coordinated-
+  turn relation, R = v^2/(g*tan(bank)) - the exact same physics
+  `models/telemetry.py`'s SUT-side `_turn_radius_ft` already uses, just
+  inverted) and `exporters.py`'s Turn Analysis sheet (already uses
+  `bank_to_turn_radius_km` for emitters, not a naive point-to-point
+  curvature fit). This is already aircraft-motion-based, not a 2D-point
+  approximation - no change made.
+- Section 10's "pattern geometry... crude point-to-point approximations" -
+  `circle_flight_path`/`racetrack_flight_path`/`position_at_elapsed_time`
+  already generate exact closed-form arcs/lines (Segment dataclass,
+  radius-based turns), evaluated directly from elapsed time rather than
+  accumulated tick-by-tick - already smooth, no polygonal artifacts.
+- Section 5's "logging... noticeable delays... must run
+  asynchronously" - `fgcore/flightlog/logger.py`'s `FlightLogger` already
+  runs on its own QThread with a queue and a background flush (1s or 50
+  samples), fully decoupled from the UI/telemetry threads - already
+  matches the requested architecture.
+
+**Still open for a future session** (not silently dropped - each is a
+real, separate piece of work): pattern execution timing/cycle-count live
+UI (section 4); replay interpolation between recorded samples at high
+playback speed (section 7); replay per-layer visibility toggles / LIVE-
+REPLAY-BOTH display mode (section 8); further Emitters-tab UI work beyond
+the table-rebuild fix above (section 12's lazy-creation/throttled-refresh
+suggestions); explicit data-rate vs UI-rate separation as a named pattern
+elsewhere in the app (section 13); a single-source-of-truth audit beyond
+what this session's identity registry already established (section 14);
+and the 8-emitter performance/hardware report (section 15/17) - wants a
+real timed run with 8 live airborne emitters, not a synthetic estimate.
+
+Full regression suite (scratchpad's 62 offscreen test scripts): 59 green,
+same 3 pre-existing unrelated stale-script failures as every session
+since 38 (all confirmed still caused by the same pre-session-33 bank_deg
+row-shape mismatch or an unrelated stale test fixture, not by anything
+touched this session).
+
+---
+
 ## 2026-09-08 (session 53) - Whole-app UI/UX redesign: "Night Glass Cockpit" theme, animated collapsible sections
 
 **User ask**: "improve the UI make it professional way like a senior UI/UX

@@ -25,6 +25,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import QMenu, QWidget
 
 from fgcore.mapping import web_mercator
+from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
 
 # (menu label, MarkerKind) for the right-click "Add Emitter" submenu -
@@ -225,6 +226,15 @@ class MapView(QWidget):
         self._show_aircraft_trail = True
         self._show_emitter_trails = True
         self._show_markers = True
+        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
+        # owns (see fgcore/mapping/emitter_identity.py's own module
+        # docstring). None until set_identity_registry is called; every
+        # airborne emitter falls back to the old shared kind-level color
+        # (_MARKER_COLORS[EMITTER_AIRBORNE]) until then, same as before
+        # this session - so a caller that never wires this up (e.g. an
+        # older test) keeps working exactly as it did.
+        self._identity_registry: EmitterIdentityRegistry | None = None
+        self._show_legend = True
         # "Lock Map" - disables wheel-zoom and drag-pan so the view can't be
         # nudged by an accidental scroll/drag; +/- buttons and Reset
         # View/Center on Aircraft still work, since those are deliberate.
@@ -449,6 +459,35 @@ class MapView(QWidget):
     def set_show_markers(self, enabled: bool) -> None:
         self._show_markers = enabled
         self._invalidate_static()
+
+    def set_identity_registry(self, registry: EmitterIdentityRegistry) -> None:
+        """Called once by MainWindow right after constructing both this
+        view and its shared EmitterIdentityRegistry - see that class's own
+        module docstring for why one shared instance, not a color this
+        view would otherwise compute independently from emitters_panel.py.
+        Markers/trails/pattern previews are part of the static layer's
+        cache (see _rebuild_static_layer) - invalidated here so a registry
+        swap (there's normally only ever one, but tests construct fresh
+        ones) is reflected immediately instead of waiting for the next
+        unrelated repaint trigger."""
+        self._identity_registry = registry
+        self._invalidate_static()
+
+    def set_show_legend(self, enabled: bool) -> None:
+        self._show_legend = enabled
+        self.update()
+
+    def _emitter_color(self, marker_id: int | None) -> QColor:
+        """The color an airborne emitter's marker glyph/trail/pattern
+        preview should paint in - its own stable per-instance color if
+        assigned (session 54), otherwise the old shared kind-level default
+        (every airborne emitter looked identical before this session -
+        see emitter_identity.py's own module docstring for why that was a
+        real, reported problem, not a style preference)."""
+        identity = self._identity_registry.get(marker_id) if self._identity_registry is not None and marker_id is not None else None
+        if identity is not None:
+            return QColor(*identity.color_rgb)
+        return _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
 
     def reset_view(self) -> None:
         b = self._background_bounds or _NEUTRAL_BOUNDS
@@ -767,6 +806,8 @@ class MapView(QWidget):
         self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_scale_bar(painter)
+        if self._show_legend:
+            self._paint_legend(painter)
 
     def _rebuild_static_layer(self) -> None:
         pixmap = QPixmap(self.size())
@@ -941,13 +982,13 @@ class MapView(QWidget):
     def _paint_emitter_trails(self, painter: QPainter) -> None:
         """One independent trail per airborne emitter (session 19) - same
         fading-line technique as the aircraft's own _paint_trail, just
-        looped over every emitter's own deque and drawn in the airborne-
-        emitter marker color (_MARKER_COLORS[EMITTER_AIRBORNE]) instead of
-        the aircraft trail's color, so it's visually obvious which line
-        belongs to the aircraft and which to a given emitter even with
-        several on screen at once."""
-        color = _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
-        for trail in self._emitter_trails.values():
+        looped over every emitter's own deque. Session 54: each trail now
+        paints in ITS OWN emitter's stable assigned color (_emitter_color)
+        instead of one shared color for every airborne emitter - two
+        emitters' trails used to be genuinely indistinguishable from each
+        other, not just from the aircraft's."""
+        for marker_id, trail in self._emitter_trails.items():
+            color = self._emitter_color(marker_id)
             self._paint_point_trail(painter, trail, color.red(), color.green(), color.blue())
 
     def _paint_point_trail(self, painter: QPainter, raw_points, red: int, green: int, blue: int) -> None:
@@ -1130,8 +1171,14 @@ class MapView(QWidget):
         come) so a marker glyph is never hidden underneath a preview line."""
         if self._sut_pattern_preview:
             self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
-        for points in self._emitter_pattern_previews.values():
-            self._paint_pattern_outline(painter, points, QColor(120, 200, 255))
+        # Session 54: each emitter's planned-pattern preview now paints in
+        # THAT emitter's own stable assigned color (_emitter_color) rather
+        # than one shared cyan-blue for every emitter's preview - matching
+        # its own trail/marker color so "which dashed line belongs to
+        # which solid trail" is answerable at a glance with several
+        # patterns running at once, not just one.
+        for marker_id, points in self._emitter_pattern_previews.items():
+            self._paint_pattern_outline(painter, points, self._emitter_color(marker_id))
 
     def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor) -> None:
         if len(points) < 2:
@@ -1162,7 +1209,13 @@ class MapView(QWidget):
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue
-            color = _MARKER_COLORS[marker.kind]
+            # Session 54: an airborne emitter with an assigned identity
+            # paints in ITS OWN stable color, matching its own trail/
+            # pattern preview - every other marker kind is unaffected
+            # (still one shared color per kind, unchanged from before).
+            is_airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
+            identity = self._identity_registry.get(marker.id) if is_airborne and self._identity_registry is not None else None
+            color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[marker.kind]
 
             if marker.kind.is_emitter and marker.range_km:
                 # Approximation: uses the view's center latitude for local
@@ -1185,7 +1238,12 @@ class MapView(QWidget):
             if marker.kind is MarkerKind.AIRPORT and self._zoom < _AIRPORT_LABEL_MIN_ZOOM:
                 continue
             painter.setPen(QPen(QColor(230, 230, 230)))
-            painter.drawText(pos + QPointF(9, 4), marker.name)
+            # "E<n> <name>" for an identified airborne emitter (user ask:
+            # "Do NOT rely only on color... always combine Emitter ID +
+            # name + color") - just the name for everything else, same as
+            # before this session.
+            label = f"{identity.label} {marker.name}" if identity is not None else marker.name
+            painter.drawText(pos + QPointF(9, 4), label)
 
     @staticmethod
     def _draw_marker_glyph(painter: QPainter, kind: MarkerKind, pos: QPointF) -> None:
@@ -1239,6 +1297,69 @@ class MapView(QWidget):
         painter.drawLine(QPointF(x0, y - 5), QPointF(x0, y + 5))
         painter.drawLine(QPointF(x1, y - 5), QPointF(x1, y + 5))
         painter.drawText(QPointF(x0, y - 8), f"{bar_km:.0f} km")
+
+    def _paint_legend(self, painter: QPainter) -> None:
+        """Dynamic map legend (session 54, user ask: "add a dynamic map
+        legend showing... AIRBORNE EMITTERS: E1 - Pattern Name... SUT...
+        PATHS: Planned Pattern, Actual Trail") - fixed screen-space
+        overlay, top-right, drawn last so it's never hidden underneath the
+        map/markers. Skipped entirely (no emitters, no aircraft, nothing
+        to explain) rather than showing an empty box - see this method's
+        own early-return below."""
+        airborne = [m for m in self._markers if m.kind is MarkerKind.EMITTER_AIRBORNE]
+        if not airborne and not self._has_aircraft:
+            return
+
+        font = QFont()
+        font.setPointSize(8)
+        header_font = QFont(font)
+        header_font.setBold(True)
+
+        rows: list[tuple[str, QColor, bool]] = []  # (text, color, is_header)
+        if airborne:
+            rows.append(("AIRBORNE EMITTERS", QColor(200, 210, 225), True))
+            for marker in airborne:
+                identity = self._identity_registry.get(marker.id) if self._identity_registry is not None else None
+                color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
+                label = identity.label if identity is not None else "E?"
+                rows.append((f"{label} — {marker.name}", color, False))
+        if self._has_aircraft:
+            rows.append(("SUT", QColor(200, 210, 225), True))
+            rows.append(("SUT — Main Aircraft", QColor(255, 255, 255), False))
+        rows.append(("PATHS", QColor(200, 210, 225), True))
+        rows.append(("Planned Pattern (dashed)", QColor(180, 190, 205), False))
+        rows.append(("Actual Trail (solid)", QColor(180, 190, 205), False))
+
+        line_h = 15
+        padding = 10
+        swatch_w = 10
+        metrics_font = QFont(font)
+        painter.setFont(metrics_font)
+        text_width = max(painter.fontMetrics().horizontalAdvance(text) for text, _color, _header in rows)
+        width = padding * 2 + swatch_w + 6 + text_width
+        height = padding * 2 + line_h * len(rows)
+        x0 = self.width() - width - 12
+        y0 = 12
+
+        painter.save()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(QColor(10, 16, 24, 210)))
+        painter.drawRoundedRect(QRectF(x0, y0, width, height), 6, 6)
+
+        y = y0 + padding + 10
+        for text, color, is_header in rows:
+            painter.setFont(header_font if is_header else font)
+            if is_header:
+                painter.setPen(QPen(color))
+                painter.drawText(QPointF(x0 + padding, y), text)
+            else:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(color))
+                painter.drawEllipse(QPointF(x0 + padding + swatch_w / 2, y - 4), swatch_w / 2, swatch_w / 2)
+                painter.setPen(QPen(QColor(225, 230, 238)))
+                painter.drawText(QPointF(x0 + padding + swatch_w + 6, y), text)
+            y += line_h
+        painter.restore()
 
 
 def _star_polygon(cx: float, cy: float, outer_r: float, inner_r: float, points: int = 5) -> QPolygonF:

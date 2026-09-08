@@ -17,6 +17,7 @@ what was asked for.
 """
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     CrossReading,
     EmitterReading,
@@ -50,6 +52,42 @@ from fgcore.mapping.emitters import (
 )
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker, MarkerKind
+
+
+def _readable_text_color(rgb: tuple[int, int, int]) -> QColor:
+    """Black or white, whichever contrasts better against rgb - standard
+    relative-luminance threshold, used so an "E3" badge's own text stays
+    legible regardless of how bright/dark that emitter's assigned color
+    happens to be."""
+    r, g, b = rgb
+    luminance = 0.299 * r + 0.587 * g + 0.114 * b
+    return QColor(20, 20, 20) if luminance > 140 else QColor(245, 245, 245)
+
+
+def _set_cell(table: QTableWidget, row: int, col: int, text: str, bg_rgb: tuple[int, int, int] | None = None) -> None:
+    """Updates one cell in place instead of replacing its QTableWidgetItem
+    every call (session 54 perf fix - see refresh()'s own docstring for the
+    measured cost this was having with several airborne emitters active:
+    every telemetry sample was tearing down and recreating every cell of
+    every row, whether or not anything in it had actually changed). Only
+    touches .setText()/.setBackground() when the new value actually
+    differs from what's already displayed - QTableWidgetItem has no cheap
+    way to ask "would this change anything", so the comparison happens
+    here instead."""
+    item = table.item(row, col)
+    if item is None:
+        item = QTableWidgetItem(text)
+        table.setItem(row, col, item)
+    elif item.text() != text:
+        item.setText(text)
+    if bg_rgb is not None:
+        color = QColor(*bg_rgb)
+        if item.background().color() != color:
+            item.setBackground(QBrush(color))
+            item.setForeground(_readable_text_color(bg_rgb))
+    elif item.background() != QBrush():
+        item.setBackground(QBrush())
+        item.setForeground(QBrush())
 
 _TABLE_COLUMNS = (
     "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)",
@@ -449,6 +487,15 @@ class EmittersPanel(QWidget):
         # it, if any - push_live_update() looks a dialog up here rather
         # than MainWindow needing to track dialog instances itself.
         self._open_control_dialogs: dict[int, AirborneEmitterControlDialog] = {}
+        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
+        # owns (see fgcore/mapping/emitter_identity.py's own module
+        # docstring for why this is one shared instance, not a color this
+        # panel would otherwise have to compute independently from
+        # map_view.py's own copy). None until MainWindow calls
+        # set_identity_registry right after constructing both - every "#"
+        # cell just shows a plain row number until then, same as before
+        # this session.
+        self._identity_registry: EmitterIdentityRegistry | None = None
 
         # -- FlightGear setup (needed once, for the airborne emitter
         # script) --------------------------------------------------------
@@ -617,6 +664,13 @@ class EmittersPanel(QWidget):
 
     # -- live table -----------------------------------------------------------
 
+    def set_identity_registry(self, registry: EmitterIdentityRegistry) -> None:
+        """Called once by MainWindow right after constructing both this
+        panel and its shared EmitterIdentityRegistry - see that class's own
+        module docstring for why one shared instance, not a color this
+        panel would otherwise compute independently from map_view.py."""
+        self._identity_registry = registry
+
     def refresh(self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None) -> None:
         """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
@@ -625,24 +679,46 @@ class EmittersPanel(QWidget):
         registered there) show "--" for them instead. Kept as
         self._airborne_state too, so _on_row_double_clicked can open the
         control dialog pre-filled with the real last-known values instead
-        of placeholder defaults."""
+        of placeholder defaults.
+
+        Session 54 perf fix: called from MainWindow._on_sample, i.e. once
+        per telemetry packet (10Hz default) - with several airborne
+        emitters active this used to call QTableWidgetItem(...) for every
+        cell of every row on every single call (a full table teardown/
+        rebuild 10 times a second, scaling with emitter count), which is
+        exactly the "scrolling becomes slow... controls respond with
+        noticeable delay" lag reported with ~8 emitters live. Now updates
+        each cell in place via _set_cell (a no-op when the text/color
+        hasn't actually changed) and only resizes the table when the row
+        count itself changed, instead of unconditionally on every call."""
         airborne_state = airborne_state or {}
         self._airborne_state = airborne_state
         self._readings = readings
-        self._table.setRowCount(len(readings))
+        if self._table.rowCount() != len(readings):
+            self._table.setRowCount(len(readings))
         for row, reading in enumerate(readings):
             marker = reading.marker
             state = airborne_state.get(marker.id) if marker.id is not None else None
-            self._table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-            self._table.setItem(row, 1, QTableWidgetItem(marker.kind.display_name))
-            self._table.setItem(row, 2, QTableWidgetItem(marker.name))
-            self._table.setItem(row, 3, QTableWidgetItem(f"{marker.lat:.5f}"))
-            self._table.setItem(row, 4, QTableWidgetItem(f"{marker.lon:.5f}"))
-            self._table.setItem(row, 5, QTableWidgetItem(f"{state['altitude_ft']:.0f}" if state else "--"))
-            self._table.setItem(row, 6, QTableWidgetItem(f"{state['heading_deg']:.0f}" if state else "--"))
-            self._table.setItem(row, 7, QTableWidgetItem(f"{state['speed_kt']:.0f}" if state else "--"))
-            self._table.setItem(row, 8, QTableWidgetItem(f"{reading.range_km:.2f}"))
-            self._table.setItem(row, 9, QTableWidgetItem(f"{reading.aoa_deg:+.1f}"))
+            identity = (
+                self._identity_registry.get(marker.id)
+                if self._identity_registry is not None and marker.id is not None
+                else None
+            )
+            # "#" column: the persistent "E<n>" identity badge for an
+            # airborne emitter with one assigned (session 54, user ask:
+            # "Unique ID/number... combine emitter ID + name + color" -
+            # not color alone), a plain 1-based row number for everything
+            # else (unchanged from before this session).
+            _set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
+            _set_cell(self._table, row, 1, marker.kind.display_name)
+            _set_cell(self._table, row, 2, marker.name)
+            _set_cell(self._table, row, 3, f"{marker.lat:.5f}")
+            _set_cell(self._table, row, 4, f"{marker.lon:.5f}")
+            _set_cell(self._table, row, 5, f"{state['altitude_ft']:.0f}" if state else "--")
+            _set_cell(self._table, row, 6, f"{state['heading_deg']:.0f}" if state else "--")
+            _set_cell(self._table, row, 7, f"{state['speed_kt']:.0f}" if state else "--")
+            _set_cell(self._table, row, 8, f"{reading.range_km:.2f}")
+            _set_cell(self._table, row, 9, f"{reading.aoa_deg:+.1f}")
             # Roll/turn radius (session 33's bank_deg, session 37's own
             # user ask: "roll pitch and turn radius of all emitters being
             # added" as first-class columns here, not only in a control
@@ -657,9 +733,9 @@ class EmittersPanel(QWidget):
             bank_deg = state.get("bank_deg", 0.0) if state else None
             speed_kt = state.get("speed_kt", 0.0) if state else 0.0
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
-            self._table.setItem(row, 10, QTableWidgetItem(f"{bank_deg:+.1f}" if bank_deg is not None else "--"))
-            self._table.setItem(row, 11, QTableWidgetItem("0.0" if state else "--"))
-            self._table.setItem(row, 12, QTableWidgetItem(f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--"))
+            _set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
+            _set_cell(self._table, row, 11, "0.0" if state else "--")
+            _set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
 
     def clear(self) -> None:
         self._readings = []
@@ -731,34 +807,47 @@ class EmittersPanel(QWidget):
         airborne-emitter tick (1Hz) - empty when nothing's currently on an
         active route."""
         self._active_routes = active_routes
-        self._active_routes_table.setRowCount(len(active_routes))
+        # Session 54 perf fix - see refresh()'s own docstring for why
+        # in-place cell updates + a row-count guard replace an
+        # unconditional full rebuild here too (this table is rebuilt every
+        # airborne-emitter tick, 4Hz - see _AIRBORNE_EMITTER_TICK_INTERVAL_MS
+        # - regardless of the 10Hz table above).
+        if self._active_routes_table.rowCount() != len(active_routes):
+            self._active_routes_table.setRowCount(len(active_routes))
         for row, entry in enumerate(active_routes):
-            self._active_routes_table.setItem(row, 0, QTableWidgetItem(entry["name"]))
-            self._active_routes_table.setItem(
-                row, 1, QTableWidgetItem(f"{entry['route_index'] + 1} of {entry['route_len']}")
-            )
-            self._active_routes_table.setItem(row, 2, QTableWidgetItem(f"{entry['speed_kt']:.0f}"))
-            self._active_routes_table.setItem(row, 3, QTableWidgetItem("Yes" if entry["repeat"] else "No"))
+            identity = self._identity_registry.get(entry["marker_id"]) if self._identity_registry is not None else None
+            _set_cell(self._active_routes_table, row, 0, entry["name"], identity.color_rgb if identity else None)
+            _set_cell(self._active_routes_table, row, 1, f"{entry['route_index'] + 1} of {entry['route_len']}")
+            _set_cell(self._active_routes_table, row, 2, f"{entry['speed_kt']:.0f}")
+            _set_cell(self._active_routes_table, row, 3, "Yes" if entry["repeat"] else "No")
             distance = entry["distance_to_next_km"]
-            self._active_routes_table.setItem(row, 4, QTableWidgetItem(f"{distance:.2f}" if distance is not None else "--"))
+            _set_cell(self._active_routes_table, row, 4, f"{distance:.2f}" if distance is not None else "--")
 
     def refresh_cross_readings(self, cross_readings: list[CrossReading]) -> None:
         """Populates the Emitter Cross-Reference table - rebuilt by
         MainWindow every airborne-emitter tick (1Hz, same cadence as
         refresh_active_routes) from fgcore.mapping.emitters.
         compute_emitter_cross_readings(). One row per unordered pair of
-        emitters currently on the map."""
-        self._cross_table.setRowCount(len(cross_readings))
+        emitters currently on the map.
+
+        Session 54 perf fix: this table grows O(n^2) with emitter count (28
+        rows at 8 emitters) - the worst case for an unconditional per-cell
+        rebuild, so this is the biggest single beneficiary of _set_cell's
+        in-place updates below."""
+        if self._cross_table.rowCount() != len(cross_readings):
+            self._cross_table.setRowCount(len(cross_readings))
         for row, reading in enumerate(cross_readings):
-            self._cross_table.setItem(row, 0, QTableWidgetItem(reading.marker_a.name))
-            self._cross_table.setItem(row, 1, QTableWidgetItem(reading.marker_b.name))
-            self._cross_table.setItem(row, 2, QTableWidgetItem(f"{reading.range_km:.2f}"))
-            self._cross_table.setItem(row, 3, QTableWidgetItem(f"{reading.bearing_a_to_b_deg:.1f}"))
-            self._cross_table.setItem(row, 4, QTableWidgetItem(f"{reading.bearing_b_to_a_deg:.1f}"))
+            identity_a = self._identity_registry.get(reading.marker_a.id) if self._identity_registry is not None else None
+            identity_b = self._identity_registry.get(reading.marker_b.id) if self._identity_registry is not None else None
+            _set_cell(self._cross_table, row, 0, reading.marker_a.name, identity_a.color_rgb if identity_a else None)
+            _set_cell(self._cross_table, row, 1, reading.marker_b.name, identity_b.color_rgb if identity_b else None)
+            _set_cell(self._cross_table, row, 2, f"{reading.range_km:.2f}")
+            _set_cell(self._cross_table, row, 3, f"{reading.bearing_a_to_b_deg:.1f}")
+            _set_cell(self._cross_table, row, 4, f"{reading.bearing_b_to_a_deg:.1f}")
             aoa_a = reading.aoa_from_a_deg
             aoa_b = reading.aoa_from_b_deg
-            self._cross_table.setItem(row, 5, QTableWidgetItem(f"{aoa_a:+.1f}" if aoa_a is not None else "--"))
-            self._cross_table.setItem(row, 6, QTableWidgetItem(f"{aoa_b:+.1f}" if aoa_b is not None else "--"))
+            _set_cell(self._cross_table, row, 5, f"{aoa_a:+.1f}" if aoa_a is not None else "--")
+            _set_cell(self._cross_table, row, 6, f"{aoa_b:+.1f}" if aoa_b is not None else "--")
 
     def airborne_emitter_names(self) -> dict[int, str]:
         """marker_id -> name for every currently-placed airborne emitter,

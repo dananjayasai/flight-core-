@@ -84,6 +84,7 @@ from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
+from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     RecordedSample,
     advance_airborne_position,
@@ -627,6 +628,17 @@ class MainWindow(QMainWindow):
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
         self._emitter_markers: list[MapMarker] = []
+        # Session 54 - single shared source of truth for every airborne
+        # emitter's persistent "E<n>" label + stable color (see
+        # fgcore/mapping/emitter_identity.py's own module docstring for
+        # why one shared instance, assigned in _register_airborne_emitter,
+        # rather than map_view.py/emitters_panel.py each computing their
+        # own independently). A fresh instance every app launch, matching
+        # every other piece of per-session emitter state (this app clears
+        # its whole map at every startup already).
+        self._emitter_identity_registry = EmitterIdentityRegistry()
+        self._map_panel.map_view.set_identity_registry(self._emitter_identity_registry)
+        self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = AppSettingsStore(DB_PATH)
         # marker_id -> {"slot": int, "lat": float, "lon": float,
         # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
@@ -640,6 +652,12 @@ class MainWindow(QMainWindow):
         # cap (raised from an original 8, session 16).
         self._airborne_emitter_state: dict[int, dict] = {}
         self._next_airborne_slot = 0
+        # Session 54 - which airborne emitter (if any) FlightGear's chase
+        # view is currently following, so removing THAT specific emitter
+        # can reset the view instead of leaving it pointed at a now-empty
+        # slot (see _on_marker_remove_requested's own docstring for the
+        # real bug this fixes). None means the default/cockpit view.
+        self._chased_emitter_marker_id: int | None = None
         # marker_id -> the (lat, lon, altitude_ft, heading_deg, speed_kt)
         # tuple last actually written to emitter_samples - lets
         # _log_emitter_snapshot skip re-logging an emitter that hasn't
@@ -1197,6 +1215,14 @@ class MainWindow(QMainWindow):
         if self._autopilot is not None:
             self._autopilot.stop()
             self._autopilot = None
+        # Session 54 - a chase-view selection is meaningless without the
+        # connection that set it (the next connection gets a fresh
+        # AutopilotController either way), and leaving it set would make
+        # _on_marker_remove_requested try to "stop viewing" through an
+        # autopilot that no longer exists (harmless - that method already
+        # no-ops when self._autopilot is None - but stale state serving no
+        # purpose is worth clearing on principle).
+        self._chased_emitter_marker_id = None
 
         self._telemetry_panel.clear()
         self._autopilot_panel.clear_live_state()
@@ -2070,14 +2096,29 @@ class MainWindow(QMainWindow):
         another waypoint was already queued behind the removed one,
         advances to that instead of just clearing outright - same "reach
         one, move to the next" behavior arrival at a target already
-        triggers in _on_sample, just triggered by removal instead."""
+        triggers in _on_sample, just triggered by removal instead.
+
+        Session 54 - also fixed a real chase-view lifecycle bug found by
+        inspection (user report: chase view "producing an error for
+        emitters... check camera target lifecycle, emitter creation/
+        removal"): removing the emitter currently being chased used to
+        clear its FlightGear slot's position (parking the model at 0,0 -
+        see clear_airborne_emitter's own docstring) while leaving
+        FlightGear's active view still pointed at that now-empty slot -
+        the camera had no way to know its target had just vanished. Now
+        explicitly switches back to the default view first, same as
+        clicking "Stop Viewing" would, whenever the emitter being removed
+        is the one currently chased."""
         state = self._airborne_emitter_state.pop(marker_id, None)
         if state is not None:
             self._emitters_panel.close_control_dialog(marker_id)
+            if self._chased_emitter_marker_id == marker_id:
+                self._on_airborne_emitter_view_stop_requested()
             if self._autopilot is not None:
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
+            self._emitter_identity_registry.release(marker_id)
         self._marker_store.remove(marker_id)
         self._refresh_markers()
 
@@ -2109,6 +2150,13 @@ class MainWindow(QMainWindow):
     def _register_airborne_emitter(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
     ) -> None:
+        # Session 54 - assigns this emitter's permanent "E<n>" label/color
+        # the instant it exists, before anything else (the map, the
+        # Emitters tab table) ever paints/lists it - see
+        # EmitterIdentityRegistry.assign's own docstring for why this is
+        # safe to call unconditionally even though nothing about identity
+        # assignment depends on the rest of this method.
+        self._emitter_identity_registry.assign(marker_id)
         slot = self._next_airborne_slot
         # The last _REPLAY_RESERVED_SLOT_COUNT slots are reserved for
         # session replay's own ghosts (session 25, extended session 28 to
@@ -2907,6 +2955,11 @@ class MainWindow(QMainWindow):
         if state is None:
             return
         self._autopilot.view_airborne_emitter(state["slot"])
+        # Session 54 - remembered so _on_marker_remove_requested can reset
+        # the view automatically if THIS specific emitter gets removed
+        # while still being chased (see that method's own docstring for
+        # the bug this closes).
+        self._chased_emitter_marker_id = marker_id
         self.statusBar().showMessage(
             "Switched FlightGear's view - requires \"Enable emitter chase view\" to actually take effect "
             "(Emitters panel setup); otherwise this is a no-op.",
@@ -2914,6 +2967,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_airborne_emitter_view_stop_requested(self) -> None:
+        self._chased_emitter_marker_id = None
         if self._autopilot is not None:
             self._autopilot.stop_viewing_airborne_emitter()
 

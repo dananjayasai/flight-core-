@@ -401,6 +401,18 @@ A plain **Add Emitter** always starts stationary (0 kt) - for a moving
 one, use the Patterns section below or the map's **Fly Pattern Here**
 submenu instead.
 
+**Each airborne emitter now gets a permanent "E1"/"E2"/"E3"... label and
+its own distinct color the instant it's added (session 54)** - stable for
+as long as that emitter exists, even as others are added/removed around
+it, and used consistently everywhere it appears: the map (marker, trail,
+and planned-pattern preview all match), the table's own "#" column below
+(colored badge), and the Active Routes/Cross-Reference tables' name
+columns. Before this, every airborne emitter shared one color and could
+be genuinely hard to tell apart on the map with several running at once.
+The map also now shows a small legend (top-right, appears once there's
+something to show) listing every airborne emitter's label/name/color,
+the SUT, and the planned-pattern-vs-actual-trail line styles.
+
 - **Airborne Emitter Setup**: one-time setup for live-controlled airborne
   emitters - see `INSTALL.md` Step 7. Set the **FlightGear home
   ($FG_HOME)** path (Browse if the default doesn't look right for this
@@ -472,6 +484,9 @@ submenu instead.
     FlightGear's own view to follow this emitter from the SUT's vantage
     point, like padlocking a bogey. A no-op unless the chase-view setting
     is on and FlightGear was launched via FlightCore's own launcher.
+    **Session 54 fix**: removing the emitter you're currently viewing now
+    automatically switches the view back to normal instead of leaving the
+    camera pointed at a slot that no longer has anything in it.
 
   Up to **24 airborne emitters** can be live-controlled at once (32
   pre-allocated slots in the FlightGear-side script, minus 8 reserved for
@@ -775,6 +790,11 @@ analyze that with all the data from SUT and airborne emitters").
   chose - `<name>_emitters.csv`/`<name>_turns.csv` (or `.txt`). The
   "Export complete" dialog always says exactly what else was written, if
   anything.
+- **Session 54**: the main flight sheet/file no longer includes Wall
+  Time, Fuel, or On Ground columns (user ask: "we dont need that to be
+  logged wasting resources") - `sim_time_sec` already gives every row its
+  own time reference. This only trims the exported report; the
+  underlying database still records everything (Replay depends on it).
 
 ### Console
 

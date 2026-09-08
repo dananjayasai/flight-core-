@@ -50,8 +50,20 @@ from openpyxl import Workbook
 from fgcore.flightlog import database
 from fgcore.mapping.emitters import bank_to_turn_radius_km
 
+# Session 54, user ask: "Remove the wall time, fuel and on ground we dont
+# need that to be logged wasting resources" - trimmed from the exported
+# report's own column set specifically (this tuple), NOT from the
+# underlying telemetry_samples schema/live logging path (database.py,
+# logger.py) - wall_time there is what session Replay's own time-based
+# playback is built on (see ReplayTransportBar/MainWindow's replay tick),
+# so removing it from the database would break replay entirely. sim_time_
+# sec already gives every exported row its own time reference, so
+# wall_time added little for a human reading the report; fuel_lbs/
+# on_ground were rarely relevant to the turn/pattern analysis this export
+# exists for. All three fields are still recorded and still fully
+# available (e.g. via the Property Tree panel or a direct look at the
+# session's own .sqlite3 file) - only the exported report is decluttered.
 EXPORT_COLUMNS = (
-    "wall_time",
     "sim_time_sec",
     "latitude_deg",
     "longitude_deg",
@@ -65,8 +77,6 @@ EXPORT_COLUMNS = (
     "roll_deg",
     "throttle",
     "rpm",
-    "fuel_lbs",
-    "on_ground",
     "turn_radius_ft",
 )
 
