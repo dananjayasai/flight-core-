@@ -235,6 +235,15 @@ class MapView(QWidget):
         # older test) keeps working exactly as it did.
         self._identity_registry: EmitterIdentityRegistry | None = None
         self._show_legend = True
+        # Session 54, user ask: "add proper replay visibility controls...
+        # Show planned pattern... an overall option such as Hide
+        # Simulation" - two more independent layer toggles alongside the
+        # 3 that already existed (Aircraft & Trail/Emitter Trails/Points
+        # on Map, session 19). Both default True (show everything) so
+        # existing behavior is unchanged until a user actually unchecks
+        # one.
+        self._show_pattern_previews = True
+        self._show_replay = True
         # "Lock Map" - disables wheel-zoom and drag-pan so the view can't be
         # nudged by an accidental scroll/drag; +/- buttons and Reset
         # View/Center on Aircraft still work, since those are deliberate.
@@ -475,6 +484,25 @@ class MapView(QWidget):
 
     def set_show_legend(self, enabled: bool) -> None:
         self._show_legend = enabled
+        self.update()
+
+    def set_show_pattern_previews(self, enabled: bool) -> None:
+        """Independent toggle for the dashed planned-pattern outlines
+        (SUT's and every airborne emitter's) - part of the static layer
+        cache (see _rebuild_static_layer), so this needs a full
+        invalidate, not just update()."""
+        self._show_pattern_previews = enabled
+        self._invalidate_static()
+
+    def set_show_replay(self, enabled: bool) -> None:
+        """Hides every replay-related layer (route, position, replayed
+        emitters) at once without touching replay playback itself -
+        session 54, user ask: "an overall option such as Hide Simulation
+        ... should remove/hide simulation/replay visualization from the
+        map without stopping the replay engine itself." Drawn in the
+        per-frame overlay, not the static cache, so a plain update() (not
+        _invalidate_static) is enough."""
+        self._show_replay = enabled
         self.update()
 
     def _emitter_color(self, marker_id: int | None) -> QColor:
@@ -801,9 +829,10 @@ class MapView(QWidget):
         if self._show_aircraft_trail:
             self._paint_trail(painter)
             self._paint_aircraft(painter)
-        self._paint_replay_route(painter)
-        self._paint_replay_emitters(painter)
-        self._paint_replay_position(painter)
+        if self._show_replay:
+            self._paint_replay_route(painter)
+            self._paint_replay_emitters(painter)
+            self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_scale_bar(painter)
         if self._show_legend:
@@ -819,7 +848,8 @@ class MapView(QWidget):
         else:
             self._paint_background_image(painter)
         self._paint_graticule(painter)
-        self._paint_pattern_previews(painter)
+        if self._show_pattern_previews:
+            self._paint_pattern_previews(painter)
         if self._show_markers:
             self._paint_markers(painter)
         painter.end()

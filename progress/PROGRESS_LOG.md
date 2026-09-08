@@ -7,6 +7,31 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-08 (session 54, milestone 3) - Two more independent map layer toggles: Planned Patterns, Replay
+
+Small, contained continuation of section 8 ("add proper replay
+visibility controls... Show planned pattern... an overall option such as
+Hide Simulation [that] should remove/hide simulation/replay
+visualization from the map without stopping the replay engine itself").
+The map already had 3 "Show:" toggles since session 19 (Aircraft &
+Trail/Emitter Trails/Points on Map) - added 2 more using the exact same
+pattern: **Planned Patterns** (the dashed pattern-preview outlines) and
+**Replay** (hides the loaded replay session's route/position/emitters as
+one group - confirmed via test that unchecking it only flips the map's
+own display flag, the replay data itself and playback state are
+completely untouched, matching "without stopping the replay engine
+itself" precisely).
+
+Not attempted this pass (a larger, separate piece of work than these two
+straightforward additions): per-emitter-label/per-pattern-label toggles,
+and a 3-way LIVE/REPLAY/BOTH display mode - both still listed under
+"still open" below.
+
+New test_map_replay_pattern_toggles.py (3 cases). Full regression suite:
+61/64 scripts green, same 3 pre-existing unrelated stale-script failures.
+
+---
+
 ## 2026-09-08 (session 54, milestone 2) - Pattern execution timing/cycle tracking for both SUT and airborne emitters, shared table-refresh perf helper
 
 Continuation of the same session's multi-part optimization brief (section

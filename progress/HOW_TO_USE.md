@@ -190,6 +190,15 @@ selected** - a compact transport bar (only live once a session is loaded):
 
 ### The map
 
+- **Show: toggles** (top of the map, session 19; two more added session
+  54) - independently show/hide **Aircraft & Trail**, **Emitter Trails**,
+  **Points on Map**, **Planned Patterns** (the dashed outlines showing
+  each pattern's true shape), and **Replay** (hides the loaded session's
+  route/position/replayed-emitters as one group - unchecking it does NOT
+  pause or stop playback, only what's drawn on the map, so you can keep a
+  replay running in the background while looking at something else, or
+  compare a live flight against the map without the recorded one
+  cluttering it).
 - **Real high-resolution world imagery** (session 13): run
   `python scripts\fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11`
   (or `--region world`, or your own `--min-lat`/`--max-lat`/`--min-lon`/

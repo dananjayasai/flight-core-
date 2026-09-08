@@ -180,12 +180,33 @@ class MapPanel(QWidget):
         self._show_markers_check = QCheckBox("Points on Map")
         self._show_markers_check.setChecked(True)
         self._show_markers_check.toggled.connect(self.map_view.set_show_markers)
+        # Session 54, user ask: "add proper replay visibility controls...
+        # Show planned pattern... an overall option such as Hide
+        # Simulation [that] should remove/hide simulation/replay
+        # visualization from the map without stopping the replay engine
+        # itself" - "Replay" hides the loaded session's route/position/
+        # replayed-emitters layer as one group (unchecking it does NOT
+        # pause/stop playback, only what's drawn) rather than exposing
+        # each of those three separately, since they only ever make sense
+        # together as "the recording."
+        self._show_patterns_check = QCheckBox("Planned Patterns")
+        self._show_patterns_check.setChecked(True)
+        self._show_patterns_check.toggled.connect(self.map_view.set_show_pattern_previews)
+        self._show_replay_check = QCheckBox("Replay")
+        self._show_replay_check.setChecked(True)
+        self._show_replay_check.setToolTip(
+            "Hides the loaded replay session's route/position/emitters from the map - "
+            "does not pause or stop the replay itself, only what's drawn."
+        )
+        self._show_replay_check.toggled.connect(self.map_view.set_show_replay)
 
         map_display_toggles = QHBoxLayout()
         map_display_toggles.addWidget(QLabel("Show:"))
         map_display_toggles.addWidget(self._show_aircraft_check)
         map_display_toggles.addWidget(self._show_emitter_trails_check)
         map_display_toggles.addWidget(self._show_markers_check)
+        map_display_toggles.addWidget(self._show_patterns_check)
+        map_display_toggles.addWidget(self._show_replay_check)
         map_display_toggles.addStretch(1)
 
         self._map_toolbar_layout = map_toolbar
