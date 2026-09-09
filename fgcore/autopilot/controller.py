@@ -805,28 +805,88 @@ class AutopilotController(QObject):
             if label is _STOP:
                 break
             assert isinstance(label, str)
+            # Session 56, user report: one emitter's update latency
+            # measured 3000-4000ms with several emitters active - real
+            # numbers off command_timed, not a guess. Root cause: every
+            # DIFFERENT emitter (and every other in-flight command) is its
+            # own label/round trip - with N pending at once, the queue is
+            # strictly one-at-a-time, so the Nth one waits for the other
+            # N-1 to each get their own turn first. Fixed by draining every
+            # OTHER label that's ALREADY sitting in the queue right now
+            # (get_nowait never waits for more to arrive, so a single
+            # pending command is never delayed hoping others show up) and
+            # running them as one batch - see TelnetPropertyClient.batch's
+            # own docstring for how that collapses N round trips into one.
+            stop_after = False
+            labels = [label]
+            while True:
+                try:
+                    more = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if more is _STOP:
+                    stop_after = True
+                    break
+                labels.append(more)
+
+            items: list[_Command] = []
             with self._pending_lock:
-                item = self._pending.pop(label, None)
-            if item is None:
-                # Defensive only - a label is only ever put on self._queue
-                # once while pending (see _submit), so this shouldn't
-                # happen, but a stray duplicate wakeup must not crash the
-                # worker thread.
-                continue
-            started_at = time.perf_counter()
-            try:
-                result = item.fn(client)
-                self.property_result.emit(item.label, result)
-            except (TelnetError, OSError) as exc:
-                self.error.emit(f"Autopilot command '{item.label}' failed: {exc}")
-                continue
-            # Real round-trip time for this exact command, for the
-            # Performance tab - deliberately measured here (wrapping the
-            # actual socket call) rather than estimated, so it reflects
-            # whatever really happened: network, FlightGear's own
-            # processing, and any fixed waits of our own (e.g. set()'s
-            # drain in telnet_client.py) all show up in this number.
-            self.command_timed.emit(item.label, time.perf_counter() - started_at)
+                for lbl in labels:
+                    item = self._pending.pop(lbl, None)
+                    if item is not None:
+                        items.append(item)
+
+            # get:/ls: need to read back a specific reply tied to their own
+            # request - batch() doesn't attempt to demultiplex that out of
+            # a shared burst (see its own docstring), so those always run
+            # solo with their own drain, same as before this session.
+            # Everything else (every flavor of set()) is batchable.
+            solo_items: list[_Command] = []
+            batch_items: list[_Command] = []
+            for item in items:
+                (solo_items if item.label.startswith(("get:", "ls:")) else batch_items).append(item)
+
+            for item in solo_items:
+                self._run_one(client, item)
+
+            if len(batch_items) > 1:
+                started_at = time.perf_counter()
+                with client.batch():
+                    for item in batch_items:
+                        self._run_one(client, item, emit_timing=False)
+                elapsed = time.perf_counter() - started_at
+                for item in batch_items:
+                    self.command_timed.emit(item.label, elapsed)
+            else:
+                for item in batch_items:
+                    self._run_one(client, item)
+
+            if stop_after:
+                break
 
         client.close()
         self.disconnected.emit()
+
+    def _run_one(self, client: TelnetPropertyClient, item: "_Command", emit_timing: bool = True) -> None:
+        """Runs one already-dequeued command and emits property_result -
+        factored out of _run so a batched burst (see _run's own comment)
+        and a lone command share the exact same execution/error handling,
+        differing only in whether command_timed fires per-command (a lone
+        command's own real round trip) or once for the whole batch it was
+        part of (emit_timing=False - _run emits that shared number itself,
+        once, after the batch finishes)."""
+        started_at = time.perf_counter()
+        try:
+            result = item.fn(client)
+            self.property_result.emit(item.label, result)
+        except (TelnetError, OSError) as exc:
+            self.error.emit(f"Autopilot command '{item.label}' failed: {exc}")
+            return
+        # Real round-trip time for this exact command - deliberately
+        # measured here (wrapping the actual socket call) rather than
+        # estimated, so it reflects whatever really happened: network,
+        # FlightGear's own processing, and any fixed waits of our own
+        # (e.g. set()'s drain in telnet_client.py) all show up in this
+        # number.
+        if emit_timing:
+            self.command_timed.emit(item.label, time.perf_counter() - started_at)

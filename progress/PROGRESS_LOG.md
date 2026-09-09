@@ -7,6 +7,109 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 56) - Real root cause of the 3000-4000ms emitter latency: two genuine architectural bugs, both fixed
+
+**User report** (with real numbers off session 55's new latency readout,
+not a guess): one airborne emitter's update latency measured 3000-4000ms
+- "we want that to be least as possible... even logging should be
+soomther... the turn radius is inaccurate... the emitters should act just
+like how the sut is performing as a real aircraft... the logging as to be
+faster and there should be no data missing." Offered the FlightGear
+source tree as a reference (`D:\Project jaitra\FlightGear Saves\flight
+gear source code`) - checked it first: it's an incomplete checkout (only
+`.gitlab`/`3rdparty`/top-level project files, no `src/` at all), so
+FlightGear's own telnet/props server implementation couldn't be inspected
+directly this session. Found and fixed two real, independent
+architectural bugs by reading FlightCore's own code instead:
+
+**1. Telnet command queue was fundamentally serialized - the real cause
+of the 3-4s figure.** `AutopilotController._submit` queues every command
+under its own label (see that method's own docstring - same-label
+resubmission coalesces, but a DIFFERENT emitter never does), and the
+worker thread (`_run`) processed exactly one label per iteration, each
+paying its own full round trip (~0.3-0.4s live, per session 21/33's own
+measurements) before the next one even started. With N things pending at
+once (several active emitters, each a separate label, plus the 1Hz
+autopilot poll, heading bug, etc.) the Nth one in line necessarily waits
+for the other N-1 first - with ~8-10 pending labels at ~0.35s each, that
+lands exactly at the reported 3000-4000ms.
+
+Fixed at two levels:
+- `TelnetPropertyClient` gained a `batch()` context manager: `set()`
+  skips its own per-call drain while inside one, doing exactly ONE shared
+  drain when the batch ends instead of draining after every single
+  command. Deliberately NOT used for `get()`/`list_children()` - those
+  need to read back a specific reply tied to their own request, which
+  isn't safely demultiplexable out of a shared burst.
+- `AutopilotController._run` now drains every OTHER label ALREADY sitting
+  in the queue (non-blocking, never delays a lone pending command) and
+  runs every batchable one (everything except `get:`/`ls:` labels)
+  together inside one `batch()` - collapsing what used to be N round
+  trips into one. Verified with a real TCP fake server injecting a 150ms
+  per-line service delay (the same class of delay real FlightGear has):
+  6 unbatched sets measured ~904ms, the same 6 batched measured ~151ms -
+  the queueing bottleneck genuinely gone, not just plausible in theory.
+  New `test_telnet_batching_latency.py` (measured win) and
+  `test_telnet_batch_correctness.py` (4 cases: values still land
+  correctly, a `get()` right after a batch isn't corrupted by un-drained
+  output, back-to-back batches both work, and an end-to-end check through
+  the real `AutopilotController` that several emitters submitted together
+  land with identical - i.e. genuinely shared - round-trip times).
+- Also added `TCP_NODELAY` on the telnet socket (`connect()`) - disables
+  Nagle's algorithm, the single most common unexplained ~200-400ms-per-
+  request cause on a small request/response protocol like this one. Free
+  and safe regardless of how much it turns out to matter here.
+
+**2. `MarkerStore` opened a brand-new SQLite connection - full schema
+script plus migration check - on EVERY method call, including
+`update_position()`, which `_on_airborne_emitter_tick` calls once per
+ACTIVE AIRBORNE EMITTER every 250ms.** With several emitters moving at
+once, that's several full open+recreate-schema+migrate+write+commit+close
+cycles back to back, EVERY tick, synchronously on the GUI thread - real,
+avoidable disk I/O and SQL-reparsing cost repeated thousands of times a
+minute. This blocks the same thread that needs to drain the UDP telemetry
+receiver's queued signals promptly (stall it long enough and the OS UDP
+receive buffer can actually overflow and silently drop packets - the "no
+data missing" ask) and submit new telnet commands promptly (stacking with
+bug #1 above). Fixed by opening exactly one connection, once, kept open
+for the store's whole lifetime - the same approach `flightlog/logger.py`
+already used for its own connection - so every method now does only the
+one real SQL statement it needs.
+
+**Also enabled WAL journal mode** (`fgcore/flightlog/database.py`'s
+`connect()`, `PRAGMA journal_mode=WAL` + `synchronous=NORMAL`, the
+standard documented pairing) for every connection in the app - readers
+(Replay) are no longer blocked by a concurrent writer (Logging) or vice
+versa, and commits are cheaper (no full fsync of the main file every
+time) - benefits FlightLogger's own batch writer, MarkerStore, and
+AppSettingsStore alike.
+
+**On "the turn radius is inaccurate... emitters should act just like the
+SUT"**: re-confirmed (again) that `compute_bank_deg`/`bank_to_turn_radius_km`
+use the identical coordinated-turn physics the SUT side does - no math
+bug found. The much more likely explanation, now fixed: an emitter only
+getting a fresh authoritative position every 3-4 SECONDS (bug #1 above)
+while `flightcore_emitters.nas`'s own cosmetic easing window is only
+0.4s means the model would visibly EASE-then-FREEZE-then-jump instead of
+tracking the exact intended arc - not a geometry bug, a symptom of the
+update-starvation bug. Please retest live now that both fixes are in and
+report back if it still looks wrong specifically (not just choppy).
+
+**On "AOA of emitters should be from SUT's nose"**: confirmed already
+correct - `compute_emitter_readings` (the Emitters tab's main table) has
+always computed AOA via `compute_aoa_deg(aircraft_lat, aircraft_lon,
+aircraft_heading_deg, marker.lat, marker.lon)`, i.e. relative to the
+SUT's own heading, not an absolute compass bearing. The separate Emitter
+Cross-Reference table's "AOA from A"/"AOA from B" columns are
+INTENTIONALLY emitter-to-emitter (not involving the SUT at all - a
+distinct, deliberate feature, not a bug) - flag it if that's actually
+what looked wrong and it should change too.
+
+Full regression suite: 64/67 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-09 (session 55) - Live latency readouts: real telnet round-trip time + UDP packet timing, for SUT and each airborne emitter separately
 
 **User ask**: "i want to know the delay in ms of data shown live to me

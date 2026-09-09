@@ -487,7 +487,12 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   round-trip time this emitter's last position push actually took, and
   how long ago that was - "--" for a static/marine/ship row (never goes
   over telnet at all) or an airborne one that hasn't had its first
-  position push answered yet.
+  position push answered yet. **Session 56**: these numbers should now
+  read far lower with several emitters active - a real queueing bug used
+  to make each additional simultaneously-moving emitter wait in line
+  behind every other one's own telnet round trip (measured live: up to
+  3000-4000ms for whichever emitter was last in line); several emitters'
+  updates now travel together in one shared round trip instead.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

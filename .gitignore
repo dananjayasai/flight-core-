@@ -2,5 +2,10 @@
 __pycache__/
 *.pyc
 flightgear_logs.sqlite3
+# Session 56 - WAL journal mode (fgcore/flightlog/database.py's connect())
+# creates these sidecar files alongside the main db whenever it's open;
+# same runtime-artifact status as the .sqlite3 file itself above.
+flightgear_logs.sqlite3-shm
+flightgear_logs.sqlite3-wal
 .claude/settings.local.json
 .vscode/

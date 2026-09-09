@@ -98,6 +98,29 @@ _INSERT_SAMPLE_SQL = (
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
+    # Session 56, user ask: "logging as to be faster... no data missing".
+    # SQLite's default rollback-journal mode fsyncs on every commit AND
+    # blocks any reader for the duration of a writer's transaction - a
+    # real cost with FlightLogger committing every ~1s/50 samples,
+    # MarkerStore committing on every single airborne-emitter position
+    # update (4Hz per active emitter - see that class's own module
+    # docstring for the bigger fix alongside this one), and Replay reading
+    # the same file back, all against the same on-disk file. WAL mode lets
+    # writers append to a separate log file instead of rewriting pages in
+    # place, so readers (Replay) are never blocked by a live writer
+    # (Logging) and vice versa, and commits are cheaper (no full fsync of
+    # the main database file each time). synchronous=NORMAL is the
+    # standard, still crash-safe pairing WAL mode is documented for
+    # (https://www.sqlite.org/pragma.html#pragma_synchronous) - a NORMAL
+    # commit can't corrupt the database on a crash, it can only (in the
+    # rare case of an OS-level crash, not just an app crash) lose the very
+    # last few not-yet-checkpointed commits, an acceptable tradeoff for
+    # map markers/telemetry logs versus the FULL fsync-per-commit cost
+    # DELETE mode's stronger guarantee otherwise pays on every single
+    # write. One-time PRAGMAs - safe to re-run on every connect(), and
+    # journal_mode=WAL persists in the database file itself once set.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA_SQL)
     _migrate(conn)
     conn.commit()

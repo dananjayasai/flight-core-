@@ -3724,6 +3724,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._disconnect()
         self._logger.stop()
+        # Session 56 - MarkerStore now keeps one persistent connection open
+        # for its whole lifetime instead of one per call (see its own
+        # module docstring) - closed explicitly here for hygiene, though
+        # process exit would reclaim it either way.
+        self._marker_store.close()
         # Real live bug ("doesnt exit correctly") - this never stopped
         # FlightGear itself at all; see FlightGearLauncher.force_stop's
         # own docstring for why it's specifically that method (not the

@@ -20,6 +20,7 @@ stream.
 import re
 import socket
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 _IAC = 0xFF
@@ -71,12 +72,35 @@ class TelnetPropertyClient:
         self._sock: socket.socket | None = None
         self._raw_buffer = bytearray()
         self._text_buffer = bytearray()
+        # Session 56 - see batch()'s own docstring for what this actually
+        # changes about set()'s behavior.
+        self._batching = False
 
     # -- connection lifecycle -------------------------------------------------
 
     def connect(self) -> None:
         self._sock = socket.create_connection((self._host, self._port), timeout=self._timeout)
         self._sock.settimeout(self._timeout)
+        # Session 56, user report: one emitter's update latency measured
+        # 3000-4000ms (see command_timed - real numbers, not a guess).
+        # TCP_NODELAY disables Nagle's algorithm, which otherwise can hold
+        # a small outgoing write (every command this client ever sends is
+        # a single short line) waiting to see if more data is about to
+        # follow before actually putting it on the wire - the single most
+        # common unexplained ~200-400ms-per-request cause on a small
+        # request/response protocol like this one. Free and safe to set
+        # unconditionally: it only ever removes an artificial wait, never
+        # adds one, and this protocol never benefits from Nagle's own
+        # "coalesce small writes" goal (each command already needs to be
+        # answered before the next one is even known). The other real
+        # contributor to that measured 3-4s figure - N emitters each
+        # queued as a separate round trip, so the Nth one waits for the
+        # other N-1 first - is fixed by batch() below instead, since no
+        # socket option can fix a queueing problem.
+        try:
+            self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass  # Some platforms/socket types don't support it - harmless to skip.
         # Real FlightGear prints an unsolicited welcome banner ("Hello, this
         # is the FlightGear property server...") right after accepting the
         # connection - our dev simulator doesn't, which is why this only
@@ -117,8 +141,46 @@ class TelnetPropertyClient:
     def set(self, path: str, value) -> None:
         self._send(f"set {path} {value}")
         # Most FlightGear versions don't reply to `set`. Do a quick
-        # best-effort drain so a stray reply doesn't corrupt the next read.
-        self._drain_pending()
+        # best-effort drain so a stray reply doesn't corrupt the next read
+        # - skipped while inside a batch() block, which does exactly one
+        # shared drain for the whole burst instead (see batch()'s own
+        # docstring for why).
+        if not self._batching:
+            self._drain_pending()
+
+    @contextmanager
+    def batch(self):
+        """Session 56, user report: one emitter's update latency measured
+        3000-4000ms with several emitters active. Root cause: each
+        set_airborne_emitter_position() call for a DIFFERENT emitter is
+        its own separate label/round trip (see AutopilotController._submit's
+        own docstring on why same-label resubmissions coalesce but
+        different emitters never do), and set()'s per-call drain makes
+        every one of those wait for its own turn at whatever FlightGear's
+        real per-command service delay is (documented ~0.3-0.4s live) -
+        with N simultaneously pending commands, the Nth one waits roughly
+        N times that, not once. FlightGear mostly doesn't reply to `set`
+        at all, so there is nothing to lose by not draining between
+        several set()s in a row - only ONE shared drain is needed at the
+        end to catch up on whatever stray output (if any) the whole burst
+        produced, collapsing N round-trip waits into (at most) one.
+        AutopilotController._run wraps a burst of several pending
+        commands' worth of set() calls in one of these, run back to back,
+        instead of running each command's own drain individually.
+
+        Deliberately NOT used for get()/list_children() - those need to
+        read back a specific reply tied to their own request, which this
+        module doesn't attempt to correctly demultiplex out of a batched
+        burst (a real, if narrow, gap: get-heavy call patterns, like the
+        1Hz autopilot state poll, don't go through this and keep their
+        existing one-at-a-time round trips - a much lower-volume path
+        than the airborne-emitter tick this exists for)."""
+        self._batching = True
+        try:
+            yield
+        finally:
+            self._batching = False
+            self._drain_pending()
 
     def list_children(self, path: str) -> list["PropertyNode"]:
         """Lists path's direct children (FlightGear's `ls` command) - unlike
