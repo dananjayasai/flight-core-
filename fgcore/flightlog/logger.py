@@ -40,7 +40,19 @@ class FlightLogger(QObject):
     def stop(self) -> None:
         self._queue.put(_STOP)
         self._thread.quit()
-        self._thread.wait(2000)
+        if not self._thread.wait(2000):
+            # Session 61 - found by review: this return value (False if
+            # the thread hasn't actually finished within the timeout - a
+            # large pending flush against a slow disk, say) used to be
+            # silently discarded. Callers (MainWindow.closeEvent) proceed
+            # to close the marker store and force-stop FlightGear right
+            # after this returns either way - surfaced here so that if a
+            # session's ended_at/last samples ever go missing on a
+            # slow-disk shutdown, there's a real diagnostic trail instead
+            # of a silent gap.
+            self.error.emit(
+                "Flight logger did not shut down within 2s - a pending write may not have finished."
+            )
 
     def start_session(self, name: str) -> None:
         self._queue.put(("start_session", name))
@@ -110,49 +122,92 @@ class FlightLogger(QObject):
                 item = None
 
             if item is _STOP:
-                flush()
-                if session_id is not None:
-                    database.end_session(conn, session_id, time.time())
+                # Session 61 bug found by review: a failure in this final
+                # flush/end_session (e.g. the disk filled up, or a locked
+                # WAL file) used to propagate straight out of _run and
+                # silently kill the thread - conn.close() below never ran,
+                # and nothing ever told the GUI why. Reported instead of
+                # left to crash the thread; still breaks out either way
+                # since there's nothing left queued for a dead session.
+                try:
+                    flush()
+                    if session_id is not None:
+                        database.end_session(conn, session_id, time.time())
+                except Exception as exc:  # noqa: BLE001 - see comment above
+                    self.error.emit(f"Error finishing flight log session: {exc}")
                 break
 
             if item is not None:
                 kind, payload = item
-                if kind == "start_session":
-                    flush()
-                    session_id = database.start_session(conn, payload, time.time())
-                    self.session_started.emit(session_id, payload)
-                elif kind == "end_session":
-                    flush()
-                    if session_id is not None:
-                        database.end_session(conn, session_id, time.time())
-                        self.session_ended.emit(session_id)
-                        session_id = None
-                elif kind == "sample":
-                    if session_id is not None:
-                        buffer.append(payload)
-                elif kind == "emitter_snapshot":
-                    if session_id is not None:
-                        wall_time, entries = payload
-                        emitter_buffer.extend(
-                            (
-                                wall_time, entry["marker_id"], entry["kind"], entry["name"],
-                                entry["lat"], entry["lon"], entry["altitude_ft"],
-                                entry["heading_deg"], entry["speed_kt"], entry.get("bank_deg", 0.0),
+                # Session 61 bug found by review: every branch below used
+                # to run unguarded - any exception raised by a real DB
+                # write (disk full, a locked file, any other write
+                # failure) propagated straight out of _run and silently
+                # killed this whole background thread. The GUI kept
+                # showing "Logging session #N..." forever (no session_
+                # ended ever fired), Stop just re-queued a _STOP nothing
+                # was left running to process, and nothing ever reached
+                # the user's Console via the `error` signal - exactly the
+                # "exception in a background thread silently kills it"
+                # class of bug. Now reported AND the loop keeps running
+                # (dropping just this one item, not the whole logger) -
+                # matches how the initial database.connect() failure just
+                # above already reports rather than crashing.
+                try:
+                    if kind == "start_session":
+                        flush()
+                        if session_id is not None:
+                            # Session 61 bug found by review: a second
+                            # start_session while one was already open
+                            # (e.g. a double-click on Start Logging before
+                            # the GUI's own button got disabled) used to
+                            # silently abandon the first session with
+                            # ended_at left NULL forever - end_session's
+                            # own sibling branch already guards this same
+                            # case, this one just never did. Auto-ends the
+                            # still-open one first so every session this
+                            # logger ever creates gets a real ended_at.
+                            database.end_session(conn, session_id, time.time())
+                            self.session_ended.emit(session_id)
+                        session_id = database.start_session(conn, payload, time.time())
+                        self.session_started.emit(session_id, payload)
+                    elif kind == "end_session":
+                        flush()
+                        if session_id is not None:
+                            database.end_session(conn, session_id, time.time())
+                            self.session_ended.emit(session_id)
+                            session_id = None
+                    elif kind == "sample":
+                        if session_id is not None:
+                            buffer.append(payload)
+                    elif kind == "emitter_snapshot":
+                        if session_id is not None:
+                            wall_time, entries = payload
+                            emitter_buffer.extend(
+                                (
+                                    wall_time, entry["marker_id"], entry["kind"], entry["name"],
+                                    entry["lat"], entry["lon"], entry["altitude_ft"],
+                                    entry["heading_deg"], entry["speed_kt"], entry.get("bank_deg", 0.0),
+                                )
+                                for entry in entries
                             )
-                            for entry in entries
-                        )
-                elif kind == "pattern_event":
-                    if session_id is not None:
-                        wall_time, marker_id, source_name, pattern_kind, dims_text, event = payload
-                        database.insert_pattern_event(
-                            conn, session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event
-                        )
+                    elif kind == "pattern_event":
+                        if session_id is not None:
+                            wall_time, marker_id, source_name, pattern_kind, dims_text, event = payload
+                            database.insert_pattern_event(
+                                conn, session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event
+                            )
+                except Exception as exc:  # noqa: BLE001 - see comment above
+                    self.error.emit(f"Flight log write failed ({kind}): {exc}")
 
-            if (buffer or emitter_buffer) and (
-                len(buffer) >= _FLUSH_SIZE
-                or len(emitter_buffer) >= _FLUSH_SIZE
-                or time.monotonic() - last_flush >= _FLUSH_INTERVAL_SEC
-            ):
-                flush()
+            try:
+                if (buffer or emitter_buffer) and (
+                    len(buffer) >= _FLUSH_SIZE
+                    or len(emitter_buffer) >= _FLUSH_SIZE
+                    or time.monotonic() - last_flush >= _FLUSH_INTERVAL_SEC
+                ):
+                    flush()
+            except Exception as exc:  # noqa: BLE001 - see comment above
+                self.error.emit(f"Flight log periodic flush failed: {exc}")
 
         conn.close()

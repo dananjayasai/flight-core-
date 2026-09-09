@@ -235,10 +235,25 @@ class FlightGearLauncher(QObject):
         self._render_window_timer.stop()
         self.status_changed.emit("Stopped")
         self._process.terminate()
-        QTimer.singleShot(_STOP_GRACE_PERIOD_MS, self._kill_if_still_running)
+        # Session 61 bug found by review: self._process is the same
+        # QProcess instance reused across launch()/stop() cycles - this
+        # scheduled callback used to only check `self.is_running` when it
+        # fired, with no way to tell WHICH process that was. If FlightGear
+        # actually exited quickly after terminate() and the user clicked
+        # Launch again within the grace window, `is_running` would be
+        # True again by the time this fires - but for the brand-new
+        # process, not the one stop() was originally called for - so this
+        # would force-kill a just-started FlightGear a few seconds into
+        # loading, reported as an ordinary crash with no obvious cause.
+        # Capturing the OS pid stop() was actually called for and
+        # comparing it when the timer fires makes this specific to that
+        # one process - a new process gets a new pid from the OS, so a
+        # relaunch in the meantime is left alone.
+        pid_at_stop = self._process.processId()
+        QTimer.singleShot(_STOP_GRACE_PERIOD_MS, lambda: self._kill_if_still_running(pid_at_stop))
 
-    def _kill_if_still_running(self) -> None:
-        if self.is_running:
+    def _kill_if_still_running(self, pid_expected: int) -> None:
+        if self.is_running and self._process.processId() == pid_expected:
             self._process.kill()
 
     def force_stop(self) -> None:

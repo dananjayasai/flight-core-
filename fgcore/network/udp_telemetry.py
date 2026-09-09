@@ -34,6 +34,17 @@ class UdpTelemetryWorker(QObject):
             self._sock.settimeout(_POLL_TIMEOUT_SEC)
             self._sock.bind((self._host, self._port))
         except OSError as exc:
+            # Session 61 bug found by review: self._sock is already a real
+            # OS socket handle by the time bind() can fail (e.g. WinError
+            # 10048 "address already in use" - a lingering previous
+            # FlightCore/fgfs process still holding the port, or two
+            # instances started at once) - this used to return without
+            # ever closing it, leaking the handle until Python's GC
+            # eventually finalizes it. Every reconnect attempt after a
+            # failed bind leaked one more.
+            if self._sock is not None:
+                self._sock.close()
+                self._sock = None
             self.error.emit(f"Could not bind UDP {self._host}:{self._port} - {exc}")
             return
 

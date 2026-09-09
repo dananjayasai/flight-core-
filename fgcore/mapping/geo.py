@@ -163,8 +163,22 @@ def cross_track_and_along_track_km(
     # +-1.0 (e.g. cos(angular_dist_13)/cos(cross_track_rad) landing at
     # 1.0000000000000002) - mathematically impossible, routinely happens in
     # floating point for a point essentially ON the path.
-    cos_along = math.cos(angular_dist_13) / math.cos(cross_track_rad)
-    along_track_rad = math.acos(max(-1.0, min(1.0, cos_along)))
+    #
+    # Session 61 - guarded division found by review: cos(cross_track_rad)
+    # is exactly 0 only when point 3 is a literal quarter of Earth's
+    # circumference away (~10,007km) and exactly perpendicular to the
+    # path - a degenerate input this module's own docstring already
+    # scopes out ("a few hundred km at most", this function's actual use
+    # is SUT pattern-tracking over at most a few km), never reachable
+    # through this app's real call sites, but cheap to guard against
+    # outright rather than let a freak input raise ZeroDivisionError out
+    # of a per-sample guidance path.
+    cos_cross_track = math.cos(cross_track_rad)
+    if abs(cos_cross_track) < 1e-12:
+        along_track_rad = math.pi / 2.0
+    else:
+        cos_along = math.cos(angular_dist_13) / cos_cross_track
+        along_track_rad = math.acos(max(-1.0, min(1.0, cos_along)))
     if abs(angle_diff_deg(math.degrees(bearing_12), math.degrees(bearing_13))) > 90.0:
         along_track_rad = -along_track_rad
     return cross_track_rad * _EARTH_RADIUS_KM, along_track_rad * _EARTH_RADIUS_KM

@@ -1395,9 +1395,25 @@ class MapView(QWidget):
         line_h = 15
         padding = 10
         swatch_w = 10
-        metrics_font = QFont(font)
-        painter.setFont(metrics_font)
-        text_width = max(painter.fontMetrics().horizontalAdvance(text) for text, _color, _header in rows)
+        # Session 61 bug found by review: this used to measure every row's
+        # width with a plain (non-bold) copy of `font`, even header rows -
+        # which are then actually PAINTED in header_font (bold, below).
+        # Bold glyphs render wider than regular ones of the same string,
+        # so whenever a header label ("AIRBORNE EMITTERS", "PATHS") was
+        # the widest row - the common case with few/short emitter names -
+        # the box was sized too narrow for its own bold text, which then
+        # visibly overflowed the right edge of its dark background.
+        # Measuring each row with the SAME font it's actually drawn in
+        # (header_font for a header row, font otherwise) matches sizing to
+        # rendering exactly.
+        painter.setFont(header_font)
+        header_metrics = painter.fontMetrics()
+        painter.setFont(font)
+        plain_metrics = painter.fontMetrics()
+        text_width = max(
+            (header_metrics if is_header else plain_metrics).horizontalAdvance(text)
+            for text, _color, is_header in rows
+        )
         width = padding * 2 + swatch_w + 6 + text_width
         height = padding * 2 + line_h * len(rows)
         x0 = self.width() - width - 12

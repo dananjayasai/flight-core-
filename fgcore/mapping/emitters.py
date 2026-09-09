@@ -608,7 +608,32 @@ def _closest_point_on_arc_km(
     # disclosed approximation right at the turn's own boundary (a point
     # exactly opposite the arc, over 90 degrees automatically), not a
     # position an autopilot would ever actually be lined up near.
-    angle_from_start_deg = raw_angle_deg if turn_extent_deg >= 360.0 else min(raw_angle_deg, turn_extent_deg)
+    #
+    # Session 61 REAL BUG found by review: this used to be plain
+    # min(raw_angle_deg, turn_extent_deg) - which only ever clamps toward
+    # the END of the arc whenever raw_angle_deg > turn_extent_deg, even
+    # when raw_angle_deg is actually much closer to the START by wrapping
+    # the other way around the circle. Concretely: a 180-degree turn with
+    # a point at raw_angle_deg=350 (only 10 degrees "before" the arc's own
+    # start, the short way around) used to clamp to angle_from_start_deg
+    # =180 (the far END of the turn) instead of ~0 (its actual near
+    # START) - an error of the entire turn's own arc length. This directly
+    # corrupts project_onto_path_km/project_onto_path_tracked_km's
+    # progress and cross-track distance for a racetrack's two 180-degree
+    # turns (a circle/figure-8 loop is unaffected - turn_extent_deg is
+    # already 360 there, skipping this branch entirely) - a strong
+    # candidate for the previously-unreproduced "racetrack pattern...
+    # locks at one turn" report (commit d213ce83).
+    if turn_extent_deg >= 360.0:
+        angle_from_start_deg = raw_angle_deg
+    elif raw_angle_deg <= turn_extent_deg:
+        angle_from_start_deg = raw_angle_deg  # genuinely within the arc's own span
+    else:
+        # In the gap outside the arc - clamp to whichever end is nearer,
+        # measured the short way around the circle in each direction.
+        dist_to_end_deg = raw_angle_deg - turn_extent_deg
+        dist_to_start_deg = 360.0 - raw_angle_deg
+        angle_from_start_deg = turn_extent_deg if dist_to_end_deg <= dist_to_start_deg else 0.0
     perp_distance_km = abs(dist_to_center_km - segment.radius_km)
     arc_length_km = segment.radius_km * math.radians(angle_from_start_deg)
     return perp_distance_km, arc_length_km
@@ -1251,7 +1276,21 @@ def interpolate_recorded_trajectory(samples: list[RecordedSample], position_sec:
     span = b.t - a.t
     frac = (position_sec - a.t) / span if span > 0 else 0.0
     lat = a.lat + (b.lat - a.lat) * frac
-    lon = a.lon + (b.lon - a.lon) * frac
+    # Session 61 bug found by review: this used to be a naive lerp
+    # (a.lon + (b.lon - a.lon) * frac) with no antimeridian wraparound -
+    # heading three lines below already uses angle_diff_deg specifically
+    # to avoid this, but longitude was missed even though it wraps at
+    # +-180 the exact same way a compass heading wraps at 0/360.
+    # Concretely: a.lon=179.0, b.lon=-179.0 (a 2-degree hop across the
+    # 180-degree meridian) used to lerp to lon=0.0 at the midpoint -
+    # teleporting to the opposite side of the planet - instead of the
+    # true ~+-180 the aircraft/emitter actually passed through. Only
+    # matters for a recorded trajectory that crosses the International
+    # Date Line during Replay; angle_diff_deg's shortest-path formula
+    # works identically for longitude as for heading (both are just
+    # degrees on a 360-degree circle), normalized back to (-180, 180]
+    # afterward since unlike heading, longitude isn't stored mod 360.
+    lon = ((a.lon + angle_diff_deg(a.lon, b.lon) * frac + 180.0) % 360.0) - 180.0
     alt = a.altitude_ft + (b.altitude_ft - a.altitude_ft) * frac
     speed_kt = a.speed_kt + (b.speed_kt - a.speed_kt) * frac
     # Shortest-path wraparound, not a naive lerp - see angle_diff_deg's own

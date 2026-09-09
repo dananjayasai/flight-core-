@@ -461,26 +461,53 @@ class AutopilotController(QObject):
             "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg,
         }
         last = self._last_sent_emitter_state.get(slot)
-        fields: list[tuple[str, object]] = []
-        if last is None or last["active"] is not True:
-            fields.append((_airborne_emitter_path(slot, "active"), "1"))
-        if last is None or last["lat"] != lat_deg:
-            fields.append((_airborne_emitter_path(slot, "position/latitude-deg"), lat_deg))
-        if last is None or last["lon"] != lon_deg:
-            fields.append((_airborne_emitter_path(slot, "position/longitude-deg"), lon_deg))
-        if last is None or last["alt"] != altitude_ft:
-            fields.append((_airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft))
-        if last is None or last["heading"] != heading_deg:
-            fields.append((_airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg))
-        if last is None or last["roll"] != roll_deg:
-            fields.append((_airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg))
-        self._last_sent_emitter_state[slot] = desired
+        # Session 61 bug found by review: fields used to be a plain
+        # (path, value) list, with self._last_sent_emitter_state[slot] set
+        # to `desired` (ALL fields, unconditionally) right here, before
+        # `action` even runs - let alone succeeds. `action` executes later,
+        # asynchronously, on the worker thread; if client.set() raises
+        # partway through the loop (a network hiccup, or a telnet_client
+        # timeout), whichever fields hadn't been sent yet were still
+        # memoized as sent. The most damaging case: a turn's bank angle
+        # changes once (0deg->15deg) and then holds constant for the whole
+        # arc - if that one roll write fails, the memo wrongly believes
+        # roll=15 already reached FlightGear, so every later tick of the
+        # SAME arc sees "roll unchanged from memo" and never resends it -
+        # the emitter never actually banks for the rest of that turn.
+        # Fixed by keying each pending field to which desired[] entry it
+        # corresponds to, and only committing that entry into the memo
+        # from inside `action` itself, one at a time, immediately after
+        # each individual client.set() actually succeeds - so a failure
+        # partway through leaves exactly the unset fields un-memoized too,
+        # and next tick's change-detection correctly tries them again.
+        # .get(key), not last[key]: since a failed write can now leave the
+        # memo PARTIALLY populated (see comment above - only successfully
+        # sent fields get committed), a key can genuinely be absent from
+        # an otherwise-non-None `last` too, not just when it's None
+        # outright. .get() returns None for a missing key, which never
+        # equals a real value/True, so a not-yet-confirmed field is always
+        # correctly treated as "changed" and retried.
+        fields: list[tuple[str, str, object]] = []
+        if last is None or last.get("active") is not True:
+            fields.append(("active", _airborne_emitter_path(slot, "active"), "1"))
+        if last is None or last.get("lat") != lat_deg:
+            fields.append(("lat", _airborne_emitter_path(slot, "position/latitude-deg"), lat_deg))
+        if last is None or last.get("lon") != lon_deg:
+            fields.append(("lon", _airborne_emitter_path(slot, "position/longitude-deg"), lon_deg))
+        if last is None or last.get("alt") != altitude_ft:
+            fields.append(("alt", _airborne_emitter_path(slot, "position/altitude-ft"), altitude_ft))
+        if last is None or last.get("heading") != heading_deg:
+            fields.append(("heading", _airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg))
+        if last is None or last.get("roll") != roll_deg:
+            fields.append(("roll", _airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg))
         if not fields:
             return
 
         def action(client: TelnetPropertyClient):
-            for path, value in fields:
+            memo = self._last_sent_emitter_state.setdefault(slot, {})
+            for key, path, value in fields:
                 client.set(path, value)
+                memo[key] = desired[key]
         self._submit(action, f"airborne_emitter_set:{slot}")
 
     def clear_airborne_emitter(self, slot: int) -> None:

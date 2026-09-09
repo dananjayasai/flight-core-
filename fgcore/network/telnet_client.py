@@ -107,7 +107,19 @@ class TelnetPropertyClient:
         # bites against the real thing. Without draining it here, the first
         # get()/set() call reads the banner as if it were that command's
         # reply, and every reply after that is off by one.
-        self._drain_pending(quiet_for=0.3)
+        try:
+            self._drain_pending(quiet_for=0.3)
+        except OSError:
+            # Session 61 bug found by review: the socket was already
+            # assigned to self._sock above by the time this can raise (a
+            # reset/aborted connection while reading the banner) - without
+            # closing it here first, the caller's own except-and-return
+            # error path (AutopilotController._run) never gets a chance to
+            # call close() on a client whose connect() never successfully
+            # returned, leaking the OS socket handle. close() is safe to
+            # call unconditionally (it no-ops if _sock is already None).
+            self.close()
+            raise
 
     def close(self) -> None:
         if self._sock is not None:
@@ -334,6 +346,19 @@ class TelnetPropertyClient:
         deadline = time.monotonic() + self._timeout
         while b"\n" not in self._text_buffer:
             if time.monotonic() > deadline:
+                # Session 61 bug found by review: any bytes already read
+                # into self._text_buffer by _recv_more() above (a reply
+                # that started arriving but hadn't finished by the
+                # deadline) used to survive this raise untouched - unlike
+                # _drain_pending, which unconditionally clears its buffer
+                # for exactly this reason. If FlightGear's slow reply then
+                # finished arriving moments later, the NEXT get()/set()
+                # call's _read_line() would silently read those stale
+                # bytes first and return them as the answer to a
+                # completely different command. Cleared here too, same
+                # "never trust a straggler across command boundaries"
+                # principle _drain_pending already established.
+                self._text_buffer = bytearray()
                 raise TelnetError(f"timed out waiting for reply from {self._host}:{self._port}")
             self._recv_more()
 

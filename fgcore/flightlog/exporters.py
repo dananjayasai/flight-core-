@@ -123,8 +123,21 @@ def _safe_sheet_name(name: str) -> str:
 def _safe_filename_part(name: str) -> str:
     """Sanitizes an emitter name for use inside a companion CSV/text
     filename (Windows forbids <>:"/\\|?* in filenames) - same spirit as
-    _safe_sheet_name, different, stricter character set."""
-    return re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "emitter"
+    _safe_sheet_name, different, stricter character set.
+
+    Session 61 bug found by review: unlike _safe_sheet_name (explicitly
+    truncated to Excel's own 31-char sheet-name limit), this had no length
+    cap at all - emitter names are free text (map_panel.py's "Add
+    Emitter" dialog has no setMaxLength), so an unusually long name flowed
+    straight into "<stem>_emitter_<id>_<name><suffix>" and could push the
+    whole filename past Windows' ~255-character component limit, making
+    open() raise OSError and abort the CSV/text export partway through
+    (after the main file was already written) - while the equivalent
+    Excel export silently succeeded since sheet names get truncated.
+    Capped well under that limit; the marker_id already prefixed onto
+    every such filename keeps two truncated-to-the-same-text names from
+    colliding."""
+    return (re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "emitter")[:80]
 
 
 def _rows_by_marker(emitter_rows: list[sqlite3.Row]) -> list[tuple[int, str, list[sqlite3.Row]]]:

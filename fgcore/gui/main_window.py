@@ -2250,11 +2250,21 @@ class MainWindow(QMainWindow):
             # outright, not just when Stop Pattern is clicked - otherwise
             # its pattern_events history would show "started" and nothing
             # else, forever.
-            if state.get("pattern_kind_label") and state.get("segments") is not None:
+            #
+            # Session 61 bug fix: this used to guard on pattern_kind_label
+            # (never cleared once a pattern is tagged) plus segments is not
+            # None (also never cleared by a Stop) - so removing an emitter
+            # whose pattern had ALREADY been stopped (or had already
+            # finished naturally) logged a SECOND, spurious "stopped" row
+            # for the same run. pattern_running (see _register_airborne_
+            # emitter's own comment) is the actual "is there an
+            # unmatched 'started' row for this emitter right now" answer.
+            if state.get("pattern_kind_label") and state.get("pattern_running"):
                 self._logger.log_pattern_event(
                     time.time(), marker_id, self._marker_name(marker_id),
                     state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
                 )
+                state["pattern_running"] = False
             self._emitters_panel.close_control_dialog(marker_id)
             if self._chased_emitter_marker_id == marker_id:
                 self._on_airborne_emitter_view_stop_requested()
@@ -2275,6 +2285,18 @@ class MainWindow(QMainWindow):
             if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
                 del self._airborne_slot_to_marker_id[state["slot"]]
         self._marker_store.remove(marker_id)
+        # Session 61 - _log_emitter_snapshot's own change-detection memo
+        # (any emitter kind, not just airborne) is keyed by marker_id and
+        # was never pruned here, unlike every other per-marker_id
+        # bookkeeping dict above (trail, pattern preview, identity
+        # registry, slot mapping) - harmless unless a workflow adds and
+        # removes a very large number of emitters within one session
+        # (unbounded, if slow, memory growth found by review), but free
+        # to fix and consistent with everything else already cleaned up
+        # here. .pop(..., None) is a no-op for a non-emitter marker (a
+        # waypoint/destination), which never populates these dicts.
+        self._last_logged_emitter_state.pop(marker_id, None)
+        self._last_logged_emitter_time.pop(marker_id, None)
         self._refresh_markers()
 
         self._waypoint_queue = [wp for wp in self._waypoint_queue if wp[3] != marker_id]
@@ -2360,6 +2382,22 @@ class MainWindow(QMainWindow):
             # the first tick of an actual route/pattern computes a real
             # value; see compute_bank_deg.
             "bank_deg": 0.0,
+            # Session 61 bug fix - the single source of truth for "is a
+            # TAGGED pattern currently the thing actually running for this
+            # emitter, with its 'started' pattern_events row not yet
+            # matched by a 'stopped' one." Before this existed, whether to
+            # log a "stopped" row was inferred from pattern_kind_label
+            # (never cleared once set) plus segments/speed_kt (also never
+            # cleared by _on_airborne_route_stop) - both stayed truthy
+            # forever after a pattern was tagged, so removing an
+            # already-stopped pattern's marker logged a SECOND "stopped"
+            # row for the same run, while a non-repeating pattern that
+            # finished naturally (reached_final in _on_airborne_emitter_
+            # tick) logged no "stopped" row at all. Set True in
+            # _on_pattern_start_requested, set False (after logging
+            # exactly once) in _on_airborne_route_stop, the reached_final
+            # natural-completion branch, and _on_marker_remove_requested.
+            "pattern_running": False,
         }
         # Starts the trail from the placement point (session 19) rather
         # than only after the first tick moves it - a stationary emitter
@@ -2434,6 +2472,9 @@ class MainWindow(QMainWindow):
             # without _on_airborne_emitter_tick needing to know per-kind
             # which keys exist.
             pattern_params=dict(params),
+            # Session 61 bug fix - see _register_airborne_emitter's own
+            # "pattern_running" comment for the full story.
+            pattern_running=True,
         )
         self._map_panel.set_emitter_pattern_preview(
             marker.id, sample_flight_path(start_lat, start_lon, start_heading_deg, segments)
@@ -3146,11 +3187,20 @@ class MainWindow(QMainWindow):
             # in the Patterns tab's live table either, for the same
             # reason - see that state key's own comment in
             # _on_pattern_start_requested).
-            if state.get("pattern_kind_label"):
+            #
+            # Session 61 bug fix - also gated on pattern_running (not just
+            # pattern_kind_label, which is never cleared once a pattern is
+            # tagged) so this can't log a SECOND "stopped" row if Stop is
+            # invoked twice (e.g. once here, then again via
+            # _on_marker_remove_requested removing the same, already-
+            # stopped emitter) - see _register_airborne_emitter's own
+            # "pattern_running" comment for the full story.
+            if state.get("pattern_kind_label") and state.get("pattern_running"):
                 self._logger.log_pattern_event(
                     time.time(), marker_id, self._marker_name(marker_id),
                     state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
                 )
+                state["pattern_running"] = False
         self._map_panel.clear_emitter_pattern_preview(marker_id)
 
     def _on_airborne_emitter_view_requested(self, marker_id: int) -> None:
@@ -3261,6 +3311,24 @@ class MainWindow(QMainWindow):
                 )
                 if reached_final:
                     state["speed_kt"] = 0.0
+                    # Session 61 bug fix - a non-repeating tagged pattern
+                    # reaching the end of its path on its own (never
+                    # Stopped or removed by the user) used to log NO
+                    # "stopped" pattern_events row at all - only
+                    # _on_airborne_route_stop and _on_marker_remove_
+                    # requested did, so this specific path was the one gap
+                    # session 60's own "otherwise its history would show
+                    # started and nothing else, forever" reasoning was
+                    # actually trying to close, but missed. Guarded on
+                    # pattern_running (see _register_airborne_emitter's own
+                    # comment) so this can't double-log if some other path
+                    # already logged the stop first.
+                    if state.get("pattern_kind_label") and state.get("pattern_running"):
+                        self._logger.log_pattern_event(
+                            time.time(), marker_id, marker_names.get(marker_id, self._marker_name(marker_id)),
+                            state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
+                        )
+                        state["pattern_running"] = False
                 # Coordinated-turn bank angle for whichever segment it's
                 # currently on (0 on a straight leg) - session 33, user
                 # ask: the emitter "should be like real aircraft... how it

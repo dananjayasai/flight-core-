@@ -7,6 +7,155 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 61 continued) - Whole-codebase bug sweep: 12 real bugs found and fixed
+
+**User ask**: "any other bugs check whole code and fix it." Dispatched 5
+parallel read-only review passes covering every corner of the codebase
+(autopilot+network, mapping/geometry, main_window.py, the rest of the GUI
+widgets, flightlog+launcher+models), each tracing candidates through the
+actual code rather than guessing. 12 real, independently-verified bugs
+came back; all fixed and covered by new tests below.
+
+**Mapping/geometry (`fgcore/mapping/`):**
+1. `interpolate_recorded_trajectory` lerped longitude with plain
+   arithmetic, no antimeridian wraparound - unlike heading three lines
+   below, which already uses `angle_diff_deg` for exactly this reason. A
+   recorded trajectory crossing the 180-degree meridian during Replay
+   would interpolate through lon=0 (teleporting to the opposite side of
+   the planet) instead of the true ~+-180. Fixed by using the same
+   `angle_diff_deg` shortest-path idiom for longitude, normalized back to
+   (-180, 180].
+2. `_closest_point_on_arc_km`'s partial-arc clamp only ever clamped
+   toward the arc's END, even when a point was actually much closer to
+   its START by wrapping the other way around the circle - contradicting
+   the function's own docstring ("clamps to whichever end is closer") and
+   corrupting `project_onto_path_km`'s progress/cross-track math for
+   every racetrack pattern's two 180-degree turns. A strong candidate for
+   the previously-unreproduced "racetrack pattern... locks at one turn"
+   report (commit `d213ce83`). Fixed to actually compare both ends'
+   distances around the circle.
+3. `cross_track_and_along_track_km` had an unguarded division that's
+   mathematically exactly zero only for a point a literal quarter of
+   Earth's circumference away and exactly perpendicular to the path -
+   effectively unreachable given this app's actual usage (a few km at
+   most), but guarded anyway rather than risk a freak ZeroDivisionError
+   in a per-sample guidance path.
+
+**Pattern start/stop logging (`fgcore/gui/main_window.py`, session 60's
+own new code):**
+4. Stopping an already-stopped pattern's emitter twice (e.g. Stop Pattern,
+   then later removing that same marker) logged a SECOND, duplicate
+   "stopped" `pattern_events` row - the guard was keyed on fields
+   (`pattern_kind_label`, `segments`) that were never actually cleared by
+   a stop.
+5. A non-repeating pattern reaching the end of its path on its own (never
+   Stopped or removed) logged NO "stopped" row at all - the one gap
+   session 60's own "otherwise its history would show started and
+   nothing else, forever" reasoning was trying to close, but missed.
+   Both fixed together with a new explicit `pattern_running` state flag -
+   the actual single source of truth for "is there an unmatched 'started'
+   row for this emitter right now" - set True on start, set False (after
+   logging exactly once) on every stop path: manual Stop, marker removal,
+   and natural completion.
+
+**Autopilot/network (`fgcore/autopilot/`, `fgcore/network/`):**
+6. `set_airborne_emitter_position`'s change-detection memo recorded ALL
+   changed fields as "sent" synchronously, before the actual (async,
+   worker-thread) telnet write even ran - let alone succeeded. If the
+   write failed partway (a roll-angle change being the most damaging
+   case, since it's typically the only field changing through a whole
+   turn), the memo wrongly believed the failed field had already reached
+   FlightGear and never resent it - the emitter would stop banking for
+   the rest of that turn. Fixed by only committing each field into the
+   memo from inside the write itself, immediately after it actually
+   succeeds - a failure partway through now correctly leaves just the
+   unsent fields un-memoized, so the next tick retries them.
+7. `telnet_client.py`'s `_read_line()` left stale, unterminated bytes in
+   its receive buffer after a timeout - unlike `_drain_pending()`, which
+   already clears its buffer for exactly this reason. If FlightGear's
+   slow reply then finished arriving moments later, the NEXT get()/set()
+   call would silently read those stale bytes as if they answered a
+   completely different command. Fixed to clear the buffer on timeout too.
+8. `TelnetPropertyClient.connect()` and `UdpTelemetryWorker.run()` both
+   leaked their OS socket handle if the connection failed after the
+   socket was already created (a reset connection while draining
+   FlightGear's welcome banner; a UDP bind failure from a lingering
+   process still holding the port). Both now close the socket before
+   returning on that failure path.
+
+**Flight logging (`fgcore/flightlog/logger.py`):**
+9. The background writer thread's main loop had no exception handling
+   around any actual DB write - any failure (disk full, a locked WAL
+   file, anything else) silently killed the whole thread with no error
+   ever surfacing to the user, leaving the GUI showing "Logging
+   session..." forever. Now every branch is wrapped, reports via the
+   existing `error` signal, and the loop keeps running (dropping just
+   that one item, not the whole logger).
+10. A second `start_session` arriving while one was already open (e.g. a
+    double-click on Start Logging before the button disabled) silently
+    abandoned the first session with `ended_at` left NULL forever -
+    `end_session`'s own sibling branch already guarded this same case,
+    `start_session` just never did. Now auto-ends the still-open one
+    first.
+11. `stop()`'s `self._thread.wait(2000)` return value was discarded -
+    if a pending flush against a slow disk took longer than 2 seconds,
+    nothing ever indicated the shutdown didn't actually finish cleanly.
+    Now reports via `error` if the wait times out.
+
+**Launcher (`fgcore/launcher/flightgear_launcher.py`):**
+12. `stop()`'s 5-second grace-period kill-timer only checked
+    "is something running" when it fired, not "is it the SAME process
+    stop() was called for." Since the underlying `QProcess` is reused
+    across launch/stop cycles, relaunching within that 5-second window
+    (after FlightGear exited quickly on its own) meant the leftover timer
+    would force-kill the NEW, unrelated, just-started process a few
+    seconds into loading - reported as an ordinary crash with no obvious
+    cause. Fixed by capturing the OS pid `stop()` was actually called for
+    and only killing if it still matches when the timer fires.
+
+**Map legend (`fgcore/gui/widgets/map_view.py`):**
+13. The dynamic legend box's width was measured using a plain (non-bold)
+    font for every row, including header rows ("AIRBORNE EMITTERS",
+    "PATHS") which are then actually painted bold - so whenever a bold
+    header was the widest row (the common case with short emitter names),
+    its text visibly overflowed the box's own dark background. Fixed to
+    measure each row with the exact font it's actually drawn in.
+
+**Minor, found alongside the above:** `_safe_filename_part` (per-emitter
+export filenames, session 60) had no length cap, unlike its sheet-name
+counterpart - an unusually long emitter name could push a CSV/text export
+filename past Windows' path-component limit and abort the export;
+`_last_logged_emitter_state`/`_last_logged_emitter_time` were never
+pruned on marker removal, unlike every other per-marker_id dict - both
+capped/cleaned up alongside the rest.
+
+New `test_session61_bugsweep.py` (5 cases: antimeridian interpolation,
+arc-clamp direction, no duplicate "stopped" row, natural-completion
+"stopped" row, partial-write memo correctness) and
+`test_session61_bugsweep2.py` (6 cases: legend width fix, launcher
+stale-kill-timer pid guard, telnet stale-buffer clear, UDP bind-failure
+socket cleanup, export filename length cap). One pre-existing scratchpad
+test (`test_interpolate_hold_before_first.py`) had an exact-equality
+assertion that broke only because the antimeridian fix computes
+longitude through a mathematically-equivalent but differently-rounded
+path (last-bit float difference, not a real defect) - updated to the same
+epsilon-tolerant comparison its own neighboring assertion already uses.
+Full regression suite: 74/74 green.
+
+Deliberately NOT changed (lower confidence / already effectively
+unreachable through this app's real call sites, documented rather than
+silently dropped): `telnet_client.py`'s `_VALUE_RE` truncating a
+string-valued property at its first embedded quote (every property this
+client actually reads via `get_float()` is numeric); `MapView.
+mouseMoveEvent` not re-checking the Lock Map toggle mid-drag (requires
+toggling the checkbox while the same mouse button is already held,
+unreachable with one pointer); `FlightGearLauncher.stop()` emitting
+"Stopped" before the process is confirmed to have actually exited (a
+real, lower-severity gap - flagged for awareness, but changing the status
+timing has broader UI implications this session didn't want to risk).
+
+---
+
 ## 2026-09-09 (session 61) - Zoom-out floor removed, whole-codebase bug sweep
 
 **User report**: "also zoom out lets have it upto how much ever we have

@@ -782,9 +782,17 @@ pattern speeds. Two buttons per card:
   time. Still fully editable; a brand-new airborne emitter (with no
   "current speed" of its own) and the Patterns tab's own permanent form
   cards are unaffected. Also investigated a reported racetrack "locks at
-  one turn" issue - couldn't reproduce it in simulation with today's
-  fixes; if you still see it after restarting, let me know with the
-  pattern's exact size/speed settings so it can be pinned down.
+  one turn" issue - couldn't reproduce it in simulation with that
+  session's fixes.
+
+  **Session 61 update**: a whole-codebase review found a real bug that's
+  a strong candidate for that exact report - the internal math tracking
+  "how far around a racetrack's 180-degree turn am I" only ever clamped
+  toward the far end of the turn when a position fell just outside its
+  own span, even when the aircraft was actually much closer to the turn's
+  START by wrapping the other way around. Fixed. If a racetrack pattern
+  still seems to lock up on one turn after this, it's a different cause -
+  please report it again with the pattern's exact size/speed settings.
 
 Both entry points now fly the exact same real curve, whether started here
 or from the map's **Fly Pattern Here** right-click - and each active
