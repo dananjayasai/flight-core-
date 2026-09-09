@@ -274,7 +274,10 @@ selected** - a compact transport bar (only live once a session is loaded):
   tab's own Stop SUT Pattern/Clear All Emitter Patterns buttons, just
   reachable without leaving the map.
 - **+ / -** buttons zoom (same as mouse wheel, which still works too,
-  anchored at the cursor either way).
+  anchored at the cursor either way). Session 60 fix: these were
+  genuinely invisible before (a real bug, not a style choice) - the
+  app-wide button padding left zero room for a single-character label to
+  render in. Now visible as a small square button.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.
@@ -807,6 +810,22 @@ now show as their own columns in Active Patterns, and the SUT's own
 (lap-counting already existed internally for the SUT since session 51,
 but was never actually shown anywhere before this).
 
+**Session 60 fixes/additions**:
+- An emitter's dashed pattern-preview outline used to paint in the exact
+  same color as that emitter's own solid trail, so the two visually
+  merged wherever they overlapped (the common case). The dashed preview
+  now paints in a lightened version of the emitter's own color instead -
+  still identifiable as "this emitter's pattern", just no longer the same
+  visible line as its trail.
+- Every emitter's own **Pattern** column on the Emitters tab table now
+  shows live whether it's currently flying a tagged pattern, e.g. "Circle
+  (Running)" / "Circle (Stopped)" / "--" (no tagged pattern). The SUT's
+  own live status line above still lives on the Patterns tab, unchanged.
+- Every pattern **start and stop**, for the SUT and for each individual
+  emitter, is now written to a durable log (not just shown live) -
+  exported as a new **Pattern Events** sheet/file (see Data Logging
+  below).
+
 ## Fuel & Weather tab
 
 - **Fuel**: **Unlimited Fuel** toggle (freezes fuel burn), **Refuel All
@@ -866,19 +885,26 @@ to save it out.
 dedicated turn-analysis breakdown (user ask: "can we seperately log the
 turn radius... when the flight starts to turn we should be able to
 analyze that with all the data from SUT and airborne emitters").
-- **Export Excel** adds two more sheets to the same file: **Emitters**
-  (every logged emitter snapshot for the session) and **Turn Analysis**
-  (both the SUT's and every emitter's rows, filtered down to just the
-  moments something was actually turning, with a shared Source/Lat/Lon/
-  Heading/Roll/Pitch/Speed/Turn Radius column set so they can be scanned
-  side by side instead of hunting through the full flight for the
-  interesting parts). Either sheet is simply absent if there's nothing to
-  put in it (no emitters were placed, or nothing ever turned).
+- **Export Excel** adds a **Turn Analysis** sheet (both the SUT's and
+  every emitter's rows, filtered down to just the moments something was
+  actually turning, with a shared Source/Lat/Lon/Heading/Roll/Pitch/
+  Speed/Turn Radius column set so they can be scanned side by side
+  instead of hunting through the full flight for the interesting parts).
+  Absent if nothing ever turned.
+- **Session 60 ("all emitter should individually be logged in excel")**:
+  Export Excel now adds one sheet PER EMITTER (`"E<id> <name>"`), not one
+  shared "Emitters" sheet - each emitter's own logged snapshots on its
+  own sheet. A new **Pattern Events** sheet lists every pattern start/
+  stop, for the SUT and for each emitter, with the pattern's kind and
+  dimensions. Any of these sheets is simply absent if there's nothing to
+  put in it (no emitters were placed, nothing ever turned, no pattern was
+  ever started).
 - **Export CSV / Export Text** can't hold multiple sheets, so the same
   data instead lands in separate companion files next to the one you
-  chose - `<name>_emitters.csv`/`<name>_turns.csv` (or `.txt`). The
-  "Export complete" dialog always says exactly what else was written, if
-  anything.
+  chose - one `<name>_emitter_<id>_<name>.csv`/`.txt` file per emitter
+  (was one shared `<name>_emitters.csv`), plus `<name>_turns.csv` and a
+  new `<name>_patterns.csv` (or `.txt`). The "Export complete" dialog
+  always says exactly what else was written, if anything.
 - **Session 54**: the main flight sheet/file no longer includes Wall
   Time, Fuel, or On Ground columns (user ask: "we dont need that to be
   logged wasting resources") - `sim_time_sec` already gives every row its

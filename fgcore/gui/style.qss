@@ -277,6 +277,18 @@ QPushButton#primaryButton:disabled {
     color: #4c5c6c;
 }
 
+/* Map zoom +/- buttons - a single character label, so the app-wide
+   QPushButton rule's 16px-per-side padding (fine for text buttons) left no
+   room for the glyph at all and it rendered invisible (session 60, user
+   report: "the plus and minus button cant been seen at all"). Tight,
+   near-zero padding plus a bigger font so the glyph fills the fixed
+   30x30 square set in map_panel.py instead. */
+QPushButton#mapZoomButton {
+    padding: 0px;
+    font-size: 16px;
+    font-weight: 700;
+}
+
 /* -- tables / lists ------------------------------------------------------- */
 
 QTableWidget, QListWidget {

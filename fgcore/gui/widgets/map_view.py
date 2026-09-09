@@ -517,6 +517,25 @@ class MapView(QWidget):
             return QColor(*identity.color_rgb)
         return _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
 
+    def _pattern_preview_color(self, marker_id: int | None) -> QColor:
+        """Session 60, user report: "when we are doing pattern of an
+        emitter the dashed color should be diffrent from emitters" - before
+        this, _paint_pattern_previews painted an emitter's dashed planned-
+        pattern outline in the EXACT same RGB as that emitter's own solid
+        marker/trail color (_emitter_color, session 54), so the dashed
+        preview visually disappeared into (or was indistinguishable from)
+        its own trail wherever the two overlapped - especially bad since a
+        pattern preview and its own flown trail cover almost the same
+        ground by definition.
+
+        Still keyed off the emitter's own stable identity color (so "which
+        dashed line belongs to which emitter" stays answerable at a glance
+        across several patterns at once - the whole point of session 54's
+        per-emitter colors), just lightened well past the trail's own
+        shade so the two are never visually the same line - same hue
+        family, clearly different color."""
+        return self._emitter_color(marker_id).lighter(165)
+
     def reset_view(self) -> None:
         b = self._background_bounds or _NEUTRAL_BOUNDS
         self._center_lat = (b["min_lat"] + b["max_lat"]) / 2
@@ -1201,14 +1220,17 @@ class MapView(QWidget):
         come) so a marker glyph is never hidden underneath a preview line."""
         if self._sut_pattern_preview:
             self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
-        # Session 54: each emitter's planned-pattern preview now paints in
-        # THAT emitter's own stable assigned color (_emitter_color) rather
-        # than one shared cyan-blue for every emitter's preview - matching
-        # its own trail/marker color so "which dashed line belongs to
-        # which solid trail" is answerable at a glance with several
-        # patterns running at once, not just one.
+        # Session 54: each emitter's planned-pattern preview paints in a
+        # color tied to THAT emitter's own stable assigned identity
+        # (_pattern_preview_color) rather than one shared cyan-blue for
+        # every emitter's preview - so "which dashed line belongs to which
+        # emitter" is answerable at a glance with several patterns running
+        # at once, not just one. Session 60: lightened relative to the
+        # emitter's own solid trail/marker color (_emitter_color) instead
+        # of reusing it exactly - see _pattern_preview_color's own
+        # docstring for the real live bug that fixed.
         for marker_id, points in self._emitter_pattern_previews.items():
-            self._paint_pattern_outline(painter, points, self._emitter_color(marker_id))
+            self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id))
 
     def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor) -> None:
         if len(points) < 2:

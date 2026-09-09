@@ -7,6 +7,107 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 60) - Pattern dashed line matched its emitter's own trail color, map zoom +/- buttons were invisible, and pattern start/stop wasn't logged or individually exported
+
+**User report**: "when we are doing pattern of an emitter the dashed color
+should be diffrent from emitters check on that the plus and minus button
+cant been seen at all fix that, hopin the logging part is fixed all
+emitter should individually be logged in excel even whatevere pattern in
+map we add should be added individually it should also when the pattern
+started and stopped for each emitters and SUT aswell it should be shown
+live and should be logged and if any performance issue check on it fix
+all bugs."
+
+**Bug 1 - pattern preview dashed line was literally the same color as its
+own emitter's trail.** Session 54 gave each airborne emitter a stable
+identity color used for both its trail AND its dashed planned-pattern
+preview - correct for tying "which dashed line belongs to which emitter"
+together, but it meant the dashed preview and the emitter's own solid
+flown trail painted in the exact same RGB, so wherever they overlapped
+(the common case - a pattern preview traces almost the same ground the
+emitter then flies) the dashed line visually vanished into its own trail.
+Fixed with a new `_pattern_preview_color()` (`map_view.py`) - still keyed
+off the emitter's own identity color (so it stays identifiable), just
+lightened well past the trail's own shade so the two are never the same
+visible line.
+
+**Bug 2 - the map's +/- zoom buttons were genuinely invisible, not just
+hard to see.** Root cause: they were plain `QPushButton("+")`/`QPushButton
+("-")` at a fixed 32px width, but the app-wide QPushButton stylesheet
+pads every button 16px on each side (32px total) - leaving exactly zero
+pixels for the glyph itself to render in. Every other button's text was
+always wider than that padding, so this specific bug only ever showed up
+on a single-character label. Fixed by giving them their own
+`mapZoomButton` object name with a dedicated, much tighter QSS rule
+(`style.qss`) and a real fixed 30x30 square (`map_panel.py`), so the
+glyph now has room to draw.
+
+**Feature - pattern start/stop is now a durable, queryable log, not just
+an in-the-moment statusBar toast.** New `pattern_events` table
+(`database.py`): one row per pattern starting or stopping, for the SUT
+(`marker_id` NULL) or a specific airborne emitter, written immediately
+(not buffered like the sample/emitter-snapshot batches, since these are
+rare and each one matters on its own) via a new `FlightLogger.
+log_pattern_event()`. Wired into every place a tagged pattern actually
+starts or stops: `_on_pattern_start_requested` (emitter, Patterns tab/
+map "Fly Pattern Here"), `_on_pattern_fly_with_sut_requested` (SUT),
+`_on_clear_sut_pattern` (SUT stop), `_on_airborne_route_stop` (emitter
+Stop Pattern), and `_on_marker_remove_requested` (an emitter removed
+outright while its pattern was still running - otherwise its history
+would show "started" and nothing else, forever).
+
+**Feature - "shown live" for each emitter, not just the Patterns tab.**
+New "Pattern" column on the Emitters tab table (`emitters_panel.py`):
+reads e.g. "Circle (Running)" or "Circle (Stopped)" per row, "--" for a
+static/marine/ship emitter or an airborne one with no tagged pattern
+(manual control, or a plain hand-built route - same "never tagged"
+distinction the Patterns tab's own live table already draws). The SUT's
+own live pattern status was already shown continuously on the Patterns
+tab (`set_sut_pattern_status`, pre-existing) - left as is.
+
+**Feature - "all emitter should individually be logged in excel."**
+`exporters.py`'s Excel export used to fold every emitter's snapshot rows
+into one shared "Emitters" sheet. Now gives each emitter its own sheet
+(`"E<marker_id> <name>"`, sanitized/truncated to Excel's 31-char sheet-
+name limit), plus a new "Pattern Events" sheet listing every logged
+start/stop. CSV/text exports get the same split treatment - one
+`_emitter_<id>_<name>.csv`/`.txt` file per emitter (was one shared
+`_emitters.csv`) plus a new `_patterns.csv`/`.txt` file - so all three
+export formats stay consistent with each other, same principle this
+module's own header comment already committed to in session 37. The
+export-complete dialog's message text was updated to describe the new
+per-emitter sheets/files and pattern-event count.
+
+**Performance check**: reviewed every change in this session for the hot
+paths this project has repeatedly found real bugs in before (per-tick
+GUI-thread work, per-frame paint work, per-cell table rebuilds) - the new
+Emitters-tab "Pattern" column reuses the exact same in-place `set_cell`
+no-op-when-unchanged pattern the rest of that table already uses (10Hz,
+proven cheap since session 54's perf fix); the new pattern preview color
+is one extra `QColor.lighter()` call inside the static layer (only
+rebuilt on pattern start/stop, not per-frame - session 33's existing
+design); `pattern_events` writes are rare (a handful per session) and
+immediate, not on any per-tick path. No new performance issue found or
+introduced.
+
+New `test_session60_fixes.py` (5 cases: pattern preview color differs
+from trail color; zoom buttons carry the object-name/size fix; starting
++ stopping an emitter pattern shows live in the Emitters tab AND logs
+both events; SUT pattern start/stop also logs; Excel export produces a
+per-emitter sheet + "Pattern Events" sheet, no combined "Emitters"
+sheet). Also updated 3 pre-existing scratchpad tests that had gone stale
+independently of this session's changes (`test_replay_emitter_only.py`/
+`test_replay_multi_emitter.py` were missing the `bank_deg` field added
+back in session 33; `test_replay_reconnect_fix.py`'s fake autopilot
+stub was missing `get_property`, added when session 57's stale-script
+diagnostic started probing it) - none of these three were caused by
+today's changes, just found while re-running the full suite. Full
+regression suite: 71/71 scripts green (was 67/70 - the "3 pre-existing"
+failures from every session since 38 are now fixed rather than carried
+forward).
+
+---
+
 ## 2026-09-09 (session 59) - Update RTT column went stale once the fast feed took over; the REAL remaining turn-radius issue was a smoothing-window mismatch, not the math
 
 **User report**: enabled the fast feed, installed, restarted FlightGear

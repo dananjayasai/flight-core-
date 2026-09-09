@@ -1498,15 +1498,25 @@ class MainWindow(QMainWindow):
         # half of the user's own ask.
         message = f"Exported {result.primary_count} telemetry samples to:\n{out_path}"
         if fmt == "excel":
+            # Session 60, user ask: "all emitter should individually be
+            # logged in excel" - export_excel now gives each emitter its
+            # own sheet (was one shared "Emitters" sheet) - see
+            # exporters.py's own comment on this.
             if result.emitter_count:
-                message += f"\n\n+ {result.emitter_count} emitter snapshots on the 'Emitters' sheet"
+                message += f"\n\n+ {result.emitter_count} emitter snapshots, one sheet per emitter"
+            if result.pattern_event_count:
+                message += f"\n+ {result.pattern_event_count} pattern start/stop events on the 'Pattern Events' sheet"
             if result.turn_count:
                 message += f"\n+ {result.turn_count} turning-moment rows on the 'Turn Analysis' sheet"
         else:
+            suffix = Path(out_path).suffix
             for extra_path in result.extra_files:
-                label = "emitter snapshots" if extra_path.endswith(f"_emitters{Path(out_path).suffix}") else "turning-moment rows"
-                count = result.emitter_count if "emitter" in label else result.turn_count
-                message += f"\n\n+ {count} {label} in a separate file:\n{extra_path}"
+                if extra_path.endswith(f"_turns{suffix}"):
+                    message += f"\n\n+ {result.turn_count} turning-moment rows in a separate file:\n{extra_path}"
+                elif extra_path.endswith(f"_patterns{suffix}"):
+                    message += f"\n\n+ {result.pattern_event_count} pattern start/stop events in a separate file:\n{extra_path}"
+                else:
+                    message += f"\n\n+ emitter snapshots in a separate file (one per emitter):\n{extra_path}"
         QMessageBox.information(self, "Export complete", message)
 
     # -- session replay (session 25) -------------------------------------------
@@ -2193,6 +2203,17 @@ class MainWindow(QMainWindow):
         else:
             self._waypoint_queue.append((lat, lon, name, marker.id))
 
+    def _marker_name(self, marker_id: int) -> str:
+        """Session 60 - small shared lookup for pattern-event logging
+        (database.py's pattern_events.source_name), so a stopped/removed
+        emitter's pattern-stop record still reads with its real name
+        rather than a bare marker id. self._emitter_markers is already
+        kept in sync by _refresh_markers on every marker add/remove."""
+        for marker in self._emitter_markers:
+            if marker.id == marker_id:
+                return marker.name
+        return f"Emitter {marker_id}"
+
     def _on_marker_remove_requested(self, marker_id: int) -> None:
         """Right-click a marker on the map, choose "Remove" - see
         MapView.contextMenuEvent's marker hit-test. Handles plain markers
@@ -2224,6 +2245,16 @@ class MainWindow(QMainWindow):
         is the one currently chased."""
         state = self._airborne_emitter_state.pop(marker_id, None)
         if state is not None:
+            # Session 60 - a running pattern's durable record should still
+            # get a "stopped" row if the emitter flying it is removed
+            # outright, not just when Stop Pattern is clicked - otherwise
+            # its pattern_events history would show "started" and nothing
+            # else, forever.
+            if state.get("pattern_kind_label") and state.get("segments") is not None:
+                self._logger.log_pattern_event(
+                    time.time(), marker_id, self._marker_name(marker_id),
+                    state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
+                )
             self._emitters_panel.close_control_dialog(marker_id)
             if self._chased_emitter_marker_id == marker_id:
                 self._on_airborne_emitter_view_stop_requested()
@@ -2410,6 +2441,9 @@ class MainWindow(QMainWindow):
         feasibility_note = _pattern_feasibility_note(segments, speed_kt)
         status = f"Started {kind_label} pattern - {dims_text}"
         self.statusBar().showMessage(f"{status} ({feasibility_note})" if feasibility_note else status, 10000)
+        # Session 60 - durable start/stop record (see database.py's
+        # pattern_events table docstring).
+        self._logger.log_pattern_event(time.time(), marker.id, marker.name, kind_label, dims_text, "started")
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
         """"These pre-made patterns should work for both SUT and airborne
@@ -2604,6 +2638,10 @@ class MainWindow(QMainWindow):
         feasibility_note = _pattern_feasibility_note(segments, feasibility_speed_kt or 0.0)
         status = f"Flying {kind_label} pattern with the main aircraft - {dims_text}"
         self.statusBar().showMessage(f"{status} ({feasibility_note})" if feasibility_note else status, 10000)
+        # Session 60 - durable start/stop record (see database.py's
+        # pattern_events table docstring); marker_id is None since the SUT
+        # itself has no marker.
+        self._logger.log_pattern_event(time.time(), None, "SUT (Main Aircraft)", kind_label, dims_text, "started")
 
     def _update_sut_pattern_guidance(self, sample: TelemetrySample) -> None:
         """Called from _on_sample every telemetry sample while
@@ -2975,6 +3013,13 @@ class MainWindow(QMainWindow):
         (see self._sut_pattern's own comment)."""
         if self._sut_pattern is None:
             return
+        # Session 60 - durable start/stop record, logged before the state
+        # dict is dropped below (it's the only place kind_label/dims_text
+        # for THIS run still exist).
+        self._logger.log_pattern_event(
+            time.time(), None, "SUT (Main Aircraft)",
+            self._sut_pattern["kind_label"], self._sut_pattern["dims_text"], "stopped",
+        )
         self._sut_pattern = None
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
@@ -3094,6 +3139,18 @@ class MainWindow(QMainWindow):
         state = self._airborne_emitter_state.get(marker_id)
         if state is not None:
             state["speed_kt"] = 0.0
+            # Session 60 - durable start/stop record, only for an actual
+            # tagged pattern (pattern_kind_label - see
+            # _on_pattern_start_requested), not a plain hand-built custom
+            # route with no defining shape (those were never tagged/shown
+            # in the Patterns tab's live table either, for the same
+            # reason - see that state key's own comment in
+            # _on_pattern_start_requested).
+            if state.get("pattern_kind_label"):
+                self._logger.log_pattern_event(
+                    time.time(), marker_id, self._marker_name(marker_id),
+                    state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
+                )
         self._map_panel.clear_emitter_pattern_preview(marker_id)
 
     def _on_airborne_emitter_view_requested(self, marker_id: int) -> None:

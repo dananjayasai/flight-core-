@@ -65,6 +65,15 @@ _TABLE_COLUMNS = (
     # has actually had a position pushed at least once - "--" for a
     # static/marine/ship row, which never goes through telnet at all).
     "Update RTT (ms)", "Data Age (ms)",
+    # Session 60, user ask: "when the pattern started and stopped for each
+    # emitters and SUT aswell it should be shown live" - before this, an
+    # emitter's own running pattern was only visible by switching to the
+    # Patterns tab; now it's readable right here alongside everything else
+    # about that emitter. "--" for a static/marine/ship row or an airborne
+    # emitter with no tagged pattern (manual control, or a plain hand-built
+    # route - see MainWindow._on_pattern_start_requested's own comment on
+    # what "tagged" means).
+    "Pattern",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -750,6 +759,18 @@ class EmittersPanel(QWidget):
             data_age_ms = (time.time() - last_update_wall_time) * 1000.0 if last_update_wall_time is not None else None
             set_cell(self._table, row, 13, f"{rtt_ms:.0f}" if rtt_ms is not None else "--")
             set_cell(self._table, row, 14, f"{data_age_ms:.0f}" if data_age_ms is not None else "--")
+            # Session 60 - live "is a pattern running" readout (see this
+            # column's own header comment). Running iff it's tagged AND
+            # actually moving (speed_kt > 0) - a Stop Pattern click zeroes
+            # speed_kt but leaves the tag in place (see _on_airborne_route_
+            # stop) so the row can still say WHICH pattern it was, just
+            # marked Stopped instead of Running.
+            pattern_kind_label = state.get("pattern_kind_label") if state else None
+            if pattern_kind_label:
+                pattern_text = f"{pattern_kind_label} ({'Running' if speed_kt > 0 else 'Stopped'})"
+            else:
+                pattern_text = "--"
+            set_cell(self._table, row, 15, pattern_text)
 
     def clear(self) -> None:
         self._readings = []

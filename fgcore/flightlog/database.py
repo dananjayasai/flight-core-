@@ -59,6 +59,29 @@ CREATE TABLE IF NOT EXISTS emitter_samples (
 
 CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
 
+-- Session 60, user ask: "when the pattern started and stopped for each
+-- emitters and SUT aswell it should be shown live and should be logged" -
+-- until now a pattern's start/stop was only ever an ephemeral in-memory
+-- moment (a statusBar toast, the Patterns tab's live Status column) with
+-- no durable record of it at all; a completed session's log had no way to
+-- answer "when did pattern X actually start/stop" after the fact.
+-- marker_id is NULL for the SUT's own pattern (it has no marker); source_
+-- name is always a human-readable label ("SUT (Main Aircraft)" or the
+-- emitter's own name) so a reader never needs to cross-reference
+-- marker_id just to know what this row is about.
+CREATE TABLE IF NOT EXISTS pattern_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    wall_time REAL NOT NULL,
+    marker_id INTEGER,
+    source_name TEXT NOT NULL,
+    pattern_kind TEXT NOT NULL,
+    dims_text TEXT,
+    event TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pattern_events_session ON pattern_events(session_id);
+
 CREATE TABLE IF NOT EXISTS map_markers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -218,6 +241,38 @@ def fetch_session_emitter_samples(conn: sqlite3.Connection, session_id: int) -> 
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT * FROM emitter_samples WHERE session_id = ? ORDER BY marker_id, wall_time",
+        (session_id,),
+    ).fetchall()
+
+
+def insert_pattern_event(
+    conn: sqlite3.Connection,
+    session_id: int,
+    wall_time: float,
+    marker_id: int | None,
+    source_name: str,
+    pattern_kind: str,
+    dims_text: str | None,
+    event: str,
+) -> None:
+    """One row per pattern start/stop (session 60) - written immediately,
+    not buffered like insert_samples/insert_emitter_samples, since these
+    are rare (a handful per session, not 4-50Hz) and each one matters on
+    its own - there is no benefit to batching them and a real cost to
+    delaying one (a crash between "started" and the next flush would lose
+    it)."""
+    conn.execute(
+        "INSERT INTO pattern_events (session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event),
+    )
+    conn.commit()
+
+
+def fetch_session_pattern_events(conn: sqlite3.Connection, session_id: int) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT * FROM pattern_events WHERE session_id = ? ORDER BY wall_time",
         (session_id,),
     ).fetchall()
 

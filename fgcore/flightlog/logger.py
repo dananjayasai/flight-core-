@@ -64,6 +64,22 @@ class FlightLogger(QObject):
         turning (including every non-airborne emitter kind)."""
         self._queue.put(("emitter_snapshot", (wall_time, entries)))
 
+    def log_pattern_event(
+        self,
+        wall_time: float,
+        marker_id: int | None,
+        source_name: str,
+        pattern_kind: str,
+        dims_text: str | None,
+        event: str,
+    ) -> None:
+        """A pattern starting or stopping, for the SUT (marker_id=None) or
+        a specific airborne emitter (session 60 - see database.py's
+        pattern_events table for why this exists). Written immediately by
+        _run below rather than buffered with the sample/emitter_snapshot
+        batches - see insert_pattern_event's own docstring."""
+        self._queue.put(("pattern_event", (wall_time, marker_id, source_name, pattern_kind, dims_text, event)))
+
     def _run(self) -> None:
         try:
             conn = database.connect(self._db_path)
@@ -124,6 +140,12 @@ class FlightLogger(QObject):
                                 entry["heading_deg"], entry["speed_kt"], entry.get("bank_deg", 0.0),
                             )
                             for entry in entries
+                        )
+                elif kind == "pattern_event":
+                    if session_id is not None:
+                        wall_time, marker_id, source_name, pattern_kind, dims_text, event = payload
+                        database.insert_pattern_event(
+                            conn, session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event
                         )
 
             if (buffer or emitter_buffer) and (

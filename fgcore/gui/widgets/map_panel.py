@@ -135,13 +135,27 @@ class MapPanel(QWidget):
         self._center_aircraft_btn = QPushButton("Center on Aircraft")
         self._center_aircraft_btn.clicked.connect(self.map_view.center_on_aircraft)
 
+        # Bug found this session (user report: "the plus and minus button
+        # cant been seen at all") - these used to be plain QPushButton("+")/
+        # QPushButton("-") at a fixed 32px width, but the app-wide
+        # QPushButton QSS rule (style.qss) pads every button 16px on each
+        # side (32px total) - leaving zero pixels for the actual glyph to
+        # render in, so the label was clipped away to nothing. A generic
+        # "Reset View"-style button never hit this because its longer text
+        # was always wider than the fixed padding; a single "+"/"-"
+        # character was the one label short enough to be swallowed by it
+        # entirely. Given its own "mapZoomButton" object name (style.qss)
+        # with much tighter padding and a fixed square size instead, so the
+        # glyph actually has room to draw.
         self._zoom_in_btn = QPushButton("+")
+        self._zoom_in_btn.setObjectName("mapZoomButton")
         self._zoom_in_btn.setToolTip("Zoom in")
-        self._zoom_in_btn.setFixedWidth(32)
+        self._zoom_in_btn.setFixedSize(30, 30)
         self._zoom_in_btn.clicked.connect(lambda: self.map_view.zoom_by(_ZOOM_BUTTON_FACTOR))
         self._zoom_out_btn = QPushButton("-")
+        self._zoom_out_btn.setObjectName("mapZoomButton")
         self._zoom_out_btn.setToolTip("Zoom out")
-        self._zoom_out_btn.setFixedWidth(32)
+        self._zoom_out_btn.setFixedSize(30, 30)
         self._zoom_out_btn.clicked.connect(lambda: self.map_view.zoom_by(1 / _ZOOM_BUTTON_FACTOR))
 
         self._lock_map_btn = QPushButton("Lock Map")

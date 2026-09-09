@@ -41,8 +41,10 @@ user exactly what was written.
 """
 
 import csv
+import re
 import sqlite3
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -98,7 +100,55 @@ TURN_ANALYSIS_COLUMNS = (
     "heading_deg", "roll_deg", "pitch_deg", "speed_kt", "turn_radius_km",
 )
 
+# Session 60, user ask: "when the pattern started and stopped for each
+# emitters and SUT aswell it should be shown live and should be logged" -
+# see database.py's pattern_events table docstring for the live-side half
+# of this (main_window.py's log_pattern_event call sites); this is the
+# export-side column set for the sheet/file that surfaces those rows.
+PATTERN_EVENT_COLUMNS = (
+    "wall_time", "source_name", "marker_id", "pattern_kind", "dims_text", "event",
+)
+
 _FT_TO_KM = 0.0003048
+
+# Excel sheet names: max 31 chars, and these characters are outright
+# rejected by openpyxl (mirrors Excel's own sheet-naming rules).
+_SHEET_NAME_FORBIDDEN = re.compile(r"[\[\]:*?/\\]")
+
+
+def _safe_sheet_name(name: str) -> str:
+    return _SHEET_NAME_FORBIDDEN.sub("_", name)[:31]
+
+
+def _safe_filename_part(name: str) -> str:
+    """Sanitizes an emitter name for use inside a companion CSV/text
+    filename (Windows forbids <>:"/\\|?* in filenames) - same spirit as
+    _safe_sheet_name, different, stricter character set."""
+    return re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "emitter"
+
+
+def _rows_by_marker(emitter_rows: list[sqlite3.Row]) -> list[tuple[int, str, list[sqlite3.Row]]]:
+    """Groups emitter_rows (already ORDER BY marker_id, wall_time - see
+    fetch_session_emitter_samples) into one (marker_id, name, rows) entry
+    per distinct emitter, in first-appearance order - the shared "which
+    rows belong to which emitter" logic export_excel/export_csv/
+    export_text all need for session 60's "each emitter individually
+    logged" ask, kept in one place so the three formats can't drift on it.
+    Uses each emitter's LATEST logged name (a rename mid-session should
+    label the sheet/file by what it was actually called, not stale)."""
+    groups = []
+    for marker_id, rows_iter in groupby(emitter_rows, key=lambda r: r["marker_id"]):
+        rows = list(rows_iter)
+        groups.append((marker_id, rows[-1]["name"], rows))
+    return groups
+
+
+def _pattern_event_rows_for_session(db_path: str | Path, session_id: int) -> list[sqlite3.Row]:
+    conn = database.connect(db_path)
+    try:
+        return database.fetch_session_pattern_events(conn, session_id)
+    finally:
+        conn.close()
 
 
 @dataclass
@@ -113,6 +163,7 @@ class ExportResult:
     primary_count: int
     emitter_count: int = 0
     turn_count: int = 0
+    pattern_event_count: int = 0
     extra_files: list[str] = field(default_factory=list)
 
 
@@ -174,15 +225,24 @@ def export_csv(db_path: str | Path, session_id: int, out_path: str | Path) -> Ex
     result = ExportResult(primary_count=len(rows))
     emitter_rows = _emitter_rows_for_session(db_path, session_id)
     out_path = Path(out_path)
-    if emitter_rows:
-        emitters_path = out_path.with_name(f"{out_path.stem}_emitters{out_path.suffix}")
-        with open(emitters_path, "w", newline="", encoding="utf-8") as f:
+    # Session 60, user ask: "all emitter should individually be logged in
+    # excel" - one companion file PER EMITTER instead of a single
+    # combined "_emitters.csv" mixing every emitter's rows together, same
+    # "each one individually" treatment as the Excel sheets below.
+    # marker_id is embedded in every filename so two emitters can never
+    # collide even if _safe_filename_part reduces two different names to
+    # the same sanitized text.
+    for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
+        emitter_path = out_path.with_name(
+            f"{out_path.stem}_emitter_{marker_id}_{_safe_filename_part(name)}{out_path.suffix}"
+        )
+        with open(emitter_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(EMITTER_EXPORT_COLUMNS)
-            for row in emitter_rows:
+            for row in marker_rows:
                 writer.writerow(row[col] for col in EMITTER_EXPORT_COLUMNS)
-        result.emitter_count = len(emitter_rows)
-        result.extra_files.append(str(emitters_path))
+        result.extra_files.append(str(emitter_path))
+    result.emitter_count = len(emitter_rows)
 
     turn_rows = _turn_analysis_rows(rows, emitter_rows)
     if turn_rows:
@@ -193,6 +253,17 @@ def export_csv(db_path: str | Path, session_id: int, out_path: str | Path) -> Ex
             writer.writerows(turn_rows)
         result.turn_count = len(turn_rows)
         result.extra_files.append(str(turns_path))
+
+    pattern_rows = _pattern_event_rows_for_session(db_path, session_id)
+    if pattern_rows:
+        patterns_path = out_path.with_name(f"{out_path.stem}_patterns{out_path.suffix}")
+        with open(patterns_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(PATTERN_EVENT_COLUMNS)
+            for row in pattern_rows:
+                writer.writerow(row[col] for col in PATTERN_EVENT_COLUMNS)
+        result.pattern_event_count = len(pattern_rows)
+        result.extra_files.append(str(patterns_path))
     return result
 
 
@@ -214,12 +285,33 @@ def export_excel(db_path: str | Path, session_id: int, out_path: str | Path) -> 
         ws.append([row[col] for col in EXPORT_COLUMNS])
     _autosize_columns(ws)
 
-    if emitter_rows:
-        emitters_ws = wb.create_sheet("Emitters")
-        emitters_ws.append(list(EMITTER_EXPORT_COLUMNS))
-        for row in emitter_rows:
-            emitters_ws.append([row[col] for col in EMITTER_EXPORT_COLUMNS])
-        _autosize_columns(emitters_ws)
+    # Session 60, user ask: "all emitter should individually be logged in
+    # excel" - one sheet PER EMITTER (was a single "Emitters" sheet mixing
+    # every emitter's rows together, sorted only by marker_id/time within
+    # it - real, if easy to miss, since it technically had "all the data",
+    # just not separated the way the ask specifically wants). Sheet name
+    # leads with the marker id (Excel truncates/sanitizes long or
+    # odd-charactered emitter names via _safe_sheet_name, so the id keeps
+    # each sheet unambiguous even if two truncate to the same text).
+    used_sheet_names: set[str] = set()
+    for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
+        sheet_name = _safe_sheet_name(f"E{marker_id} {name}")
+        if sheet_name in used_sheet_names:
+            sheet_name = _safe_sheet_name(f"E{marker_id}")
+        used_sheet_names.add(sheet_name)
+        emitter_ws = wb.create_sheet(sheet_name)
+        emitter_ws.append(list(EMITTER_EXPORT_COLUMNS))
+        for row in marker_rows:
+            emitter_ws.append([row[col] for col in EMITTER_EXPORT_COLUMNS])
+        _autosize_columns(emitter_ws)
+
+    pattern_rows = _pattern_event_rows_for_session(db_path, session_id)
+    if pattern_rows:
+        patterns_ws = wb.create_sheet("Pattern Events")
+        patterns_ws.append(list(PATTERN_EVENT_COLUMNS))
+        for row in pattern_rows:
+            patterns_ws.append([row[col] for col in PATTERN_EVENT_COLUMNS])
+        _autosize_columns(patterns_ws)
 
     turn_rows = _turn_analysis_rows(rows, emitter_rows)
     if turn_rows:
@@ -232,6 +324,7 @@ def export_excel(db_path: str | Path, session_id: int, out_path: str | Path) -> 
     wb.save(str(out_path))
     return ExportResult(
         primary_count=len(rows), emitter_count=len(emitter_rows), turn_count=len(turn_rows),
+        pattern_event_count=len(pattern_rows),
     )
 
 
@@ -254,19 +347,24 @@ def export_text(db_path: str | Path, session_id: int, out_path: str | Path) -> E
     result = ExportResult(primary_count=len(rows))
     emitter_rows = _emitter_rows_for_session(db_path, session_id)
     out_path = Path(out_path)
-    if emitter_rows:
+    # Session 60, user ask: "all emitter should individually be logged in
+    # excel" - one companion file PER EMITTER, same treatment as
+    # export_csv/export_excel above (see _rows_by_marker's own docstring).
+    for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
         e_widths = {col: len(col) for col in EMITTER_EXPORT_COLUMNS}
-        for row in emitter_rows:
+        for row in marker_rows:
             for col in EMITTER_EXPORT_COLUMNS:
                 e_widths[col] = max(e_widths[col], len(str(row[col])))
-        emitters_path = out_path.with_name(f"{out_path.stem}_emitters{out_path.suffix}")
-        with open(emitters_path, "w", encoding="utf-8") as f:
+        emitter_path = out_path.with_name(
+            f"{out_path.stem}_emitter_{marker_id}_{_safe_filename_part(name)}{out_path.suffix}"
+        )
+        with open(emitter_path, "w", encoding="utf-8") as f:
             f.write(format_row(EMITTER_EXPORT_COLUMNS, EMITTER_EXPORT_COLUMNS, e_widths) + "\n")
             f.write("  ".join("-" * e_widths[col] for col in EMITTER_EXPORT_COLUMNS) + "\n")
-            for row in emitter_rows:
+            for row in marker_rows:
                 f.write(format_row((row[col] for col in EMITTER_EXPORT_COLUMNS), EMITTER_EXPORT_COLUMNS, e_widths) + "\n")
-        result.emitter_count = len(emitter_rows)
-        result.extra_files.append(str(emitters_path))
+        result.extra_files.append(str(emitter_path))
+    result.emitter_count = len(emitter_rows)
 
     turn_rows = _turn_analysis_rows(rows, emitter_rows)
     if turn_rows:
@@ -283,4 +381,22 @@ def export_text(db_path: str | Path, session_id: int, out_path: str | Path) -> E
                 f.write(format_row(row, TURN_ANALYSIS_COLUMNS, t_widths) + "\n")
         result.turn_count = len(turn_rows)
         result.extra_files.append(str(turns_path))
+
+    pattern_rows = _pattern_event_rows_for_session(db_path, session_id)
+    if pattern_rows:
+        p_widths = {col: len(col) for col in PATTERN_EVENT_COLUMNS}
+        str_pattern_rows = [
+            ["" if row[col] is None else row[col] for col in PATTERN_EVENT_COLUMNS] for row in pattern_rows
+        ]
+        for row in str_pattern_rows:
+            for col, v in zip(PATTERN_EVENT_COLUMNS, row):
+                p_widths[col] = max(p_widths[col], len(str(v)))
+        patterns_path = out_path.with_name(f"{out_path.stem}_patterns{out_path.suffix}")
+        with open(patterns_path, "w", encoding="utf-8") as f:
+            f.write(format_row(PATTERN_EVENT_COLUMNS, PATTERN_EVENT_COLUMNS, p_widths) + "\n")
+            f.write("  ".join("-" * p_widths[col] for col in PATTERN_EVENT_COLUMNS) + "\n")
+            for row in str_pattern_rows:
+                f.write(format_row(row, PATTERN_EVENT_COLUMNS, p_widths) + "\n")
+        result.pattern_event_count = len(pattern_rows)
+        result.extra_files.append(str(patterns_path))
     return result
