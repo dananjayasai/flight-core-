@@ -499,6 +499,10 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   report back what the Emitters tab's own **Update RTT (ms)** column
   reads once it's on (should be dramatically lower, ideally single-digit
   milliseconds, not the ~300-400ms+ telnet's own round trip costs).
+  **Session 59 fix**: that column used to go stale (frozen, or Data Age
+  climbing forever) the moment this feed took over from telnet, since
+  only telnet updates were ever timed - it now times the fast feed's own
+  send too, so the numbers actually reflect whichever channel is live.
 - **Table**: every emitter you've added, with live **Lat/Lon/Altitude/
   Heading/Speed**, **Range** and **AOA** (Angle of Arrival, degrees
   relative to your aircraft's nose - 0 = dead ahead, positive = right,
@@ -510,7 +514,16 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   showed, Turn Radius its derived radius in km, and Pitch is always a
   real 0.0 - emitters don't climb or descend in this app yet, so level
   IS the true answer. All three show "--" for a static/marine/ship
-  emitter, or an airborne one that isn't currently turning.
+  emitter, or an airborne one that isn't currently turning. **Session 59
+  fix**: the live Turn Radius number was always exact (re-verified with a
+  closed-loop simulation - zero drift across a full lap) - what could
+  actually look wrong flying a tight/fast turn was FlightGear's own
+  cosmetic smoothing window in `flightcore_emitters.nas` being longer
+  (0.4s) than how often a fresh position now actually arrives (~250ms),
+  which meant the displayed model perpetually trailed behind the true
+  position/bank instead of ever catching up - visibly cutting inside the
+  configured radius. Shortened to 0.15s - **click Install Emitter Control
+  Script again and restart FlightGear** to pick it up.
   **Update RTT (ms) / Data Age (ms)** (session 55): the real telnet
   round-trip time this emitter's last position push actually took, and
   how long ago that was - "--" for a static/marine/ship row (never goes

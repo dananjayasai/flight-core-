@@ -93,7 +93,32 @@
 # or index lookups anywhere in the hot path, the same "cache the node,
 # don't re-look-it-up" pattern FlightGear's own per-frame instrument/
 # animation Nasal code uses throughout stock fgdata.
-var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.4;
+#
+# REAL BUG, found live (session 59, user report: "turn radius isnt fixed
+# at all... make the emitter work like the real aircraft does" - closed-
+# loop simulation confirmed the underlying turn-radius NUMBER is exact to
+# 6 decimal places, so the problem had to be here instead): this was
+# tuned to 0.4s back when FlightCore could only realistically push a new
+# authoritative position every few seconds at best (telnet, before
+# session 56/57's fixes). Once positions arrive reliably every ~250ms
+# (the airborne-emitter tick interval - both the fast UDP feed and the
+# now-batched telnet path settle close to this), a 0.4s ease is LONGER
+# than the gap between updates - every new target lands before the
+# previous ease ever finishes, restarting it again and again (see this
+# file's own "restarts from wherever the model is CURRENTLY displayed"
+# comment above) so the displayed position/bank NEVER actually catches up
+# to the true target, perpetually trailing behind by a chunk of the ease
+# window instead of just smoothing between infrequent updates the way it
+# was designed to. On a turn, lagging behind the true position like that
+# visibly cuts inside the configured radius, and lagging behind the true
+# bank angle means the model never actually shows the correct bank either
+# - exactly the "doesn't fly like a real aircraft would for this turn"
+# symptom, despite the underlying math driving it being exact. Shortened
+# to comfortably clear the ~250ms update interval instead of exceeding
+# it, so the ease actually completes and settles between updates again,
+# same as it did when 0.4s was still shorter than the real gap between
+# them.
+var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.15;
 
 # Cached per-slot node handles, built once by flightcore_init_emitters -
 # see the REAL BUG note above for why the per-frame tick must never

@@ -7,6 +7,68 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 59) - Update RTT column went stale once the fast feed took over; the REAL remaining turn-radius issue was a smoothing-window mismatch, not the math
+
+**User report**: enabled the fast feed, installed, restarted FlightGear
+per session 57's instructions - Update RTT still reading 1000ms+, and
+"the turn radius isnt fixed at all... can we make the emitter work like
+the real aircraft does."
+
+**Bug 1 - the RTT/Data Age columns went stale, not slow.** Found by
+inspection: `last_update_rtt_ms`/`last_update_wall_time` were ONLY ever
+written by `_on_command_timed`, which only fires for telnet commands -
+but the whole point of the fast feed is to stop sending those for
+emitters. Enabling it silently froze both columns at whatever they
+showed right before the switch (Data Age then climbing forever after,
+since its own timestamp never updated again) - reading exactly like
+"still 1000ms+, getting worse" even though positions were very plausibly
+already arriving over UDP in well under a millisecond. Fixed by timing
+the fast feed's own `send()` call (a real measurement, not a fabricated
+number) and stamping every emitter it covers - verified with a new test:
+a real UDP `sendto()` in this environment reads `<15ms` (typically
+`<1ms`), and Data Age now stays near-zero across ticks instead of
+accumulating.
+
+**Bug 2 - the turn-radius complaint, once the math itself was directly
+re-verified.** Ran a closed-loop simulation (an airborne emitter flying a
+real 5km-radius circle at 200kt, real `_on_airborne_emitter_tick` code,
+40 samples across more than a full lap): the live "Turn Radius (km)"
+reading matched the configured 5km radius to 6 decimal places, every
+single sample, with zero drift - confirming (again) the calculation
+itself is exact, not the source of what's being seen live.
+
+The real remaining cause: `flightcore_emitters.nas`'s cosmetic
+interpolation window (`FLIGHTCORE_EMITTER_INTERP_DURATION_SEC`) was still
+0.4s - tuned back when FlightCore could only realistically push a new
+position every few seconds over telnet. Now that positions land roughly
+every 250ms (both the fast feed and the now-batched telnet path settle
+close to that), a 0.4s ease is LONGER than the gap between updates -
+every new target arrives before the previous ease finishes, restarting
+it again and again, so the displayed position AND bank angle never
+actually catch up to the true target - perpetually trailing behind
+instead of smoothing between infrequent updates the way it was designed
+to. On a turn, that visibly cuts inside the configured radius and shows
+less bank than the aircraft should actually be holding - exactly "doesn't
+fly like a real aircraft would for this turn," despite the math driving
+it being provably exact. Shortened to 0.15s so the ease comfortably
+completes and settles between updates again, same relationship it had
+when 0.4 was still the smaller number.
+
+**Requires the same two steps as session 57's fast feed** to take effect:
+click Install Emitter Control Script again (recopies the updated Nasal
+script), then restart FlightGear. Please retest live and report back
+specifically whether the flown shape/bank now tracks the configured
+turn - if it's still off after that, this specific hypothesis (the
+easing window) would be ruled out and points at something else entirely.
+
+New `test_fast_feed_latency_display.py` (3 cases) and
+`investigate_turn_radius_accuracy.py` (closed-loop verification, kept in
+the scratchpad as a diagnostic, not a shipped regression test). Full
+regression suite: 67/70 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-09 (session 58) - REAL BUG found live: chase view was never actually loadable at all - malformed XML comment
 
 **User report**: FlightGear's own "Fatal exception - not well-formed

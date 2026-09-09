@@ -3313,10 +3313,30 @@ class MainWindow(QMainWindow):
             # resending the same value every tick over a fire-and-forget
             # UDP channel costs nothing extra worth avoiding (no round
             # trip to skip, unlike the telnet path this replaces).
+            #
+            # REAL BUG found live (session 59, user report: Update RTT
+            # still reading 1000ms+ after enabling and correctly installing
+            # the fast feed): last_update_rtt_ms/last_update_wall_time were
+            # ONLY ever written by _on_command_timed, which only fires for
+            # telnet commands - the whole point of the fast feed is to stop
+            # sending those for emitters, so enabling it silently froze
+            # both columns at whatever they last showed before the switch
+            # (Data Age then climbing forever after) - LOOKING exactly like
+            # "still slow", even once positions were actually arriving
+            # over UDP in single-digit milliseconds. Fixed by timing this
+            # send() call itself (a real sendto() syscall, not a fabricated
+            # number) and stamping every emitter it covered, so the
+            # Emitters tab reflects whichever channel is actually live.
+            send_started_at = time.perf_counter()
             self._emitter_feed_sender.send({
                 state["slot"]: (state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"], state.get("bank_deg", 0.0))
                 for state in self._airborne_emitter_state.values()
             })
+            send_elapsed_ms = (time.perf_counter() - send_started_at) * 1000.0
+            now = time.time()
+            for state in self._airborne_emitter_state.values():
+                state["last_update_rtt_ms"] = send_elapsed_ms
+                state["last_update_wall_time"] = now
         self._log_emitter_snapshot()
 
     def _log_emitter_snapshot(self) -> None:
