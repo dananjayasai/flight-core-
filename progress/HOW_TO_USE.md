@@ -277,7 +277,10 @@ selected** - a compact transport bar (only live once a session is loaded):
   anchored at the cursor either way). Session 60 fix: these were
   genuinely invisible before (a real bug, not a style choice) - the
   app-wide button padding left zero room for a single-character label to
-  render in. Now visible as a small square button.
+  render in. Now visible as a small square button. Session 61: zoom-out
+  no longer stops at a whole-continent view - it now goes all the way
+  out to the whole planet (user ask: "let's have it upto how much ever
+  we have off the map"). Zooming back in works normally from any point.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

@@ -7,6 +7,27 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 61) - Zoom-out floor removed, whole-codebase bug sweep
+
+**User report**: "also zoom out lets have it upto how much ever we have
+off the map" - then, mid-review, "any other bugs check whole code and
+fix it."
+
+**Zoom-out floor**: `map_view.py`'s `_MIN_ZOOM` was 2.0 (a whole-
+continent overview) - a leftover from before the Web Mercator switch
+(session 13) that nothing in the projection math or tile-lookup code
+actually required (`_paint_tiles` already independently clamps its own
+tile-zoom lookup to `[0, 19]` regardless of this constant). Lowered to
+0.0, the standard XYZ minimum (the whole planet in one tile-width) -
+zooming out now goes as far as it can, all the way to seeing the entire
+map, not an arbitrary stop partway there. Verified with a new
+`test_zoom_out_min.py` (5 cases: floor is really 0.0, repeated zoom-out
+actually reaches and clamps there, painting at that zoom doesn't crash,
+zooming back in from the floor still works, the zoom-in ceiling is
+untouched).
+
+---
+
 ## 2026-09-09 (session 60) - Pattern dashed line matched its emitter's own trail color, map zoom +/- buttons were invisible, and pattern start/stop wasn't logged or individually exported
 
 **User report**: "when we are doing pattern of an emitter the dashed color

@@ -49,11 +49,21 @@ _PATTERN_MENU_KINDS = (
 )
 
 # Continuous zoom level (see fgcore/mapping/web_mercator.py) - not "pixels
-# per degree" anymore now that the projection is Web Mercator. 2 is a
-# whole-continent overview; 19 is a practical ceiling for real imagery
-# availability (Esri's own stated max is 23, but very few areas actually
-# have data that dense - easy constant to raise later).
-_MIN_ZOOM = 2.0
+# per degree" anymore now that the projection is Web Mercator. 0 is the
+# whole planet in one tile-width (the standard XYZ minimum, and what
+# _paint_tiles already clamps down to for tile lookups regardless of this
+# constant - see its own "zoom = int(round(max(0.0, min(19.0..." line);
+# 19 is a practical ceiling for real imagery availability (Esri's own
+# stated max is 23, but very few areas actually have data that dense -
+# easy constant to raise later).
+#
+# Session 61, user ask: "zoom out lets have it upto how much ever we have
+# off the map" - this used to floor at 2.0 (a whole-continent overview),
+# an arbitrary leftover from before the Web Mercator switch that silently
+# stopped you well short of ever seeing the whole planet at once. Nothing
+# about the projection math or tile lookup needed that floor - lowered to
+# match the actual minimum everything else already assumes.
+_MIN_ZOOM = 0.0
 _MAX_ZOOM = 19.0
 # At the ~10 Hz telemetry rate, this covers a full hour of flight - cheap to
 # retain (a deque of (lat, lon) tuples), unlike the cost of drawing that many
