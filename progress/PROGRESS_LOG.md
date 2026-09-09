@@ -7,6 +7,54 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 58) - REAL BUG found live: chase view was never actually loadable at all - malformed XML comment
+
+**User report**: FlightGear's own "Fatal exception - not well-formed
+(invalid token)" dialog, at `flightcore_emitter_view.xml` line 5 column
+27, the instant "Enable emitter chase view" was turned on.
+
+**Root cause**: that file's own header comment spelled out its launch
+flag with a literal two-hyphen prefix, twice ("Loaded via fgfs.exe
+--config=..." and "--config file into the property tree..."). The XML
+spec forbids two consecutive hyphen characters appearing ANYWHERE inside
+a comment body (only the reserved closing sequence may end one) -
+SimGear's strict parser enforces this literally, rejecting the WHOLE file
+before a single property loads. This file's own two sibling protocol
+files (`telemetry_protocol.xml`, and this session's own
+`flightcore_emitter_feed.xml`) already knew to avoid this exact mistake -
+their header comments explicitly call it out - but `flightcore_emitter_
+view.xml` was written in session 33/34, before that lesson existed, and
+nobody had rechecked it since. **This is why chase view had never been
+confirmed live in every session since it shipped** - it wasn't a Nasal
+bug, a property-path bug, or a Python-side bug at all: the file could
+never actually be parsed by FlightGear in the first place, regardless of
+anything else being correct.
+
+Fixed by rewriting the comment to describe the flag without spelling out
+its literal prefix (matching the workaround the other two files already
+used) - genuinely tricky to get right without a strict parser to check
+against, since a Python re-read caught a SECOND self-inflicted mistake
+mid-fix: the first rewrite explained the double-hyphen rule by literally
+quoting the XML comment's own reserved closing sequence, which closed the
+comment three lines early and produced a NEW, different parse error
+further down the file. Fixed for real by describing the rule without
+quoting any of the forbidden syntax anywhere, then verified directly
+against Python's own expat parser (the same class of strict XML parser
+FlightGear/SimGear uses) - zero remaining double-hyphens anywhere in the
+file except the genuine open/close comment markers themselves.
+
+**New `test_protocol_xml_well_formed.py`** - every `fgcore/protocol/*.xml`
+file now gets checked two ways on every regression run: (1) well-formed
+per a real strict XML parser, and (2) no literal double-hyphen anywhere
+inside any comment body - so this exact class of "the file can't even be
+parsed, everything downstream is irrelevant" bug can never silently ship
+again, in this file or any future protocol file.
+
+Full regression suite: 66/69 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-09 (session 57) - Fast/experimental UDP emitter position feed - a real path to single-digit-ms latency, telnet can't get there
 
 **User ask**: "we need 15 ms or even less per emitter cook up somehting

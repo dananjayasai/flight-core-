@@ -471,6 +471,14 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   `--config=` flag there), and unlike everything else on this page, this
   specific mechanism hasn't been confirmed against a real FlightGear
   session yet - please try it and report back what happens.
+  **Session 58 fix**: this used to fail immediately with FlightGear's own
+  "Fatal exception - not well-formed" dialog the moment it was enabled -
+  a malformed XML comment in `flightcore_emitter_view.xml` (a literal
+  double-hyphen, which the XML spec forbids inside a comment) meant the
+  file could never even be loaded at all, regardless of anything else.
+  Fixed - please try enabling it again; the view's actual behavior (does
+  the camera correctly follow the selected emitter) still hasn't been
+  confirmed live, so let me know what you see now that it can load.
 - **Enable fast emitter position feed** (session 57, experimental, off by
   default, user ask: "we need 15 ms or even less per emitter"): switches
   emitter position updates from telnet to a fire-and-forget UDP channel
