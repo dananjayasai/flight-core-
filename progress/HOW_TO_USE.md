@@ -471,6 +471,26 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   `--config=` flag there), and unlike everything else on this page, this
   specific mechanism hasn't been confirmed against a real FlightGear
   session yet - please try it and report back what happens.
+- **Enable fast emitter position feed** (session 57, experimental, off by
+  default, user ask: "we need 15 ms or even less per emitter"): switches
+  emitter position updates from telnet to a fire-and-forget UDP channel
+  (FlightGear's own generic-protocol INPUT mechanism - the same feature
+  this app's own telemetry stream already uses in the OUTPUT direction).
+  Even a perfectly efficient telnet round trip still costs FlightGear's
+  own real per-command service delay (~0.3-0.4s) - this is the only way
+  to get meaningfully below that, since it never waits for a reply at
+  all. **Two things need to happen for this to actually work**: (1) click
+  **Install Emitter Control Script** again after checking this box (it
+  also installs `flightcore_emitter_feed.xml` into `<FG_ROOT>/Protocol/`
+  - needs FG_ROOT set on the Flight tab first), and (2) restart FlightGear
+  so the new `--generic=socket,in,...` launch flag takes effect. Covers
+  the 24 "live emitter" slots only - session Replay's own 8 reserved
+  ghost slots always stay on telnet, so the two mechanisms never fight
+  over the same property. Like chase view above, this hasn't been
+  confirmed against a real FlightGear session yet - please try it and
+  report back what the Emitters tab's own **Update RTT (ms)** column
+  reads once it's on (should be dramatically lower, ideally single-digit
+  milliseconds, not the ~300-400ms+ telnet's own round trip costs).
 - **Table**: every emitter you've added, with live **Lat/Lon/Altitude/
   Heading/Speed**, **Range** and **AOA** (Angle of Arrival, degrees
   relative to your aircraft's nose - 0 = dead ahead, positive = right,

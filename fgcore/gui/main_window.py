@@ -113,6 +113,7 @@ from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_be
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
+from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
 from fgcore.settings_store import AppSettingsStore
 
@@ -663,6 +664,12 @@ class MainWindow(QMainWindow):
         # currently owns a slot is whichever is most likely still relevant,
         # matching that same known limitation rather than a new one.
         self._airborne_slot_to_marker_id: dict[int, int] = {}
+        # Session 57 - the fast/experimental UDP emitter-position feed
+        # (see fgcore/network/udp_emitter_feed.py's own module docstring),
+        # created on connect only when "Enable fast emitter position feed"
+        # is on, torn down on disconnect - None means emitter positions
+        # travel over telnet instead (the default, always-available path).
+        self._emitter_feed_sender: UdpEmitterFeedSender | None = None
         # Session 55, user ask: "i want to know the delay in ms of data
         # shown live... how long it takes to send and receive packet and
         # elapsed final... for emitters and sut seperately". SUT's own
@@ -887,6 +894,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.fg_home_path_changed.connect(self._on_fg_home_path_changed)
         self._emitters_panel.emitter_model_path_changed.connect(self._on_emitter_model_path_changed)
         self._emitters_panel.emitter_chase_view_enabled_changed.connect(self._on_emitter_chase_view_enabled_changed)
+        self._emitters_panel.emitter_feed_enabled_changed.connect(self._on_emitter_feed_enabled_changed)
         self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
         self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
         self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
@@ -897,6 +905,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
         self._emitters_panel.set_emitter_model_path(self._settings_store.get_emitter_model_path())
         self._emitters_panel.set_emitter_chase_view_enabled(self._settings_store.get_emitter_chase_view_enabled())
+        self._emitters_panel.set_emitter_feed_enabled(self._settings_store.get_emitter_feed_enabled())
 
         # "Add Route Waypoint To" (session 20/21; opened up to every
         # airborne emitter regardless of dialog state in a later fix, per
@@ -1228,6 +1237,16 @@ class MainWindow(QMainWindow):
         self._autopilot.command_timed.connect(self._on_command_timed)
         self._autopilot.start()
 
+        # Session 57 - the fast/experimental UDP emitter-position feed,
+        # opt-in (see fgcore/network/udp_emitter_feed.py's own module
+        # docstring). Created only when the setting is on; every emitter-
+        # position call site checks self._emitter_feed_sender rather than
+        # re-reading the setting each time, so a mid-session toggle only
+        # takes effect on the next reconnect, same as chase view already
+        # requires a FlightGear restart to take effect.
+        if self._settings_store.get_emitter_feed_enabled():
+            self._emitter_feed_sender = UdpEmitterFeedSender(host, DEFAULT_SETTINGS.emitter_feed_udp_port)
+
         self._connection_bar.connect_button.setText("Disconnect")
         self._connection_bar.host_edit.setEnabled(False)
         self._connection_bar.udp_port_spin.setEnabled(False)
@@ -1252,6 +1271,9 @@ class MainWindow(QMainWindow):
         if self._autopilot is not None:
             self._autopilot.stop()
             self._autopilot = None
+        if self._emitter_feed_sender is not None:
+            self._emitter_feed_sender.close()
+            self._emitter_feed_sender = None
         # Session 54 - a chase-view selection is meaningless without the
         # connection that set it (the next connection gets a fresh
         # AutopilotController either way), and leaving it set would make
@@ -2205,7 +2227,12 @@ class MainWindow(QMainWindow):
             self._emitters_panel.close_control_dialog(marker_id)
             if self._chased_emitter_marker_id == marker_id:
                 self._on_airborne_emitter_view_stop_requested()
-            if self._autopilot is not None:
+            # Session 57 - when the fast feed is active, it's already
+            # popped out of self._airborne_emitter_state above, so the
+            # very next periodic send (within one tick, <=250ms) will
+            # naturally show this slot parked on its own - no telnet call
+            # needed (see this class's own _emitter_feed_sender comment).
+            if self._autopilot is not None and self._emitter_feed_sender is None:
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
@@ -2308,6 +2335,12 @@ class MainWindow(QMainWindow):
         # still gets a (single-point, invisible until it moves) trail
         # ready to extend the moment it starts flying a route.
         self._map_panel.map_view.record_emitter_position(marker_id, lat, lon)
+        # Session 57 - left on telnet unconditionally even when the fast
+        # feed is active: this is a brand-new emitter's very first
+        # position, a one-shot event (not a recurring per-tick cost), and
+        # pushing it immediately means it's visible right away instead of
+        # waiting for the fast feed's own next periodic send (up to 250ms
+        # later) - negligible one-time telnet traffic either way.
         if self._autopilot is not None:
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
 
@@ -3187,7 +3220,15 @@ class MainWindow(QMainWindow):
             state["bank_deg"] = bank_deg
             self._marker_store.update_position(marker_id, new_lat, new_lon)
             self._map_panel.map_view.record_emitter_position(marker_id, new_lat, new_lon)
-            if self._autopilot is not None:
+            # Session 57 - when the fast UDP feed is enabled, it (sent once
+            # below, after this loop, covering every registered emitter in
+            # one packet) is the ONLY channel emitter positions travel
+            # over - no telnet traffic for emitters at all in that mode,
+            # so the two paths never fight over the same property. See
+            # fgcore/network/udp_emitter_feed.py's own module docstring
+            # for why this gets meaningfully lower latency than telnet
+            # ever could (no round trip, not just a faster one).
+            if self._autopilot is not None and self._emitter_feed_sender is None:
                 self._autopilot.set_airborne_emitter_position(
                     state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"], roll_deg=bank_deg
                 )
@@ -3263,6 +3304,19 @@ class MainWindow(QMainWindow):
         )
         if moved:
             self._refresh_markers()
+        if self._emitter_feed_sender is not None:
+            # Session 57 - sends EVERY registered emitter's current
+            # position, not just the ones that actually moved this tick
+            # (state["speed_kt"] <= 0 skips the movement loop above
+            # entirely for a stationary one) - a stationary airborne
+            # emitter still needs its position pushed at least once, and
+            # resending the same value every tick over a fire-and-forget
+            # UDP channel costs nothing extra worth avoiding (no round
+            # trip to skip, unlike the telnet path this replaces).
+            self._emitter_feed_sender.send({
+                state["slot"]: (state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"], state.get("bank_deg", 0.0))
+                for state in self._airborne_emitter_state.values()
+            })
         self._log_emitter_snapshot()
 
     def _log_emitter_snapshot(self) -> None:
@@ -3356,6 +3410,9 @@ class MainWindow(QMainWindow):
     def _on_emitter_chase_view_enabled_changed(self, enabled: bool) -> None:
         self._settings_store.set_emitter_chase_view_enabled(enabled)
 
+    def _on_emitter_feed_enabled_changed(self, enabled: bool) -> None:
+        self._settings_store.set_emitter_feed_enabled(enabled)
+
     def _on_install_emitter_script_requested(self) -> None:
         fg_home = self._settings_store.get_fg_home_path()
         if not fg_home:
@@ -3397,11 +3454,40 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.critical(self, "Install Emitter Control Script", f"Could not install to {dest}:\n{exc}")
             return
+
+        # Session 57 - also installs the fast/experimental UDP position-
+        # feed protocol (see fgcore/protocol/flightcore_emitter_feed.xml's
+        # own header comment) into FG_ROOT/Protocol/, same one-time-setup
+        # step as the Nasal script above. Best-effort: FG_ROOT might not
+        # be set yet (it's not required for the Nasal script above, which
+        # only needs FG_HOME), and the feed itself is off by default
+        # anyway (see "Enable fast emitter position feed") - so a missing
+        # FG_ROOT here just skips this half rather than failing the whole
+        # install the Nasal script part of which just succeeded.
+        feed_note = ""
+        fg_root = self._flightgear_launcher_panel.fg_root_path()
+        if fg_root:
+            feed_source = Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitter_feed.xml"
+            feed_dest_dir = Path(fg_root) / "Protocol"
+            feed_dest = feed_dest_dir / "flightcore_emitter_feed.xml"
+            try:
+                feed_dest_dir.mkdir(parents=True, exist_ok=True)
+                feed_dest.write_text(feed_source.read_text(encoding="utf-8"), encoding="utf-8")
+                feed_note = f"\n\nAlso installed the fast emitter feed protocol to:\n{feed_dest}"
+            except OSError as exc:
+                feed_note = f"\n\nCould NOT install the fast emitter feed protocol to {feed_dest}:\n{exc}"
+        else:
+            feed_note = (
+                "\n\nFG_ROOT isn't set (Flight tab -> FlightGear launch setup) - skipped installing "
+                "the fast emitter feed protocol. Only needed if you enable \"Enable fast emitter "
+                "position feed\" below."
+            )
+
         QMessageBox.information(
             self,
             "Install Emitter Control Script",
             f"Installed to:\n{dest}\n(model: {self._settings_store.get_emitter_model_path()})\n\n"
-            "Restart FlightGear if it's already running - it loads this on startup.",
+            f"Restart FlightGear if it's already running - it loads this on startup.{feed_note}",
         )
 
     # -- FlightGear launch/stop -------------------------------------------------
@@ -3454,6 +3540,7 @@ class MainWindow(QMainWindow):
             fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
             emitter_chase_view_config_path=chase_view_config_path,
             auto_start_engine=self._flightgear_launcher_panel.auto_start_engine_enabled(),
+            emitter_feed_enabled=self._settings_store.get_emitter_feed_enabled(),
         )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:

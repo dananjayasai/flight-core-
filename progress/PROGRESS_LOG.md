@@ -7,6 +7,75 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 57) - Fast/experimental UDP emitter position feed - a real path to single-digit-ms latency, telnet can't get there
+
+**User ask**: "we need 15 ms or even less per emitter cook up somehting
+for that." Explained why telnet fundamentally can't reach that (even a
+perfectly batched round trip - session 56's fix - still costs
+FlightGear's own real per-command service delay, ~0.3-0.4s, documented
+since session 21/33) and built the only mechanism that actually can: a
+fire-and-forget UDP channel that never waits for a reply at all.
+
+**How it works**: FlightGear's own generic-protocol INPUT mechanism -
+the exact same feature this app's telemetry stream already uses in the
+OUTPUT direction (`telemetry_protocol.xml`) - lets FlightCore write
+properties over UDP with zero round trip, applied the instant FlightGear
+next services that socket (independent of anything FlightCore does).
+
+- New `fgcore/protocol/flightcore_emitter_feed.xml` - a generated
+  generic-protocol `<input>` definition, 120 chunks (24 slots x lat/lon/
+  altitude/heading/roll), targeting the EXACT SAME properties
+  `flightcore_emitters.nas` already treats as authoritative - that script
+  needed ZERO changes, it already eases toward whatever's sitting in
+  those properties regardless of how they got there.
+- Deliberately covers only the 24 "live emitter" slots, NOT the top 8
+  reserved for session Replay's own ghosts (`_REPLAY_RESERVED_SLOT_COUNT`)
+  - those two mechanisms writing the same slot's properties on two
+    independent schedules would otherwise fight (this feed periodically
+    re-parking a slot Replay's own telnet push just set, or vice versa).
+    Splitting the ranges avoids that outright.
+- New `fgcore/network/udp_emitter_feed.py` (`UdpEmitterFeedSender`) - one
+  persistent UDP socket, `send(slots)` builds the fixed 120-field CSV
+  line and does a single `sendto()`, no reply read at all. Verified the
+  wire format against a real bound UDP listener (exact field count/order/
+  formatting).
+- New `--generic=socket,in,<hz>,,<port>,udp,flightcore_emitter_feed`
+  launch flag (`flightgear_launcher.py`'s `build_launch_args`), new
+  `ConnectionSettings.emitter_feed_udp_port`/`emitter_feed_rate_hz`.
+- Gated behind a new **"Enable fast emitter position feed"** checkbox
+  (Emitters tab, off by default) - EXPERIMENTAL, same as chase view,
+  since this specific mechanism hasn't been confirmed against a real
+  FlightGear session yet. When on, MainWindow sends every registered
+  emitter's position once per airborne-tick via UDP instead of telnet -
+  zero emitter-related telnet traffic in that mode (`set_airborne_
+  emitter_position`/`clear_airborne_emitter` calls for emitters are
+  skipped entirely; a brand-new emitter's very first position still goes
+  over telnet once, immediately, rather than waiting up to 250ms for the
+  next periodic UDP send). When off, the existing (already-batched,
+  session 56) telnet path is unchanged.
+- "Install Emitter Control Script" now also installs
+  `flightcore_emitter_feed.xml` into `<FG_ROOT>/Protocol/` alongside the
+  Nasal script - best-effort (skipped with a clear note if FG_ROOT isn't
+  set yet, doesn't fail the Nasal-script half).
+
+New `test_fast_emitter_feed.py` (5 cases: launch-flag construction on/off,
+settings round-trip, protocol XML chunk count/slot-range correctness, and
+an end-to-end MainWindow check that enabling the feed sends real UDP
+packets with zero telnet emitter traffic while disabling it correctly
+falls back to the original telnet path).
+
+**Please test live and report the Emitters tab's Update RTT (ms) column**
+once both install steps + a FlightGear restart are done - this is
+FlightGear's own well-documented, long-standing generic-protocol
+mechanism, but (per this project's own long-standing discipline) nothing
+gets marked confirmed without watching it actually work against a real
+session.
+
+Full regression suite: 65/68 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-09 (session 56) - Real root cause of the 3000-4000ms emitter latency: two genuine architectural bugs, both fixed
 
 **User report** (with real numbers off session 55's new latency readout,

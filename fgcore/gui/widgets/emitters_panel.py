@@ -448,6 +448,7 @@ class EmittersPanel(QWidget):
     fg_home_path_changed = Signal(str)
     emitter_model_path_changed = Signal(str)
     emitter_chase_view_enabled_changed = Signal(bool)
+    emitter_feed_enabled_changed = Signal(bool)
     install_script_requested = Signal()
     # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
     airborne_emitter_edited = Signal(int, float, float, float, float, float)
@@ -526,6 +527,22 @@ class EmittersPanel(QWidget):
         )
         self._chase_view_checkbox.toggled.connect(self.emitter_chase_view_enabled_changed)
 
+        # Session 57, user ask: "we need 15 ms or even less per emitter" -
+        # even a perfectly batched telnet round trip (session 56's fix)
+        # still costs FlightGear's own real per-command service delay
+        # (~0.3-0.4s) - getting meaningfully below that needs a fire-and-
+        # forget UDP channel instead of a request/response one (see
+        # fgcore/protocol/flightcore_emitter_feed.xml's own header comment
+        # for the full story). Off by default, same as chase view above -
+        # not yet confirmed live, and needs the same one-time install +
+        # FlightGear restart (this checkbox's own setting only takes
+        # effect on the NEXT connect, and the --generic= flag it adds only
+        # takes effect on the NEXT FlightGear launch).
+        self._emitter_feed_checkbox = QCheckBox(
+            "Enable fast emitter position feed (UDP, experimental - lower latency than telnet)"
+        )
+        self._emitter_feed_checkbox.toggled.connect(self.emitter_feed_enabled_changed)
+
         fg_home_row = QHBoxLayout()
         fg_home_row.addWidget(QLabel("FlightGear home ($FG_HOME):"))
         fg_home_row.addWidget(self._fg_home_edit, stretch=1)
@@ -541,6 +558,7 @@ class EmittersPanel(QWidget):
         setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
         setup_layout.addWidget(self._chase_view_checkbox)
+        setup_layout.addWidget(self._emitter_feed_checkbox)
 
         # -- live table -----------------------------------------------------
 
@@ -638,6 +656,9 @@ class EmittersPanel(QWidget):
 
     def set_emitter_chase_view_enabled(self, enabled: bool) -> None:
         self._chase_view_checkbox.setChecked(enabled)
+
+    def set_emitter_feed_enabled(self, enabled: bool) -> None:
+        self._emitter_feed_checkbox.setChecked(enabled)
 
     def _on_browse_fg_home(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select FlightGear home directory", self._fg_home_edit.text())

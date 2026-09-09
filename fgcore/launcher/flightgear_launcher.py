@@ -99,6 +99,7 @@ def build_launch_args(
     geometry: str = DEFAULT_GEOMETRY,
     emitter_chase_view_config_path: str = "",
     auto_start_engine: bool = False,
+    emitter_feed_enabled: bool = False,
 ) -> list[str]:
     """Builds fgfs.exe's argument list - a pure function of its inputs, so
     it's directly testable without ever spawning a real process. Mirrors
@@ -116,7 +117,12 @@ def build_launch_args(
     actually has a selection. aircraft_dir, when given, is passed as
     --fg-aircraft= (FlightGear appends it to the aircraft search path
     rather than replacing FG_ROOT's own Aircraft/ folder), letting a
-    custom/downloaded aircraft installed outside FG_ROOT actually launch."""
+    custom/downloaded aircraft installed outside FG_ROOT actually launch.
+
+    emitter_feed_enabled (session 57) adds a second --generic= flag (an
+    "in" direction one, alongside the always-on "out" telemetry one) for
+    the fast/experimental UDP emitter-position channel - see this
+    function's own handling of it below for the full story."""
     args = [
         f"--fg-root={fg_root}",
         f"--airport={airport}",
@@ -151,6 +157,22 @@ def build_launch_args(
         # view flightcore_emitters.nas's chase-target mirror and
         # AutopilotController.view_airborne_emitter() then drive.
         args.append(f"--config={emitter_chase_view_config_path}")
+    if emitter_feed_enabled:
+        # Session 57 - "Enable fast emitter position feed" setting, off by
+        # default (EXPERIMENTAL, same as chase view above - not yet
+        # confirmed live). Registers FlightGear's generic-protocol INPUT
+        # reader bound to flightcore_emitter_feed.xml (installed into
+        # FG_ROOT/Protocol/ by "Install Emitter Control Script", same step
+        # that installs the Nasal script) - see that XML file's own header
+        # comment for why this exists and what it actually does (a
+        # fire-and-forget UDP channel for emitter position pushes, instead
+        # of a telnet round trip). Host field left blank - only meaningful
+        # for the "out" direction telemetry's own --generic= flag above
+        # uses (where to SEND to); "in" just listens on the given port.
+        args.append(
+            f"--generic=socket,in,{connection.emitter_feed_rate_hz},,"
+            f"{connection.emitter_feed_udp_port},udp,flightcore_emitter_feed"
+        )
     return args
 
 
@@ -194,6 +216,7 @@ class FlightGearLauncher(QObject):
         heading_deg: float = DEFAULT_START_HEADING_DEG,
         emitter_chase_view_config_path: str = "",
         auto_start_engine: bool = False,
+        emitter_feed_enabled: bool = False,
     ) -> None:
         if self.is_running:
             return
@@ -201,6 +224,7 @@ class FlightGearLauncher(QObject):
             fg_root, airport, terrasync_dir, connection, aircraft, aircraft_dir, altitude_ft, vc_kt, heading_deg,
             emitter_chase_view_config_path=emitter_chase_view_config_path,
             auto_start_engine=auto_start_engine,
+            emitter_feed_enabled=emitter_feed_enabled,
         )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)
