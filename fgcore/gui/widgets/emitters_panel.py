@@ -16,6 +16,8 @@ and a live readout that keeps updating while the dialog stays open
 what was asked for.
 """
 
+import time
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,6 +58,13 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 _TABLE_COLUMNS = (
     "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)",
     "Roll (deg)", "Pitch (deg)", "Turn Radius (km)",
+    # Session 55, user ask: "i want to know the delay in ms of data shown
+    # live... for emitters and sut seperately" - real per-emitter telnet
+    # round-trip time (how long the last position push actually took) and
+    # how long ago that was (only meaningful for an airborne emitter that
+    # has actually had a position pushed at least once - "--" for a
+    # static/marine/ship row, which never goes through telnet at all).
+    "Update RTT (ms)", "Data Age (ms)",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -410,6 +419,7 @@ class AirborneEmitterControlDialog(QDialog):
     def update_live(
         self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
         route_index: int | None, route_len: int, distance_to_next_km: float | None, bank_deg: float = 0.0,
+        last_update_rtt_ms: float | None = None, data_age_sec: float | None = None,
     ) -> None:
         text = f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
         # Bank/turn radius (session 33, user ask: the emitter "should be
@@ -422,6 +432,15 @@ class AirborneEmitterControlDialog(QDialog):
             text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
             if distance_to_next_km is not None:
                 text += f" - {distance_to_next_km:.2f} km to next"
+        # Session 55, user ask: "i want to know the delay in ms of data
+        # shown live... for emitters and sut seperately" - the real telnet
+        # round-trip time this emitter's last position push actually took,
+        # plus how long ago that was (both None until the first push - see
+        # MainWindow._register_airborne_emitter's own comment).
+        if last_update_rtt_ms is not None:
+            text += f"\nLast update: {last_update_rtt_ms:.0f} ms round-trip"
+            if data_age_sec is not None:
+                text += f", {data_age_sec * 1000.0:.0f} ms ago"
         self._live_label.setText(text)
 
 
@@ -700,6 +719,16 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
             set_cell(self._table, row, 11, "0.0" if state else "--")
             set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            # Session 55 - real telnet round-trip latency (see
+            # MainWindow._on_command_timed) - "--" for a static/marine/
+            # ship row (state is None - never goes through telnet at all)
+            # or an airborne row that hasn't had its first position push
+            # answered yet.
+            rtt_ms = state.get("last_update_rtt_ms") if state else None
+            last_update_wall_time = state.get("last_update_wall_time") if state else None
+            data_age_ms = (time.time() - last_update_wall_time) * 1000.0 if last_update_wall_time is not None else None
+            set_cell(self._table, row, 13, f"{rtt_ms:.0f}" if rtt_ms is not None else "--")
+            set_cell(self._table, row, 14, f"{data_age_ms:.0f}" if data_age_ms is not None else "--")
 
     def clear(self) -> None:
         self._readings = []
@@ -874,6 +903,7 @@ class EmittersPanel(QWidget):
     def push_live_update(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
         route_index: int | None, route_len: int, distance_to_next_km: float | None, bank_deg: float = 0.0,
+        last_update_rtt_ms: float | None = None, data_age_sec: float | None = None,
     ) -> None:
         """No-ops if no control dialog is currently open for marker_id -
         called unconditionally by MainWindow every airborne-emitter tick,
@@ -881,5 +911,6 @@ class EmittersPanel(QWidget):
         dialog = self._open_control_dialogs.get(marker_id)
         if dialog is not None:
             dialog.update_live(
-                lat, lon, altitude_ft, heading_deg, speed_kt, route_index, route_len, distance_to_next_km, bank_deg
+                lat, lon, altitude_ft, heading_deg, speed_kt, route_index, route_len, distance_to_next_km, bank_deg,
+                last_update_rtt_ms, data_age_sec,
             )

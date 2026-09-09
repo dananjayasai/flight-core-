@@ -306,6 +306,25 @@ Read-only, updates in real time: position, altitude (MSL and AGL),
 airspeed/groundspeed, vertical speed, heading, pitch/roll, turn radius,
 throttle, RPM, fuel, on-ground state.
 
+**Session 55 - live latency readout** (user ask: "i want to know the
+delay in ms of data shown live... how long it takes to send and receive
+packet and elapsed final"), at the bottom of this panel:
+- **Packet Interval** - real time between consecutive UDP telemetry
+  packets actually arriving from FlightGear (not an assumed rate).
+- **Data Age** - how long ago the last packet arrived, ticking up
+  continuously (refreshed once a second independently of new packets) so
+  it visibly climbs if the feed stalls instead of always reading ~0.
+- **Last AP Command** - the real telnet round-trip time of the most
+  recent autopilot command sent for the main aircraft (heading bug,
+  speed/altitude hold, the periodic state poll, etc.).
+
+The same kind of number for each **airborne emitter** (its last position
+push's round-trip time and how long ago that was) shows separately as
+"Update RTT (ms)"/"Data Age (ms)" columns in the Emitters tab's table,
+and in that emitter's own control dialog - not mixed in with the SUT's
+own numbers here, since they go over the same telnet connection but are
+otherwise unrelated to each other.
+
 ### Autopilot
 
 One row per axis - **Heading**, **Altitude**, **Speed** - each a dropdown
@@ -464,6 +483,11 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   real 0.0 - emitters don't climb or descend in this app yet, so level
   IS the true answer. All three show "--" for a static/marine/ship
   emitter, or an airborne one that isn't currently turning.
+  **Update RTT (ms) / Data Age (ms)** (session 55): the real telnet
+  round-trip time this emitter's last position push actually took, and
+  how long ago that was - "--" for a static/marine/ship row (never goes
+  over telnet at all) or an airborne one that hasn't had its first
+  position push answered yet.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

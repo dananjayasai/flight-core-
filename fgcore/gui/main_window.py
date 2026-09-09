@@ -655,6 +655,33 @@ class MainWindow(QMainWindow):
         # cap (raised from an original 8, session 16).
         self._airborne_emitter_state: dict[int, dict] = {}
         self._next_airborne_slot = 0
+        # Session 55 - slot -> marker_id, so a command_timed event (which
+        # only carries a slot number, via its "airborne_emitter_set:{slot}"
+        # label) can be routed back to the right emitter's own state dict
+        # for live per-emitter latency display. Slots can be shared past
+        # the 24-emitter cap (see the comment above) - whichever emitter
+        # currently owns a slot is whichever is most likely still relevant,
+        # matching that same known limitation rather than a new one.
+        self._airborne_slot_to_marker_id: dict[int, int] = {}
+        # Session 55, user ask: "i want to know the delay in ms of data
+        # shown live... how long it takes to send and receive packet and
+        # elapsed final... for emitters and sut seperately". SUT's own
+        # UDP telemetry latency (received_at is already stamped by
+        # UdpTelemetryWorker - see models/telemetry.py) - packet_interval_ms
+        # is meaningful computed right when a fresh sample arrives (_on_
+        # sample); data age is NOT (it would always read ~0 there, since
+        # you just received a sample) - that one is refreshed independently
+        # on a timer (_poll_autopilot_state, already running at 1Hz whether
+        # or not UDP telemetry itself is still flowing) so it actually
+        # shows growing staleness if the feed stalls.
+        self._last_sut_sample_received_at: float | None = None
+        self._sut_packet_interval_ms: float | None = None
+        # Last telnet round-trip time for any autopilot command NOT
+        # targeting an airborne emitter (heading bug, speed/altitude hold,
+        # KAP140, the 1Hz state poll, etc.) - one shared "how responsive is
+        # FlightGear's telnet server right now" number for the SUT side,
+        # since unlike emitters there's no single "the" SUT command to pick.
+        self._last_ap_command_rtt_ms: float | None = None
         # Session 54 - which airborne emitter (if any) FlightGear's chase
         # view is currently following, so removing THAT specific emitter
         # can reset the view instead of leaving it pointed at a now-empty
@@ -1192,6 +1219,13 @@ class MainWindow(QMainWindow):
         self._autopilot.error.connect(self._on_error)
         self._autopilot.connected.connect(self._on_autopilot_connected)
         self._autopilot.property_result.connect(self._on_autopilot_property_result)
+        # Session 55, user ask: "i want to know the delay in ms of data
+        # shown live... for emitters and sut seperately" - command_timed
+        # already existed (real per-command telnet round-trip time,
+        # measured wrapping the actual socket call - see its own emit-site
+        # docstring) but had zero consumers anywhere since the old
+        # Performance tab it was built for was removed in session 12.
+        self._autopilot.command_timed.connect(self._on_command_timed)
         self._autopilot.start()
 
         self._connection_bar.connect_button.setText("Disconnect")
@@ -1234,6 +1268,12 @@ class MainWindow(QMainWindow):
         self._last_aircraft_groundspeed_kt = None
         self._last_aircraft_on_ground = None
         self._last_aircraft_agl_ft = None
+        # Session 55 - a new connection starts its own latency history
+        # from scratch rather than diffing against a stale timestamp from
+        # the previous session.
+        self._last_sut_sample_received_at = None
+        self._sut_packet_interval_ms = None
+        self._last_ap_command_rtt_ms = None
         self._property_tree_panel.reset_root()
         # A trail spanning a disconnect would otherwise draw a straight
         # line jump between the old and new session's positions the next
@@ -1257,6 +1297,15 @@ class MainWindow(QMainWindow):
         self._last_aircraft_groundspeed_kt = sample.groundspeed_kt
         self._last_aircraft_on_ground = sample.on_ground
         self._last_aircraft_agl_ft = sample.altitude_agl_ft
+        # Session 55 - real time between consecutive UDP packets actually
+        # arriving (sample.received_at is stamped by UdpTelemetryWorker at
+        # the moment recvfrom() returns - see models/telemetry.py), not an
+        # assumed/nominal rate. First sample of a connection has nothing to
+        # diff against yet.
+        if self._last_sut_sample_received_at is not None:
+            self._sut_packet_interval_ms = (sample.received_at - self._last_sut_sample_received_at) * 1000.0
+        self._last_sut_sample_received_at = sample.received_at
+        self._refresh_sut_latency_display()
         self._telemetry_panel.update_sample(sample)
         self._logger.log_sample(sample)
         self._map_panel.map_view.set_aircraft_position(
@@ -1890,6 +1939,45 @@ class MainWindow(QMainWindow):
             return
         for path in AP_LIVE_POLL_PATHS:
             self._autopilot.get_property(path)
+        # Session 55 - refreshed here (1Hz, telnet-driven) rather than only
+        # inside _on_sample, specifically so SUT's own "Data Age" keeps
+        # ticking up and visibly shows a real stall if UDP telemetry stops
+        # arriving - computing it only inside _on_sample would make it
+        # always read ~0 (you just received a sample, by definition,
+        # whenever that code runs), which would defeat the entire point of
+        # a staleness readout.
+        self._refresh_sut_latency_display()
+
+    def _refresh_sut_latency_display(self) -> None:
+        data_age_ms = (
+            (time.time() - self._last_sut_sample_received_at) * 1000.0
+            if self._last_sut_sample_received_at is not None else None
+        )
+        self._telemetry_panel.update_latency(
+            self._sut_packet_interval_ms, data_age_ms, self._last_ap_command_rtt_ms,
+        )
+
+    def _on_command_timed(self, label: str, elapsed_sec: float) -> None:
+        """Real per-command telnet round-trip time (AutopilotController.
+        command_timed - wraps the actual socket call, see that signal's
+        own emit-site docstring) - user ask: "i want to know the delay in
+        ms of data shown live... for emitters and sut seperately". Routes
+        an airborne-emitter position push to that specific emitter's own
+        state (for the Emitters tab's Update RTT/Data Age columns); every
+        other command (heading bug, speed/altitude hold, KAP140, the 1Hz
+        state poll) updates one shared "last autopilot command RTT" number
+        for the SUT side, since unlike emitters there's no single "the"
+        SUT command to track individually."""
+        elapsed_ms = elapsed_sec * 1000.0
+        if label.startswith("airborne_emitter_set:"):
+            slot = int(label.rsplit(":", 1)[1])
+            marker_id = self._airborne_slot_to_marker_id.get(slot)
+            state = self._airborne_emitter_state.get(marker_id) if marker_id is not None else None
+            if state is not None:
+                state["last_update_rtt_ms"] = elapsed_ms
+                state["last_update_wall_time"] = time.time()
+        else:
+            self._last_ap_command_rtt_ms = elapsed_ms
 
     def _on_autopilot_property_result(self, label: str, value: object) -> None:
         if label.startswith("ls:"):
@@ -2122,6 +2210,12 @@ class MainWindow(QMainWindow):
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
             self._emitter_identity_registry.release(marker_id)
+            # Session 55 - only remove the slot mapping if THIS emitter
+            # still owns it (a later emitter could already have taken it
+            # over via the slot-sharing wraparound - see this class's own
+            # _airborne_slot_to_marker_id comment).
+            if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
+                del self._airborne_slot_to_marker_id[state["slot"]]
         self._marker_store.remove(marker_id)
         self._refresh_markers()
 
@@ -2168,12 +2262,21 @@ class MainWindow(QMainWindow):
         # running at the same time as real emitters can never collide with
         # one of them for a slot.
         self._next_airborne_slot = (self._next_airborne_slot + 1) % (AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT)
+        # Session 55 - see this class's own _airborne_slot_to_marker_id
+        # comment for why command_timed needs this reverse lookup.
+        self._airborne_slot_to_marker_id[slot] = marker_id
         self._airborne_emitter_state[marker_id] = {
             "slot": slot,
             "lat": lat,
             "lon": lon,
             "altitude_ft": altitude_ft,
             "heading_deg": heading_deg,
+            # Session 55 - filled in by _on_command_timed once this
+            # emitter's position has actually been pushed to FlightGear at
+            # least once; None until then (shown as "--", not a fabricated
+            # 0ms/0s).
+            "last_update_rtt_ms": None,
+            "last_update_wall_time": None,
             "speed_kt": speed_kt,
             # Route/pattern mode (session 22 - fgcore/mapping/emitters.py's
             # Segment/position_at_elapsed_time, an exact closed-form flight
@@ -3139,10 +3242,13 @@ class MainWindow(QMainWindow):
                         "bank_deg": bank_deg,
                         "cycle_status": state.get("cycle_status"),
                     })
+            last_update_wall_time = state.get("last_update_wall_time")
             self._emitters_panel.push_live_update(
                 marker_id, new_lat, new_lon, state["altitude_ft"], state["heading_deg"], state["speed_kt"],
                 state["route_index"] if segments else None, len(segments) if segments else 0, distance_to_next_km,
                 bank_deg,
+                last_update_rtt_ms=state.get("last_update_rtt_ms"),
+                data_age_sec=(time.time() - last_update_wall_time) if last_update_wall_time is not None else None,
             )
         self._emitters_panel.refresh_active_routes(active_routes)
         self._patterns_panel.refresh_active_patterns(active_patterns)

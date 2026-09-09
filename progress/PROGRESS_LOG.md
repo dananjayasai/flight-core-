@@ -7,6 +7,63 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 55) - Live latency readouts: real telnet round-trip time + UDP packet timing, for SUT and each airborne emitter separately
+
+**User ask**: "i want to know the delay in ms of data shown live to me
+like how long it takes to send and receive packet and elapsed final...
+for emitters and sut seperately."
+
+**Also this session**: diagnosed a "why can't I add more than 4 airborne
+emitters" report - reproduced the exact add/refresh/paint/tick/dialog
+flow with 8 airborne emitters via the real app code (offscreen) and found
+no cap anywhere in it. Ruled out via live code execution: marker
+creation, `_register_airborne_emitter`, the Emitters table refresh, the
+map's static-layer repaint, the airborne-emitter tick loop, and opening
+all 8 control dialogs - all worked cleanly. Pointed the user at the two
+most likely real explanations instead of guessing further: the map's
+14px marker hit-radius offering "Remove" instead of "Add Emitter" when
+right-clicking close to an existing marker (any kind), and running
+`python main.py` from a terminal so an actual traceback (if there is one)
+becomes visible - Qt slots swallow unhandled exceptions silently when
+there's no console attached, which was ruled a stronger candidate than a
+missing cap once 8 additions worked perfectly in isolation.
+
+**The real feature**: found `AutopilotController.command_timed` (a
+`Signal(str, float)` emitting the REAL round-trip time of every telnet
+command, measured wrapping the actual socket call) already existed and
+was already being emitted on every single command - but had exactly ZERO
+consumers anywhere in the codebase. Traced why: it was built for a
+Performance tab (session 6) that was removed in session 12's UI overhaul,
+and nobody ever reconnected the signal afterward - a harmless but
+completely wasted piece of existing instrumentation.
+
+Wired it up properly, split by object as asked:
+- **SUT** (Telemetry panel, new footer row): **Packet Interval** (real
+  time between consecutive UDP telemetry packets, not an assumed rate,
+  computed from `TelemetrySample.received_at`), **Data Age** (how long
+  ago the last packet arrived - deliberately refreshed on an independent
+  1Hz timer, not only inside the telemetry callback, since computing it
+  there would always read ~0 and defeat the entire point of a staleness
+  readout), and **Last AP Command** (round-trip time of the most recent
+  non-emitter autopilot command - heading bug, speed/altitude hold,
+  KAP140, the periodic poll).
+- **Each airborne emitter** (new "Update RTT (ms)"/"Data Age (ms)"
+  columns in the Emitters tab table, and the same two numbers in that
+  emitter's own control dialog): the real round-trip time its last
+  position push took, routed to the correct emitter via a new
+  slot->marker_id reverse lookup (`command_timed` only carries a slot
+  number in its label).
+
+New `test_latency_display.py` (7 cases: packet interval computation,
+data-age ticking independent of telemetry arrival, non-emitter vs
+emitter-labeled command routing, the Emitters table showing the right
+numbers, slot-mapping cleanup on removal, and reset on disconnect).
+
+Full regression suite: 62/65 scripts green, same 3 pre-existing unrelated
+stale-script failures as every session since 38.
+
+---
+
 ## 2026-09-08 (session 54, milestone 3) - Two more independent map layer toggles: Planned Patterns, Replay
 
 Small, contained continuation of section 8 ("add proper replay
