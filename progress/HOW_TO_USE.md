@@ -517,12 +517,18 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   updates every telemetry sample. **Roll / Pitch / Turn Radius** (session
   37) round this out for actually-turning airborne emitters: Roll is the
   same coordinated-turn bank the control dialog's Live tab already
-  showed, Turn Radius its derived radius in km, and Pitch is always a
-  real 0.0 - emitters don't climb or descend in this app yet, so level
-  IS the true answer. All three show "--" for a static/marine/ship
-  emitter, or an airborne one that isn't currently turning. **Session 59
-  fix**: the live Turn Radius number was always exact (re-verified with a
-  closed-loop simulation - zero drift across a full lap) - what could
+  showed, Turn Radius its derived radius in km. **Session 62 update**:
+  Roll no longer snaps instantly to its exact target value the moment a
+  turn starts/ends - it now rolls in/out at a realistic rate (like a real
+  aircraft's control authority, not an instant jump), and Pitch is a
+  genuinely derived value from a real climb/descend capability (see
+  "Manual" control below) instead of the old hardcoded 0.0 - still 0.0
+  for level flight, but a real number while climbing/descending toward a
+  newly-edited altitude. All three show "--" for a static/marine/ship
+  emitter, or an airborne one that isn't currently turning/climbing.
+  **Session 59 fix**: the live Turn Radius number was always exact
+  (re-verified with a closed-loop simulation - zero drift across a full
+  lap) - what could
   actually look wrong flying a tight/fast turn was FlightGear's own
   cosmetic smoothing window in `flightcore_emitters.nas` being longer
   (0.4s) than how often a fresh position now actually arrives (~250ms),
@@ -545,6 +551,11 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
     before. Speed > 0 moves it continuously along the current heading.
     Applying here clears any active route (manual control always wins).
+    **Session 62**: Lat/Lon/Heading still apply instantly (this is a
+    manual reposition, not a maneuver), but a new **Altitude** now climbs
+    or descends to it at a realistic rate (~1,500 ft/min) instead of
+    teleporting there - watch the Emitters tab's own Altitude/Pitch
+    columns update smoothly over the next several seconds.
   - **Route**: fly a list of waypoints instead of a straight line - **Add
     Waypoint** (uses the Manual section's current lat/lon/altitude),
     **Remove Selected**, **Clear Route**, or **Generate...** for a preset

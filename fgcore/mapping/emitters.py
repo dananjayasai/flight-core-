@@ -22,6 +22,36 @@ from fgcore.mapping.models import MapMarker
 
 _KT_TO_KMH = 1.852
 _GRAVITY_MS2 = 9.80665
+_FT_TO_M = 0.3048
+
+# Session 62, user ask: "see how sut is giving data i want it to be
+# realistic like that for emitters" - SUT's roll/pitch/vertical speed come
+# from FlightGear's real flight-dynamics model, so a turn rolls in/out
+# smoothly over a couple seconds (limited by real control authority) and
+# a climb/descent has a real, gradually-established vertical speed. An
+# emitter's bank angle used to SNAP instantly to compute_bank_deg's exact
+# value the instant a turn segment started (and back to 0 the instant it
+# ended), and altitude/pitch were hardcoded flat with no climb/descent
+# concept at all - see step_bank_deg_toward/step_altitude_ft_toward/
+# compute_pitch_deg below, which add realistic rate-limited transitions
+# on top of the exact values compute_bank_deg/the pattern's own configured
+# altitude already establish, without touching the exact lat/lon path
+# math at all (bank_deg/altitude_ft/pitch_deg are display+logged values
+# only - see compute_bank_deg's own docstring on this same point - so
+# ramping them here can't introduce any drift into the actual flown path).
+#
+# 10 deg/sec is a typical general-aviation/light-fighter standard
+# roll-into-a-turn rate (a lazy, comfortable roll-in, not a snap-roll) -
+# fast enough that a pattern's own turn is still clearly established
+# within 1-3 seconds for a normal 15-45 degree bank, slow enough to
+# visibly NOT be instantaneous.
+_EMITTER_MAX_ROLL_RATE_DEG_PER_SEC = 10.0
+
+# 1,500 ft/min is a normal, comfortable climb/descent rate for a light
+# aircraft in cruise (well under a fighter's much higher climb
+# performance, deliberately conservative/generic since this app has no
+# per-aircraft performance model to draw a more specific number from).
+_EMITTER_CLIMB_RATE_FPS = 1500.0 / 60.0
 
 
 def compute_range_km(aircraft_lat: float, aircraft_lon: float, emitter_lat: float, emitter_lon: float) -> float:
@@ -411,6 +441,69 @@ def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
     radius_m = segment.radius_km * 1000.0
     bank_deg = math.degrees(math.atan((speed_ms**2) / (_GRAVITY_MS2 * radius_m)))
     return bank_deg if segment.turn_deg >= 0 else -bank_deg
+
+
+def step_bank_deg_toward(current_bank_deg: float, target_bank_deg: float, dt_sec: float) -> float:
+    """Session 62 - moves current_bank_deg toward target_bank_deg by at
+    most _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC * dt_sec, instead of snapping
+    straight to it - the roll-rate-limited realism compute_bank_deg's own
+    docstring didn't have (it returns the exact TARGET bank for the
+    current segment, with no notion of "how long it takes to get there").
+    Called every tick with whatever compute_bank_deg (or 0.0 for a
+    straight/manual leg) returns as target_bank_deg, so both rolling INTO
+    a turn and rolling back OUT of one ease at the same realistic rate -
+    a real aircraft's control authority doesn't care which direction it's
+    rolling. dt_sec <= 0 (a stalled clock, or the very first call) is a
+    no-op, same principle position_at_elapsed_time's own span > 0 guard
+    uses elsewhere in this module."""
+    if dt_sec <= 0:
+        return current_bank_deg
+    max_step_deg = _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC * dt_sec
+    diff_deg = target_bank_deg - current_bank_deg
+    return current_bank_deg + max(-max_step_deg, min(max_step_deg, diff_deg))
+
+
+def step_altitude_ft_toward(
+    current_altitude_ft: float, target_altitude_ft: float, dt_sec: float
+) -> tuple[float, float]:
+    """Session 62 - moves current_altitude_ft toward target_altitude_ft
+    at a bounded, realistic climb/descent rate (_EMITTER_CLIMB_RATE_FPS)
+    instead of a manual altitude edit or a new target snapping instantly
+    to the new value the way it always used to. Returns (new_altitude_ft,
+    vertical_speed_fps) - vertical_speed_fps is the ACTUAL rate used this
+    tick (0.0 once/if target is reached, not the nominal climb rate
+    forever), so it directly feeds compute_pitch_deg below and can be
+    logged/displayed as a genuine value rather than always 0. dt_sec <= 0
+    is a no-op (see step_bank_deg_toward's own comment for why)."""
+    if dt_sec <= 0:
+        return current_altitude_ft, 0.0
+    diff_ft = target_altitude_ft - current_altitude_ft
+    max_step_ft = _EMITTER_CLIMB_RATE_FPS * dt_sec
+    if abs(diff_ft) <= max_step_ft:
+        return target_altitude_ft, diff_ft / dt_sec
+    step_ft = max_step_ft if diff_ft > 0 else -max_step_ft
+    return current_altitude_ft + step_ft, step_ft / dt_sec
+
+
+def compute_pitch_deg(vertical_speed_fps: float, speed_kt: float) -> float:
+    """Session 62 - derives a real pitch angle from an emitter's actual
+    climb/descent rate and groundspeed, replacing the "always exactly
+    0.0" placeholder this app used everywhere emitter pitch was needed
+    (this app has no separate airspeed-vs-groundspeed/wind model for
+    emitters, so groundspeed doubles as the horizontal-speed term here,
+    same simplification compute_bank_deg already makes for turn speed).
+    Geometrically the pitch angle of the velocity vector above/below the
+    horizontal: atan2(vertical component, horizontal component) - the
+    same relationship a real aircraft's flight-path angle has to its
+    climb rate and groundspeed. Returns 0.0 for a stopped emitter
+    (speed_kt <= 0) - "climbing" while not moving horizontally at all
+    isn't a real aircraft's pitch angle, it's a stationary object being
+    manually repositioned, which is what a speed_kt<=0 emitter already
+    is elsewhere in this module."""
+    if speed_kt <= 0:
+        return 0.0
+    horizontal_speed_fps = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0 / _FT_TO_M
+    return math.degrees(math.atan2(vertical_speed_fps, horizontal_speed_fps))
 
 
 def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:

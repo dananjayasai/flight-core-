@@ -739,15 +739,20 @@ class EmittersPanel(QWidget):
             # actually flying a route/pattern (bank_deg is always 0 for a
             # manually-driven or stationary one, which reads identically to
             # "not turning right now", a correct answer either way).
-            # Pitch is always level (0.0) - emitters have no climb/descend
-            # concept in this app at all yet, so there's nothing to derive
-            # a real pitch from; shown as an explicit 0.0 (not "--") since
-            # "flying level" IS the true, known answer, not missing data.
+            # Session 62, user ask: "see how sut is giving data i want it
+            # to be realistic like that for emitters" - Pitch used to be
+            # an explicit hardcoded 0.0 (emitters had no climb/descend
+            # concept in this app at all before this session). Now a
+            # genuinely derived value from state["pitch_deg"] (see
+            # fgcore.mapping.emitters.compute_pitch_deg's own docstring) -
+            # still 0.0 for level flight, but a real, changing number
+            # while climbing/descending toward a newly-edited altitude.
             bank_deg = state.get("bank_deg", 0.0) if state else None
+            pitch_deg = state.get("pitch_deg", 0.0) if state else None
             speed_kt = state.get("speed_kt", 0.0) if state else 0.0
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
             set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
-            set_cell(self._table, row, 11, "0.0" if state else "--")
+            set_cell(self._table, row, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
             set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
             # Session 55 - real telnet round-trip latency (see
             # MainWindow._on_command_timed) - "--" for a static/marine/

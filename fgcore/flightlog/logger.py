@@ -65,15 +65,18 @@ class FlightLogger(QObject):
 
     def log_emitter_snapshot(self, wall_time: float, entries: list[dict]) -> None:
         """entries: list of {"marker_id", "kind", "name", "lat", "lon",
-        "altitude_ft", "heading_deg", "speed_kt", "bank_deg"} dicts - one
-        snapshot of every currently-placed emitter, called unconditionally
-        (like log_sample) regardless of whether a session is actually
-        being logged right now - silently dropped below if not, same as
-        an ordinary telemetry sample would be. See MainWindow._log_emitter_
-        snapshot for the call site (the airborne-emitter tick, ~4Hz).
-        bank_deg added session 33 - fgcore.mapping.emitters.compute_bank_
-        deg's coordinated-turn bank angle, 0 for anything not currently
-        turning (including every non-airborne emitter kind)."""
+        "altitude_ft", "heading_deg", "speed_kt", "bank_deg", "pitch_deg"}
+        dicts - one snapshot of every currently-placed emitter, called
+        unconditionally (like log_sample) regardless of whether a session
+        is actually being logged right now - silently dropped below if
+        not, same as an ordinary telemetry sample would be. See
+        MainWindow._log_emitter_snapshot for the call site (the
+        airborne-emitter tick, ~4Hz). bank_deg added session 33 -
+        fgcore.mapping.emitters.compute_bank_deg's coordinated-turn bank
+        angle, 0 for anything not currently turning (including every
+        non-airborne emitter kind). pitch_deg added session 62 -
+        compute_pitch_deg's genuinely-derived climb/descent pitch angle,
+        same "0 for anything not doing that" rule."""
         self._queue.put(("emitter_snapshot", (wall_time, entries)))
 
     def log_pattern_event(
@@ -188,6 +191,7 @@ class FlightLogger(QObject):
                                     wall_time, entry["marker_id"], entry["kind"], entry["name"],
                                     entry["lat"], entry["lon"], entry["altitude_ft"],
                                     entry["heading_deg"], entry["speed_kt"], entry.get("bank_deg", 0.0),
+                                    entry.get("pitch_deg", 0.0),
                                 )
                                 for entry in entries
                             )

@@ -7,6 +7,93 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-09 (session 62) - Emitters now behave realistically like SUT: rate-limited bank/altitude transitions, genuinely derived pitch/vertical speed
+
+**User ask**: "see how sut is giving data i want it to be realistic like
+that for emitters." Clarifying question narrowed this to: SUT's roll/
+pitch come from FlightGear's real flight-dynamics model (a turn rolls
+in/out smoothly, a climb has a real vertical speed); an emitter's bank
+angle SNAPPED instantly to its exact coordinated-turn value the moment a
+turn segment started (and back to 0 the instant it ended), and altitude/
+pitch were hardcoded flat with no climb/descend concept in this app at
+all. User selected all of it: bank ramping, altitude/climb capability,
+and "all data should be like how the SUT is giving out data."
+
+**Key architectural fact that made this safe to do**: bank_deg/
+altitude_ft/pitch_deg have never fed back into the emitter's actual
+flown lat/lon path - that's governed entirely by `Segment`/
+`position_at_elapsed_time`'s exact closed-form geometry (compute_bank_
+deg's own docstring already said as much: "a visual/telemetry-display
+aid, nothing else in this app depends on it for correctness"). That
+meant realistic rate-limited motion could be layered on top of these
+three display/logged/networked values with zero risk to the
+proven-exact, no-drift path math several earlier sessions' bug hunts
+specifically protected.
+
+**New in `fgcore/mapping/emitters.py`**:
+- `step_bank_deg_toward()` - moves bank_deg toward whatever compute_
+  bank_deg (or 0 for level) returns as the TARGET, at a bounded
+  `_EMITTER_MAX_ROLL_RATE_DEG_PER_SEC = 10.0` (a comfortable, clearly-
+  not-instant roll-into-a-turn rate) - applied every tick in BOTH
+  directions (rolling in AND rolling back out to level), not just
+  entering a turn.
+- `step_altitude_ft_toward()` - moves altitude_ft toward a new
+  `target_altitude_ft` state field at a bounded `_EMITTER_CLIMB_RATE_FPS`
+  (1,500 ft/min, a normal light-aircraft climb/descent rate), returning
+  the ACTUAL vertical speed used that tick (0 once/if leveled off).
+- `compute_pitch_deg()` - derives a real pitch angle from that vertical
+  speed and groundspeed (atan2, the same relationship a real aircraft's
+  flight-path angle has to its climb rate) - 0 for a stopped emitter.
+
+**Wired into `main_window.py`**: `_on_airborne_emitter_tick` now ramps
+bank/altitude every tick instead of snapping, and derives pitch_deg/
+vertical_speed_fps from the real climb rate used. `_on_airborne_emitter_
+edited`'s manual Altitude field no longer jumps instantly - only the
+NEW `target_altitude_ft` changes; the tick loop's own ramp carries the
+emitter there over the next several seconds, watchable live (lat/lon/
+heading manual edits stay instant repositioning - an existing, separate
+design decision about direct user input, not a "realistic motion"
+question). The Emitters tab's own Pitch column, the exported/logged
+data, and the telnet/UDP position pushes all pick up these ramped/
+derived values automatically since they read straight off the same
+state dict.
+
+**Data completeness ("all data should be like SUT's")**: pitch_deg went
+from a hardcoded hole (no database column even existed for it) to a real
+logged/exported field - new `emitter_samples.pitch_deg` column (migrated
+for existing databases), `FlightLogger.log_emitter_snapshot`/`database.
+insert_emitter_samples` extended, `EMITTER_EXPORT_COLUMNS` gained it, and
+`_turn_analysis_rows` now uses the real value for emitter rows instead
+of a hardcoded `None`. The Emitters tab's Pitch column and the control
+dialog's live readout both show it too.
+
+**Deliberately NOT done this session** (scope boundary, disclosed rather
+than silently skipped): full 3D climbing PATTERNS (a circle/racetrack/
+figure-8 that changes altitude WHILE flying the shape) - patterns remain
+2D at one constant configured altitude; the new climb-rate ramp applies
+to a *manually requested* altitude change, not pattern geometry itself.
+Also not done: wiring a pitch value to the Nasal-side 3D model's visual
+orientation (`flightcore_emitters.nas` currently only ever received
+roll/heading/position from FlightCore, never pitch) - the model's
+altitude genuinely changes now (already sent via the existing altitude
+chunk both telnet and the fast UDP feed already carry), but it won't
+visually tilt nose-up/down doing it; a real next step, but a separate,
+larger, FlightGear-side change this session didn't make.
+
+New `test_session62_realistic_emitters.py` (5 cases: bank ramps
+gradually not instantly and settles exactly on target; altitude climbs
+at the bounded rate and levels off with vertical_speed=0; pitch is
+genuinely derived including sign for climb/descend and the stopped-
+emitter guard; a manual altitude edit ramps in via the real tick loop
+with live Pitch shown in the Emitters tab; pitch_deg is a real logged
+database column). Fixed 6 pre-existing scratchpad tests that had stale
+hardcoded emitter_samples row tuples (missing the new trailing pitch_deg
+field) or a stale hardcoded "0.0" Pitch-column assertion (now genuinely
+derived and signed, "+0.0" - consistent with how Roll already displays).
+Full regression suite: 75/75 green.
+
+---
+
 ## 2026-09-09 (session 61 continued) - Whole-codebase bug sweep: 12 real bugs found and fixed
 
 **User ask**: "any other bugs check whole code and fix it." Dispatched 5

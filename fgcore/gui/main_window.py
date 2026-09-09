@@ -92,6 +92,7 @@ from fgcore.mapping.emitters import (
     compute_bank_deg,
     compute_emitter_cross_readings,
     compute_emitter_readings,
+    compute_pitch_deg,
     figure8_flight_path,
     generate_circle_waypoints,
     generate_figure8_waypoints,
@@ -107,6 +108,8 @@ from fgcore.mapping.emitters import (
     sample_flight_path,
     segment_duration_sec,
     segment_length_km,
+    step_altitude_ft_toward,
+    step_bank_deg_toward,
     waypoints_to_segments,
 )
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
@@ -2350,6 +2353,29 @@ class MainWindow(QMainWindow):
             "lat": lat,
             "lon": lon,
             "altitude_ft": altitude_ft,
+            # Session 62 - the altitude _on_airborne_emitter_tick's
+            # step_altitude_ft_toward() ramps altitude_ft TOWARD, at a
+            # bounded realistic climb/descent rate, instead of altitude_ft
+            # itself snapping straight to a new value the instant it's
+            # requested. Starts equal to altitude_ft (no artificial climb
+            # on registration) - set to a genuinely different value by
+            # _on_airborne_emitter_edited when the user actually requests
+            # a new altitude. See step_altitude_ft_toward's own docstring.
+            "target_altitude_ft": altitude_ft,
+            # Session 62 - derived by _on_airborne_emitter_tick from the
+            # actual climb/descent rate step_altitude_ft_toward used this
+            # tick (0.0 for level flight) - real data now, not a value
+            # nothing ever computes.
+            "vertical_speed_fps": 0.0,
+            # Session 62, user ask: "i want it to be realistic like [SUT]
+            # for emitters" - SUT's pitch comes from FlightGear's real
+            # flight-dynamics model; an emitter's used to be hardcoded
+            # 0.0 everywhere (this app had no climb/descend concept at
+            # all - see emitters_panel.py's old "Pitch (deg)" column
+            # comment for the same disclosure). Now genuinely derived
+            # each tick from vertical_speed_fps/speed_kt via
+            # compute_pitch_deg - see that function's own docstring.
+            "pitch_deg": 0.0,
             "heading_deg": heading_deg,
             # Session 55 - filled in by _on_command_timed once this
             # emitter's position has actually been pushed to FlightGear at
@@ -3126,14 +3152,36 @@ class MainWindow(QMainWindow):
         self._marker_store.update_position(marker_id, lat, lon)
         if marker_id in self._airborne_emitter_state:
             state = self._airborne_emitter_state[marker_id]
-            state.update(lat=lat, lon=lon, altitude_ft=altitude_ft, heading_deg=heading_deg, speed_kt=speed_kt, segments=None)
+            # Session 62, user ask: "i want it to be realistic like [SUT]
+            # for emitters" - altitude is no longer snapped instantly to
+            # the requested value here; only the TARGET changes, so
+            # _on_airborne_emitter_tick's own climb-rate-limited ramp
+            # (step_altitude_ft_toward) carries it there realistically
+            # over the next several ticks, the same way a real aircraft
+            # climbs/descends to a newly-commanded altitude rather than
+            # teleporting to it. lat/lon/heading stay instant repositioning
+            # - an established, separate design decision (direct manual
+            # input overrides automation immediately), unrelated to this
+            # ask about realistic MOTION, not instant placement.
+            state.update(
+                lat=lat, lon=lon, target_altitude_ft=altitude_ft, heading_deg=heading_deg,
+                speed_kt=speed_kt, segments=None,
+            )
             slot = state["slot"]
+            # The CURRENT (pre-ramp) altitude, not the new target - this
+            # emitter genuinely hasn't climbed/descended yet, so the
+            # one-shot push below should say where it actually is right
+            # now; the regular tick loop's own next push (within
+            # _AIRBORNE_EMITTER_TICK_INTERVAL_MS) carries the real,
+            # ramped value from there.
+            push_altitude_ft = state["altitude_ft"]
         else:
             self._register_airborne_emitter(marker_id, lat, lon, altitude_ft, heading_deg, speed_kt)
             slot = self._airborne_emitter_state[marker_id]["slot"]
+            push_altitude_ft = altitude_ft
         self._refresh_markers()
         if self._autopilot is not None:
-            self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
+            self._autopilot.set_airborne_emitter_position(slot, lat, lon, push_altitude_ft, heading_deg)
         self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
 
     def _on_airborne_route_set(self, marker_id: int, waypoints: list, repeat: bool, speed_kt: float) -> None:
@@ -3329,20 +3377,59 @@ class MainWindow(QMainWindow):
                             state["pattern_kind_label"], state.get("pattern_dims_text"), "stopped",
                         )
                         state["pattern_running"] = False
-                # Coordinated-turn bank angle for whichever segment it's
-                # currently on (0 on a straight leg) - session 33, user
-                # ask: the emitter "should be like real aircraft... how it
-                # turns... roll". See compute_bank_deg's own docstring.
-                bank_deg = compute_bank_deg(segments[new_index], state["speed_kt"])
+                # Coordinated-turn TARGET bank angle for whichever segment
+                # it's currently on (0 on a straight leg) - session 33,
+                # user ask: the emitter "should be like real aircraft...
+                # how it turns... roll". See compute_bank_deg's own
+                # docstring. Session 62: this is the target the roll-rate
+                # ramp below eases TOWARD, not the value used directly
+                # anymore - see step_bank_deg_toward's own docstring for
+                # the "snapped instantly" bug this replaces.
+                target_bank_deg = compute_bank_deg(segments[new_index], state["speed_kt"])
             else:
                 new_lat, new_lon = advance_airborne_position(
                     state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], manual_tick_elapsed_sec,
                 )
                 # A manually-driven emitter flies a constant heading, not a
-                # turn - always level.
-                bank_deg = 0.0
+                # turn - level is its TARGET bank (ramped toward below,
+                # same as any other target - session 62: if this emitter
+                # was mid-turn a moment ago and just switched to manual
+                # control, it now rolls back out to level instead of
+                # snapping flat instantly).
+                target_bank_deg = 0.0
+            # Session 62, user ask: "see how sut is giving data i want it
+            # to be realistic like that for emitters" - SUT's own roll
+            # comes from FlightGear's real flight-dynamics model, so a
+            # turn rolls in/out smoothly over a couple seconds; an
+            # emitter's bank used to jump straight to compute_bank_deg's
+            # exact value the instant a turn segment started (and back to
+            # 0 the instant it ended). Ramped at a realistic bounded roll
+            # rate instead - see step_bank_deg_toward's own docstring.
+            # This is purely a display/logged/networked value (same as
+            # compute_bank_deg's own docstring already establishes) - it
+            # never feeds back into the exact lat/lon path math above, so
+            # ramping it here can't introduce any position drift.
+            bank_deg = step_bank_deg_toward(state.get("bank_deg", 0.0), target_bank_deg, manual_tick_elapsed_sec)
             state["lat"], state["lon"] = new_lat, new_lon
             state["bank_deg"] = bank_deg
+            # Session 62 - same realism ask, for altitude/pitch: altitude
+            # used to jump straight to whatever value was requested
+            # (a manual edit, or a new pattern's own configured altitude)
+            # with no climb/descend concept at all - pitch was hardcoded
+            # 0.0 everywhere as a result (see emitters_panel.py's own old
+            # "Pitch (deg)" column comment). Now ramps at a bounded,
+            # realistic climb/descent rate toward target_altitude_ft
+            # (set equal to altitude_ft unless _on_airborne_emitter_edited
+            # actually requested a different one), with a genuinely
+            # derived vertical_speed_fps/pitch_deg instead of fabricated
+            # zeros. Also purely display/logged - the horizontal path math
+            # above never reads altitude at all.
+            new_altitude_ft, vertical_speed_fps = step_altitude_ft_toward(
+                state["altitude_ft"], state.get("target_altitude_ft", state["altitude_ft"]), manual_tick_elapsed_sec
+            )
+            state["altitude_ft"] = new_altitude_ft
+            state["vertical_speed_fps"] = vertical_speed_fps
+            state["pitch_deg"] = compute_pitch_deg(vertical_speed_fps, state["speed_kt"])
             self._marker_store.update_position(marker_id, new_lat, new_lon)
             self._map_panel.map_view.record_emitter_position(marker_id, new_lat, new_lon)
             # Session 57 - when the fast UDP feed is enabled, it (sent once
@@ -3513,7 +3600,14 @@ class MainWindow(QMainWindow):
             heading_deg = state["heading_deg"] if state else 0.0
             speed_kt = state["speed_kt"] if state else 0.0
             bank_deg = state.get("bank_deg", 0.0) if state else 0.0
-            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, bank_deg)
+            # Session 62 - genuinely derived now (see compute_pitch_deg's
+            # own docstring), not the hardcoded 0.0 every emitter's pitch
+            # used to log - included in the unchanged-check tuple for the
+            # same reason bank_deg already is: a climbing/descending
+            # emitter's pitch changes even on ticks where lat/lon/heading/
+            # speed happen not to (e.g. mid-climb at a constant heading).
+            pitch_deg = state.get("pitch_deg", 0.0) if state else 0.0
+            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg)
             unchanged = self._last_logged_emitter_state.get(marker.id) == current
             fresh = now - self._last_logged_emitter_time.get(marker.id, 0.0) < _EMITTER_SNAPSHOT_KEEPALIVE_SEC
             if unchanged and fresh:
@@ -3530,6 +3624,7 @@ class MainWindow(QMainWindow):
                 "heading_deg": heading_deg,
                 "speed_kt": speed_kt,
                 "bank_deg": bank_deg,
+                "pitch_deg": pitch_deg,
             })
         if entries:
             self._logger.log_emitter_snapshot(now, entries)

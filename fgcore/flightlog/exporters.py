@@ -84,15 +84,18 @@ EXPORT_COLUMNS = (
 
 EMITTER_EXPORT_COLUMNS = (
     "wall_time", "marker_id", "kind", "name", "lat", "lon", "altitude_ft", "heading_deg", "speed_kt", "bank_deg",
+    "pitch_deg",
 )
 
 # Shared schema for the Turn Analysis sheet/file - one row per SUT or
 # emitter sample where something was actually turning, "source" naming
-# which one ("SUT (Main Aircraft)" or the emitter's own name). pitch_deg is
-# None for every emitter row (emitters have no climb/descend concept in
-# this app at all yet - see emitters_panel.py's own "Pitch (deg)" column
-# comment for the same disclosure), turn_radius_km is always in kilometers
-# for both sources (the SUT's own native turn_radius_ft is converted so the
+# which one ("SUT (Main Aircraft)" or the emitter's own name). pitch_deg
+# is a genuinely derived value for both sources as of session 62 (see
+# fgcore.mapping.emitters.compute_pitch_deg's own docstring - emitters
+# used to have no climb/descend concept at all, this app's telemetry
+# always hardcoded 0.0 for them, and there wasn't even a database column
+# to log a real value into). turn_radius_km is always in kilometers for
+# both sources (the SUT's own native turn_radius_ft is converted so the
 # two can be scanned/compared directly without a unit conversion in your
 # head).
 TURN_ANALYSIS_COLUMNS = (
@@ -220,8 +223,13 @@ def _turn_analysis_rows(
         if turn_radius_km is None:
             continue
         rows.append((
+            # Session 62 - pitch_deg is now a genuinely derived value (see
+            # compute_pitch_deg's own docstring), not a hardcoded None;
+            # still None for a row logged before this session's DB
+            # migration added the column at all (an old, pre-existing
+            # session's data - "unknown", not fabricated as 0).
             row["name"], row["wall_time"], row["lat"], row["lon"], row["altitude_ft"], row["heading_deg"],
-            row["bank_deg"], None, row["speed_kt"], turn_radius_km,
+            row["bank_deg"], row["pitch_deg"], row["speed_kt"], turn_radius_km,
         ))
     rows.sort(key=lambda r: r[1])  # wall_time
     return rows

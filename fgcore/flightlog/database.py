@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS emitter_samples (
     altitude_ft REAL,
     heading_deg REAL,
     speed_kt REAL,
-    bank_deg REAL
+    bank_deg REAL,
+    pitch_deg REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
@@ -164,6 +165,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     emitter_columns = {row[1] for row in conn.execute("PRAGMA table_info(emitter_samples)")}
     if "bank_deg" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN bank_deg REAL")
+    # pitch_deg (session 62, user ask: "see how sut is giving data i want
+    # it to be realistic like that for emitters") -
+    # fgcore.mapping.emitters.compute_pitch_deg's genuinely-derived climb/
+    # descent pitch angle, 0 for level flight or a non-airborne emitter
+    # kind - was hardcoded 0.0 everywhere and never even had a column to
+    # log a real value into before this.
+    if "pitch_deg" not in emitter_columns:
+        conn.execute("ALTER TABLE emitter_samples ADD COLUMN pitch_deg REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -218,20 +227,22 @@ def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sql
 def insert_emitter_samples(
     conn: sqlite3.Connection,
     session_id: int,
-    rows: list[tuple[float, int, str, str, float, float, float, float, float, float]],
+    rows: list[tuple[float, int, str, str, float, float, float, float, float, float, float]],
 ) -> None:
     """rows: (wall_time, marker_id, kind, name, lat, lon, altitude_ft,
-    heading_deg, speed_kt, bank_deg) tuples - one snapshot per
+    heading_deg, speed_kt, bank_deg, pitch_deg) tuples - one snapshot per
     currently-placed emitter, logged periodically (MainWindow._log_
     emitter_snapshot) alongside ordinary telemetry so a later Replay can
     show "everything that was there", not just the main aircraft's own
-    path. bank_deg added session 33 - see this table's own schema
-    comment/_migrate for existing databases created before that."""
+    path. bank_deg added session 33; pitch_deg added session 62 - see
+    this table's own schema comment/_migrate for existing databases
+    created before either."""
     if not rows:
         return
     conn.executemany(
         "INSERT INTO emitter_samples (session_id, wall_time, marker_id, kind, name, "
-        "lat, lon, altitude_ft, heading_deg, speed_kt, bank_deg) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "lat, lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [(session_id, *row) for row in rows],
     )
     conn.commit()
