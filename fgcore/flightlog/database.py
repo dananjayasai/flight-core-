@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS emitter_samples (
     heading_deg REAL,
     speed_kt REAL,
     bank_deg REAL,
-    pitch_deg REAL
+    pitch_deg REAL,
+    vertical_speed_fps REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
@@ -173,6 +174,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # log a real value into before this.
     if "pitch_deg" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN pitch_deg REAL")
+    # vertical_speed_fps (session 63 follow-up, user ask: "is the data
+    # logger updated accordingly" - pitch_deg's OWN source value
+    # (step_altitude_ft_toward's real climb/descent rate) was being
+    # derived every tick but never itself logged, unlike the SUT's own
+    # vertical_speed_fps which telemetry_samples has always recorded -
+    # a real, if narrow, gap this closes for parity between the two.
+    if "vertical_speed_fps" not in emitter_columns:
+        conn.execute("ALTER TABLE emitter_samples ADD COLUMN vertical_speed_fps REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -227,22 +236,23 @@ def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sql
 def insert_emitter_samples(
     conn: sqlite3.Connection,
     session_id: int,
-    rows: list[tuple[float, int, str, str, float, float, float, float, float, float, float]],
+    rows: list[tuple[float, int, str, str, float, float, float, float, float, float, float, float]],
 ) -> None:
     """rows: (wall_time, marker_id, kind, name, lat, lon, altitude_ft,
-    heading_deg, speed_kt, bank_deg, pitch_deg) tuples - one snapshot per
-    currently-placed emitter, logged periodically (MainWindow._log_
-    emitter_snapshot) alongside ordinary telemetry so a later Replay can
-    show "everything that was there", not just the main aircraft's own
-    path. bank_deg added session 33; pitch_deg added session 62 - see
-    this table's own schema comment/_migrate for existing databases
-    created before either."""
+    heading_deg, speed_kt, bank_deg, pitch_deg, vertical_speed_fps)
+    tuples - one snapshot per currently-placed emitter, logged
+    periodically (MainWindow._log_emitter_snapshot) alongside ordinary
+    telemetry so a later Replay can show "everything that was there", not
+    just the main aircraft's own path. bank_deg added session 33;
+    pitch_deg/vertical_speed_fps added session 62/63 - see this table's
+    own schema comment/_migrate for existing databases created before
+    any of these."""
     if not rows:
         return
     conn.executemany(
         "INSERT INTO emitter_samples (session_id, wall_time, marker_id, kind, name, "
-        "lat, lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "lat, lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg, vertical_speed_fps) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [(session_id, *row) for row in rows],
     )
     conn.commit()

@@ -7,6 +7,38 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-15 (session 63 continued) - Closed the logger gap: vertical_speed_fps now genuinely recorded for emitters
+
+**User ask**: "is the data logger updated accordingly." Checked
+carefully rather than assuming: `bank_deg`/`pitch_deg` were fully wired
+through `database.py`/`logger.py`/`exporters.py` already (session 62),
+but `vertical_speed_fps` - the exact real value `step_altitude_ft_toward`
+derives every tick and `pitch_deg` is itself computed FROM - was being
+tracked live in memory but never logged anywhere. A real, if narrow, gap:
+the SUT's own `vertical_speed_fps` has always been recorded in
+`telemetry_samples`; the equivalent emitter value had nowhere to go.
+
+- New `emitter_samples.vertical_speed_fps` column (migrated for existing
+  databases, same pattern as `pitch_deg`'s own session-62 migration).
+- `FlightLogger.log_emitter_snapshot`/`database.insert_emitter_samples`
+  extended with the new trailing field.
+- `MainWindow._log_emitter_snapshot` now reads `state["vertical_speed_
+  fps"]` and includes it in both the logged entry and the unchanged-
+  check tuple (a climbing emitter's vertical speed changing is exactly
+  the kind of change that should defeat the "nothing changed, skip this
+  log row" throttle, same reasoning bank_deg/pitch_deg already use).
+- `EMITTER_EXPORT_COLUMNS` gained `vertical_speed_fps` - it now shows up
+  in the Excel per-emitter sheet and the CSV/text companion files too.
+
+New `test_session63_vspeed_logging.py` (3 cases: the state itself tracks
+a real nonzero value mid-climb; it's actually written to the database,
+not left NULL; it round-trips through the Excel export). Fixed 6
+pre-existing tests with stale 11-field `emitter_samples` row tuples
+(missing the new 12th trailing field). Full regression suite: 77/77
+green.
+
+---
+
 ## 2026-09-15 (session 63) - Pitch wired end to end to FlightGear's own 3D model (EXPERIMENTAL)
 
 Follow-up to session 62's disclosed scope boundary: "not done this

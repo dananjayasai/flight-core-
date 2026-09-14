@@ -925,7 +925,11 @@ analyze that with all the data from SUT and airborne emitters").
   stop, for the SUT and for each emitter, with the pattern's kind and
   dimensions. Any of these sheets is simply absent if there's nothing to
   put in it (no emitters were placed, nothing ever turned, no pattern was
-  ever started).
+  ever started). **Session 62/63**: each emitter's own sheet/file now
+  also includes real `pitch_deg` and `vertical_speed_fps` columns
+  (previously hardcoded 0/never logged at all) - a climbing/descending
+  emitter's actual rate of climb is now in the exported data, not just
+  live on screen.
 - **Export CSV / Export Text** can't hold multiple sheets, so the same
   data instead lands in separate companion files next to the one you
   chose - one `<name>_emitter_<id>_<name>.csv`/`.txt` file per emitter

@@ -84,7 +84,7 @@ EXPORT_COLUMNS = (
 
 EMITTER_EXPORT_COLUMNS = (
     "wall_time", "marker_id", "kind", "name", "lat", "lon", "altitude_ft", "heading_deg", "speed_kt", "bank_deg",
-    "pitch_deg",
+    "pitch_deg", "vertical_speed_fps",
 )
 
 # Shared schema for the Turn Analysis sheet/file - one row per SUT or

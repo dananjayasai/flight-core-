@@ -3629,7 +3629,16 @@ class MainWindow(QMainWindow):
             # emitter's pitch changes even on ticks where lat/lon/heading/
             # speed happen not to (e.g. mid-climb at a constant heading).
             pitch_deg = state.get("pitch_deg", 0.0) if state else 0.0
-            current = (marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg)
+            # Session 63 follow-up, user ask: "is the data logger updated
+            # accordingly" - pitch_deg's own SOURCE value
+            # (step_altitude_ft_toward's real climb/descent rate) was
+            # being derived every tick but never itself logged, unlike
+            # the SUT's own vertical_speed_fps (telemetry_samples has
+            # always recorded it) - a real parity gap, now closed.
+            vertical_speed_fps = state.get("vertical_speed_fps", 0.0) if state else 0.0
+            current = (
+                marker.lat, marker.lon, altitude_ft, heading_deg, speed_kt, bank_deg, pitch_deg, vertical_speed_fps,
+            )
             unchanged = self._last_logged_emitter_state.get(marker.id) == current
             fresh = now - self._last_logged_emitter_time.get(marker.id, 0.0) < _EMITTER_SNAPSHOT_KEEPALIVE_SEC
             if unchanged and fresh:
@@ -3647,6 +3656,7 @@ class MainWindow(QMainWindow):
                 "speed_kt": speed_kt,
                 "bank_deg": bank_deg,
                 "pitch_deg": pitch_deg,
+                "vertical_speed_fps": vertical_speed_fps,
             })
         if entries:
             self._logger.log_emitter_snapshot(now, entries)
