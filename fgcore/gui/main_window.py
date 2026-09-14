@@ -3169,10 +3169,32 @@ class MainWindow(QMainWindow):
             # - an established, separate design decision (direct manual
             # input overrides automation immediately), unrelated to this
             # ask about realistic MOTION, not instant placement.
-            state.update(
-                lat=lat, lon=lon, target_altitude_ft=altitude_ft, heading_deg=heading_deg,
-                speed_kt=speed_kt, segments=None,
-            )
+            #
+            # Session 63 bug found by review: that ramp only ever runs
+            # inside _on_airborne_emitter_tick's per-tick loop, which
+            # skips a speed_kt<=0 emitter ENTIRELY (`continue`, before
+            # ever reaching the altitude/bank/pitch code) - so an edit
+            # that leaves this emitter stopped would set target_altitude_
+            # ft and then never actually get another tick to act on it,
+            # silently doing nothing forever (no error, "Airborne emitter
+            # updated" still shows). Applied instantly instead, same
+            # "manual reposition, not a maneuver" treatment lat/lon/
+            # heading already get - correct anyway, since a genuinely
+            # stopped/parked emitter has no airspeed to climb with in the
+            # first place. Also explicitly levels bank/pitch/vertical
+            # speed for the same reason _on_airborne_route_stop does: no
+            # further ticks are coming to ease them down on their own.
+            if speed_kt > 0:
+                state.update(
+                    lat=lat, lon=lon, target_altitude_ft=altitude_ft, heading_deg=heading_deg,
+                    speed_kt=speed_kt, segments=None,
+                )
+            else:
+                state.update(
+                    lat=lat, lon=lon, altitude_ft=altitude_ft, target_altitude_ft=altitude_ft,
+                    heading_deg=heading_deg, speed_kt=speed_kt, segments=None,
+                    bank_deg=0.0, pitch_deg=0.0, vertical_speed_fps=0.0,
+                )
             slot = state["slot"]
             # The CURRENT (pre-ramp) altitude, not the new target - this
             # emitter genuinely hasn't climbed/descended yet, so the
@@ -3185,7 +3207,8 @@ class MainWindow(QMainWindow):
             # emitter may genuinely still be banked/climbing from before
             # the edit, so this one-shot push should say so truthfully
             # rather than silently reporting a level flight that hasn't
-            # actually happened yet.
+            # actually happened yet. (For the speed_kt<=0 branch above,
+            # these already ARE the final values - nothing left to ramp.)
             push_altitude_ft = state["altitude_ft"]
             push_bank_deg = state.get("bank_deg", 0.0)
             push_pitch_deg = state.get("pitch_deg", 0.0)
@@ -3246,6 +3269,27 @@ class MainWindow(QMainWindow):
         state = self._airborne_emitter_state.get(marker_id)
         if state is not None:
             state["speed_kt"] = 0.0
+            # Session 63 bug found by review: the tick loop's own
+            # `if state["speed_kt"] <= 0: continue` guard means a stopped
+            # emitter never gets another tick to run - so bank_deg/
+            # pitch_deg/vertical_speed_fps used to stay frozen at
+            # whatever partial value they held the instant Stop was
+            # clicked (e.g. mid-turn bank, a climb in progress), forever
+            # after - contradicting compute_pitch_deg's own "0 for a
+            # stopped emitter" contract, and showing a fictitious bank/
+            # climb for an emitter the map, the Emitters tab, the fast UDP
+            # feed, and the logged data all agree has stopped. Snapped
+            # directly to level here instead of left to ease down over
+            # ticks that will never come.
+            state["bank_deg"] = 0.0
+            state["pitch_deg"] = 0.0
+            state["vertical_speed_fps"] = 0.0
+            # Also cancels any pending climb/descent target - otherwise a
+            # manual altitude edit still converging when Stop is clicked
+            # would leave target_altitude_ft != altitude_ft, and this
+            # emitter will never tick again to finish (or even continue)
+            # that climb once speed_kt is 0.
+            state["target_altitude_ft"] = state["altitude_ft"]
             # Session 60 - durable start/stop record, only for an actual
             # tagged pattern (pattern_kind_label - see
             # _on_pattern_start_requested), not a plain hand-built custom
@@ -3377,6 +3421,17 @@ class MainWindow(QMainWindow):
                 )
                 if reached_final:
                     state["speed_kt"] = 0.0
+                    # Session 63 bug found by review - same reasoning as
+                    # _on_airborne_route_stop's own identical fix: once
+                    # speed_kt hits 0 here, the tick loop's own speed<=0
+                    # guard means this emitter never runs again to finish
+                    # easing bank/pitch/vertical-speed down to level -
+                    # snapped directly to it instead of left frozen
+                    # partway through whatever ramp was in progress.
+                    state["bank_deg"] = 0.0
+                    state["pitch_deg"] = 0.0
+                    state["vertical_speed_fps"] = 0.0
+                    state["target_altitude_ft"] = state["altitude_ft"]
                     # Session 61 bug fix - a non-repeating tagged pattern
                     # reaching the end of its path on its own (never
                     # Stopped or removed by the user) used to log NO

@@ -7,6 +7,61 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-15 (session 64) - REAL BUG found by review: a stopped emitter's bank/pitch froze forever instead of leveling, and its altitude edits could silently do nothing
+
+**User ask**: "fix any bugs and glitches found in the app." Dispatched 3
+parallel read-only reviews targeting only the code from the last 3
+commits (sessions 62-63's realistic-motion work) - the Nasal/XML/UDP
+pitch-wiring chain and the logging/export pipeline both came back clean,
+but the `emitters.py`/`main_window.py` review found one real bug with
+two concrete symptoms, rooted in an interaction between the NEW ramp
+code and a pre-existing, unchanged guard.
+
+**Root cause**: `_on_airborne_emitter_tick`'s very first line,
+`if state["speed_kt"] <= 0: continue`, skips a stopped emitter's ENTIRE
+per-tick body - which made sense when that body only ever advanced
+lat/lon. Session 62 added the bank/altitude/pitch realism ramp INSIDE
+that same gated body, so a stopped emitter silently never gets another
+tick to run it.
+
+**Symptom 1 - editing a stopped emitter's altitude did nothing at all.**
+`_on_airborne_emitter_edited` only ever set `target_altitude_ft`,
+counting on the tick loop to carry `altitude_ft` there - but a newly
+placed emitter defaults to `speed_kt=0`, and the tick loop's guard means
+it never ticks. Concretely: place a new airborne emitter, open its edit
+dialog, change Altitude, leave Speed at 0, click Update - the status bar
+says "Airborne emitter updated" and the altitude silently never changes,
+with no error at all.
+
+**Symptom 2 - stopping a banked/climbing emitter froze it mid-turn/
+mid-climb forever, instead of leveling out.** `_on_airborne_route_stop`
+and natural pattern completion both just set `speed_kt = 0.0` without
+touching `bank_deg`/`pitch_deg`/`vertical_speed_fps` - once speed hits
+0, the same guard means those values are frozen at whatever partial
+value the roll/climb ramp had reached at that exact instant, reported as
+real going forward in the Emitters tab, the fast UDP feed, and the
+logged/exported data - directly contradicting `compute_pitch_deg`'s own
+"0 for a stopped emitter" contract.
+
+**Fix**: a genuinely stopped/parked emitter has no airspeed to climb or
+bank with in the first place, so instead of restructuring the tick
+loop's speed gate (a bigger, riskier change touching working code), both
+symptoms are fixed at the point something actually stops:
+`_on_airborne_route_stop`, the `reached_final` natural-completion
+branch, and `_on_airborne_emitter_edited` (when the resulting speed is
+<=0) now all explicitly level `bank_deg`/`pitch_deg`/`vertical_speed_
+fps` to 0 and cancel any pending `target_altitude_ft`, and the edited-
+handler applies a stopped emitter's new altitude instantly (the same
+"manual reposition, not a maneuver" treatment lat/lon/heading already
+get) instead of deferring to a ramp that will never run.
+
+New `test_session64_stopped_emitter_bugfix.py` (3 cases: a stopped
+emitter's altitude edit now applies immediately; Stop Pattern levels a
+mid-turn bank instead of freezing it; natural non-repeating pattern
+completion does the same). Full regression suite: 78/78 green.
+
+---
+
 ## 2026-09-15 (session 63 continued) - Closed the logger gap: vertical_speed_fps now genuinely recorded for emitters
 
 **User ask**: "is the data logger updated accordingly." Checked

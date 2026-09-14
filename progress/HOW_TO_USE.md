@@ -555,12 +555,18 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     manual reposition, not a maneuver), but a new **Altitude** now climbs
     or descends to it at a realistic rate (~1,500 ft/min) instead of
     teleporting there - watch the Emitters tab's own Altitude/Pitch
-    columns update smoothly over the next several seconds. **Session 63
-    (EXPERIMENTAL, not yet confirmed live)**: that real pitch value now
-    also reaches FlightGear's own 3D model - a climbing/descending
-    emitter should visibly tilt nose-up/down doing it, not just change
-    altitude. Requires the same **Install Emitter Control Script** +
-    restart FlightGear as any other FlightGear-side change here.
+    columns update smoothly over the next several seconds. This only
+    applies while **Speed > 0** (it's actually flying) - setting a new
+    Altitude on a stopped/parked emitter (Speed = 0) applies it
+    instantly instead, same as Lat/Lon/Heading, since a stopped emitter
+    has no airspeed to climb with in the first place (**session 64
+    fix** - this used to silently do nothing at all for a stopped
+    emitter). **Session 63 (EXPERIMENTAL, not yet confirmed live)**:
+    that real pitch value now also reaches FlightGear's own 3D model - a
+    climbing/descending emitter should visibly tilt nose-up/down doing
+    it, not just change altitude. Requires the same **Install Emitter
+    Control Script** + restart FlightGear as any other FlightGear-side
+    change here.
   - **Route**: fly a list of waypoints instead of a straight line - **Add
     Waypoint** (uses the Manual section's current lat/lon/altitude),
     **Remove Selected**, **Clear Route**, or **Generate...** for a preset
