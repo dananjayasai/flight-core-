@@ -82,18 +82,18 @@ class MapPanel(QWidget):
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
     marker_remove_requested = Signal(int)  # marker id
-    # "Fly Pattern Here" (session 16) - passed straight through from
-    # MapView, no naming dialog needed (MainWindow generates a name from
-    # the pattern kind) unlike point_added_requested/emitter_added_requested
-    # above. See MainWindow._on_pattern_context_requested.
+    # "Fly Pattern Here" - passed straight through from MapView, no naming
+    # dialog needed (MainWindow generates a name from the pattern kind)
+    # unlike point_added_requested/emitter_added_requested above. See
+    # MainWindow._on_pattern_context_requested.
     pattern_context_requested = Signal(float, float, str, bool)  # lat, lon, kind, fly_with_sut
-    # "Add Route Waypoint To" (session 20/21) - passed straight through from
-    # MapView, same shape as pattern_context_requested above. See
-    # MainWindow's wiring to EmittersPanel.add_route_waypoint.
+    # "Add Route Waypoint To" - passed straight through from MapView, same
+    # shape as pattern_context_requested above. See MainWindow's wiring to
+    # EmittersPanel.add_route_waypoint.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
-    # Session 33 follow-up - map-based quick access to the Patterns tab's
-    # own Stop SUT Pattern / per-emitter stop actions. See MapView's
-    # identically-named signals for the full story.
+    # Map-based quick access to the Patterns tab's own Stop SUT Pattern /
+    # per-emitter stop actions. See MapView's identically-named signals for
+    # the full story.
     sut_pattern_stop_requested = Signal()
     emitter_pattern_stop_requested = Signal(int)  # marker id
 
@@ -135,18 +135,16 @@ class MapPanel(QWidget):
         self._center_aircraft_btn = QPushButton("Center on Aircraft")
         self._center_aircraft_btn.clicked.connect(self.map_view.center_on_aircraft)
 
-        # Bug found this session (user report: "the plus and minus button
-        # cant been seen at all") - these used to be plain QPushButton("+")/
-        # QPushButton("-") at a fixed 32px width, but the app-wide
-        # QPushButton QSS rule (style.qss) pads every button 16px on each
-        # side (32px total) - leaving zero pixels for the actual glyph to
-        # render in, so the label was clipped away to nothing. A generic
-        # "Reset View"-style button never hit this because its longer text
-        # was always wider than the fixed padding; a single "+"/"-"
-        # character was the one label short enough to be swallowed by it
-        # entirely. Given its own "mapZoomButton" object name (style.qss)
-        # with much tighter padding and a fixed square size instead, so the
-        # glyph actually has room to draw.
+        # A plain QPushButton at a fixed 32px width doesn't work for a
+        # single-character label here: the app-wide QPushButton QSS rule
+        # (style.qss) pads every button 16px on each side (32px total),
+        # leaving zero pixels for the glyph to render in. A generic
+        # "Reset View"-style button never hits this because its longer text
+        # is always wider than the fixed padding, but a single "+"/"-"
+        # character is short enough to be swallowed by it entirely. The
+        # "mapZoomButton" object name (style.qss) gives these much tighter
+        # padding and a fixed square size instead, so the glyph has room to
+        # draw.
         self._zoom_in_btn = QPushButton("+")
         self._zoom_in_btn.setObjectName("mapZoomButton")
         self._zoom_in_btn.setToolTip("Zoom in")
@@ -183,26 +181,21 @@ class MapPanel(QWidget):
         self._show_aircraft_check = QCheckBox("Aircraft && Trail")
         self._show_aircraft_check.setChecked(True)
         self._show_aircraft_check.toggled.connect(self.map_view.set_show_aircraft_trail)
-        # Session 19, user's own explicit ask: "add the trails for SUT and
-        # airborne emitter aswell give a togglable button" - separate from
-        # the aircraft's own trail toggle above since you might want to
-        # see where every emitter has been without the aircraft's own
-        # (often much longer/busier) trail cluttering the same view.
+        # Separate from the aircraft's own trail toggle above since you
+        # might want to see where every emitter has been without the
+        # aircraft's own (often much longer/busier) trail cluttering the
+        # same view.
         self._show_emitter_trails_check = QCheckBox("Emitter Trails")
         self._show_emitter_trails_check.setChecked(True)
         self._show_emitter_trails_check.toggled.connect(self.map_view.set_show_emitter_trails)
         self._show_markers_check = QCheckBox("Points on Map")
         self._show_markers_check.setChecked(True)
         self._show_markers_check.toggled.connect(self.map_view.set_show_markers)
-        # Session 54, user ask: "add proper replay visibility controls...
-        # Show planned pattern... an overall option such as Hide
-        # Simulation [that] should remove/hide simulation/replay
-        # visualization from the map without stopping the replay engine
-        # itself" - "Replay" hides the loaded session's route/position/
-        # replayed-emitters layer as one group (unchecking it does NOT
-        # pause/stop playback, only what's drawn) rather than exposing
-        # each of those three separately, since they only ever make sense
-        # together as "the recording."
+        # "Replay" hides the loaded session's route/position/replayed-
+        # emitters layer as one group (unchecking it does NOT pause/stop
+        # playback, only what's drawn) rather than exposing each of those
+        # three separately, since they only ever make sense together as
+        # "the recording."
         self._show_patterns_check = QCheckBox("Planned Patterns")
         self._show_patterns_check.setChecked(True)
         self._show_patterns_check.toggled.connect(self.map_view.set_show_pattern_previews)
@@ -233,13 +226,13 @@ class MapPanel(QWidget):
         map_column.addLayout(map_display_toggles)
         map_column.addWidget(self.map_view, stretch=1)
 
-        # No side list/table of markers - removed as redundant once "Add
-        # Point" appends straight into the route and airports are found via
-        # Route Manager's picker instead of a bulk map-marker load (see
-        # progress/PROGRESS_LOG.md session 12). Markers still render on the
-        # map itself (glyphs, via map_view.set_markers below); management
-        # (remove/clear) can be revisited later if it turns out to be
-        # needed without the table.
+        # No side list/table of markers: "Add Point" appends straight into
+        # the route, and airports are found via Route Manager's picker
+        # instead of a bulk map-marker load, so a separate marker list
+        # would be redundant. Markers still render on the map itself
+        # (glyphs, via map_view.set_markers below); management
+        # (remove/clear) can be added later if it turns out to be needed
+        # without the table.
         self._root_layout = QVBoxLayout(self)
         self._root_layout.setContentsMargins(0, 0, 0, 0)
         self._root_layout.addWidget(self._map_column_widget)
@@ -351,8 +344,7 @@ class MapPanel(QWidget):
     def _on_hover(self, lat: float, lon: float) -> None:
         # 6 decimals (~11cm) matches the precision used everywhere else
         # coordinates are shown/edited (the Emitters table, route waypoint
-        # editing) - this was the one place still at 4 decimals (~11m),
-        # a real inconsistency found and fixed session 13.
+        # editing).
         self._hover_label.setText(f"lat {lat:.6f}, lon {lon:.6f}")
 
     # -- state sync (called by MainWindow after any add/remove) ------------------

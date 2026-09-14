@@ -1,39 +1,23 @@
 """Persists map markers (waypoints/destinations/ships/boats/emitters) to the
 same SQLite database used for flight logging, so they survive app restarts.
 
-Session 56, REAL BUG found by inspection (user report: one airborne
-emitter's update latency measured 3000-4000ms, plus "logging as to be
-faster... no data missing"): every single method here used to open a
-BRAND NEW sqlite3 connection, run database.connect()'s full schema-creation
-script (CREATE TABLE IF NOT EXISTS x6 plus indexes) AND its migration
-check (two PRAGMA table_info queries), do the actual one-row read/write,
-then close the connection again - for EVERY call. update_position() is on
-a genuinely hot path: MainWindow._on_airborne_emitter_tick calls it once
-per ACTIVE AIRBORNE EMITTER, every 250ms (4Hz) - with several emitters
-moving at once that's several full open+schema+migrate+write+commit+close
-cycles, back to back, EVERY tick, all synchronously on the GUI thread
-(this class has never been thread-safe/used off the main thread). That's
-real, measurable disk I/O and SQL-script-reparsing cost repeated needlessly
-thousands of times a minute, blocking the very same GUI thread that also
-needs to: drain the UDP telemetry receiver's queued signals (a stall here
-delays telemetry processing, and badly enough for long enough risks the
-OS UDP receive buffer actually overflowing and silently dropping packets
-- exactly the "no data missing" ask), and submit new telnet commands
-promptly (a stall here is indistinguishable from - and stacks with - the
-telnet-side queueing bottleneck command_timed's own batch() fix in
-autopilot/controller.py addresses separately).
+A single sqlite3 connection is opened once and reused for this store's
+entire lifetime (the same approach fgcore/flightlog/logger.py's background
+writer uses for its own connection), rather than opening a fresh connection
+per call. Opening a connection re-runs database.connect()'s full
+schema-creation script and migration check, which is wasteful on a hot
+path: update_position() is called once per active airborne emitter on
+every autopilot tick (4 Hz), and repeating a full open+schema+migrate+
+write+commit+close cycle for each call would add real, avoidable disk I/O
+and SQL-reparsing cost on the GUI thread - the same thread that also has
+to drain the UDP telemetry receiver's queued signals and submit telnet
+commands promptly, so blocking it repeatedly risks delaying telemetry
+processing or telnet command dispatch.
 
-Fixed by opening exactly ONE connection, once, and reusing it for this
-store's entire lifetime - the same "open once, keep it" approach
-fgcore/flightlog/logger.py's background writer already uses for its own
-connection, just applied here too. Every method now does only the one
-real SQL statement it actually needs, no schema/migration re-run, no
-open/close pair, every call. MarkerStore is only ever used from the GUI
-thread (MainWindow owns the one instance) - sqlite3's default
-check_same_thread=True is intentionally left as-is, which is exactly
-right for that: it would raise loudly if this were ever accidentally
-called from a different thread, instead of silently corrupting shared
-state.
+MarkerStore is only ever used from the GUI thread (MainWindow owns the one
+instance), so sqlite3's default check_same_thread=True is left in place
+deliberately: it would raise loudly if this were ever called from another
+thread, instead of silently corrupting shared state.
 """
 
 from pathlib import Path

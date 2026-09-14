@@ -1,10 +1,9 @@
-"""Session replay setup (session 25, split from playback controls session
-27) - pick a previously logged flight (fgcore/flightlog, the same
-sessions/telemetry_samples the Data Logging section already writes) and
-load it for playback, plus the "Drive FlightGear (ghost)" configuration
-toggle and a detailed live readout. The actual moment-to-moment transport
-controls (play/pause/seek/step/stop/speed) live in
-fgcore/gui/widgets/replay_transport_bar.py, docked under the map on the
+"""Session replay setup - pick a previously logged flight (fgcore/flightlog,
+the same sessions/telemetry_samples the Data Logging section already
+writes) and load it for playback, plus the "Drive FlightGear (ghost)"
+configuration toggle and a detailed live readout. The actual
+moment-to-moment transport controls (play/pause/seek/step/stop/speed) live
+in fgcore/gui/widgets/replay_transport_bar.py, docked under the map on the
 Flight tab instead of here - this panel is the "load & configure" side,
 not reached for while actually watching a replay play out.
 
@@ -83,11 +82,11 @@ class ReplayPanel(QGroupBox):
 
     def set_sessions(self, sessions: list[tuple[int, str]]) -> None:
         """Restores the previously-selected session (if it's still in the
-        new list) after repopulating - see LoggingPanel.set_sessions's own
-        docstring for the real bug this fixes: MainWindow's shared
-        _refresh_sessions means either panel's Refresh button rebuilds
-        both combos, and without this a click here would just as easily
-        reset LoggingPanel's own selection out from under it."""
+        new list) after repopulating - see LoggingPanel.set_sessions's
+        docstring for why: MainWindow's shared _refresh_sessions means
+        either panel's Refresh button rebuilds both combos, and without
+        this a click here would reset LoggingPanel's own selection out
+        from under it."""
         previous = self.selected_session_id()
         self._session_combo.clear()
         for session_id, label in sessions:

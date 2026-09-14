@@ -47,17 +47,15 @@ class TelemetryPanel(QGroupBox):
             grid.addWidget(title_label, row, col_pair * 2)
             grid.addWidget(label, row, col_pair * 2 + 1)
 
-        # Session 55, user ask: "i want to know the delay in ms of data
-        # shown live... how long it takes to send and receive packet and
-        # elapsed final". Packet Interval is the real time between
-        # consecutive UDP telemetry packets actually arriving (not an
-        # assumed rate); Data Age is how long ago the last one arrived,
-        # refreshed independently on a 1Hz timer so it keeps climbing and
-        # actually shows a stalled feed instead of always reading ~0 (see
-        # MainWindow._refresh_sut_latency_display's own docstring). Last
-        # AP Command RTT is the real telnet round-trip time of the most
-        # recent autopilot command sent for the main aircraft (heading
-        # bug, speed/altitude hold, the periodic state poll, etc.) - the
+        # Packet Interval is the measured time between consecutive UDP
+        # telemetry packets actually arriving, not an assumed rate. Data
+        # Age is how long ago the last one arrived, refreshed independently
+        # on a 1Hz timer so it keeps climbing and shows a stalled feed
+        # instead of always reading ~0 (see
+        # MainWindow._refresh_sut_latency_display's own docstring). Last AP
+        # Command RTT is the telnet round-trip time of the most recent
+        # autopilot command sent for the main aircraft (heading bug,
+        # speed/altitude hold, the periodic state poll, etc.) - the
         # separate, per-emitter equivalent lives in the Emitters tab's own
         # table instead, since there's no single "the" emitter to show
         # here.

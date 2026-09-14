@@ -23,11 +23,11 @@ class ConnectionSettings:
     telnet_port: int = 5501
     telnet_timeout_sec: float = 3.0
 
-    # Session 57 - fast airborne-emitter position feed (Python -> FG),
-    # EXPERIMENTAL/opt-in (see fgcore/protocol/flightcore_emitter_feed.xml's
-    # own header comment for why this exists: getting meaningfully below
-    # telnet's own ~0.3-0.4s per-command service delay needs a fire-and-
-    # forget channel, not a faster request/response one). A distinct port
+    # Fast airborne-emitter position feed (Python -> FG), EXPERIMENTAL/
+    # opt-in (see fgcore/protocol/flightcore_emitter_feed.xml's own header
+    # comment for why this exists: getting meaningfully below telnet's own
+    # ~0.3-0.4s per-command service delay needs a fire-and-forget channel,
+    # not a faster request/response one). A distinct port
     # from telemetry_udp_port since they're opposite directions on the
     # same conceptual "generic protocol" mechanism - FlightGear binds one
     # socket per <generic> instance, out and in are never the same socket.

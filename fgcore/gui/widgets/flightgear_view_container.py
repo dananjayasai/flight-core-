@@ -1,8 +1,6 @@
 """Embeds FlightGear's own render window inside FlightCore, once
-FlightGearLauncher locates it (fgcore/launcher/window_embed.py - see that
-module's docstring for the underlying Win32 mechanism, and why the "not
-possible" conclusion from an earlier session's research didn't hold up on
-closer investigation).
+FlightGearLauncher locates it (see fgcore/launcher/window_embed.py's
+docstring for the underlying Win32 mechanism).
 
 Shows a placeholder until a window is actually embedded; clear() puts the
 placeholder back if FlightGear stops or crashes, so a stale embedded
@@ -45,16 +43,15 @@ class FlightGearViewContainer(QWidget):
         which is exactly what FlightGear's OpenSceneGraph-owned window is.
 
         Explicitly sized to this container's current geometry right after
-        embedding (session 16) rather than trusting createWindowContainer's
-        automatic resize alone to reach a raw fromWinId()-wrapped foreign
-        window promptly - see window_embed.resize_window's docstring for
-        why (this was the actual cause behind a real "the embedded view
-        looks squeezed" report). setMinimumSize(0, 0) on the container
-        matters too: Qt's window container otherwise inherits a minimum
-        size hint from the wrapped native window's own reported minimum,
-        which could otherwise stop this widget from ever shrinking back
-        down (or being sized smaller than FlightGear's own launch
-        --geometry) when the layout wants to."""
+        embedding rather than trusting createWindowContainer's automatic
+        resize alone to reach a raw fromWinId()-wrapped foreign window
+        promptly - see window_embed.resize_window's docstring for why.
+        setMinimumSize(0, 0) on the container matters too: Qt's window
+        container otherwise inherits a minimum size hint from the wrapped
+        native window's own reported minimum, which could otherwise stop
+        this widget from ever shrinking back down (or being sized smaller
+        than FlightGear's own launch --geometry) when the layout wants
+        to."""
         self.clear()
         window_embed.strip_window_decorations(hwnd)
         qwindow = QWindow.fromWinId(hwnd)
@@ -90,13 +87,13 @@ class FlightGearViewContainer(QWidget):
             window_embed.set_window_focus(self._hwnd)
 
     def deactivate(self) -> None:
-        """Real live bug fix (see window_embed.recover_cursor_from_embedded_
-        window's own docstring for the full mechanism): called whenever
-        this pane STOPS being the visible one (main_window.py's Map/
-        FlightGear View toggle handler, the mirror image of activate()
-        above) so a stray mouse capture or hidden cursor left behind by
-        FlightGear's own click-drag "look around" feature doesn't follow
-        the user out into the rest of FlightCore's UI."""
+        """Called whenever this pane STOPS being the visible one
+        (main_window.py's Map/FlightGear View toggle handler, the mirror
+        image of activate() above) so a stray mouse capture or hidden
+        cursor left behind by FlightGear's own click-drag "look around"
+        feature doesn't follow the user out into the rest of FlightCore's
+        UI. See window_embed.recover_cursor_from_embedded_window's
+        docstring for the full mechanism."""
         if self._hwnd is not None:
             window_embed.recover_cursor_from_embedded_window(self._hwnd)
 

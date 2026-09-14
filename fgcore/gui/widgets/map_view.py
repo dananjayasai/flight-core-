@@ -3,14 +3,13 @@ cache (fgcore/data/tile_cache/, fetched offline via
 scripts/fetch_map_tiles.py) or a user-loadable single background image via
 MapView.set_background_image(), whichever was set most recently.
 
-Projection is Web Mercator (session 13; replaced the previous plate-carrée
-projection) - the same projection every standard XYZ tile provider (Esri,
-Google, Bing, OSM) publishes imagery in, so tiles render pixel-accurate
-instead of visibly warped. See fgcore/mapping/web_mercator.py for the
-actual math. Everything else (flight path trail, aircraft icon, markers,
-range rings, graticule) is drawn with QPainter on top, positioned via
-_to_pixel/_to_latlon exactly as before - the projection swap didn't touch
-any of that code, since it was already isolated behind those two methods.
+Projection is Web Mercator - the same projection every standard XYZ tile
+provider (Esri, Google, Bing, OSM) publishes imagery in, so tiles render
+pixel-accurate instead of visibly warped. See
+fgcore/mapping/web_mercator.py for the actual math. Everything else
+(flight path trail, aircraft icon, markers, range rings, graticule) is
+drawn with QPainter on top, positioned via _to_pixel/_to_latlon, which
+keeps the projection isolated behind those two methods.
 
 Mouse wheel zooms toward the cursor; left-drag pans.
 """
@@ -38,10 +37,10 @@ _EMITTER_MENU_KINDS = (
 )
 
 # (menu label, pattern kind) for the right-click "Fly Pattern Here"
-# submenu (session 16) - same three kinds the Patterns tab offers, just
-# with sensible default dimensions instead of a form to fill in first, for
-# "right-click and go" convenience. See
-# MainWindow._on_pattern_context_requested for the actual default values.
+# submenu - same three kinds the Patterns tab offers, just with sensible
+# default dimensions instead of a form to fill in first, for "right-click
+# and go" convenience. See MainWindow._on_pattern_context_requested for
+# the actual default values.
 _PATTERN_MENU_KINDS = (
     ("Circle", "circle"),
     ("Racetrack", "racetrack"),
@@ -55,14 +54,10 @@ _PATTERN_MENU_KINDS = (
 # constant - see its own "zoom = int(round(max(0.0, min(19.0..." line);
 # 19 is a practical ceiling for real imagery availability (Esri's own
 # stated max is 23, but very few areas actually have data that dense -
-# easy constant to raise later).
-#
-# Session 61, user ask: "zoom out lets have it upto how much ever we have
-# off the map" - this used to floor at 2.0 (a whole-continent overview),
-# an arbitrary leftover from before the Web Mercator switch that silently
-# stopped you well short of ever seeing the whole planet at once. Nothing
-# about the projection math or tile lookup needed that floor - lowered to
-# match the actual minimum everything else already assumes.
+# easy constant to raise later). The minimum is 0.0 (the whole planet in
+# one tile-width) since nothing about the projection math or tile lookup
+# requires a higher floor - it matches the actual minimum everything else
+# already assumes.
 _MIN_ZOOM = 0.0
 _MAX_ZOOM = 19.0
 # At the ~10 Hz telemetry rate, this covers a full hour of flight - cheap to
@@ -102,9 +97,8 @@ _MARKER_COLORS = {
 # Airport markers are bulk-preloaded (thousands of them, see
 # fgcore/mapping/airports.py) - only label them once zoomed in enough that
 # they're not on top of each other, otherwise the map is unreadable text
-# soup. Re-tuned for the Web Mercator zoom scale (session 13) - roughly
-# "regional/city level," not an exact equivalent of the old px-per-degree
-# threshold, since there isn't one.
+# soup. Tuned to the Web Mercator zoom scale, roughly "regional/city
+# level."
 _AIRPORT_LABEL_MIN_ZOOM = 7.0
 
 # Margin (px) added around the widget rect for the offscreen-marker cull, so
@@ -119,8 +113,7 @@ _MARKER_HIT_RADIUS_PX = 14.0
 
 # Labels the main aircraft "SUT" (System Under Test) on the map so it reads
 # distinctly from the airborne emitters' own glyphs/labels at a glance,
-# rather than needing color/shape alone to tell them apart - user's own
-# term for the aircraft this app is actually flying/logging.
+# rather than needing color/shape alone to tell them apart.
 _MAIN_AIRCRAFT_LABEL = "SUT"
 _REPLAY_LABEL = "REPLAY"
 _REPLAY_COLOR = QColor(190, 120, 255)
@@ -165,7 +158,7 @@ class MapView(QWidget):
     # points get added to the map (see contextMenuEvent).
     waypoint_context_requested = Signal(float, float)  # lat, lon
     emitter_context_requested = Signal(float, float, object)  # lat, lon, MarkerKind
-    # "Fly Pattern Here" (session 16) - lat, lon, pattern kind
+    # "Fly Pattern Here" - lat, lon, pattern kind
     # ("circle"/"racetrack"/"figure8"), and whether to fly it with the main
     # aircraft (True) or a brand-new airborne emitter (False) - see
     # MainWindow._on_pattern_context_requested.
@@ -173,20 +166,18 @@ class MapView(QWidget):
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
-    # Session 33 follow-up (user ask: "remove pattern or clear whenever we
-    # want for both sut and emitter") - quick map-based access to the same
-    # stop actions the Patterns tab's own "Stop SUT Pattern"/"Clear All
-    # Emitter Patterns" buttons already provide, offered right where
-    # you're looking instead of needing a trip to that tab.
+    # Quick map-based access to the same stop actions the Patterns tab's
+    # own "Stop SUT Pattern"/"Clear All Emitter Patterns" buttons already
+    # provide, offered right where you're looking instead of needing a
+    # trip to that tab.
     sut_pattern_stop_requested = Signal()
     emitter_pattern_stop_requested = Signal(int)  # marker id
-    # "Add Route Waypoint To" (session 20/21, opened up to every airborne
-    # emitter regardless of dialog state in a later fix) - appends the
-    # right-clicked point to an already-placed airborne emitter's route,
-    # so a route can be built by clicking the map instead of hand-typing
-    # lat/lon into its control dialog. Offered for every currently-placed
-    # airborne emitter - see set_route_waypoint_targets_provider; the
-    # target's control dialog opens itself on demand if it wasn't already.
+    # "Add Route Waypoint To" - appends the right-clicked point to an
+    # already-placed airborne emitter's route, so a route can be built by
+    # clicking the map instead of hand-typing lat/lon into its control
+    # dialog. Offered for every currently-placed airborne emitter - see
+    # set_route_waypoint_targets_provider; the target's control dialog
+    # opens itself on demand if it wasn't already.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
 
     def __init__(self, parent=None):
@@ -199,11 +190,11 @@ class MapView(QWidget):
         self._background_bounds: dict | None = None
         self._markers: list[MapMarker] = []
         # Always-present, non-removable reference data (e.g. bulk-loaded
-        # major airports) - kept OUT of self._markers deliberately (session
-        # 31 code review): folding them into the same list that
-        # _refresh_markers() rebuilds broke _marker_at's hit-testing (an
-        # airport marker could shadow a user's own marker at the same spot,
-        # silently hiding "Remove") and tied static reference data to
+        # major airports) - kept OUT of self._markers deliberately: folding
+        # them into the same list that _refresh_markers() rebuilds would
+        # break _marker_at's hit-testing (an airport marker could shadow a
+        # user-placed marker at the same spot, silently hiding "Remove")
+        # and would tie static reference data to
         # _refresh_markers()'s hot-path callers (e.g. the 250ms airborne-
         # emitter tick), forcing a full static-layer rebuild through 120+
         # extra markers on every call. Set once via set_reference_markers()
@@ -212,10 +203,10 @@ class MapView(QWidget):
         # never visually hidden; excluded from _marker_at on purpose so
         # they can never be selected for removal in the first place.
         self._reference_markers: list[MapMarker] = []
-        # Session 33 - true-shape pattern preview (user ask: "make it in a
-        # way we can see how big a circle, figure of 8 and racetrack" is).
-        # Dense polylines (fgcore.mapping.emitters.sample_flight_path), NOT
-        # the sparse waypoint markers a pattern also places - drawn as part
+        # True-shape pattern preview: dense polylines
+        # (fgcore.mapping.emitters.sample_flight_path), NOT the sparse
+        # waypoint markers a pattern also places, so the actual circle/
+        # figure-8/racetrack shape is visible at a glance - drawn as part
         # of the static layer since they only change when a pattern starts/
         # stops, not every frame. One shared SUT preview (it can only fly
         # one pattern at a time) plus one per airborne emitter (several can
@@ -223,12 +214,11 @@ class MapView(QWidget):
         self._sut_pattern_preview: list[tuple[float, float]] = []
         self._emitter_pattern_previews: dict[int, list[tuple[float, float]]] = {}
         self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
-        # Per-airborne-emitter trails (session 19, user's own explicit ask
-        # for "trails for SUT and airborne emitter as well") - keyed by
-        # marker id since there can be several emitters flying at once,
-        # each with its own independent trail rather than one shared line.
-        # Same maxlen/decimation-on-paint approach as the aircraft's own
-        # _trail above, just one deque per emitter instead of a single one.
+        # Per-airborne-emitter trails, keyed by marker id since there can be
+        # several emitters flying at once, each with its own independent
+        # trail rather than one shared line. Same maxlen/decimation-on-paint
+        # approach as the aircraft's own _trail above, just one deque per
+        # emitter instead of a single one.
         self._emitter_trails: dict[int, deque[tuple[float, float]]] = {}
         self._aircraft_pos: tuple[float, float] | None = None
         self._aircraft_heading = 0.0
@@ -236,20 +226,16 @@ class MapView(QWidget):
         self._show_aircraft_trail = True
         self._show_emitter_trails = True
         self._show_markers = True
-        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
-        # owns (see fgcore/mapping/emitter_identity.py's own module
-        # docstring). None until set_identity_registry is called; every
-        # airborne emitter falls back to the old shared kind-level color
-        # (_MARKER_COLORS[EMITTER_AIRBORNE]) until then, same as before
-        # this session - so a caller that never wires this up (e.g. an
-        # older test) keeps working exactly as it did.
+        # The single shared EmitterIdentityRegistry MainWindow owns (see
+        # fgcore/mapping/emitter_identity.py's own module docstring). None
+        # until set_identity_registry is called; every airborne emitter
+        # falls back to the shared kind-level color
+        # (_MARKER_COLORS[EMITTER_AIRBORNE]) until then, so a caller that
+        # never wires this up (e.g. a test) still works.
         self._identity_registry: EmitterIdentityRegistry | None = None
         self._show_legend = True
-        # Session 54, user ask: "add proper replay visibility controls...
-        # Show planned pattern... an overall option such as Hide
-        # Simulation" - two more independent layer toggles alongside the
-        # 3 that already existed (Aircraft & Trail/Emitter Trails/Points
-        # on Map, session 19). Both default True (show everything) so
+        # Independent layer toggles alongside Aircraft & Trail/Emitter
+        # Trails/Points on Map. Both default True (show everything) so
         # existing behavior is unchanged until a user actually unchecks
         # one.
         self._show_pattern_previews = True
@@ -260,13 +246,12 @@ class MapView(QWidget):
         self._locked = False
 
         # Zero-arg callable returning {marker_id: name} for every currently-
-        # placed airborne emitter (not just ones with an open control
-        # dialog - see EmittersPanel.airborne_emitter_names' own comment
-        # for the real gap that was) - queried fresh on every right-click
-        # (not cached) so contextMenuEvent always reflects whichever
-        # emitters currently exist. Same "give me the latest value"
-        # callable pattern as PatternsPanel's own _position_provider, set
-        # via set_route_waypoint_targets_provider.
+        # placed airborne emitter, regardless of whether its control dialog
+        # is open - queried fresh on every right-click (not cached) so
+        # contextMenuEvent always reflects whichever emitters currently
+        # exist. Same "give me the latest value" callable pattern as
+        # PatternsPanel's own _position_provider, set via
+        # set_route_waypoint_targets_provider.
         self._route_waypoint_targets_provider = None
 
         # Session replay (see ReplayPanel/MainWindow._on_replay_tick) - the
@@ -276,20 +261,19 @@ class MapView(QWidget):
         # current scrub position, a visually distinct marker from the live
         # "SUT" aircraft icon since both can be on screen at once.
         # Decimated once by set_replay_route, not redone every paintEvent -
-        # see that method's own docstring for the real inefficiency this
-        # avoids. Only the decimated points are kept - the raw, full-
-        # resolution list has no other consumer (code review finding: an
-        # earlier version also kept the raw list around after decimating,
-        # duplicating a potentially tens-of-thousands-of-points-long list
-        # in memory for the entire time a session's loaded, for nothing).
+        # see that method's own docstring for the inefficiency this avoids.
+        # Only the decimated points are kept - the raw, full-resolution
+        # list has no other consumer, so keeping it around would just
+        # duplicate a potentially tens-of-thousands-of-points-long list in
+        # memory for the entire time a session's loaded, for nothing.
         self._replay_route_points: list[tuple[float, float]] = []
         self._replay_pos: tuple[float, float] | None = None
         self._replay_heading = 0.0
-        # Every emitter present during the recorded session (session 28,
-        # user's own ask: "everything should be shown in replay") -
-        # marker_id -> (lat, lon, heading_deg, kind_value, name), replaced
-        # wholesale every replay tick/seek (see MainWindow._display_replay_
-        # position), not appended to like a trail.
+        # Every emitter present during the recorded session - marker_id ->
+        # (lat, lon, heading_deg, kind_value, name), replaced wholesale
+        # every replay tick/seek (see
+        # MainWindow._display_replay_position), not appended to like a
+        # trail.
         self._replay_emitters: dict[int, tuple[float, float, float, str, str]] = {}
 
         # The currently active navigation target (set by "Fly To" or a
@@ -506,44 +490,37 @@ class MapView(QWidget):
 
     def set_show_replay(self, enabled: bool) -> None:
         """Hides every replay-related layer (route, position, replayed
-        emitters) at once without touching replay playback itself -
-        session 54, user ask: "an overall option such as Hide Simulation
-        ... should remove/hide simulation/replay visualization from the
-        map without stopping the replay engine itself." Drawn in the
-        per-frame overlay, not the static cache, so a plain update() (not
-        _invalidate_static) is enough."""
+        emitters) at once without touching replay playback itself. Drawn
+        in the per-frame overlay, not the static cache, so a plain
+        update() (not _invalidate_static) is enough."""
         self._show_replay = enabled
         self.update()
 
     def _emitter_color(self, marker_id: int | None) -> QColor:
         """The color an airborne emitter's marker glyph/trail/pattern
         preview should paint in - its own stable per-instance color if
-        assigned (session 54), otherwise the old shared kind-level default
-        (every airborne emitter looked identical before this session -
-        see emitter_identity.py's own module docstring for why that was a
-        real, reported problem, not a style preference)."""
+        assigned, otherwise the shared kind-level default (see
+        emitter_identity.py's own module docstring for why every airborne
+        emitter having the same color is a real usability problem once
+        several are on screen at once)."""
         identity = self._identity_registry.get(marker_id) if self._identity_registry is not None and marker_id is not None else None
         if identity is not None:
             return QColor(*identity.color_rgb)
         return _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
 
     def _pattern_preview_color(self, marker_id: int | None) -> QColor:
-        """Session 60, user report: "when we are doing pattern of an
-        emitter the dashed color should be diffrent from emitters" - before
-        this, _paint_pattern_previews painted an emitter's dashed planned-
-        pattern outline in the EXACT same RGB as that emitter's own solid
-        marker/trail color (_emitter_color, session 54), so the dashed
-        preview visually disappeared into (or was indistinguishable from)
-        its own trail wherever the two overlapped - especially bad since a
-        pattern preview and its own flown trail cover almost the same
-        ground by definition.
+        """Color for an emitter's dashed planned-pattern outline. Using the
+        exact same RGB as that emitter's own solid marker/trail color
+        (_emitter_color) would make the dashed preview visually disappear
+        into its own trail wherever the two overlap - especially likely
+        since a pattern preview and its own flown trail cover almost the
+        same ground by definition.
 
         Still keyed off the emitter's own stable identity color (so "which
         dashed line belongs to which emitter" stays answerable at a glance
-        across several patterns at once - the whole point of session 54's
-        per-emitter colors), just lightened well past the trail's own
-        shade so the two are never visually the same line - same hue
-        family, clearly different color."""
+        across several patterns at once), just lightened well past the
+        trail's own shade so the two are never visually the same line -
+        same hue family, clearly different color."""
         return self._emitter_color(marker_id).lighter(165)
 
     def reset_view(self) -> None:
@@ -589,18 +566,15 @@ class MapView(QWidget):
     def set_replay_route(self, points: list[tuple[float, float]]) -> None:
         """The full recorded path for the currently-loaded replay session -
         set once when a session is picked, not appended to like a live
-        trail. Decimated once here, not in _paint_replay_route - real
-        inefficiency found live (session 25 code review): the old version
-        redid the full stride/islice decimation (an O(len(points)) scan,
-        not O(_REPLAY_ROUTE_MAX_SEGMENTS) - islice still has to step past
-        every skipped element) on *every single paintEvent*, including all
-        10 of them a second while a replay plays - for a long/high-rate
-        logged session (tens of thousands of samples) that's real,
-        unbounded-by-session-length CPU churn on top of everything else
-        painted each frame, for a route that never actually changes after
-        being loaded. Only the position marker moves each tick - the route
-        itself is decimated exactly once here and just replayed by
-        _paint_replay_route from then on."""
+        trail. Decimated once here rather than in _paint_replay_route:
+        redoing the stride/islice decimation on every paintEvent (an
+        O(len(points)) scan, not O(_REPLAY_ROUTE_MAX_SEGMENTS), since
+        islice still has to step past every skipped element) would mean
+        unbounded-by-session-length CPU churn on every one of the ~10
+        repaints a second while a replay plays, for a route that never
+        actually changes after being loaded. Only the position marker
+        moves each tick - the route itself is decimated exactly once here
+        and just replayed by _paint_replay_route from then on."""
         raw_len = len(points)
         if raw_len < 2:
             self._replay_route_points = []
@@ -673,21 +647,19 @@ class MapView(QWidget):
 
     def showEvent(self, event) -> None:
         if not self._fitted_once:
-            # Real bug (found session 13 during a live GUI review): calling
-            # reset_view() synchronously here computes the auto-fit zoom
-            # from whatever size the widget reports *during this event* -
-            # which on first show is often an intermediate pre-layout size,
-            # not the window's actual final size (e.g. a 1200x950 window
-            # resize followed by show() was observed landing here at
-            # 640x480 first). Since reset_view() latches _fitted_once=True
-            # so it never re-fits later (preserving the user's own zoom
-            # across ordinary resizes), a wrong first-size zoom used to
-            # stick permanently - concretely, it could round to a zoom
-            # level with no fetched tiles even though the correct zoom for
-            # the final window size had tiles cached, showing a spurious
-            # "No cached tiles" message. Deferred one event-loop turn via
-            # QTimer.singleShot(0, ...) so layout has settled to the real
-            # size by the time reset_view() actually runs.
+            # Calling reset_view() synchronously here would compute the
+            # auto-fit zoom from whatever size the widget reports *during
+            # this event*, which on first show is often an intermediate
+            # pre-layout size rather than the window's actual final size.
+            # Since reset_view() latches _fitted_once=True so it never
+            # re-fits later (preserving the user's own zoom across ordinary
+            # resizes), a wrong first-size zoom would stick permanently -
+            # it could round to a zoom level with no fetched tiles even
+            # though the correct zoom for the final window size has tiles
+            # cached, showing a spurious "No cached tiles" message.
+            # Deferred one event-loop turn via QTimer.singleShot(0, ...) so
+            # layout has settled to the real size by the time reset_view()
+            # actually runs.
             QTimer.singleShot(0, self._fit_on_first_show)
         super().showEvent(event)
 
@@ -780,10 +752,10 @@ class MapView(QWidget):
         for label, kind in _EMITTER_MENU_KINDS:
             emitter_actions[emitter_menu.addAction(label)] = kind
 
-        # "Fly Pattern Here" (session 16) - two submenus (new airborne
-        # emitter / main aircraft) rather than a flat 6-item list, so it
-        # reads the same "who does this" question the Patterns tab's two
-        # buttons per card already ask, just from the map instead.
+        # "Fly Pattern Here" - two submenus (new airborne emitter / main
+        # aircraft) rather than a flat 6-item list, so it reads the same
+        # "who does this" question the Patterns tab's two buttons per card
+        # already ask, just from the map instead.
         pattern_menu = menu.addMenu("Fly Pattern Here")
         new_emitter_menu = pattern_menu.addMenu("New Airborne Emitter")
         fly_sut_menu = pattern_menu.addMenu("Main Aircraft (SUT)")
@@ -792,11 +764,8 @@ class MapView(QWidget):
             pattern_actions[new_emitter_menu.addAction(label)] = (kind, False)
             pattern_actions[fly_sut_menu.addAction(label)] = (kind, True)
 
-        # "Add Route Waypoint To" (session 20/21; opened up to every
-        # airborne emitter regardless of dialog state in a later fix -
-        # real gap found live: a user reasonably expects to add a route
-        # waypoint to any airborne emitter from the map, not just ones
-        # whose control dialog happens to already be open) - see
+        # "Add Route Waypoint To" - offered for every airborne emitter
+        # regardless of dialog state, see
         # EmittersPanel.airborne_emitter_names/add_route_waypoint, the
         # latter opens the target's dialog itself if needed. Queried fresh
         # every right-click rather than cached, so a newly-added or
@@ -1014,10 +983,9 @@ class MapView(QWidget):
         tile_x: int,
         tile_y: int,
     ) -> QPixmap | None:
-        """Shared by _load_tile_pixmap/_load_label_tile_pixmap (imagery and
+        """Shared by _load_tile_pixmap/_load_label_tile_pixmap - imagery and
         label overlay use the identical {z}/{x}/{y}.ext layout, differing
-        only in cache dict/dir/extension - session 31 code review found
-        these as two independently-maintained copies of the same logic)."""
+        only in cache dict/dir/extension."""
         key = (zoom, tile_x, tile_y)
         if key in cache:
             return cache[key]
@@ -1039,13 +1007,12 @@ class MapView(QWidget):
         self._paint_point_trail(painter, self._trail, 255, 190, 60)
 
     def _paint_emitter_trails(self, painter: QPainter) -> None:
-        """One independent trail per airborne emitter (session 19) - same
-        fading-line technique as the aircraft's own _paint_trail, just
-        looped over every emitter's own deque. Session 54: each trail now
-        paints in ITS OWN emitter's stable assigned color (_emitter_color)
-        instead of one shared color for every airborne emitter - two
-        emitters' trails used to be genuinely indistinguishable from each
-        other, not just from the aircraft's."""
+        """One independent trail per airborne emitter - same fading-line
+        technique as the aircraft's own _paint_trail, just looped over
+        every emitter's own deque. Each trail paints in its own emitter's
+        stable assigned color (_emitter_color) so two emitters' trails
+        stay distinguishable from each other, not just from the
+        aircraft's."""
         for marker_id, trail in self._emitter_trails.items():
             color = self._emitter_color(marker_id)
             self._paint_point_trail(painter, trail, color.red(), color.green(), color.blue())
@@ -1086,14 +1053,12 @@ class MapView(QWidget):
     ) -> None:
         """Shared "rotated airplane glyph + halo + upright label" renderer
         behind _paint_aircraft (the live main aircraft) and
-        _paint_replay_position (replay's own main-aircraft marker) -
-        session 28 code-review cleanup, extracted after those two were
-        found to be a near-verbatim copy of each other differing only in
-        color/label (same "extract a shared parameterized painter" pattern
-        _paint_point_trail already used for the trail-drawing side of this
-        file). A future tweak to the icon shape/halo size/label offset now
-        only needs to change here, not in two places that could quietly
-        drift out of sync."""
+        _paint_replay_position (replay's own main-aircraft marker), which
+        differ only in color/label - the same "extract a shared
+        parameterized painter" pattern _paint_point_trail uses for the
+        trail-drawing side of this file. A future tweak to the icon shape/
+        halo size/label offset only needs to change here, not in two
+        places that could drift out of sync."""
         painter.save()
         painter.setPen(Qt.NoPen)
         painter.setBrush(QBrush(QColor(fill_color.red(), fill_color.green(), fill_color.blue(), 40)))
@@ -1157,18 +1122,16 @@ class MapView(QWidget):
 
     def _paint_replay_emitters(self, painter: QPainter) -> None:
         """The non-SUT emitters that were present during the recorded
-        session (session 28: "everything should be shown in replay", not
-        just the main aircraft's own path) - reuses the exact glyph/color
-        each MarkerKind already gets on the live map (_draw_marker_glyph /
-        _MARKER_COLORS, both also used by _paint_markers) so a replayed
-        static/airborne/marine/ship emitter looks identical to a live one
-        of that kind, rather than inventing a separate replay-only style.
+        session, not just the main aircraft's own path - reuses the exact
+        glyph/color each MarkerKind already gets on the live map
+        (_draw_marker_glyph / _MARKER_COLORS, both also used by
+        _paint_markers) so a replayed static/airborne/marine/ship emitter
+        looks identical to a live one of that kind, rather than inventing
+        a separate replay-only style.
 
-        Skips anything outside cull_rect, same as _paint_markers already
-        does for live markers (code review finding: this loop originally
-        painted every replayed emitter unconditionally every repaint, even
-        ones panned/zoomed off-screen - a real, if minor, inconsistency
-        between two near-identical per-marker loops in this same file)."""
+        Skips anything outside cull_rect, same as _paint_markers does for
+        live markers, so a panned/zoomed-off-screen replayed emitter isn't
+        painted needlessly."""
         if not self._replay_emitters:
             return
         font = QFont()
@@ -1221,24 +1184,22 @@ class MapView(QWidget):
     def _paint_pattern_previews(self, painter: QPainter) -> None:
         """Draws each active pattern's TRUE shape (a dense polyline from
         fgcore.mapping.emitters.sample_flight_path, not the sparse
-        waypoint markers a pattern also places) - session 33, user ask:
-        "make it in a way we can see how big a circle, figure of 8 and
-        racetrack" is, before/while it's actually flown. Part of the
+        waypoint markers a pattern also places), so its actual size and
+        shape are visible before/while it's actually flown. Part of the
         static layer (only changes when a pattern starts/stops, not every
         frame) - painted under everything else drawn after it in
         _rebuild_static_layer (graticule already done, markers still to
         come) so a marker glyph is never hidden underneath a preview line."""
         if self._sut_pattern_preview:
             self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
-        # Session 54: each emitter's planned-pattern preview paints in a
-        # color tied to THAT emitter's own stable assigned identity
-        # (_pattern_preview_color) rather than one shared cyan-blue for
-        # every emitter's preview - so "which dashed line belongs to which
+        # Each emitter's planned-pattern preview paints in a color tied to
+        # that emitter's own stable assigned identity
+        # (_pattern_preview_color) rather than one shared color for every
+        # emitter's preview, so "which dashed line belongs to which
         # emitter" is answerable at a glance with several patterns running
-        # at once, not just one. Session 60: lightened relative to the
-        # emitter's own solid trail/marker color (_emitter_color) instead
-        # of reusing it exactly - see _pattern_preview_color's own
-        # docstring for the real live bug that fixed.
+        # at once. See _pattern_preview_color's own docstring for why it's
+        # lightened relative to the emitter's own solid trail/marker color
+        # (_emitter_color) instead of reusing it exactly.
         for marker_id, points in self._emitter_pattern_previews.items():
             self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id))
 
@@ -1271,10 +1232,9 @@ class MapView(QWidget):
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue
-            # Session 54: an airborne emitter with an assigned identity
-            # paints in ITS OWN stable color, matching its own trail/
-            # pattern preview - every other marker kind is unaffected
-            # (still one shared color per kind, unchanged from before).
+            # An airborne emitter with an assigned identity paints in its
+            # own stable color, matching its own trail/pattern preview -
+            # every other marker kind uses one shared color per kind.
             is_airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
             identity = self._identity_registry.get(marker.id) if is_airborne and self._identity_registry is not None else None
             color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[marker.kind]
@@ -1300,10 +1260,9 @@ class MapView(QWidget):
             if marker.kind is MarkerKind.AIRPORT and self._zoom < _AIRPORT_LABEL_MIN_ZOOM:
                 continue
             painter.setPen(QPen(QColor(230, 230, 230)))
-            # "E<n> <name>" for an identified airborne emitter (user ask:
-            # "Do NOT rely only on color... always combine Emitter ID +
-            # name + color") - just the name for everything else, same as
-            # before this session.
+            # "E<n> <name>" for an identified airborne emitter, so identity
+            # doesn't rely on color alone - just the name for everything
+            # else.
             label = f"{identity.label} {marker.name}" if identity is not None else marker.name
             painter.drawText(pos + QPointF(9, 4), label)
 
@@ -1361,9 +1320,8 @@ class MapView(QWidget):
         painter.drawText(QPointF(x0, y - 8), f"{bar_km:.0f} km")
 
     def _paint_legend(self, painter: QPainter) -> None:
-        """Dynamic map legend (session 54, user ask: "add a dynamic map
-        legend showing... AIRBORNE EMITTERS: E1 - Pattern Name... SUT...
-        PATHS: Planned Pattern, Actual Trail") - fixed screen-space
+        """Dynamic map legend listing each airborne emitter's identity,
+        the main aircraft, and the path styles - fixed screen-space
         overlay, top-right, drawn last so it's never hidden underneath the
         map/markers. Skipped entirely (no emitters, no aircraft, nothing
         to explain) rather than showing an empty box - see this method's
@@ -1395,17 +1353,14 @@ class MapView(QWidget):
         line_h = 15
         padding = 10
         swatch_w = 10
-        # Session 61 bug found by review: this used to measure every row's
-        # width with a plain (non-bold) copy of `font`, even header rows -
-        # which are then actually PAINTED in header_font (bold, below).
-        # Bold glyphs render wider than regular ones of the same string,
-        # so whenever a header label ("AIRBORNE EMITTERS", "PATHS") was
-        # the widest row - the common case with few/short emitter names -
-        # the box was sized too narrow for its own bold text, which then
-        # visibly overflowed the right edge of its dark background.
-        # Measuring each row with the SAME font it's actually drawn in
-        # (header_font for a header row, font otherwise) matches sizing to
-        # rendering exactly.
+        # Each row's width must be measured with the same font it's
+        # actually drawn in (header_font for a header row, font otherwise):
+        # bold glyphs render wider than regular ones of the same string, so
+        # measuring a header label ("AIRBORNE EMITTERS", "PATHS") with the
+        # plain font would size the box too narrow for its own bold text
+        # whenever a header is the widest row - the common case with few/
+        # short emitter names - causing it to overflow the right edge of
+        # its dark background.
         painter.setFont(header_font)
         header_metrics = painter.fontMetrics()
         painter.setFont(font)

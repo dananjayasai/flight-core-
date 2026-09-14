@@ -6,10 +6,9 @@ constants for the exact property paths and the append/@clear/@insertN:/
 
 The full multi-waypoint table is best-effort (see controller.py's note on
 ROUTE_MANAGER_ROUTE_WP_PATH_FMT) - refreshed on demand via the Refresh
-button rather than continuously polled, both because it's not confirmed
-live yet and because probing ~10 waypoints x 3 fields on every tick would
-be a lot of telnet traffic for something that only changes when you
-actually edit the route.
+button rather than continuously polled, since probing ~10 waypoints x 3
+fields on every tick would be a lot of telnet traffic for something that
+only changes when you actually edit the route.
 """
 
 import re
@@ -76,16 +75,12 @@ class RouteManagerPanel(QWidget):
         super().__init__(parent)
         self._status_labels: dict[str, QLabel] = {}
 
-        # -- airport picker (search-as-you-type; replaces the old bulk
-        # "Load FG Airports" map-marker flood - originally the map carried
-        # only user-added points and emitters, with airports found/added
-        # here by name or ICAO instead. Session 31 put airports back on
-        # the map too, per explicit user request, but as a separate
-        # zoom-gated reference layer - MapView.set_reference_markers(),
-        # not the marker-store-backed list this panel's own picker
-        # doesn't touch - so that decision isn't reversed, just narrowed:
-        # this search field is still the only way to find/add an airport
-        # to a route) --------------------------------------
+        # -- airport picker (search-as-you-type). The map's marker-store-
+        # backed list stays limited to user-added points and emitters;
+        # airports are shown separately as a zoom-gated reference layer
+        # (MapView.set_reference_markers()) rather than flooding that list.
+        # This search field is the way to find and add an airport to a
+        # route. --------------------------------------
 
         self._airports = load_major_airports()
         airport_labels = [a.name for a in self._airports]  # "ICAO Full Name"

@@ -33,21 +33,20 @@ _SE = 0xF0
 
 _VALUE_RE = re.compile(r"=\s*'([^']*)'")
 
-# `ls`'s per-line reply format - CONFIRMED live (session 13) against real
-# FlightGear 2024.1.3 over telnet, not just reverse-engineered from source.
-# Leaf: "name[idx] =\t'value'\t(type)" (tabs, not spaces, around the value -
-# \s below already matches both). Container: "name[idx]/", no "{N}"
-# child-count suffix observed in practice, but the pattern still accepts
-# one defensively in case another FlightGear version emits it.
+# `ls`'s per-line reply format, matching real FlightGear 2024.1.3 telnet
+# output. Leaf: "name[idx] =\t'value'\t(type)" (tabs, not spaces, around
+# the value - \s below already matches both). Container: "name[idx]/", no
+# "{N}" child-count suffix observed in practice, but the pattern still
+# accepts one defensively in case another FlightGear version emits it.
 _LS_LEAF_RE = re.compile(r"^(?P<name>\S+?)\s*=\s*'(?P<value>.*)'\s*\([^()]*\)\s*$")
 _LS_CONTAINER_RE = re.compile(r"^(?P<name>\S+?)/?\s*(?:\{\d+\})?/?\s*$")
 
 # Every reply (get/set/ls alike) is followed by a "/> " prompt with NO
-# trailing newline - confirmed live (session 13). Since _read_line()/
-# _read_multiline() only ever consume up through the last "\n", this
-# prompt is always left dangling in _text_buffer for whatever command
-# runs next; stripped explicitly wherever it'd otherwise corrupt parsing
-# (list_children's regexes anchor at the start of the line).
+# trailing newline. Since _read_line()/_read_multiline() only ever consume
+# up through the last "\n", this prompt is always left dangling in
+# _text_buffer for whatever command runs next; stripped explicitly
+# wherever it'd otherwise corrupt parsing (list_children's regexes anchor
+# at the start of the line).
 _PROMPT = "/> "
 
 
@@ -72,8 +71,8 @@ class TelnetPropertyClient:
         self._sock: socket.socket | None = None
         self._raw_buffer = bytearray()
         self._text_buffer = bytearray()
-        # Session 56 - see batch()'s own docstring for what this actually
-        # changes about set()'s behavior.
+        # See batch()'s own docstring for what this changes about set()'s
+        # behavior.
         self._batching = False
 
     # -- connection lifecycle -------------------------------------------------
@@ -81,8 +80,6 @@ class TelnetPropertyClient:
     def connect(self) -> None:
         self._sock = socket.create_connection((self._host, self._port), timeout=self._timeout)
         self._sock.settimeout(self._timeout)
-        # Session 56, user report: one emitter's update latency measured
-        # 3000-4000ms (see command_timed - real numbers, not a guess).
         # TCP_NODELAY disables Nagle's algorithm, which otherwise can hold
         # a small outgoing write (every command this client ever sends is
         # a single short line) waiting to see if more data is about to
@@ -92,11 +89,11 @@ class TelnetPropertyClient:
         # unconditionally: it only ever removes an artificial wait, never
         # adds one, and this protocol never benefits from Nagle's own
         # "coalesce small writes" goal (each command already needs to be
-        # answered before the next one is even known). The other real
-        # contributor to that measured 3-4s figure - N emitters each
-        # queued as a separate round trip, so the Nth one waits for the
-        # other N-1 first - is fixed by batch() below instead, since no
-        # socket option can fix a queueing problem.
+        # answered before the next one is even known). The other latency
+        # contributor - N emitters each queued as a separate round trip,
+        # so the Nth one waits for the other N-1 first - is addressed by
+        # batch() below instead, since no socket option can fix a queueing
+        # problem.
         try:
             self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
@@ -110,14 +107,12 @@ class TelnetPropertyClient:
         try:
             self._drain_pending(quiet_for=0.3)
         except OSError:
-            # Session 61 bug found by review: the socket was already
-            # assigned to self._sock above by the time this can raise (a
-            # reset/aborted connection while reading the banner) - without
-            # closing it here first, the caller's own except-and-return
-            # error path (AutopilotController._run) never gets a chance to
-            # call close() on a client whose connect() never successfully
-            # returned, leaking the OS socket handle. close() is safe to
-            # call unconditionally (it no-ops if _sock is already None).
+            # self._sock is already assigned by the time this can raise (a
+            # reset/aborted connection while reading the banner), so a
+            # caller whose connect() never successfully returned would
+            # otherwise have no way to close() a client it never got back.
+            # Close it here before re-raising; close() is safe to call
+            # unconditionally (it no-ops if _sock is already None).
             self.close()
             raise
 
@@ -162,31 +157,31 @@ class TelnetPropertyClient:
 
     @contextmanager
     def batch(self):
-        """Session 56, user report: one emitter's update latency measured
-        3000-4000ms with several emitters active. Root cause: each
-        set_airborne_emitter_position() call for a DIFFERENT emitter is
-        its own separate label/round trip (see AutopilotController._submit's
-        own docstring on why same-label resubmissions coalesce but
-        different emitters never do), and set()'s per-call drain makes
-        every one of those wait for its own turn at whatever FlightGear's
-        real per-command service delay is (documented ~0.3-0.4s live) -
-        with N simultaneously pending commands, the Nth one waits roughly
-        N times that, not once. FlightGear mostly doesn't reply to `set`
-        at all, so there is nothing to lose by not draining between
-        several set()s in a row - only ONE shared drain is needed at the
-        end to catch up on whatever stray output (if any) the whole burst
-        produced, collapsing N round-trip waits into (at most) one.
-        AutopilotController._run wraps a burst of several pending
-        commands' worth of set() calls in one of these, run back to back,
-        instead of running each command's own drain individually.
+        """Suppresses set()'s per-call drain for the duration of the block,
+        replacing it with a single shared drain at the end.
+
+        Each set_airborne_emitter_position() call for a DIFFERENT emitter
+        is its own separate label/round trip (see AutopilotController.
+        _submit's own docstring on why same-label resubmissions coalesce
+        but different emitters never do). Without batching, set()'s
+        per-call drain makes every one of those wait its turn behind
+        FlightGear's own per-command service delay (~0.3-0.4s) - with N
+        simultaneously pending commands, the Nth one waits roughly N times
+        that, not once. FlightGear mostly doesn't reply to `set` at all,
+        so nothing is lost by skipping the drain between several set()s in
+        a row - one shared drain at the end catches up on whatever stray
+        output (if any) the whole burst produced, collapsing N round-trip
+        waits into at most one. AutopilotController._run wraps a burst of
+        pending commands' set() calls in one of these instead of draining
+        after each command individually.
 
         Deliberately NOT used for get()/list_children() - those need to
         read back a specific reply tied to their own request, which this
-        module doesn't attempt to correctly demultiplex out of a batched
-        burst (a real, if narrow, gap: get-heavy call patterns, like the
-        1Hz autopilot state poll, don't go through this and keep their
-        existing one-at-a-time round trips - a much lower-volume path
-        than the airborne-emitter tick this exists for)."""
+        module doesn't attempt to demultiplex out of a batched burst.
+        Get-heavy call patterns, like the 1Hz autopilot state poll, don't
+        go through this and keep their one-at-a-time round trips - a much
+        lower-volume path than the airborne-emitter tick this exists for.
+        """
         self._batching = True
         try:
             yield
@@ -199,11 +194,10 @@ class TelnetPropertyClient:
         get()/set(), the reply is multiple lines with no explicit
         end-of-reply marker, so this reads a quiet window instead of one
         line (same technique as _drain_pending, just keeping the text
-        instead of discarding it). See _LS_LEAF_RE/_LS_CONTAINER_RE's
-        comment: the exact reply format is NOT YET CONFIRMED against a
-        live FlightGear session - any line matching neither pattern is
-        kept as an unparsed leaf rather than silently dropped, so nothing
-        this doesn't understand yet just disappears.
+        instead of discarding it). Any line matching neither
+        _LS_LEAF_RE nor _LS_CONTAINER_RE is kept as an unparsed leaf rather
+        than silently dropped, so a reply variant this doesn't recognize
+        yet still shows up instead of disappearing.
         """
         self._send(f"ls {path}")
         nodes: list[PropertyNode] = []
@@ -234,38 +228,32 @@ class TelnetPropertyClient:
         welcome banner (connect()) and any stray reply after set() (most
         FlightGear versions don't send a value line for set, but per the
         module-level _PROMPT comment they still send the dangling "/> "
-        prompt afterward, confirmed live for get/set/ls alike). Genuinely
-        discards: _feed() still has to run (it's what answers IAC
-        option-negotiation sequences that arrive during this window), but
-        the resulting text is thrown away afterward rather than left in
-        _text_buffer.
+        prompt afterward). Genuinely discards: _feed() still has to run
+        (it's what answers IAC option-negotiation sequences that arrive
+        during this window), but the resulting text is thrown away
+        afterward rather than left in _text_buffer.
 
         Stops as soon as newly-received data makes the buffer end with that
         prompt - the same definitive terminator _read_line()/
         _read_multiline() already rely on - rather than guessing the
-        reply's finished from a quiet gap. Deliberately only checks the
-        terminator *after* receiving a chunk this call, never before: a
-        dangling prompt from the *previous* command is routinely still
-        sitting unconsumed in _text_buffer when this runs (see the
-        module-level _PROMPT comment), and checking on entry mistook that
-        stale leftover for this call's own reply already being complete -
-        returning instantly without draining anything and leaving the
-        real reply to corrupt the next read. Found by writing a
-        verification test for the fix below, not live.
+        reply's finished from a quiet gap. The terminator is checked only
+        *after* receiving a chunk this call, never before: a dangling
+        prompt from the *previous* command is routinely still sitting
+        unconsumed in _text_buffer when this runs (see the module-level
+        _PROMPT comment), and checking on entry would mistake that stale
+        leftover for this call's own reply already being complete -
+        returning instantly without draining anything and leaving the real
+        reply to corrupt the next read.
 
-        Previously this used a flat quiet_for timeout for every recv(),
-        including the first one: found live (session 12/13, see
-        progress/NOTES.md "set()'s 150ms drain can still be too short
-        under real FlightGear load") that under real FlightGear load a
-        stray reply could still be in flight when that fixed window
-        elapsed, so drain gave up early and left it sitting in the socket
-        to corrupt the next command's read. Same first-byte-vs-gap timeout
-        split as _read_multiline fixes it here too: wait up to the full
-        connection timeout for the first byte, then only quiet_for between
-        chunks - and if a terminating prompt never shows up at all (e.g.
-        scripts/simulate_fg.py's fake telnet server doesn't emit one), a
-        quiet_for gap still ends the wait so this can't hang for no
-        reason.
+        Uses a first-byte-vs-gap timeout split, the same one _read_multiline
+        uses: wait up to the full connection timeout for the first byte,
+        then only quiet_for between subsequent chunks. A flat quiet_for
+        timeout applied to every recv() (including the first) can expire
+        while FlightGear's reply is still in flight under load, ending the
+        drain early and leaving the reply sitting in the socket to corrupt
+        the next command's read. If a terminating prompt never shows up at
+        all (e.g. a test double that doesn't emit one), the quiet_for gap
+        still ends the wait so this can't hang indefinitely.
         """
         assert self._sock is not None
         prompt = _PROMPT.encode("ascii")
@@ -297,14 +285,13 @@ class TelnetPropertyClient:
         sending more.
 
         Waits up to the full connection timeout for the FIRST byte to
-        arrive (same budget _read_line() gets) - found live (session 13)
-        that treating quiet_for as the timeout for the *first* recv() too
-        was wrong: if FlightGear's reply hadn't started arriving yet by
-        then, this returned empty every time even though the reply showed
-        up a moment later, still unread, corrupting whatever command ran
-        next. quiet_for only governs the gap *between* chunks once data
-        has actually started coming in - that's what signals "reply's
-        over", since ls has no explicit end marker.
+        arrive (same budget _read_line() gets). Applying quiet_for to that
+        first recv() too would be wrong: if FlightGear's reply hadn't
+        started arriving yet, this would return empty even though the
+        reply shows up a moment later, still unread, corrupting whatever
+        command runs next. quiet_for only governs the gap *between* chunks
+        once data has actually started coming in - that's what signals
+        "reply's over", since ls has no explicit end marker.
         """
         assert self._sock is not None
         deadline = time.monotonic() + self._timeout
@@ -346,18 +333,15 @@ class TelnetPropertyClient:
         deadline = time.monotonic() + self._timeout
         while b"\n" not in self._text_buffer:
             if time.monotonic() > deadline:
-                # Session 61 bug found by review: any bytes already read
-                # into self._text_buffer by _recv_more() above (a reply
-                # that started arriving but hadn't finished by the
-                # deadline) used to survive this raise untouched - unlike
-                # _drain_pending, which unconditionally clears its buffer
-                # for exactly this reason. If FlightGear's slow reply then
-                # finished arriving moments later, the NEXT get()/set()
-                # call's _read_line() would silently read those stale
-                # bytes first and return them as the answer to a
-                # completely different command. Cleared here too, same
-                # "never trust a straggler across command boundaries"
-                # principle _drain_pending already established.
+                # Clear any bytes _recv_more() already read into
+                # _text_buffer (a reply that started arriving but hadn't
+                # finished by the deadline) before raising - same
+                # never-trust-a-straggler-across-command-boundaries
+                # principle _drain_pending follows. Without this, a slow
+                # reply that finishes arriving moments later would sit in
+                # the buffer and get silently read by the NEXT get()/set()
+                # call's _read_line(), returned as the answer to a
+                # completely different command.
                 self._text_buffer = bytearray()
                 raise TelnetError(f"timed out waiting for reply from {self._host}:{self._port}")
             self._recv_more()

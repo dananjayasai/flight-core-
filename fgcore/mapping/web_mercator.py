@@ -1,9 +1,8 @@
 """Web Mercator projection + XYZ tile-index math - the same projection
 every standard map tile provider (Esri, Google, Bing, OSM) publishes
-imagery in, which is why fgcore/gui/widgets/map_view.py switched to it
-(session 13) when real high-resolution world imagery was asked for: the
-previous plate-carrée (equirectangular) projection would visibly warp
-that imagery, since tiles aren't captured in that projection.
+imagery in. fgcore/gui/widgets/map_view.py renders in this projection
+because real tile imagery is captured in it; a plate-carrée
+(equirectangular) projection would visibly warp that imagery.
 
 Pure functions, no Qt - shared by map_view.py (rendering) and
 scripts/fetch_map_tiles.py (downloading), so the tile-index math only

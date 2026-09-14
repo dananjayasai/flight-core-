@@ -1,22 +1,15 @@
 <?xml version="1.0"?>
 
-<!-- FlightCore airborne-emitter chase view (session 33/34).
+<!-- FlightCore airborne-emitter chase view.
 
-     REAL BUG, found live (session 58, user report: FlightGear's own
-     "Fatal exception, not well formed, invalid token" dialog the instant
-     this file loaded): this comment used to spell out the launch flag
-     with its literal two hyphen prefix, twice. The XML spec forbids two
-     consecutive hyphen characters appearing anywhere inside a comment
-     (only a specific reserved closing sequence, which this note is also
-     avoiding spelling out for the same reason, may end one), and
-     SimGear's strict parser enforces that literally, at parse time,
-     before a single property loads - the same restriction this repo's
-     own telemetry_protocol.xml and flightcore_emitter_feed.xml headers
-     already knew to avoid, just missed here when this file was written
-     (session 33/34) before that lesson existed. This is WHY chase view
-     was never actually confirmed live before now - it was never
-     syntactically loadable at all, regardless of anything the Nasal/
-     Python side does.
+     A comment in this file must never contain two consecutive hyphen
+     characters anywhere in its body - only the closing marker may end
+     with that sequence - because SimGear's strict XML parser enforces
+     that literally, at parse time, before a single property loads, and
+     rejects the whole file otherwise (surfacing as FlightGear's own
+     "Fatal exception, not well formed, invalid token" dialog). Take care
+     not to reintroduce that when editing this comment, including when
+     describing the launch flag below.
 
      Loaded via fgfs.exe's own "config" launch flag (see this repo's own
      flightgear_launcher.py) applied to this file's path (FlightGear
@@ -24,10 +17,8 @@
      preferences.xml - see https://wiki.flightgear.org/FlightGear_configuration_via_XML).
      Wired automatically by fgcore/launcher/flightgear_launcher.py when
      the "Enable emitter chase view" setting (Emitters panel) is on -
-     opt-in and off by default, since unlike everything else this
-     project's FlightGear-side pieces do, this specific mechanism has NOT
-     been confirmed live against a real FlightGear session yet. Please
-     report back what happens (or doesn't) when you try it.
+     opt-in and off by default, since this mechanism has not yet been
+     confirmed against a live FlightGear session.
 
      Defines ONE new view (n="101" - stock views occupy small numbers like
      0-8, so this deliberately picks a high, unlikely-to-collide index,

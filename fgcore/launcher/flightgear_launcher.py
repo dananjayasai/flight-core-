@@ -5,12 +5,11 @@ scripts/Launch-FlightGear-India.ps1 (see that script and README.md's
 
 FlightGear's own render window can additionally be embedded inside
 FlightCore's window (see fgcore/gui/widgets/flightgear_view_container.py
-and fgcore/launcher/window_embed.py) - a prior session's research pass
-concluded this wasn't possible; re-investigated properly and that
-conclusion didn't hold up (real prior art exists for embedding a foreign
-GPU-rendering app's window in Qt this way). This class starts/stops the
-process, reports status, and polls for the render window's handle once
-launched; the actual embedding lives in the two files above.
+and fgcore/launcher/window_embed.py) - embedding a foreign
+GPU-rendering app's window in Qt this way has real prior art. This class
+starts/stops the process, reports status, and polls for the render
+window's handle once launched; the actual embedding lives in the two
+files above.
 """
 
 import time
@@ -34,14 +33,11 @@ DEFAULT_START_HEADING_DEG = 270.0
 # window before it's fully sized/ready) - not the final size once embedded,
 # just avoids an unpredictable initial geometry while FlightGear is still
 # loading. See fgcore/gui/widgets/flightgear_view_container.py's
-# set_render_window/resizeEvent (session 16) for why "not load-bearing"
-# used to be an assumption, not something actually enforced - Qt's
-# automatic container resize wasn't reliably reaching this specific foreign
-# (OpenSceneGraph-owned, not Qt-created) window, which is what made the
-# embedded view look "squeezed" report against the container's real size;
-# that's now driven explicitly instead of assumed. Raised from 1280x720 to
-# 1600x900 (still 16:9, a step up) as a better-looking starting point while
-# FlightGear is loading, before the explicit resize takes over.
+# set_render_window/resizeEvent, which explicitly drives this foreign
+# (OpenSceneGraph-owned, not Qt-created) window's size rather than relying
+# on Qt's automatic container resize, which doesn't reliably reach it.
+# 1600x900 (16:9) is used as a better-looking starting point while
+# FlightGear is loading, before that explicit resize takes over.
 DEFAULT_GEOMETRY = "1600x900"
 
 # QProcess.terminate() asks nicely (WM_CLOSE on Windows); if fgfs.exe hasn't
@@ -51,9 +47,9 @@ DEFAULT_GEOMETRY = "1600x900"
 _STOP_GRACE_PERIOD_MS = 5000
 
 # How often to poll for the render window appearing, and how long to keep
-# trying before giving up - FlightGear takes 30-90s to load per this
-# project's own prior sessions' launches, so this is deliberately generous
-# rather than timing out during a normal-speed load.
+# trying before giving up - FlightGear typically takes 30-90s to load, so
+# this is deliberately generous rather than timing out during a
+# normal-speed load.
 _RENDER_WINDOW_POLL_INTERVAL_MS = 1000
 _RENDER_WINDOW_POLL_TIMEOUT_SEC = 90.0
 
@@ -119,10 +115,10 @@ def build_launch_args(
     rather than replacing FG_ROOT's own Aircraft/ folder), letting a
     custom/downloaded aircraft installed outside FG_ROOT actually launch.
 
-    emitter_feed_enabled (session 57) adds a second --generic= flag (an
-    "in" direction one, alongside the always-on "out" telemetry one) for
-    the fast/experimental UDP emitter-position channel - see this
-    function's own handling of it below for the full story."""
+    emitter_feed_enabled adds a second --generic= flag (an "in" direction
+    one, alongside the always-on "out" telemetry one) for the
+    fast/experimental UDP emitter-position channel - see this function's
+    own handling of it below."""
     args = [
         f"--fg-root={fg_root}",
         f"--airport={airport}",
@@ -141,34 +137,32 @@ def build_launch_args(
     if aircraft:
         args.append(f"--aircraft={aircraft}")
     if auto_start_engine:
-        # Session 37 - "auto start button for sut" - /sim/presets/running
-        # is JSBSim's own documented FDM preset property for starting with
-        # engine(s) already running instead of cold-and-dark (confirmed via
-        # JSBSim/FlightGear docs, not guessed). Launch-time only, like the
-        # altitude/vc/heading presets above; best-effort since not every
-        # aircraft's startup logic honors it identically.
+        # /sim/presets/running is JSBSim's own documented FDM preset
+        # property for starting with engine(s) already running instead of
+        # cold-and-dark. Launch-time only, like the altitude/vc/heading
+        # presets above; best-effort since not every aircraft's startup
+        # logic honors it identically.
         args.append("--prop:/sim/presets/running=true")
     if emitter_chase_view_config_path:
-        # Session 33/34 - "Enable emitter chase view" setting, off by
-        # default. --config= merges a PropertyList XML file into the
-        # property tree exactly like preferences.xml (confirmed FlightGear
-        # behavior, not guessed - see flightcore_emitter_view.xml's own
-        # header comment) - this is what actually registers the new
-        # view flightcore_emitters.nas's chase-target mirror and
+        # "Enable emitter chase view" setting, off by default. --config=
+        # merges a PropertyList XML file into the property tree exactly
+        # like preferences.xml (see flightcore_emitter_view.xml's own
+        # header comment) - this is what actually registers the new view
+        # flightcore_emitters.nas's chase-target mirror and
         # AutopilotController.view_airborne_emitter() then drive.
         args.append(f"--config={emitter_chase_view_config_path}")
     if emitter_feed_enabled:
-        # Session 57 - "Enable fast emitter position feed" setting, off by
-        # default (EXPERIMENTAL, same as chase view above - not yet
-        # confirmed live). Registers FlightGear's generic-protocol INPUT
-        # reader bound to flightcore_emitter_feed.xml (installed into
-        # FG_ROOT/Protocol/ by "Install Emitter Control Script", same step
-        # that installs the Nasal script) - see that XML file's own header
-        # comment for why this exists and what it actually does (a
-        # fire-and-forget UDP channel for emitter position pushes, instead
-        # of a telnet round trip). Host field left blank - only meaningful
-        # for the "out" direction telemetry's own --generic= flag above
-        # uses (where to SEND to); "in" just listens on the given port.
+        # "Enable fast emitter position feed" setting, off by default
+        # (EXPERIMENTAL, same as chase view above). Registers FlightGear's
+        # generic-protocol INPUT reader bound to
+        # flightcore_emitter_feed.xml (installed into FG_ROOT/Protocol/ by
+        # "Install Emitter Control Script", same step that installs the
+        # Nasal script) - see that XML file's own header comment for what
+        # it does (a fire-and-forget UDP channel for emitter position
+        # pushes, instead of a telnet round trip). Host field left blank -
+        # only meaningful for the "out" direction telemetry's own
+        # --generic= flag above (where to SEND to); "in" just listens on
+        # the given port.
         args.append(
             f"--generic=socket,in,{connection.emitter_feed_rate_hz},,"
             f"{connection.emitter_feed_udp_port},udp,flightcore_emitter_feed"
@@ -235,20 +229,19 @@ class FlightGearLauncher(QObject):
         self._render_window_timer.stop()
         self.status_changed.emit("Stopped")
         self._process.terminate()
-        # Session 61 bug found by review: self._process is the same
-        # QProcess instance reused across launch()/stop() cycles - this
-        # scheduled callback used to only check `self.is_running` when it
-        # fired, with no way to tell WHICH process that was. If FlightGear
-        # actually exited quickly after terminate() and the user clicked
-        # Launch again within the grace window, `is_running` would be
-        # True again by the time this fires - but for the brand-new
-        # process, not the one stop() was originally called for - so this
-        # would force-kill a just-started FlightGear a few seconds into
-        # loading, reported as an ordinary crash with no obvious cause.
-        # Capturing the OS pid stop() was actually called for and
-        # comparing it when the timer fires makes this specific to that
-        # one process - a new process gets a new pid from the OS, so a
-        # relaunch in the meantime is left alone.
+        # self._process is the same QProcess instance reused across
+        # launch()/stop() cycles, so this scheduled callback can't just
+        # check `self.is_running` when it fires - that flag says nothing
+        # about WHICH process it refers to. If FlightGear exits quickly
+        # after terminate() and a new launch happens within the grace
+        # window, `is_running` would be True again by the time this fires,
+        # but for the brand-new process, not the one stop() was originally
+        # called for - force-killing it would end a just-started
+        # FlightGear a few seconds into loading. Capturing the OS pid
+        # stop() was actually called for and comparing it when the timer
+        # fires makes this specific to that one process - a new process
+        # gets a new pid from the OS, so a relaunch in the meantime is
+        # left alone.
         pid_at_stop = self._process.processId()
         QTimer.singleShot(_STOP_GRACE_PERIOD_MS, lambda: self._kill_if_still_running(pid_at_stop))
 
@@ -257,14 +250,11 @@ class FlightGearLauncher(QObject):
             self._process.kill()
 
     def force_stop(self) -> None:
-        """Real live bug found this session ("doesnt exit correctly"):
-        closing FlightCore's own window never stopped FlightGear at all -
-        MainWindow.closeEvent only tore down the telnet/UDP connections
-        and the logger, leaving fgfs.exe running (or, once it noticed its
-        own window is gone, in an undefined state) in the background.
-        Matches a class of incident already flagged once before (session
-        24's orphan fgfs.exe, found independently of this fix) - a process
-        that outlives what looked like a clean shutdown.
+        """Called from MainWindow.closeEvent so that closing FlightCore's
+        own window also stops FlightGear, rather than leaving fgfs.exe
+        running (or, once it notices its own window is gone, in an
+        undefined state) in the background as an orphan process once
+        FlightCore's telnet/UDP connections and logger tear down.
 
         Deliberately NOT just stop() (the in-app "Stop" button's graceful
         terminate()-then-kill()-after-5s): that 5-second fallback needs

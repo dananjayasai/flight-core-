@@ -1,33 +1,26 @@
-"""Stable per-airborne-emitter visual identity (session 54).
+"""Stable per-airborne-emitter visual identity.
 
-User ask: "Every airborne emitter must have a unique persistent identity"
-(E1, E2, E3...) with "a unique assigned color... the same emitter identity
-and color must be used consistently throughout the entire application...
-The color assignment should remain stable for the lifetime of the emitter
-unless the user explicitly changes it." Before this, every airborne
-emitter shared exactly one color (fgcore/gui/widgets/map_view.py's
-_MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]) regardless of how many were
-on the map - two or more emitters were genuinely indistinguishable from
-each other on the map, in their trails, and in their planned-pattern
-previews (confirmed by reading map_view.py's paint methods - not a
-guess), matching the user's own complaint that emitters "must never
-visually blend together."
+Each airborne emitter gets a unique, persistent identity (label "E1", "E2",
+...) and color that stay fixed for the emitter's lifetime, so a given
+emitter is consistently identifiable across the map, its trail, its
+planned-pattern preview, live telemetry, logging, and replay. Without a
+per-emitter color, all airborne emitters would render identically (the
+single shared color in fgcore/gui/widgets/map_view.py's
+_MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]), making two or more emitters
+visually indistinguishable from each other on the map.
 
-Deliberately plain Python with no Qt/PySide6 import - this registry (and
-the palette below) is a single source of truth (user ask, section 14:
-"one authoritative state representation... consumed by map, live
-telemetry, logging, replay, analysis") shared by map_view.py (wraps each
-tuple in QColor), emitters_panel.py (table cell backgrounds), and
-flightlog/exporters.py (per-emitter log rows) - none of which should have
-to agree on a color independently, or depend on Qt just to read a color
-tuple. Pure dataclass/dict state, trivially unit-testable without a
+Deliberately plain Python with no Qt/PySide6 import: this registry (and
+the palette below) is the single source of truth shared by map_view.py
+(wraps each tuple in QColor), emitters_panel.py (table cell backgrounds),
+and flightlog/exporters.py (per-emitter log rows) - none of which should
+have to agree on a color independently, or depend on Qt just to read a
+color tuple. Pure dataclass/dict state, trivially unit-testable without a
 QApplication.
 
-Scoped to airborne emitters specifically (not static/marine/ship), which
-is what every example and the section's own title in the user's request
-names - those other kinds are typically single/stationary points where
-kind-level coloring was never reported as a problem, so this doesn't
-touch their existing rendering (avoid rewriting something not broken).
+Scoped to airborne emitters specifically (not static/marine/ship) - those
+other kinds are typically single/stationary points where a single shared
+color per kind is sufficient, so this doesn't touch their existing
+rendering.
 """
 
 from dataclasses import dataclass
@@ -41,7 +34,7 @@ from dataclasses import dataclass
 # purple (190,150,255)) so a specific emitter's own color is never
 # confusable with one of those unrelated, fixed meanings.
 _PALETTE: tuple[tuple[int, int, int], ...] = (
-    (147, 51, 234),   # vivid violet ("E1 - Purple", matching the user's own example)
+    (147, 51, 234),   # vivid violet ("E1 - Purple")
     (255, 140, 0),    # vivid orange ("E2 - Orange")
     (0, 229, 255),    # cyan ("E3 - Cyan")
     (255, 221, 51),   # gold/yellow ("E4 - Yellow")
@@ -55,13 +48,13 @@ _PALETTE: tuple[tuple[int, int, int], ...] = (
     (70, 130, 220),   # steel blue
 )
 
-# Beyond one full pass through _PALETTE (session ask: "must support any
-# number of emitters... without hard-coding a maximum"), later emitters
-# reuse the same hues at reduced lightness so a 13th+ emitter still gets a
-# color distinct from the 1st rather than an exact repeat - a real limit
-# (only so many hues are mutually distinguishable at a glance) but a much
-# softer one than refusing to assign a color past 12, and every emitter
-# still keeps whatever it was assigned, forever, once given one.
+# The registry must support any number of emitters without a hard-coded
+# maximum. Beyond one full pass through _PALETTE, later emitters reuse the
+# same hues at reduced lightness so a 13th+ emitter still gets a color
+# distinct from the 1st rather than an exact repeat - a real limit (only so
+# many hues are mutually distinguishable at a glance) but a much softer one
+# than refusing to assign a color past 12, and every emitter still keeps
+# whatever it was assigned, forever, once given one.
 _LIGHTNESS_STEP = 0.72
 
 

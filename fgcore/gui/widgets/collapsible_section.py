@@ -3,19 +3,19 @@ arbitrary body widget. Qt has no built-in for this (QToolBox switches
 between panels rather than stacking independently collapsible ones) - this
 is the standard QToolButton-header + hideable-body pattern.
 
-Used to replace the old fixed Flight/Route Manager/Data Logging/Console tab
-split with a single scrollable column on the Map screen where every section
-can be independently expanded or collapsed.
+Used on the Map screen to lay out Flight/Route Manager/Data Logging/Console
+as a single scrollable column where every section can be independently
+expanded or collapsed, rather than a fixed tab split.
 """
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
 from PySide6.QtWidgets import QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-# Session 51 UI pass: an instant show/hide read as a jump-cut, especially
-# for the taller bodies (Emitters/Patterns sections run to several hundred
-# pixels) - a quick, snappy slide reads as a deliberate, responsive panel
-# instead. Short enough not to feel like it's in the way when a user is
-# clicking through several sections in a row.
+# An instant show/hide reads as a jump-cut, especially for the taller
+# bodies (Emitters/Patterns sections run to several hundred pixels) - a
+# quick, snappy slide reads as a deliberate, responsive panel instead.
+# Short enough not to feel like it's in the way when a user is clicking
+# through several sections in a row.
 _ANIMATION_MS = 180
 
 

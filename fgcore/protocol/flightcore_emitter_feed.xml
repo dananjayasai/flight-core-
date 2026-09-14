@@ -1,55 +1,56 @@
 <?xml version="1.0"?>
 <!--
-  FlightCore airborne-emitter FAST position feed (session 57, EXPERIMENTAL -
-  not yet confirmed against a real FlightGear session).
+  FlightCore airborne-emitter FAST position feed. EXPERIMENTAL - not yet
+  confirmed against a real FlightGear session.
 
-  User ask: emitter position updates over telnet cost FlightGear's own real
-  per-command service delay (~0.3-0.4s, documented in autopilot/controller.py)
-  no matter how much the client-side queueing is optimized (see that file's
-  batch() fix, session 56) - getting meaningfully below that requires NOT
-  waiting for a reply at all. This is FlightGear's own generic-protocol INPUT
-  mechanism (the same feature this app's own telemetry_protocol.xml already
-  uses in the OUTPUT direction) - a fire-and-forget UDP write, no round trip,
-  no reply to wait for, applied directly to the property tree the instant
-  FlightGear's own generic-protocol reader next services the socket (its own
-  <input> hz below, independent of anything this app does).
+  Emitter position updates over telnet cost FlightGear's own real
+  per-command service delay (~0.3-0.4s, documented in
+  autopilot/controller.py) no matter how much the client-side queueing is
+  optimized - getting meaningfully below that requires NOT waiting for a
+  reply at all. This is FlightGear's own generic-protocol INPUT mechanism
+  (the same feature this app's own telemetry_protocol.xml already uses in
+  the OUTPUT direction): a fire-and-forget UDP write, no round trip, no
+  reply to wait for, applied directly to the property tree the instant
+  FlightGear's own generic-protocol reader next services the socket (its
+  own input hz below, independent of anything this app does).
 
-  Targets the EXACT SAME properties flightcore_emitters.nas already treats as
-  authoritative (position/*-deg, position/altitude-ft, orientation/true-
-  heading-deg, orientation/roll-deg, orientation/pitch-deg) - that script needs
-  ZERO changes: it already eases its own displayed model toward whatever's
-  currently sitting in these properties, however they got there. This is
-  purely a faster way to WRITE the same properties telnet `set` used to, side
-  by side with it - see fgcore/network/udp_emitter_feed.py for the sender,
-  gated by the Emitters panel's "Enable fast emitter position feed" checkbox
-  (off by default, like every other not-yet-confirmed-live FlightGear-side
+  Targets the EXACT SAME properties flightcore_emitters.nas already treats
+  as authoritative (position/*-deg, position/altitude-ft,
+  orientation/true-heading-deg, orientation/roll-deg,
+  orientation/pitch-deg), so that script needs ZERO changes: it already
+  eases its own displayed model toward whatever's currently sitting in
+  these properties, however they got there. This is purely a faster way to
+  WRITE the same properties telnet `set` used to, side by side with it -
+  see fgcore/network/udp_emitter_feed.py for the sender, gated by the
+  Emitters panel's "Enable fast emitter position feed" checkbox (off by
+  default, like every other not-yet-confirmed-live FlightGear-side
   mechanism this app has).
 
-  Session 63: added a 6th chunk per slot for orientation/pitch-deg, following
-  session 62's "emitters should be realistic like SUT" work giving pitch a
-  genuine, derived, non-zero value during a climb/descent for the first time -
-  flightcore_emitters.nas's own pitch-deg-prop indirection is new alongside it
-  and, like the rest of this experimental feed, not yet independently
-  confirmed against a live FlightGear render.
+  Each slot carries 6 chunks, the last for orientation/pitch-deg, matching
+  flightcore_emitters.nas's pitch-deg-prop indirection - itself
+  EXPERIMENTAL, like the rest of this feed, pending independent
+  confirmation against a live FlightGear render.
 
-  Only covers slots 0-23 - the LIVE emitter pool - deliberately
-  excluding the top 8 slots (24-31) reserved for session Replay's own ghosts
-  (fgcore/gui/main_window.py's _REPLAY_RESERVED_SLOT_COUNT), which stay on the
-  telnet path always. Those two mechanisms writing the SAME slot's properties
-  on two different schedules would otherwise fight - this feed resending its
-  own idea of a slot's position (parked, if nothing live is registered there)
-  would periodically stomp on Replay's own more current push and vice versa.
-  Splitting the slot ranges avoids that entirely rather than trying to
-  reconcile two independent writers of the same property on the fly.
+  Only covers slots 0-23, the LIVE emitter pool, deliberately excluding the
+  top 8 slots (24-31) reserved for Replay's own ghosts
+  (fgcore/gui/main_window.py's _REPLAY_RESERVED_SLOT_COUNT), which stay on
+  the telnet path always. Those two mechanisms writing the SAME slot's
+  properties on two different schedules would otherwise fight - this feed
+  resending its own idea of a slot's position (parked, if nothing live is
+  registered there) would periodically stomp on Replay's own more current
+  push and vice versa. Splitting the slot ranges avoids that entirely
+  rather than trying to reconcile two independent writers of the same
+  property on the fly.
 
-  Install: copy this file into FlightGear's Protocol directory (same place as
-  telemetry.xml, e.g. <FG_ROOT>/Protocol/flightcore_emitter_feed.xml) - the
-  "Install Emitter Control Script" button does this automatically alongside
-  installing the Nasal script. All slots are always present in every packet
-  (a slot with nothing registered just keeps repeating its last value,
-  normally 0,0 - the same "park at 0,0" convention clear_airborne_emitter
-  already uses) - the chunk count/order is fixed once FlightGear loads this
-  file, so it can't vary packet to packet the way a plain telnet command can.
+  Install: copy this file into FlightGear's Protocol directory (same place
+  as telemetry.xml, e.g. <FG_ROOT>/Protocol/flightcore_emitter_feed.xml) -
+  the "Install Emitter Control Script" button does this automatically
+  alongside installing the Nasal script. All slots are always present in
+  every packet (a slot with nothing registered just keeps repeating its
+  last value, normally 0,0, the same "park at 0,0" convention
+  clear_airborne_emitter already uses) - the chunk count/order is fixed
+  once FlightGear loads this file, so it can't vary packet to packet the
+  way a plain telnet command can.
 -->
 <PropertyList>
   <generic>

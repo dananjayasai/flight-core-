@@ -11,9 +11,7 @@ from pathlib import Path
 from fgcore.flightlog import database
 
 # FlightGear's own default $FG_HOME on Windows when nothing overrides it
-# (confirmed by the existing fgfs.log path already referenced in
-# progress/NOTES.md's session-3 root-cause writeup:
-# %APPDATA%\flightgear.org\fgfs.log lives directly under $FG_HOME) - used
+# (%APPDATA%\flightgear.org\fgfs.log lives directly under $FG_HOME) - used
 # only as a starting guess for the path field, always user-editable via
 # Browse since installs vary machine to machine (that's the whole point
 # of this settings store).
@@ -90,11 +88,10 @@ class AppSettingsStore:
     def get_emitter_model_path(self) -> str:
         """The FlightGear model (relative to FG_ROOT, or an add-on
         aircraft's own -set.xml-relative Models/ path) airborne emitters
-        render as - session 33, user ask: "can we use the jaguar model
-        itself or any other custom model". Applies to ALL emitter slots
-        uniformly (see flightcore_emitters.nas's own FLIGHTCORE_EMITTER_
-        MODEL_PATH comment for why it can't be per-emitter without a much
-        larger redesign) - written into the installed .nas script by
+        render as. Applies to ALL emitter slots uniformly (see
+        flightcore_emitters.nas's own FLIGHTCORE_EMITTER_MODEL_PATH
+        comment for why it can't be per-emitter without a much larger
+        redesign) - written into the installed .nas script by
         MainWindow._on_install_emitter_script_requested, so changing this
         needs a re-install + FlightGear restart to take effect, same as
         every other one-time setup step this script already needs."""
@@ -105,11 +102,9 @@ class AppSettingsStore:
 
     def get_emitter_chase_view_enabled(self) -> bool:
         """Whether to pass --config=flightcore_emitter_view.xml when
-        launching FlightGear via FlightCore's own launcher (session
-        33/34, user ask: "can we view the airborne emitter 3d person
-        view") - off by default. Unlike the Nasal script, this specific
-        mechanism hasn't been confirmed live against a real FlightGear
-        session, so it's opt-in rather than always-on."""
+        launching FlightGear via FlightCore's own launcher - off by
+        default. Unlike the Nasal script, this mechanism is less
+        thoroughly exercised, so it's opt-in rather than always-on."""
         return self._get(_EMITTER_CHASE_VIEW_ENABLED_KEY) == "1"
 
     def set_emitter_chase_view_enabled(self, enabled: bool) -> None:
@@ -117,16 +112,15 @@ class AppSettingsStore:
 
     def get_emitter_feed_enabled(self) -> bool:
         """Whether to add --generic=socket,in,...,flightcore_emitter_feed
-        when launching FlightGear via FlightCore's own launcher (session
-        57, user ask: "we need 15 ms or even less per emitter") - off by
-        default. Unlike the Nasal script, this specific mechanism hasn't
-        been confirmed live against a real FlightGear session, so it's
-        opt-in rather than always-on, same as chase view above. See
-        fgcore/protocol/flightcore_emitter_feed.xml's own header comment
-        for the full story - a fire-and-forget UDP channel for emitter
-        position pushes instead of a telnet round trip, since even a
-        perfectly batched telnet round trip still costs FlightGear's own
-        ~0.3-0.4s real service delay, nowhere near 15ms."""
+        when launching FlightGear via FlightCore's own launcher - off by
+        default. Unlike the Nasal script, this mechanism is less
+        thoroughly exercised, so it's opt-in rather than always-on, same
+        as chase view above. See fgcore/protocol/flightcore_emitter_feed.
+        xml's own header comment for why this exists - a fire-and-forget
+        UDP channel for emitter position pushes instead of a telnet round
+        trip, since even a perfectly batched telnet round trip still
+        costs FlightGear's own ~0.3-0.4s real service delay, far more
+        than this channel needs."""
         return self._get(_EMITTER_FEED_ENABLED_KEY) == "1"
 
     def set_emitter_feed_enabled(self, enabled: bool) -> None:
@@ -134,12 +128,11 @@ class AppSettingsStore:
 
     def get_auto_start_engine_enabled(self) -> bool:
         """Whether to add --prop:/sim/presets/running=true when launching
-        FlightGear via FlightCore's own launcher (session 37, user ask:
-        "auto start button for sut") - off by default. This is a
-        JSBSim-documented FDM preset property (confirmed, not guessed) that
-        starts the aircraft with engine(s) already running instead of
-        cold-and-dark; it's best-effort since not every aircraft's FDM/
-        startup logic honors it the same way."""
+        FlightGear via FlightCore's own launcher - off by default. This is
+        a JSBSim-documented FDM preset property that starts the aircraft
+        with engine(s) already running instead of cold-and-dark; it's
+        best-effort since not every aircraft's FDM/startup logic honors it
+        the same way."""
         return self._get(_AUTO_START_ENGINE_ENABLED_KEY) == "1"
 
     def set_auto_start_engine_enabled(self, enabled: bool) -> None:

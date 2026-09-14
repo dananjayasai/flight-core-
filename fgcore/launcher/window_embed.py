@@ -41,9 +41,9 @@ _user32.ReleaseCapture.restype = wintypes.BOOL
 # GetWindowLongPtrW/SetWindowLongPtrW return/accept a pointer-sized value
 # (LONG_PTR - 8 bytes on 64-bit Windows). ctypes.windll defaults every
 # function's restype/argtypes to plain 32-bit c_int unless told otherwise,
-# which silently truncates the style bits on any 64-bit machine (i.e.
-# every real FlightGear install this project targets) - declared
-# explicitly here instead of hitting that as a live bug.
+# which would silently truncate the style bits on any 64-bit machine (i.e.
+# every real FlightGear install this project targets), so both are
+# declared explicitly here.
 _LONG_PTR = ctypes.c_ssize_t
 _user32.GetWindowLongPtrW.restype = _LONG_PTR
 _user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -142,22 +142,18 @@ def strip_window_decorations(hwnd: int) -> None:
 
 
 def resize_window(hwnd: int, width: int, height: int) -> None:
-    """Explicitly sets a foreign window's client-area size (session 16) -
-    added after the user reported the embedded FlightGear view looking
-    "squeezed", not filling the space it actually had available. Qt's
+    """Explicitly sets a foreign window's client-area size. Qt's
     QWidget.createWindowContainer is documented to keep the wrapped
     QWindow's geometry in sync with the container widget's own size
     automatically, and that generally does work - but this project's
     embedded window isn't Qt-created at all, it's a raw foreign HWND
     wrapped via QWindow.fromWinId() pointing at an OpenSceneGraph-owned
-    native window (see this module's own docstring), and relying on that
-    automatic path alone left the actual size behind reality often enough
-    to be a real complaint (most likely: Qt's own resize propagation to a
-    fromWinId()-wrapped foreign window is less reliable than for a window
-    Qt actually created, not something documented as guaranteed either
-    way). Calling SetWindowPos directly, from
+    native window (see this module's own docstring), and Qt's resize
+    propagation to a fromWinId()-wrapped foreign window is less reliable
+    than for a window Qt actually created - not something documented as
+    guaranteed either way. Calling SetWindowPos directly, from
     FlightGearViewContainer.set_render_window/resizeEvent, makes the sync
-    explicit and no longer dependent on that assumption.
+    explicit and no longer dependent on that automatic path.
 
     0/0 for x/y (position) since this only ever resizes an already-
     embedded child window that createWindowContainer already positioned
@@ -178,34 +174,25 @@ def set_window_focus(hwnd: int) -> None:
     FlightGear the keyboard and flight controls silently go nowhere (the
     documented failure mode from VLC-in-Qt embedding prior art).
 
-    Real live bug found this session: a plain `SetFocus(hwnd)` (the
-    original implementation) reliably did nothing the FIRST time - user
-    report: "whenever i launch flight gear i wont be able to do anything
-    in flight gear unless i go to map tab and go back". Root cause is
-    documented Win32 behavior, not a timing race (ruled out: this was
-    already being called twice back-to-back with no delay at launch -
-    once from FlightGearViewContainer.set_render_window, once more from
-    MainWindow's view-toggle handler - and both calls failed identically):
-    `SetFocus` can only move focus to a window on the CALLING thread's own
-    input queue. FlightGear's render window belongs to fgfs.exe's own
-    thread, a completely different queue, so the call was silently a
-    no-op every time - it only ever appeared to "start working" after a
-    Map-tab round trip because THAT round trip's own click is a real,
-    user-driven input event landing on FlightCore's own window, which
-    Windows' foreground-lock rules treat differently well enough, in
-    practice, to let the *next* thing move focus along - not because
-    anything here actually fixed it.
+    A plain `SetFocus(hwnd)` reliably does nothing the first time it's
+    called: `SetFocus` can only move focus to a window on the CALLING
+    thread's own input queue, and FlightGear's render window belongs to
+    fgfs.exe's own thread, a completely different queue - so a bare call
+    is silently a no-op regardless of how many times or from where it's
+    called, since Windows' foreground-lock rules gate which thread is
+    even allowed to steal focus outside of direct user input.
 
-    Fixed the standard, documented way (MSDN's own recommendation for
-    "set focus to a window owned by a different thread"): briefly attach
-    the two threads' input queues with AttachThreadInput before calling
+    The standard, documented fix (MSDN's own recommendation for "set
+    focus to a window owned by a different thread"): briefly attach the
+    two threads' input queues with AttachThreadInput before calling
     SetFocus, then detach again immediately after - this is exactly the
     shared-input-queue mechanism Windows requires for focus (and, not
-    coincidentally, mouse capture and cursor visibility - see the cursor-
-    vanishing bug fixed the same session) to move cleanly between windows
-    owned by different threads/processes, regardless of foreground-lock
-    timing. Detaching is unconditional (`finally`) so a failed attach or a
-    SetFocus exception never leaves the two threads permanently linked."""
+    coincidentally, mouse capture and cursor visibility - see
+    recover_cursor_from_embedded_window below) to move cleanly between
+    windows owned by different threads/processes, regardless of
+    foreground-lock timing. Detaching is unconditional (`finally`) so a
+    failed attach or a SetFocus exception never leaves the two threads
+    permanently linked."""
     target_thread_id = _get_window_thread_id(hwnd)
     current_thread_id = _kernel32.GetCurrentThreadId()
     attached = False
@@ -219,25 +206,22 @@ def set_window_focus(hwnd: int) -> None:
 
 
 def recover_cursor_from_embedded_window(hwnd: int) -> None:
-    """Real live bug found the same session as set_window_focus's fix
-    above: "at times my cursor vanishes in the app and i have to really
-    wiggle pull the cursor out then it would reappear". Click-and-drag
-    "look around" inside FlightGear's own 3D view is a standard built-in
-    feature (see this module's own docstring for the render window's real
-    class name literally encoding "with cursor"/"without cursor" - OSG
-    itself hides the OS cursor for this) that calls Win32's own
-    ShowCursor(FALSE)/SetCapture() to hide the pointer and capture mouse
-    movement for the duration of the drag, then is supposed to reverse
-    both on release. Those calls happen on FlightGear's OWN thread/window,
-    and - exactly like set_window_focus's bug above - Windows only
-    reliably delivers the follow-up focus-loss/button-release notification
-    that would normally trigger the reverse when the two threads' input
-    queues are attached; without that, the hide/capture can survive past
-    the drag and past the mouse leaving FlightGear's embedded area
-    entirely, into the rest of FlightCore's own UI, where the cursor stays
-    invisible and effectively still "belongs" to the foreign window until
-    enough raw movement eventually breaks it loose - exactly the reported
-    "wiggle it out" workaround.
+    """Click-and-drag "look around" inside FlightGear's own 3D view is a
+    standard built-in feature (see this module's own docstring for the
+    render window's real class name literally encoding "with cursor"/
+    "without cursor" - OSG itself hides the OS cursor for this) that
+    calls Win32's own ShowCursor(FALSE)/SetCapture() to hide the pointer
+    and capture mouse movement for the duration of the drag, then is
+    supposed to reverse both on release. Those calls happen on
+    FlightGear's OWN thread/window, and - exactly like set_window_focus's
+    focus issue above - Windows only reliably delivers the follow-up
+    focus-loss/button-release notification that would normally trigger
+    the reverse when the two threads' input queues are attached; without
+    that, the hide/capture can survive past the drag and past the mouse
+    leaving FlightGear's embedded area entirely, into the rest of
+    FlightCore's own UI, where the cursor stays invisible and effectively
+    still "belongs" to the foreign window until enough raw movement
+    eventually breaks it loose.
 
     Called whenever FlightCore's own UI regains the user's attention away
     from the embedded view (see FlightGearViewContainer.deactivate/clear)

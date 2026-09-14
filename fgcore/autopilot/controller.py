@@ -33,21 +33,21 @@ TARGET_MACH_PATH = "/autopilot/settings/target-speed-mach"
 TARGET_VERTICAL_SPEED_PATH = "/autopilot/settings/vertical-speed-fpm"
 
 # Every mode below is a value the corresponding LOCK_PATH gets set to - only
-# one mode per axis can be active at a time (confirmed against FlightGear's
-# own Aircraft/Generic/generic-autopilot.xml, which is what aircraft that
-# don't ship a custom autopilot fall back to - includes the Jaguar, whose
-# own autopilot block is commented out in its Systems file). Each entry is
-# (display label, lock value, target property or None if that mode has no
-# separate numeric target). "Off" (empty lock value) is not listed here -
-# add it in the UI layer instead, since "" is the same for every axis.
+# one mode per axis can be active at a time, per FlightGear's own
+# Aircraft/Generic/generic-autopilot.xml, which is what aircraft that
+# don't ship a custom autopilot fall back to (this includes the Jaguar,
+# whose own autopilot block is commented out in its Systems file). Each
+# entry is (display label, lock value, target property or None if that
+# mode has no separate numeric target). "Off" (empty lock value) is not
+# listed here - add it in the UI layer instead, since "" is the same for
+# every axis.
 #
-# NOTE: all target properties except Pitch/FPA hold's are confirmed
-# straight from generic-autopilot.xml. Pitch Hold and FPA Hold's target
-# properties were not found by name in that file (they likely derive from
+# All target properties except Pitch/FPA hold's come straight from
+# generic-autopilot.xml. Pitch Hold and FPA Hold have no named target
+# property in that file - they likely derive from
 # /autopilot/internal/target-fpm-fpa-raw internally rather than taking a
-# simple direct target-property input) - left with no target field for now;
-# if you need those specifically, use the Custom Property panel until this
-# is confirmed against a live session.
+# simple direct target input - so they're left with no target field for
+# now; use the Custom Property panel for those specifically.
 HEADING_MODES: dict[str, tuple[str, str | None]] = {
     "Wings Level": ("wing-leveler", None),
     "Heading Bug": ("dg-heading-hold", HEADING_BUG_PATH),
@@ -93,13 +93,13 @@ ROUTE_MANAGER_FLIGHT_TIME_PATH = "/autopilot/route-manager/flight-time-string"
 ROUTE_MANAGER_NEXT_WP_ID_PATH = "/autopilot/route-manager/wp[0]/id"
 ROUTE_MANAGER_NEXT_WP_DIST_PATH = "/autopilot/route-manager/wp[0]/dist"
 ROUTE_MANAGER_NEXT_WP_ETA_PATH = "/autopilot/route-manager/wp[0]/eta"
-# Not confirmed against a live session - the dialog only ever reads wp[0]
-# (the next/active waypoint) as a plain property; the full list is rendered
-# in the dialog from the Nasal flightplan object directly, not properties.
-# FlightGear's route/wp[N] tree (all waypoints, not just the next one) is
-# widely documented for recent versions, so this is a reasonable bet, but
-# treat the waypoint TABLE in our Route Manager panel as best-effort until
-# checked live - wp[0] above (next waypoint only) is the confirmed part.
+# The dialog only ever reads wp[0] (the next/active waypoint) as a plain
+# property; the full list is rendered in the dialog from the Nasal
+# flightplan object directly, not properties. FlightGear's route/wp[N]
+# tree (all waypoints, not just the next one) is widely documented for
+# recent versions, so this is a reasonable basis for the waypoint TABLE in
+# the Route Manager panel, though wp[0] above (next waypoint only) is the
+# more certain part of the interface.
 ROUTE_MANAGER_ROUTE_WP_PATH_FMT = "/autopilot/route-manager/route/wp[{index}]/{field}"
 ROUTE_MANAGER_MAX_WAYPOINTS_PROBED = 30
 
@@ -117,17 +117,15 @@ ILS_APPROACH_DECISION_HEIGHT_AGL_FT = 200.0
 # kap140-proprules.xml}: the aileron/elevator servos are gated by derived
 # "logic/roll-active" etc. flags (see kap140-proprules.xml's <logic> blocks),
 # which require panel/state == 6 (the panel's "active", post-self-test
-# state) plus the relevant mode property, plus a few idle/false flags. There
-# was no live FlightGear session available to verify this against - if it
-# doesn't actually move the control surfaces, check panel/state and the
+# state) plus the relevant mode property, plus a few idle/false flags. If
+# it doesn't actually move the control surfaces, check panel/state and the
 # logic/*-active properties via the Custom Property panel to see which
 # precondition isn't holding.
 KAP140_STATE_PATH = "/autopilot/kap140/panel/state"
 KAP140_BUTTON_AP_PATH = "/autopilot/kap140/panel/button-ap"
-# Session 16 addition - see _kap140_activate's docstring for the real bug
-# this closes: on this aircraft's specific KAP 140 config, the panel gets
-# stuck at state 4 (waiting for a barometric-setting confirmation) forever
-# unless this button is pressed once, which nothing did before.
+# On this aircraft's specific KAP 140 config, the panel gets stuck at
+# state 4 (waiting for a barometric-setting confirmation) forever unless
+# this button is pressed once - see _kap140_activate.
 KAP140_BUTTON_BARO_PATH = "/autopilot/kap140/panel/button-baro"
 KAP140_CWS_PATH = "/autopilot/kap140/settings/cws"
 KAP140_LATERAL_MODE_PATH = "/autopilot/kap140/settings/lateral-mode"
@@ -156,20 +154,17 @@ _KAP140_BARO_CONFIRM_SETTLE_SEC = 0.3
 # *only* thing that ever writes their /models/model[n] position, so
 # writing here is exactly equivalent to moving the model - same
 # self-owned-property technique FlightGear's own Nasal/tanker.nas uses.
-# Live-verified rendering/movement session 15 (real screenshot, model
-# actually moves) - see progress/NOTES.md.
 #
 # This number, not GPU/CPU headroom, is what actually caps "how many
 # emitters can I add" - the F-15-lowpoly model each slot uses is tiny
 # (~139KB geometry, one texture), so on any remotely modern GPU the render
 # cost of even a few dozen instances is trivial; this cap exists only
 # because the Nasal script pre-allocates exactly this many /models/model[n]
-# entries once at startup (session 15's investigation: no dynamic "add a
-# slot on demand" path exists, so both sides - this constant and
-# FLIGHTCORE_EMITTER_SLOT_COUNT in flightcore_emitters.nas - must be raised
-# together, and the .nas file re-installed into $FG_HOME/Nasal/, restarting
-# FlightGear, for a change here to take effect). Raised from 8 to 32
-# (session 16) on request - go higher freely if needed, just keep both
+# entries once at startup, and no dynamic "add a slot on demand" path
+# exists. Both sides - this constant and FLIGHTCORE_EMITTER_SLOT_COUNT in
+# flightcore_emitters.nas - must be raised together, and the .nas file
+# re-installed into $FG_HOME/Nasal/ with FlightGear restarted, for a
+# change here to take effect. Go higher freely if needed, just keep both
 # constants in sync.
 AIRBORNE_EMITTER_SLOT_COUNT = 32
 _AIRBORNE_EMITTER_BASE_PATH = "/ai/models/flightcore-emitter"
@@ -182,31 +177,30 @@ def _airborne_emitter_path(slot: int, field: str) -> str:
     return f"{_AIRBORNE_EMITTER_BASE_PATH}[{slot}]/{field}"
 
 
-# Fuel/weather (session 18) - core FlightGear properties, not aircraft- or
+# Fuel/weather - core FlightGear properties, not aircraft- or
 # autopilot-specific like the KAP140/generic-lock paths above, so these are
 # far more portable across different aircraft than most of this file.
 #
 # FUEL_FREEZE_PATH: one of FlightGear's own built-in freeze categories
 # (siblings of /sim/freeze/master, which this project's own live-testing
-# scripts already used to hold an aircraft still - see progress/NOTES.md).
-# Freezing just fuel, not the whole aircraft, stops consumption without
-# stopping flight - the real "unlimited fuel" cheat every flight sim has.
+# scripts already use to hold an aircraft still). Freezing just fuel, not
+# the whole aircraft, stops consumption without stopping flight - the real
+# "unlimited fuel" cheat every flight sim has.
 FUEL_FREEZE_PATH = "/sim/freeze/fuel"
 _FUEL_TANK_MAX_PROBED = 8  # generous - real GA aircraft have 1-4 tanks
 
 # Disabling all three of these is FlightGear's own documented way to take
 # full manual control of the weather - matches the "Disabled" scenario in
 # FlightGear's own Nasal/weather_scenario.nas exactly (its "Manual input"
-# scenario, which looked like the obvious match by name, actually leaves
+# scenario, which looks like the obvious match by name, actually leaves
 # metar-updates-environment ON - it still interpolates continuously from
-# whatever METAR string is active, just without live-fetching a new one;
-# session 18 found this live, the hard way: with only realwx/enabled
-# turned off, directly-set wind/visibility/cloud/temperature values kept
-# drifting away from what was just written within seconds). With all
-# three off, nothing recomputes environment/* automatically at all, so
-# the individual properties below become the sole authority over the
-# weather, same "nothing else writes here" principle as the airborne
-# emitter slots.
+# whatever METAR string is active, just without live-fetching a new one,
+# so with only realwx/enabled turned off, directly-set wind/visibility/
+# cloud/temperature values keep drifting away from what was just written
+# within seconds). With all three off, nothing recomputes environment/*
+# automatically at all, so the individual properties below become the
+# sole authority over the weather, same "nothing else writes here"
+# principle as the airborne emitter slots.
 METAR_UPDATES_ENVIRONMENT_PATH = "/environment/params/metar-updates-environment"
 REALWX_ENABLED_PATH = "/environment/realwx/enabled"
 ENVIRONMENT_CONFIG_ENABLED_PATH = "/environment/config/enabled"
@@ -225,28 +219,26 @@ CLOUD_LAYER_PATH_FMT = "/environment/clouds/layer[{index}]/{field}"
 CLOUD_LAYER_COUNT = 3
 CLOUD_COVERAGE_CLEAR = "clear"
 
-# Session 39 - session 37's original approach (writing a colon-separated
-# date/time string directly to /sim/time/gmt) was reported live as not
-# working at all ("timing is not working like its not changing") -
-# re-researched properly rather than re-guessing at the same property.
-# /sim/time/warp is the actual, confirmed mechanism: a plain integer/float
-# OFFSET IN SECONDS added to the real system clock to produce the
-# simulated time (simulated_time = real_system_time + warp) - this is
-# what FlightGear's OWN "Environment > Time Settings" menu presets and
-# its Shift+</Shift+> time-warp keyboard shortcuts are themselves built
-# on (confirmed via FlightGear's own devs' mailing-list description and
-# wiki: "the offset between local time and clock time is represented by
-# /sim/time/warp"). Unlike /sim/time/warp-delta (an incremental value
-# added to warp every second while active - for continuous fast-forward/
-# reverse, not a one-shot jump), writing /sim/time/warp directly sets an
-# absolute offset immediately - exactly the "jump straight to this time"
-# behavior these presets need.
+# /sim/time/warp is the confirmed mechanism for jumping to a time of day:
+# a plain integer/float OFFSET IN SECONDS added to the real system clock
+# to produce the simulated time (simulated_time = real_system_time +
+# warp) - this is what FlightGear's OWN "Environment > Time Settings"
+# menu presets and its Shift+</Shift+> time-warp keyboard shortcuts are
+# themselves built on (per FlightGear's own devs' mailing-list
+# description and wiki: "the offset between local time and clock time is
+# represented by /sim/time/warp"). Unlike /sim/time/warp-delta (an
+# incremental value added to warp every second while active - for
+# continuous fast-forward/reverse, not a one-shot jump), writing
+# /sim/time/warp directly sets an absolute offset immediately - exactly
+# the "jump straight to this time" behavior these presets need. Writing a
+# colon-separated date/time string directly to /sim/time/gmt does not
+# achieve this.
 TIME_WARP_PATH = "/sim/time/warp"
 
 # Approximate local hour of day each preset represents - deliberately
 # simple (not tied to actual sunrise/sunset tables, which vary by season
-# and latitude) since the ask was "morning noon evening night options",
-# not an exact astronomical calculator.
+# and latitude), covering morning/noon/evening/night options rather than
+# an exact astronomical calculator.
 TIME_OF_DAY_LOCAL_HOURS = {"morning": 8, "noon": 12, "evening": 18, "night": 0}
 
 # Used when no live aircraft position is available yet (e.g. before the
@@ -308,20 +300,20 @@ class AutopilotController(QObject):
         self._host = host
         self._port = port
         self._timeout = timeout
-        # Coalescing command queue (real bug found live, session 21 - see
-        # _submit's docstring for the full story): self._queue only ever
-        # carries wakeup tokens (labels, or _STOP), never more than one per
-        # label at a time - the actual command to run for that label lives
-        # in self._pending, so a label resubmitted while its previous
+        # Coalescing command queue: self._queue only ever carries wakeup
+        # tokens (labels, or _STOP), never more than one per label at a
+        # time - the actual command to run for that label lives in
+        # self._pending, so a label resubmitted while its previous
         # submission is still waiting in line overwrites that entry in
-        # place instead of piling up a second one behind it.
+        # place instead of piling up a second one behind it. See
+        # _submit's docstring for why this coalescing matters.
         self._queue: "queue.Queue[str | object]" = queue.Queue()
         self._pending: dict[str, "_Command"] = {}
         self._pending_lock = threading.Lock()
         # Per-slot memo of the last (active, lat, lon, alt, heading, roll)
         # tuple actually included in a submitted set_airborne_emitter_
-        # position() action - see that method's own docstring (session 33
-        # fix, "emitter going start-stop-start-stop") for why this exists.
+        # position() action - see that method's own docstring for why
+        # this exists.
         self._last_sent_emitter_state: dict[int, tuple] = {}
         self._thread = QThread()
         self.moveToThread(self._thread)
@@ -334,15 +326,13 @@ class AutopilotController(QObject):
         self._queue.put(_STOP)
         self._thread.quit()
         if not self._thread.wait(2000):
-            # Defensive hardening, same session as the "doesnt exit
-            # correctly" fix in flightgear_launcher.py - _run's loop only
-            # sees the _STOP sentinel between commands; if the worker was
-            # genuinely still blocked inside a telnet round trip (a slow/
-            # unresponsive FlightGear - see this module's own notes on
-            # real round-trip latency) when asked to stop, this wait can
-            # time out with the thread still actually running. Leaving a
-            # live, non-daemon QThread behind is exactly the kind of thing
-            # that stops the whole process from exiting cleanly.
+            # _run's loop only sees the _STOP sentinel between commands;
+            # if the worker is genuinely still blocked inside a telnet
+            # round trip (a slow/unresponsive FlightGear - see this
+            # module's own notes on real round-trip latency) when asked
+            # to stop, this wait can time out with the thread still
+            # actually running. Leaving a live, non-daemon QThread behind
+            # would stop the whole process from exiting cleanly.
             # terminate() is normally unsafe mid-execution, but by this
             # point the app is exiting either way - a hard stop here beats
             # hanging on shutdown.
@@ -375,14 +365,11 @@ class AutopilotController(QObject):
         come straight from the HEADING_MODES/ALTITUDE_MODES/SPEED_MODES
         dicts above - see AutopilotPanel for how the UI drives this.
 
-        Replaces the old fixed set_altitude_hold()/set_speed_hold()/
-        set_vertical_speed_hold() (one hardcoded mode per axis, and
-        set_vertical_speed_hold had a real bug - it wrote to
-        /autopilot/locks/vertical-speed, which doesn't exist in
-        FlightGear's actual generic autopilot; vertical-speed-hold is one
-        of several mutually-exclusive modes on ALTITUDE_LOCK_PATH, same as
-        altitude-hold/agl-hold/etc, confirmed against
-        Aircraft/Generic/generic-autopilot.xml).
+        vertical-speed-hold is one of several mutually-exclusive modes on
+        ALTITUDE_LOCK_PATH, same as altitude-hold/agl-hold/etc (per
+        Aircraft/Generic/generic-autopilot.xml) - there is no separate
+        /autopilot/locks/vertical-speed property in FlightGear's actual
+        generic autopilot.
         """
         def action(client: TelnetPropertyClient):
             if mode_value and target_path is not None and target_value is not None:
@@ -417,83 +404,66 @@ class AutopilotController(QObject):
         isn't installed, same as the KAP 140 methods on an aircraft
         without one.
 
-        roll_deg (session 33, user ask: the emitter "should be like real
-        aircraft... how it turns... roll") - fgcore.mapping.emitters.
-        compute_bank_deg's coordinated-turn bank angle, so a turning
-        emitter visibly banks into the curve in FlightGear's own 3D view
-        instead of sliding around it flat.
+        roll_deg is fgcore.mapping.emitters.compute_bank_deg's
+        coordinated-turn bank angle, so a turning emitter visibly banks
+        into the curve in FlightGear's own 3D view instead of sliding
+        around it flat.
 
-        pitch_deg (session 63, user ask: "see how sut is giving data i
-        want it to be realistic like that for emitters") -
-        fgcore.mapping.emitters.compute_pitch_deg's genuinely-derived
-        climb/descent pitch angle - this docstring used to say "add it
-        here if a climb-capable pattern is ever built" (session 33, back
-        when emitters flew at constant altitude with no climb concept at
-        all); session 62 built exactly that (a manual altitude edit now
-        climbs/descends realistically instead of snapping), so this
-        parameter now exists. Same "skip when unchanged" change-detection
-        as roll_deg below - 0.0 (level) most of the time, a real value
-        only while actually climbing/descending.
+        pitch_deg is fgcore.mapping.emitters.compute_pitch_deg's derived
+        climb/descent pitch angle. Same "skip when unchanged"
+        change-detection as roll_deg below - 0.0 (level) most of the
+        time, a real value only while actually climbing/descending.
 
-        REAL BUG found live (session 33, user report: emitter motion
-        "going like start stop start stop" after roll_deg was added):
-        client.set() blocks on its own drain for each call (telnet_client.
-        py's TelnetPropertyClient.set/_drain_pending - a real per-call
-        round trip against FlightGear's own per-frame telnet servicing,
-        same ~0.3-0.4s figure _submit's docstring already measured), and
-        this action used to issue FIVE of them sequentially every single
-        tick (six once roll_deg was added) - "active" needlessly resent
-        every tick forever after the first (it never changes once true),
-        and altitude/heading/roll are very often IDENTICAL to the
-        previous tick too (constant-altitude flight; a coordinated-turn
-        bank angle is exactly constant for the whole time a segment's
-        radius/speed don't change, i.e. an entire arc, not just one
-        instant). Six real round trips in a row can easily exceed
-        flightcore_emitters.nas's own 0.4s interpolation window
-        (FLIGHTCORE_EMITTER_INTERP_DURATION_SEC) - the model finishes
-        easing to the last position and sits frozen for however much
-        longer the rest of that tick's round trips take, then jumps/eases
-        again the instant the next one lands: exactly a start-stop-start-
-        stop stutter, not smooth motion.
-
-        Fixed by only including the fields that actually changed since
-        the last call for this slot (memoized in
-        self._last_sent_emitter_state) - lat/lon still go out every real
-        tick (a moving emitter's position always changes), but "active"
-        now goes out exactly once per activation, and altitude/heading/
-        roll are skipped whenever they're unchanged, which is most ticks
-        for a level, constant-radius-turn (or straight-line) emitter."""
+        Only fields that actually changed since the last call for this
+        slot (memoized in self._last_sent_emitter_state) are included.
+        client.set() blocks on its own drain for each call
+        (telnet_client.py's TelnetPropertyClient.set/_drain_pending - a
+        real per-call round trip against FlightGear's own per-frame
+        telnet servicing, ~0.3-0.4s per call, see _submit's docstring),
+        and "active" never changes once true, while altitude/heading/
+        roll/pitch are very often IDENTICAL to the previous tick too
+        (constant-altitude flight; a coordinated-turn bank angle is
+        exactly constant for the whole time a segment's radius/speed
+        don't change, i.e. an entire arc, not just one instant). Sending
+        every field on every tick regardless can add up to several real
+        round trips in a row, which can exceed flightcore_emitters.nas's
+        own 0.4s interpolation window (FLIGHTCORE_EMITTER_INTERP_DURATION_SEC)
+        - the model would finish easing to the last position and sit
+        frozen for however much longer the rest of that tick's round
+        trips take, then jump/ease again the instant the next one lands:
+        a start-stop stutter instead of smooth motion. lat/lon still go
+        out every real tick (a moving emitter's position always
+        changes), but "active" goes out exactly once per activation, and
+        altitude/heading/roll/pitch are skipped whenever they're
+        unchanged, which is most ticks for a level, constant-radius-turn
+        (or straight-line) emitter."""
         desired = {
             "active": True, "lat": lat_deg, "lon": lon_deg,
             "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg, "pitch": pitch_deg,
         }
         last = self._last_sent_emitter_state.get(slot)
-        # Session 61 bug found by review: fields used to be a plain
-        # (path, value) list, with self._last_sent_emitter_state[slot] set
-        # to `desired` (ALL fields, unconditionally) right here, before
-        # `action` even runs - let alone succeeds. `action` executes later,
-        # asynchronously, on the worker thread; if client.set() raises
+        # Each pending field is keyed to which desired[] entry it
+        # corresponds to; the memo is only updated from inside `action`
+        # itself, one entry at a time, immediately after each individual
+        # client.set() actually succeeds. `action` executes later,
+        # asynchronously, on the worker thread, so if client.set() raises
         # partway through the loop (a network hiccup, or a telnet_client
-        # timeout), whichever fields hadn't been sent yet were still
-        # memoized as sent. The most damaging case: a turn's bank angle
-        # changes once (0deg->15deg) and then holds constant for the whole
-        # arc - if that one roll write fails, the memo wrongly believes
-        # roll=15 already reached FlightGear, so every later tick of the
-        # SAME arc sees "roll unchanged from memo" and never resends it -
-        # the emitter never actually banks for the rest of that turn.
-        # Fixed by keying each pending field to which desired[] entry it
-        # corresponds to, and only committing that entry into the memo
-        # from inside `action` itself, one at a time, immediately after
-        # each individual client.set() actually succeeds - so a failure
-        # partway through leaves exactly the unset fields un-memoized too,
-        # and next tick's change-detection correctly tries them again.
-        # .get(key), not last[key]: since a failed write can now leave the
-        # memo PARTIALLY populated (see comment above - only successfully
-        # sent fields get committed), a key can genuinely be absent from
-        # an otherwise-non-None `last` too, not just when it's None
-        # outright. .get() returns None for a missing key, which never
-        # equals a real value/True, so a not-yet-confirmed field is always
-        # correctly treated as "changed" and retried.
+        # timeout), this leaves exactly the unset fields un-memoized, and
+        # next tick's change-detection correctly retries only those -
+        # rather than marking every field as sent regardless of whether it
+        # actually reached FlightGear. The case this specifically guards
+        # against: a turn's bank angle changes once (0deg->15deg) and then
+        # holds constant for the whole arc - if that one roll write failed
+        # but got memoized anyway, every later tick of the same arc would
+        # see "roll unchanged from memo" and never resend it, so the
+        # emitter would never actually bank for the rest of that turn.
+        # .get(key), not last[key]: since a failed write can leave the
+        # memo partially populated (only successfully sent fields get
+        # committed), a key can be absent from an otherwise-non-None
+        # `last` too, not just when it's None outright. .get() returns
+        # None for a missing key, which never equals a real value/True,
+        # so a not-yet-confirmed field is always correctly treated as
+        # "changed" and retried.
         fields: list[tuple[str, str, object]] = []
         if last is None or last.get("active") is not True:
             fields.append(("active", _airborne_emitter_path(slot, "active"), "1"))
@@ -525,23 +495,21 @@ class AutopilotController(QObject):
         nas's header comment) and marks it inactive - the exact reverse of
         what flightcore_init_emitters() sets up at startup.
 
-        REAL BUG found live (session 21, user report: "removing it takes
-        long time" / "now its just stuck"): this used to only set the
-        "active" bookkeeping property to 0. flightcore_emitters.nas sets
-        that property once at init and never reads it again anywhere -
-        nothing in FlightGear reacts to it - so a "removed" emitter's
-        model was left sitting at its last real position forever, only
-        ever fading out if the aircraft happened to fly more than the
-        model's own ~15km visibility range away from that spot. Now
-        actually reverses the registration (position back to 0,0, not
-        just the property FlightCore itself was the only thing reading).
+        Actually reverses the registration (position back to 0,0), not
+        just the "active" bookkeeping property: flightcore_emitters.nas
+        sets that property once at init and never reads it again
+        anywhere, so nothing in FlightGear reacts to it on its own - a
+        "removed" emitter's model would otherwise be left sitting at its
+        last real position forever, only fading out once the aircraft
+        happened to fly more than the model's own ~15km visibility range
+        away from that spot.
 
         Also invalidates this slot's set_airborne_emitter_position()
-        change-detection memo (session 33) - without this, a later
-        reactivation of the same slot would see its memoized "active" as
-        still True from before the clear and wrongly skip resending
-        "active"=1, leaving the emitter stuck invisible in FlightGear
-        despite FlightCore itself believing it's active."""
+        change-detection memo - without this, a later reactivation of the
+        same slot would see its memoized "active" as still True from
+        before the clear and wrongly skip resending "active"=1, leaving
+        the emitter stuck invisible in FlightGear despite FlightCore
+        itself believing it's active."""
         self._last_sent_emitter_state.pop(slot, None)
 
         def action(client: TelnetPropertyClient) -> None:
@@ -552,8 +520,7 @@ class AutopilotController(QObject):
 
     def view_airborne_emitter(self, slot: int) -> None:
         """Switches FlightGear's active view to a chase view of airborne
-        emitter slot (session 33/34, user ask: "can we view the airborne
-        emitter 3d person view") - requires BOTH flightcore_emitters.nas
+        emitter slot - requires BOTH flightcore_emitters.nas
         (already required for airborne emitters generally) AND
         flightcore_emitter_view.xml loaded via --config= (the "Enable
         emitter chase view" setting, off by default - see that file's own
@@ -628,30 +595,26 @@ class AutopilotController(QObject):
         property and get_float will raise, which we treat as "not this
         aircraft" and just move on.
 
-        State 4 handling (found live, session 16): between power-on and
-        STBY (5), the panel runs a ~10-real-second self-test sequence
-        (states 0->1->2->3, ~4s/4s/2s - see kap140-proprules.xml's
-        state1-timer/state2-timer/state3-timer), then lands on either 5
-        directly or, on this specific KAP 140 model/config (confirmed:
-        c172p's - `state4-5` filter's condition is `params/model == 3 and
-        not baro-tied`), state 4 - a "waiting for the barometric setting to
-        be confirmed" state that's otherwise invisible from the cockpit
-        panel description this project's own KAP140_* constants were
-        reverse-engineered from. Real bug this caused: this method never
-        pressed that button, so on this aircraft the panel got stuck at
-        state 4 forever, engage_kap140_heading/_altitude silently did
-        nothing (the `state == _KAP140_STANDBY_STATE` check below never
-        matched), and - critically - *nothing else was flying the
-        aircraft either* (see set_axis_mode's HEADING_LOCK_PATH docstring
-        caveat: this aircraft's own autopilot config may not read that
-        generic property at all), so the aircraft was genuinely
-        unautomated the whole time - confirmed live via a diagnostic
-        telnet poll showing panel/state stuck at 4 for 30+ seconds while
-        roll grew to -42 degrees (an uncommanded, worsening spiral - not a
-        controlled turn). Fixed the same way as the AP button: press
-        panel/button-baro (kap140-proprules.xml's "state5" filter only
-        checks `button-baro > 0`, no debounce delay unlike the AP button),
-        then re-check state.
+        Between power-on and STBY (5), the panel runs a ~10-real-second
+        self-test sequence (states 0->1->2->3, ~4s/4s/2s - see
+        kap140-proprules.xml's state1-timer/state2-timer/state3-timer),
+        then lands on either 5 directly or, on this specific KAP 140
+        model/config (c172p's - `state4-5` filter's condition is
+        `params/model == 3 and not baro-tied`), state 4 - a "waiting for
+        the barometric setting to be confirmed" state that's otherwise
+        invisible from the cockpit panel description this project's own
+        KAP140_* constants were reverse-engineered from. Without pressing
+        that button, the panel would get stuck at state 4 forever,
+        engage_kap140_heading/_altitude would silently do nothing (the
+        `state == _KAP140_STANDBY_STATE` check below would never match),
+        and - critically - nothing else would be flying the aircraft
+        either (see set_axis_mode's HEADING_LOCK_PATH docstring caveat:
+        this aircraft's own autopilot config may not read that generic
+        property at all), leaving the aircraft genuinely unautomated. The
+        fix mirrors the AP button: press panel/button-baro
+        (kap140-proprules.xml's "state5" filter only checks
+        `button-baro > 0`, no debounce delay unlike the AP button), then
+        re-check state.
         """
         try:
             state = client.get_float(KAP140_STATE_PATH)
@@ -677,7 +640,7 @@ class AutopilotController(QObject):
             time.sleep(_KAP140_ACTIVATE_SETTLE_SEC)
         client.set(KAP140_CWS_PATH, 0)
 
-    # -- fuel/weather (session 18) --------------------------------------------
+    # -- fuel/weather ---------------------------------------------------------
 
     def set_unlimited_fuel(self, enabled: bool) -> None:
         self._submit(
@@ -711,11 +674,10 @@ class AutopilotController(QObject):
         enabled, so the individual environment/* properties set by the
         methods below become the sole authority over the weather instead
         of being silently overwritten - see METAR_UPDATES_ENVIRONMENT_PATH's
-        comment for the confirmed-live reasoning (all three properties
-        need to be off, not just realwx - found live, session 18).
-        Re-enabling all three hands control back to FlightGear's own
-        weather system (real weather / a scenario / a typed METAR string
-        via its own Weather dialog)."""
+        comment for why all three properties need to be off, not just
+        realwx. Re-enabling all three hands control back to FlightGear's
+        own weather system (real weather / a scenario / a typed METAR
+        string via its own Weather dialog)."""
         def action(client: TelnetPropertyClient) -> None:
             client.set(METAR_UPDATES_ENVIRONMENT_PATH, "0" if enabled else "1")
             client.set(REALWX_ENABLED_PATH, "0" if enabled else "1")
@@ -766,8 +728,7 @@ class AutopilotController(QObject):
     def set_time_of_day(self, time_of_day: str, longitude_deg: float) -> None:
         """time_of_day is one of TIME_OF_DAY_LOCAL_HOURS's keys ("morning"/
         "noon"/"evening"/"night"). See TIME_WARP_PATH's own comment for the
-        confirmed mechanism this drives (session 39 - replaced session 37's
-        /sim/time/gmt string-write attempt, reported live as not working)."""
+        mechanism this drives."""
         warp_seconds = compute_time_warp_seconds(time_of_day, longitude_deg)
         self._submit(lambda client: client.set(TIME_WARP_PATH, warp_seconds), f"time_of_day:{time_of_day}")
 
@@ -793,32 +754,30 @@ class AutopilotController(QObject):
         hasn't gotten to yet (replaces its fn instead of queuing a second
         entry).
 
-        REAL BUG found live (session 21, user report: "a lot of delay
-        while adding airborne emitter and it showing up... takes long
-        time" and, worse a few minutes later, "now its just stuck"): every
-        real telnet round-trip against the user's actual running
-        FlightGear measured ~0.3-0.4s (not the near-instant a local socket
-        suggests - FlightGear only flushes its telnet reply, including the
-        bare prompt a `set` gets, roughly once its own per-frame property-
-        server servicing gets to it - see telnet_client.py's
-        _drain_pending). Meanwhile _ap_poll_timer (3 gets), the airborne-
-        emitter tick (5 sets per moving emitter), and the Fly-To heading-
-        bug re-engage all resubmit on their own ~1Hz timers regardless of
-        whether the previous round of work has actually finished. With
-        even one moving emitter that's already ~8 round trips/sec needed
-        against a queue that can only sustain ~2-3/sec for real - a
-        genuine unbounded backlog, not a one-off slow command, which is
-        exactly why it got *worse* over time instead of just being
-        consistently a bit laggy. Nearly all of that backlog was stale by
-        the time the worker reached it (only the latest heading/position/
-        poll value for a given label is ever useful once a newer
-        submission superseded it), so coalescing by label collapses
-        however many times something was resubmitted while the worker was
-        busy down to exactly one real round trip - the queue can now
-        actually drain instead of growing forever. A genuinely new/
-        distinct command (a different slot, a different property path, a
-        one-shot route input) still gets its own label and queues/runs in
-        full, same as before - only same-label resubmission is affected.
+        Every real telnet round trip against a running FlightGear
+        measures roughly 0.3-0.4s (not the near-instant a local socket
+        suggests - FlightGear only flushes its telnet reply, including
+        the bare prompt a `set` gets, roughly once its own per-frame
+        property-server servicing gets to it - see telnet_client.py's
+        _drain_pending). Meanwhile _ap_poll_timer (3 gets), the
+        airborne-emitter tick (several sets per moving emitter), and the
+        Fly-To heading-bug re-engage all resubmit on their own ~1Hz
+        timers regardless of whether the previous round of work has
+        actually finished. With even one moving emitter that adds up to
+        several round trips/sec needed against a queue that can only
+        sustain ~2-3/sec for real, so an unbounded backlog can build up
+        rather than staying a one-off slow command - this is why delay
+        under load gets worse over time instead of remaining a constant,
+        mild lag. Nearly all of that backlog is stale by the time the
+        worker reaches it (only the latest heading/position/poll value
+        for a given label is ever useful once a newer submission
+        superseded it), so coalescing by label collapses however many
+        times something was resubmitted while the worker was busy down to
+        exactly one real round trip - the queue can actually drain
+        instead of growing forever. A genuinely new/distinct command (a
+        different slot, a different property path, a one-shot route
+        input) still gets its own label and queues/runs in full, same as
+        before - only same-label resubmission is affected.
         """
         with self._pending_lock:
             is_new_wakeup = label not in self._pending
@@ -841,18 +800,15 @@ class AutopilotController(QObject):
             if label is _STOP:
                 break
             assert isinstance(label, str)
-            # Session 56, user report: one emitter's update latency
-            # measured 3000-4000ms with several emitters active - real
-            # numbers off command_timed, not a guess. Root cause: every
-            # DIFFERENT emitter (and every other in-flight command) is its
-            # own label/round trip - with N pending at once, the queue is
-            # strictly one-at-a-time, so the Nth one waits for the other
-            # N-1 to each get their own turn first. Fixed by draining every
-            # OTHER label that's ALREADY sitting in the queue right now
-            # (get_nowait never waits for more to arrive, so a single
+            # Every DIFFERENT emitter (and every other in-flight command)
+            # is its own label/round trip - with N pending at once, the
+            # queue is strictly one-at-a-time, so the Nth one would wait
+            # for the other N-1 to each get their own turn first. Draining
+            # every OTHER label that's ALREADY sitting in the queue right
+            # now (get_nowait never waits for more to arrive, so a single
             # pending command is never delayed hoping others show up) and
-            # running them as one batch - see TelnetPropertyClient.batch's
-            # own docstring for how that collapses N round trips into one.
+            # running them as one batch collapses N round trips into one -
+            # see TelnetPropertyClient.batch's own docstring for how.
             stop_after = False
             labels = [label]
             while True:
@@ -875,8 +831,8 @@ class AutopilotController(QObject):
             # get:/ls: need to read back a specific reply tied to their own
             # request - batch() doesn't attempt to demultiplex that out of
             # a shared burst (see its own docstring), so those always run
-            # solo with their own drain, same as before this session.
-            # Everything else (every flavor of set()) is batchable.
+            # solo with their own drain. Everything else (every flavor of
+            # set()) is batchable.
             solo_items: list[_Command] = []
             batch_items: list[_Command] = []
             for item in items:

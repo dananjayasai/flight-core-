@@ -96,20 +96,19 @@ class _AxisModeRow(QWidget):
         self._value_widget.setValue(value)
 
     def set_mode_selection(self, name: str, target_value: float) -> None:
-        """Syncs this row's OWN dropdown+value fields to reflect a mode
-        engaged OUT-OF-BAND (Fly To / a SUT pattern engaging Heading Bug
-        or Speed Hold on this row's behalf, not the user pressing this
-        row's own Apply button) - session 41, user ask: "set it up
-        everything in the autopilot for the sut so people dont get
-        confused with whats happening". Without this, the dropdown stayed
-        wherever a human last left it (often "Off") even while the "FG:"
-        readout right next to it (set_live_lock_value, polled from
-        FlightGear's own real state) correctly showed the real engaged
-        mode - a real, confirmed source of "why does this say Off but
-        it's clearly doing something" confusion. blockSignals so this
-        never re-fires apply_clicked (would otherwise silently re-submit
-        the same command - harmless, but pointless and easy to mistake
-        for an infinite loop if it ever wasn't)."""
+        """Syncs this row's own dropdown and value fields to reflect a mode
+        engaged out-of-band (Fly To, or a SUT pattern, engaging Heading Bug
+        or Speed Hold on this row's behalf rather than the user pressing
+        this row's own Apply button).
+
+        Without this, the dropdown keeps showing whatever a human last left
+        it as (often "Off") even while the "FG:" readout next to it
+        (set_live_lock_value, polled from FlightGear's own state) correctly
+        shows the real engaged mode - an inconsistent display that reads as
+        "why does this say Off when it's clearly doing something".
+        blockSignals keeps this update from re-firing apply_clicked, which
+        would otherwise silently resubmit the same command - harmless, but
+        easy to mistake for a feedback loop."""
         index = self._mode_combo.findText(name)
         if index < 0:
             return

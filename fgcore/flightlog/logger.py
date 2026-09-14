@@ -41,15 +41,13 @@ class FlightLogger(QObject):
         self._queue.put(_STOP)
         self._thread.quit()
         if not self._thread.wait(2000):
-            # Session 61 - found by review: this return value (False if
-            # the thread hasn't actually finished within the timeout - a
-            # large pending flush against a slow disk, say) used to be
-            # silently discarded. Callers (MainWindow.closeEvent) proceed
-            # to close the marker store and force-stop FlightGear right
-            # after this returns either way - surfaced here so that if a
-            # session's ended_at/last samples ever go missing on a
-            # slow-disk shutdown, there's a real diagnostic trail instead
-            # of a silent gap.
+            # wait() returns False if the thread hasn't actually finished
+            # within the timeout (e.g. a large pending flush against a
+            # slow disk). Callers (MainWindow.closeEvent) proceed to close
+            # the marker store and force-stop FlightGear right after this
+            # returns either way, so this is surfaced as a diagnostic:
+            # without it, a session's ended_at/last samples going missing
+            # on a slow-disk shutdown would leave no trail at all.
             self.error.emit(
                 "Flight logger did not shut down within 2s - a pending write may not have finished."
             )
@@ -71,13 +69,13 @@ class FlightLogger(QObject):
         regardless of whether a session is actually being logged right
         now - silently dropped below if not, same as an ordinary
         telemetry sample would be. See MainWindow._log_emitter_snapshot
-        for the call site (the airborne-emitter tick, ~4Hz). bank_deg
-        added session 33 - fgcore.mapping.emitters.compute_bank_deg's
-        coordinated-turn bank angle, 0 for anything not currently turning
-        (including every non-airborne emitter kind). pitch_deg/vertical_
-        speed_fps added session 62/63 - step_altitude_ft_toward's real
-        climb/descent rate and compute_pitch_deg's derived angle from it,
-        same "0 for anything not doing that" rule."""
+        for the call site (the airborne-emitter tick, ~4Hz). bank_deg is
+        fgcore.mapping.emitters.compute_bank_deg's coordinated-turn bank
+        angle, 0 for anything not currently turning (including every
+        non-airborne emitter kind). pitch_deg/vertical_speed_fps are
+        step_altitude_ft_toward's real climb/descent rate and
+        compute_pitch_deg's derived angle from it, same "0 for anything
+        not doing that" rule."""
         self._queue.put(("emitter_snapshot", (wall_time, entries)))
 
     def log_pattern_event(
@@ -90,10 +88,10 @@ class FlightLogger(QObject):
         event: str,
     ) -> None:
         """A pattern starting or stopping, for the SUT (marker_id=None) or
-        a specific airborne emitter (session 60 - see database.py's
-        pattern_events table for why this exists). Written immediately by
-        _run below rather than buffered with the sample/emitter_snapshot
-        batches - see insert_pattern_event's own docstring."""
+        a specific airborne emitter (see database.py's pattern_events
+        table for why this exists). Written immediately by _run below
+        rather than buffered with the sample/emitter_snapshot batches -
+        see insert_pattern_event's own docstring."""
         self._queue.put(("pattern_event", (wall_time, marker_id, source_name, pattern_kind, dims_text, event)))
 
     def _run(self) -> None:
@@ -126,13 +124,13 @@ class FlightLogger(QObject):
                 item = None
 
             if item is _STOP:
-                # Session 61 bug found by review: a failure in this final
-                # flush/end_session (e.g. the disk filled up, or a locked
-                # WAL file) used to propagate straight out of _run and
-                # silently kill the thread - conn.close() below never ran,
-                # and nothing ever told the GUI why. Reported instead of
-                # left to crash the thread; still breaks out either way
-                # since there's nothing left queued for a dead session.
+                # A failure in this final flush/end_session (e.g. the disk
+                # filled up, or a locked WAL file) is reported via the
+                # error signal rather than left to propagate out of _run
+                # and kill the thread silently (which would skip
+                # conn.close() below and never tell the GUI why). Still
+                # breaks out either way since there's nothing left queued
+                # for a dead session.
                 try:
                     flush()
                     if session_id is not None:
@@ -143,34 +141,26 @@ class FlightLogger(QObject):
 
             if item is not None:
                 kind, payload = item
-                # Session 61 bug found by review: every branch below used
-                # to run unguarded - any exception raised by a real DB
-                # write (disk full, a locked file, any other write
-                # failure) propagated straight out of _run and silently
-                # killed this whole background thread. The GUI kept
-                # showing "Logging session #N..." forever (no session_
-                # ended ever fired), Stop just re-queued a _STOP nothing
-                # was left running to process, and nothing ever reached
-                # the user's Console via the `error` signal - exactly the
-                # "exception in a background thread silently kills it"
-                # class of bug. Now reported AND the loop keeps running
-                # (dropping just this one item, not the whole logger) -
-                # matches how the initial database.connect() failure just
-                # above already reports rather than crashing.
+                # Every branch below runs guarded: an exception raised by
+                # a real DB write (disk full, a locked file, any other
+                # write failure) is reported via the `error` signal and
+                # the loop keeps running (dropping just this one item, not
+                # the whole logger), rather than propagating out of _run
+                # and silently killing this background thread - matching
+                # how the initial database.connect() failure above already
+                # reports rather than crashing.
                 try:
                     if kind == "start_session":
                         flush()
                         if session_id is not None:
-                            # Session 61 bug found by review: a second
-                            # start_session while one was already open
-                            # (e.g. a double-click on Start Logging before
-                            # the GUI's own button got disabled) used to
-                            # silently abandon the first session with
-                            # ended_at left NULL forever - end_session's
-                            # own sibling branch already guards this same
-                            # case, this one just never did. Auto-ends the
-                            # still-open one first so every session this
-                            # logger ever creates gets a real ended_at.
+                            # Auto-ends a still-open session before
+                            # starting a new one (e.g. a double-click on
+                            # Start Logging before the GUI's own button
+                            # got disabled) so every session this logger
+                            # creates gets a real ended_at instead of one
+                            # being silently abandoned with ended_at left
+                            # NULL forever - the same guard end_session's
+                            # own sibling branch below applies.
                             database.end_session(conn, session_id, time.time())
                             self.session_ended.emit(session_id)
                         session_id = database.start_session(conn, payload, time.time())

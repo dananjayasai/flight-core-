@@ -12,8 +12,7 @@ manual lat/lon/altitude/heading/speed, a waypoint-route mode (custom
 points or a generated circle/racetrack/figure-8 pattern - see
 fgcore/mapping/emitters.py's advance_along_route/generate_*_waypoints),
 and a live readout that keeps updating while the dialog stays open
-(non-modal, unlike a typical Qt dialog) - the "can also be viewed" half of
-what was asked for.
+(non-modal, unlike a typical Qt dialog).
 """
 
 import time
@@ -58,21 +57,17 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 _TABLE_COLUMNS = (
     "#", "Type", "Name", "Lat", "Lon", "Altitude (ft)", "Heading (deg)", "Speed (kt)", "Range (km)", "AOA (deg)",
     "Roll (deg)", "Pitch (deg)", "Turn Radius (km)",
-    # Session 55, user ask: "i want to know the delay in ms of data shown
-    # live... for emitters and sut seperately" - real per-emitter telnet
-    # round-trip time (how long the last position push actually took) and
-    # how long ago that was (only meaningful for an airborne emitter that
-    # has actually had a position pushed at least once - "--" for a
-    # static/marine/ship row, which never goes through telnet at all).
+    # Per-emitter telnet round-trip time (how long the last position push
+    # actually took) and how long ago that was - only meaningful for an
+    # airborne emitter that has had a position pushed at least once; "--"
+    # for a static/marine/ship row, which never goes through telnet at all.
     "Update RTT (ms)", "Data Age (ms)",
-    # Session 60, user ask: "when the pattern started and stopped for each
-    # emitters and SUT aswell it should be shown live" - before this, an
-    # emitter's own running pattern was only visible by switching to the
-    # Patterns tab; now it's readable right here alongside everything else
-    # about that emitter. "--" for a static/marine/ship row or an airborne
-    # emitter with no tagged pattern (manual control, or a plain hand-built
-    # route - see MainWindow._on_pattern_start_requested's own comment on
-    # what "tagged" means).
+    # Shows the running pattern for an emitter right here, alongside its
+    # other live data, instead of requiring a switch to the Patterns tab.
+    # "--" for a static/marine/ship row or an airborne emitter with no
+    # tagged pattern (manual control, or a plain hand-built route - see
+    # MainWindow._on_pattern_start_requested's own comment on what
+    # "tagged" means).
     "Pattern",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
@@ -180,16 +175,12 @@ class _PatternGeneratorDialog(QDialog):
 
 
 class WaypointAltitudeSpeedDialog(QDialog):
-    """Session 37, user ask: "with the help of right click we should be
-    able to set custom waypoints for the airborne emitters and also have
-    another option where it will ask for what speed altitude should we
-    set for it to move". The control dialog's own Altitude/Speed fields
-    were already editable there before Start Route was pressed, but only
-    if the user noticed and changed them - this makes the choice explicit
-    at the exact moment a waypoint is added via the map's right-click "Add
-    Route Waypoint To", the same "ask right when it's needed" pattern
-    MapPatternParamsDialog (session 36) already established for starting a
-    pattern. Cancel adds nothing, same convention that dialog uses too.
+    """Prompts for altitude/speed at the moment a waypoint is added via the
+    map's right-click "Add Route Waypoint To", rather than relying on
+    whatever the control dialog's Altitude/Speed spin boxes already happen
+    to hold - the same "ask right when it's needed" pattern
+    MapPatternParamsDialog uses for starting a pattern. Cancel adds nothing,
+    the same convention that dialog uses too.
 
     Altitude applies to just the new waypoint (the route table already has
     its own per-row Altitude column); speed applies to the WHOLE route
@@ -227,8 +218,7 @@ class WaypointAltitudeSpeedDialog(QDialog):
 
 
 class AirborneEmitterControlDialog(QDialog):
-    """Manual position/heading/speed control (unchanged from the old
-    _AirborneEmitterEditDialog this replaces) plus a waypoint-route mode
+    """Manual position/heading/speed control plus a waypoint-route mode
     and a live readout - non-modal (show(), not exec()) so it can stay
     open and keep updating while the emitter moves, instead of blocking
     until closed like a typical Qt dialog."""
@@ -237,10 +227,9 @@ class AirborneEmitterControlDialog(QDialog):
     route_set = Signal(int, list, bool, float)  # marker_id, waypoints, repeat, speed_kt
     route_start_requested = Signal(int)
     route_stop_requested = Signal(int)
-    # Chase view (session 33/34) - view_requested carries this dialog's own
-    # marker_id; stop_viewing_requested has no target since it just
-    # switches FlightGear back to its normal view regardless of which
-    # emitter (if any) was being viewed.
+    # view_requested carries this dialog's own marker_id; stop_viewing_
+    # requested has no target since it just switches FlightGear back to
+    # its normal view regardless of which emitter (if any) was being viewed.
     view_requested = Signal(int)
     stop_viewing_requested = Signal()
 
@@ -254,7 +243,7 @@ class AirborneEmitterControlDialog(QDialog):
         # would leave a hidden-but-alive QDialog behind indefinitely.
         self.setAttribute(Qt.WA_DeleteOnClose)
 
-        # -- Manual position/heading/speed (same fields/behavior as before) --
+        # -- Manual position/heading/speed --
         def spin(minimum, maximum, decimals, value):
             s = QDoubleSpinBox()
             s.setRange(minimum, maximum)
@@ -334,12 +323,11 @@ class AirborneEmitterControlDialog(QDialog):
         live_layout = QVBoxLayout(live_group)
         live_layout.addWidget(self._live_label)
 
-        # Chase view (session 33/34, user ask: "can we view the airborne
-        # emitter 3d person view") - experimental, requires the Emitters
-        # panel's "Enable emitter chase view" setting AND FlightGear
-        # having been launched via FlightCore's own launcher (see that
-        # setting's own tooltip) - a no-op otherwise, same as every other
-        # airborne-emitter telnet command without its prerequisite set up.
+        # Chase view is experimental: it requires the Emitters panel's
+        # "Enable emitter chase view" setting AND FlightGear having been
+        # launched via FlightCore's own launcher (see that setting's own
+        # tooltip) - a no-op otherwise, same as every other airborne-emitter
+        # telnet command without its prerequisite set up.
         view_btn = QPushButton("View This Emitter (3rd Person)")
         view_btn.setToolTip(
             "Experimental - requires \"Enable emitter chase view\" (Emitters panel setup) and "
@@ -431,9 +419,8 @@ class AirborneEmitterControlDialog(QDialog):
         last_update_rtt_ms: float | None = None, data_age_sec: float | None = None,
     ) -> None:
         text = f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
-        # Bank/turn radius (session 33, user ask: the emitter "should be
-        # like real aircraft... roll") - only shown while actually turning,
-        # a constant "Bank 0" on every straight leg would just be noise.
+        # Bank/turn radius is only shown while actually turning - a constant
+        # "Bank 0" on every straight leg would just be noise.
         turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt)
         if turn_radius_km is not None:
             text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{turn_radius_km:.2f} km)"
@@ -441,11 +428,10 @@ class AirborneEmitterControlDialog(QDialog):
             text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
             if distance_to_next_km is not None:
                 text += f" - {distance_to_next_km:.2f} km to next"
-        # Session 55, user ask: "i want to know the delay in ms of data
-        # shown live... for emitters and sut seperately" - the real telnet
-        # round-trip time this emitter's last position push actually took,
-        # plus how long ago that was (both None until the first push - see
-        # MainWindow._register_airborne_emitter's own comment).
+        # Real telnet round-trip time this emitter's last position push
+        # actually took, plus how long ago that was (both None until the
+        # first push - see MainWindow._register_airborne_emitter's own
+        # comment).
         if last_update_rtt_ms is not None:
             text += f"\nLast update: {last_update_rtt_ms:.0f} ms round-trip"
             if data_age_sec is not None:
@@ -465,8 +451,8 @@ class EmittersPanel(QWidget):
     airborne_route_set = Signal(int, list, bool, float)
     airborne_route_start = Signal(int)
     airborne_route_stop = Signal(int)
-    # Chase view (session 33/34) - relayed straight through from whichever
-    # control dialog's own view_requested/stop_viewing_requested fired.
+    # Relayed straight through from whichever control dialog's own
+    # view_requested/stop_viewing_requested fired.
     airborne_emitter_view_requested = Signal(int)
     airborne_emitter_view_stop_requested = Signal()
 
@@ -480,14 +466,13 @@ class EmittersPanel(QWidget):
         # it, if any - push_live_update() looks a dialog up here rather
         # than MainWindow needing to track dialog instances itself.
         self._open_control_dialogs: dict[int, AirborneEmitterControlDialog] = {}
-        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
-        # owns (see fgcore/mapping/emitter_identity.py's own module
-        # docstring for why this is one shared instance, not a color this
-        # panel would otherwise have to compute independently from
-        # map_view.py's own copy). None until MainWindow calls
-        # set_identity_registry right after constructing both - every "#"
-        # cell just shows a plain row number until then, same as before
-        # this session.
+        # The single shared EmitterIdentityRegistry MainWindow owns (see
+        # fgcore/mapping/emitter_identity.py's own module docstring for why
+        # this is one shared instance, not a color this panel would
+        # otherwise have to compute independently from map_view.py's own
+        # copy). None until MainWindow calls set_identity_registry right
+        # after constructing both - every "#" cell just shows a plain row
+        # number until then.
         self._identity_registry: EmitterIdentityRegistry | None = None
 
         # -- FlightGear setup (needed once, for the airborne emitter
@@ -500,12 +485,11 @@ class EmittersPanel(QWidget):
         )
         browse_btn = QPushButton("Browse...")
         browse_btn.clicked.connect(self._on_browse_fg_home)
-        # Model path (session 33, user ask: "can we use the jaguar model
-        # itself or any other custom model") - a path FlightGear can
-        # resolve to a model .xml, relative to FG_ROOT (e.g. an aircraft's
-        # own "Aircraft/jaguar/Models/jaguar.xml", or a stock model like
-        # the default below). Applies to every emitter slot uniformly -
-        # see flightcore_emitters.nas's own FLIGHTCORE_EMITTER_MODEL_PATH
+        # Model path: a path FlightGear can resolve to a model .xml,
+        # relative to FG_ROOT (e.g. an aircraft's own
+        # "Aircraft/jaguar/Models/jaguar.xml", or a stock model like the
+        # default below). Applies to every emitter slot uniformly - see
+        # flightcore_emitters.nas's own FLIGHTCORE_EMITTER_MODEL_PATH
         # comment for why a per-emitter choice would need a much larger
         # redesign. Written into the installed script by "Install Emitter
         # Control Script" below, not live-settable - needs a re-install +
@@ -524,29 +508,26 @@ class EmittersPanel(QWidget):
         )
         install_btn.clicked.connect(self.install_script_requested)
 
-        # Chase view (session 33/34, user ask: "can we view the airborne
-        # emitter 3d person view") - off by default, since unlike the
-        # Nasal script above, this specific mechanism (a custom FlightGear
-        # view loaded via --config=) hasn't been confirmed live yet. Only
-        # takes effect when FlightGear is launched via FlightCore's own
-        # Flight tab launcher (adds the --config= flag there) - an
-        # externally-started FlightGear won't pick this up.
+        # Chase view is off by default: unlike the Nasal script above, this
+        # mechanism (a custom FlightGear view loaded via --config=) is
+        # experimental. Only takes effect when FlightGear is launched via
+        # FlightCore's own Flight tab launcher (adds the --config= flag
+        # there) - an externally-started FlightGear won't pick this up.
         self._chase_view_checkbox = QCheckBox(
             "Enable emitter chase view (experimental - only if FlightGear is launched via FlightCore)"
         )
         self._chase_view_checkbox.toggled.connect(self.emitter_chase_view_enabled_changed)
 
-        # Session 57, user ask: "we need 15 ms or even less per emitter" -
-        # even a perfectly batched telnet round trip (session 56's fix)
-        # still costs FlightGear's own real per-command service delay
-        # (~0.3-0.4s) - getting meaningfully below that needs a fire-and-
-        # forget UDP channel instead of a request/response one (see
+        # Even a perfectly batched telnet round trip still costs
+        # FlightGear's own real per-command service delay (~0.3-0.4s) -
+        # getting meaningfully below that needs a fire-and-forget UDP
+        # channel instead of a request/response one (see
         # fgcore/protocol/flightcore_emitter_feed.xml's own header comment
-        # for the full story). Off by default, same as chase view above -
-        # not yet confirmed live, and needs the same one-time install +
-        # FlightGear restart (this checkbox's own setting only takes
-        # effect on the NEXT connect, and the --generic= flag it adds only
-        # takes effect on the NEXT FlightGear launch).
+        # for the full story). Off by default, same as chase view above,
+        # and needs the same one-time install + FlightGear restart (this
+        # checkbox's own setting only takes effect on the NEXT connect, and
+        # the --generic= flag it adds only takes effect on the NEXT
+        # FlightGear launch).
         self._emitter_feed_checkbox = QCheckBox(
             "Enable fast emitter position feed (UDP, experimental - lower latency than telnet)"
         )
@@ -597,10 +578,10 @@ class EmittersPanel(QWidget):
         for col in range(3, len(_TABLE_COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
-        # -- "select all the custom flights being added" - every airborne
-        # emitter currently flying a route, at a glance, without opening
-        # each one's control dialog individually (session 13). Double-click
-        # a row to open/raise that emitter's dialog, same as the main table.
+        # Lists every airborne emitter currently flying a route at a glance,
+        # without opening each one's control dialog individually.
+        # Double-click a row to open/raise that emitter's dialog, same as
+        # the main table.
         active_routes_hint = QLabel("Every airborne emitter currently flying a route (custom waypoints or a generated pattern). Double-click to control.")
         active_routes_hint.setWordWrap(True)
         active_routes_hint.setObjectName("hoverReadout")
@@ -620,7 +601,7 @@ class EmittersPanel(QWidget):
         active_routes_layout.addWidget(active_routes_hint)
         active_routes_layout.addWidget(self._active_routes_table)
 
-        # -- emitter-to-emitter cross-reference (session 16) - range/bearing/
+        # -- emitter-to-emitter cross-reference - range/bearing/
         # AOA between any PAIR of emitters, not just aircraft-to-emitter
         # (which the main table above already covers). "AOA from"
         # columns are blank for a static/marine/ship emitter on that side
@@ -694,16 +675,12 @@ class EmittersPanel(QWidget):
         control dialog pre-filled with the real last-known values instead
         of placeholder defaults.
 
-        Session 54 perf fix: called from MainWindow._on_sample, i.e. once
-        per telemetry packet (10Hz default) - with several airborne
-        emitters active this used to call QTableWidgetItem(...) for every
-        cell of every row on every single call (a full table teardown/
-        rebuild 10 times a second, scaling with emitter count), which is
-        exactly the "scrolling becomes slow... controls respond with
-        noticeable delay" lag reported with ~8 emitters live. Now updates
-        each cell in place via _set_cell (a no-op when the text/color
-        hasn't actually changed) and only resizes the table when the row
-        count itself changed, instead of unconditionally on every call."""
+        Called from MainWindow._on_sample, i.e. once per telemetry packet
+        (10Hz default). Rebuilding every QTableWidgetItem for every cell on
+        every call would scale badly with emitter count, so each cell is
+        updated in place via _set_cell (a no-op when the text/color hasn't
+        actually changed), and the table is only resized when the row count
+        itself changed rather than unconditionally on every call."""
         airborne_state = airborne_state or {}
         self._airborne_state = airborne_state
         self._readings = readings
@@ -718,10 +695,8 @@ class EmittersPanel(QWidget):
                 else None
             )
             # "#" column: the persistent "E<n>" identity badge for an
-            # airborne emitter with one assigned (session 54, user ask:
-            # "Unique ID/number... combine emitter ID + name + color" -
-            # not color alone), a plain 1-based row number for everything
-            # else (unchanged from before this session).
+            # airborne emitter with one assigned, a plain 1-based row
+            # number for everything else.
             set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
             set_cell(self._table, row, 1, marker.kind.display_name)
             set_cell(self._table, row, 2, marker.name)
@@ -732,21 +707,16 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 7, f"{state['speed_kt']:.0f}" if state else "--")
             set_cell(self._table, row, 8, f"{reading.range_km:.2f}")
             set_cell(self._table, row, 9, f"{reading.aoa_deg:+.1f}")
-            # Roll/turn radius (session 33's bank_deg, session 37's own
-            # user ask: "roll pitch and turn radius of all emitters being
-            # added" as first-class columns here, not only in a control
-            # dialog's text blob) - only meaningful for an airborne emitter
-            # actually flying a route/pattern (bank_deg is always 0 for a
-            # manually-driven or stationary one, which reads identically to
-            # "not turning right now", a correct answer either way).
-            # Session 62, user ask: "see how sut is giving data i want it
-            # to be realistic like that for emitters" - Pitch used to be
-            # an explicit hardcoded 0.0 (emitters had no climb/descend
-            # concept in this app at all before this session). Now a
-            # genuinely derived value from state["pitch_deg"] (see
+            # Roll/turn radius are first-class columns here (not only in a
+            # control dialog's text blob) but are only meaningful for an
+            # airborne emitter actually flying a route/pattern - bank_deg is
+            # always 0 for a manually-driven or stationary one, which reads
+            # identically to "not turning right now", a correct answer
+            # either way. Pitch is a genuinely derived value from
+            # state["pitch_deg"] (see
             # fgcore.mapping.emitters.compute_pitch_deg's own docstring) -
-            # still 0.0 for level flight, but a real, changing number
-            # while climbing/descending toward a newly-edited altitude.
+            # 0.0 for level flight, and a real, changing number while
+            # climbing/descending toward a newly-edited altitude.
             bank_deg = state.get("bank_deg", 0.0) if state else None
             pitch_deg = state.get("pitch_deg", 0.0) if state else None
             speed_kt = state.get("speed_kt", 0.0) if state else 0.0
@@ -754,7 +724,7 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
             set_cell(self._table, row, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
             set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
-            # Session 55 - real telnet round-trip latency (see
+            # Real telnet round-trip latency (see
             # MainWindow._on_command_timed) - "--" for a static/marine/
             # ship row (state is None - never goes through telnet at all)
             # or an airborne row that hasn't had its first position push
@@ -764,8 +734,8 @@ class EmittersPanel(QWidget):
             data_age_ms = (time.time() - last_update_wall_time) * 1000.0 if last_update_wall_time is not None else None
             set_cell(self._table, row, 13, f"{rtt_ms:.0f}" if rtt_ms is not None else "--")
             set_cell(self._table, row, 14, f"{data_age_ms:.0f}" if data_age_ms is not None else "--")
-            # Session 60 - live "is a pattern running" readout (see this
-            # column's own header comment). Running iff it's tagged AND
+            # Live "is a pattern running" readout (see this column's own
+            # header comment). Running iff it's tagged AND
             # actually moving (speed_kt > 0) - a Stop Pattern click zeroes
             # speed_kt but leaves the tag in place (see _on_airborne_route_
             # stop) so the row can still say WHICH pattern it was, just
@@ -828,30 +798,29 @@ class EmittersPanel(QWidget):
 
     def open_control_dialog_for_marker(self, marker_id: int) -> None:
         """Public entry point for opening/raising marker_id's live control
-        dialog from outside this panel - used by PatternsPanel (session 15)
-        so double-clicking a row there reaches the same one-dialog-per-
-        emitter behavior as double-clicking a row in either table above,
-        without PatternsPanel needing its own copy of the dialog-opening
-        logic or direct access to this panel's private state."""
+        dialog from outside this panel - used by PatternsPanel so
+        double-clicking a row there reaches the same one-dialog-per-emitter
+        behavior as double-clicking a row in either table above, without
+        PatternsPanel needing its own copy of the dialog-opening logic or
+        direct access to this panel's private state."""
         marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
         if marker is not None:
             self._open_control_dialog(marker)
 
     def refresh_active_routes(self, active_routes: list[dict]) -> None:
-        """"Select all the custom flights being added" - a live, at-a-
-        glance list of every airborne emitter currently flying a route
-        (custom waypoints or a generated pattern), without needing to open
-        each one's control dialog individually. active_routes is a list of
-        {"marker_id", "name", "route_index", "route_len", "speed_kt",
-        "repeat", "distance_to_next_km"} dicts, rebuilt by MainWindow every
-        airborne-emitter tick (1Hz) - empty when nothing's currently on an
-        active route."""
+        """Populates a live, at-a-glance list of every airborne emitter
+        currently flying a route (custom waypoints or a generated pattern),
+        without needing to open each one's control dialog individually.
+        active_routes is a list of {"marker_id", "name", "route_index",
+        "route_len", "speed_kt", "repeat", "distance_to_next_km"} dicts,
+        rebuilt by MainWindow every airborne-emitter tick (1Hz) - empty
+        when nothing's currently on an active route."""
         self._active_routes = active_routes
-        # Session 54 perf fix - see refresh()'s own docstring for why
-        # in-place cell updates + a row-count guard replace an
-        # unconditional full rebuild here too (this table is rebuilt every
-        # airborne-emitter tick, 4Hz - see _AIRBORNE_EMITTER_TICK_INTERVAL_MS
-        # - regardless of the 10Hz table above).
+        # See refresh()'s own docstring for why in-place cell updates + a
+        # row-count guard replace an unconditional full rebuild here too
+        # (this table is rebuilt every airborne-emitter tick, 4Hz - see
+        # _AIRBORNE_EMITTER_TICK_INTERVAL_MS - regardless of the 10Hz table
+        # above).
         if self._active_routes_table.rowCount() != len(active_routes):
             self._active_routes_table.setRowCount(len(active_routes))
         for row, entry in enumerate(active_routes):
@@ -870,10 +839,10 @@ class EmittersPanel(QWidget):
         compute_emitter_cross_readings(). One row per unordered pair of
         emitters currently on the map.
 
-        Session 54 perf fix: this table grows O(n^2) with emitter count (28
-        rows at 8 emitters) - the worst case for an unconditional per-cell
-        rebuild, so this is the biggest single beneficiary of _set_cell's
-        in-place updates below."""
+        This table grows O(n^2) with emitter count (28 rows at 8 emitters) -
+        the worst case for an unconditional per-cell rebuild, so this is
+        the biggest single beneficiary of _set_cell's in-place updates
+        below."""
         if self._cross_table.rowCount() != len(cross_readings):
             self._cross_table.setRowCount(len(cross_readings))
         for row, reading in enumerate(cross_readings):
@@ -893,14 +862,11 @@ class EmittersPanel(QWidget):
         """marker_id -> name for every currently-placed airborne emitter,
         regardless of whether its control dialog happens to be open - the
         provider MapView polls (see set_route_waypoint_targets_provider)
-        to populate its right-click "Add Route Waypoint To" menu. Used to
-        require a dialog to already be open to be a target (real gap found
-        live: the user reasonably expected to add a route waypoint to any
-        airborne emitter from the map, the same way "Add Waypoint Here"
-        works for the main aircraft, without a separate manual step of
-        opening that emitter's dialog first) - add_route_waypoint below
-        now opens the dialog itself on demand, so listing every airborne
-        emitter here (not just ones already open) is safe."""
+        to populate its right-click "Add Route Waypoint To" menu. Lists
+        every airborne emitter regardless of dialog state, matching how
+        "Add Waypoint Here" works for the main aircraft - add_route_waypoint
+        below opens the dialog itself on demand, so listing an emitter here
+        whose dialog isn't open yet is safe."""
         return {
             reading.marker.id: reading.marker.name
             for reading in self._readings
@@ -917,13 +883,12 @@ class EmittersPanel(QWidget):
         matter which of the three places (this table, Active Routes,
         or now the map) opened it.
 
-        Session 37 - now pops WaypointAltitudeSpeedDialog first (see its
-        own docstring for why), pre-filled from the control dialog's
-        current Altitude/Speed values rather than silently reusing them
-        unasked. Cancelling that prompt adds nothing, same as dismissing
-        the map's right-click menu itself would - the dialog is still
-        raised either way so the user can see/edit the route by hand if
-        they cancelled on purpose."""
+        Pops WaypointAltitudeSpeedDialog first (see its own docstring for
+        why), pre-filled from the control dialog's current Altitude/Speed
+        values rather than silently reusing them unasked. Cancelling that
+        prompt adds nothing, same as dismissing the map's right-click menu
+        itself would - the dialog is still raised either way so the user
+        can see/edit the route by hand if they cancelled on purpose."""
         self.open_control_dialog_for_marker(marker_id)
         dialog = self._open_control_dialogs.get(marker_id)
         if dialog is None:

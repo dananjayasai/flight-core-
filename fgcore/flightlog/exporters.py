@@ -2,23 +2,16 @@
 
 The SQLite database is the source of truth (see database.py); these are
 one-shot conversions run on demand from the GUI's "Export" buttons, not
-part of the live logging path.
+part of the live logging path. Every format exports three logical groups
+of data, all drawn from tables the live logging path already populates
+(telemetry_samples/emitter_samples's roll_deg/turn_radius_ft/bank_deg,
+pattern_events):
 
-Session 37, user ask: "we should be able to see the... turn radius of all
-the emitters", "can we seperately log the turn radius like when the flight
-starts to turn we should be able to analyze that with all the data from SUT
-and airborne emitters", and "the seperate logging for the turning radius...
-should be logged in a diffrent slide [sheet] of the excel". Two things
-added to satisfy this without touching the live logging path at all (the
-already-logged telemetry_samples/emitter_samples tables already carry
-everything needed - roll_deg/turn_radius_ft for the SUT since before this
-session, bank_deg for emitters since session 33):
-
-1. An "Emitters" sheet/section - emitter_samples was logged but never
-   actually exported anywhere before this (a real, if narrow, gap - Excel
-   was the only format that even had a Workbook to add a second sheet to,
-   so it went unnoticed until this specific ask made someone look for it).
-2. A "Turn Analysis" sheet/section - the SAME two tables' rows, filtered
+1. The main telemetry table/sheet.
+2. An "Emitters" sheet/section, so airborne-emitter samples (logged
+   alongside the SUT's own telemetry) are actually exported somewhere,
+   not just captured in the database.
+3. A "Turn Analysis" sheet/section - the SUT and emitter rows filtered
    down to only the moments something was actually turning (SUT:
    turn_radius_ft is not null, i.e. already exceeds telemetry.py's own
    |roll| >= 1 degree threshold; emitters: bank_to_turn_radius_km returns a
@@ -29,15 +22,14 @@ session, bank_deg for emitters since session 33):
    the interesting parts.
 
 Excel genuinely supports multiple named sheets, so it gets the full
-3-sheet treatment. CSV/plain text are single-table formats - rather than
-silently dropping the emitter/turn data for those (or awkwardly cramming
-unrelated column sets into one file), each writes its own companion file
-(<name>_emitters.csv, <name>_turns.csv) alongside the main one, so the same
-data is still available, just as separate files instead of separate sheets
-- exactly the tradeoff the user's own ask anticipated ("if we can have the
-same cleanliness as excel... do it or else the user has to know what is
-different"), surfaced back through ExportResult so the GUI can tell the
-user exactly what was written.
+multi-sheet treatment (Telemetry, one sheet per emitter, Pattern Events,
+Turn Analysis). CSV/plain text are single-table formats, so rather than
+dropping the emitter/turn/pattern data or cramming unrelated column sets
+into one file, each writes its own companion file (<name>_emitter_*.csv,
+<name>_turns.csv, <name>_patterns.csv) alongside the main one, so the same
+data is available as separate files instead of separate sheets. What was
+actually written is surfaced back through ExportResult so the GUI can
+tell the user exactly what got produced.
 """
 
 import csv
@@ -52,16 +44,15 @@ from openpyxl import Workbook
 from fgcore.flightlog import database
 from fgcore.mapping.emitters import bank_to_turn_radius_km
 
-# Session 54, user ask: "Remove the wall time, fuel and on ground we dont
-# need that to be logged wasting resources" - trimmed from the exported
-# report's own column set specifically (this tuple), NOT from the
-# underlying telemetry_samples schema/live logging path (database.py,
+# Deliberately narrower than the telemetry_samples schema: wall_time,
+# fuel_lbs, and on_ground are omitted from the exported report's column
+# set, NOT from the underlying schema/live logging path (database.py,
 # logger.py) - wall_time there is what session Replay's own time-based
 # playback is built on (see ReplayTransportBar/MainWindow's replay tick),
 # so removing it from the database would break replay entirely. sim_time_
 # sec already gives every exported row its own time reference, so
-# wall_time added little for a human reading the report; fuel_lbs/
-# on_ground were rarely relevant to the turn/pattern analysis this export
+# wall_time adds little for a human reading the report; fuel_lbs/
+# on_ground are rarely relevant to the turn/pattern analysis this export
 # exists for. All three fields are still recorded and still fully
 # available (e.g. via the Property Tree panel or a direct look at the
 # session's own .sqlite3 file) - only the exported report is decluttered.
@@ -90,24 +81,19 @@ EMITTER_EXPORT_COLUMNS = (
 # Shared schema for the Turn Analysis sheet/file - one row per SUT or
 # emitter sample where something was actually turning, "source" naming
 # which one ("SUT (Main Aircraft)" or the emitter's own name). pitch_deg
-# is a genuinely derived value for both sources as of session 62 (see
-# fgcore.mapping.emitters.compute_pitch_deg's own docstring - emitters
-# used to have no climb/descend concept at all, this app's telemetry
-# always hardcoded 0.0 for them, and there wasn't even a database column
-# to log a real value into). turn_radius_km is always in kilometers for
-# both sources (the SUT's own native turn_radius_ft is converted so the
-# two can be scanned/compared directly without a unit conversion in your
-# head).
+# is a genuinely derived value for both sources (see
+# fgcore.mapping.emitters.compute_pitch_deg's own docstring). turn_radius_km
+# is always in kilometers for both sources (the SUT's own native
+# turn_radius_ft is converted so the two can be scanned/compared directly
+# without a unit conversion in your head).
 TURN_ANALYSIS_COLUMNS = (
     "source", "wall_time", "latitude_deg", "longitude_deg", "altitude_ft",
     "heading_deg", "roll_deg", "pitch_deg", "speed_kt", "turn_radius_km",
 )
 
-# Session 60, user ask: "when the pattern started and stopped for each
-# emitters and SUT aswell it should be shown live and should be logged" -
-# see database.py's pattern_events table docstring for the live-side half
-# of this (main_window.py's log_pattern_event call sites); this is the
-# export-side column set for the sheet/file that surfaces those rows.
+# Export-side column set for the sheet/file that surfaces pattern_events
+# rows; see database.py's pattern_events table comment for how those rows
+# get written (main_window.py's log_pattern_event call sites).
 PATTERN_EVENT_COLUMNS = (
     "wall_time", "source_name", "marker_id", "pattern_kind", "dims_text", "event",
 )
@@ -128,18 +114,14 @@ def _safe_filename_part(name: str) -> str:
     filename (Windows forbids <>:"/\\|?* in filenames) - same spirit as
     _safe_sheet_name, different, stricter character set.
 
-    Session 61 bug found by review: unlike _safe_sheet_name (explicitly
-    truncated to Excel's own 31-char sheet-name limit), this had no length
-    cap at all - emitter names are free text (map_panel.py's "Add
-    Emitter" dialog has no setMaxLength), so an unusually long name flowed
-    straight into "<stem>_emitter_<id>_<name><suffix>" and could push the
-    whole filename past Windows' ~255-character component limit, making
-    open() raise OSError and abort the CSV/text export partway through
-    (after the main file was already written) - while the equivalent
-    Excel export silently succeeded since sheet names get truncated.
-    Capped well under that limit; the marker_id already prefixed onto
-    every such filename keeps two truncated-to-the-same-text names from
-    colliding."""
+    Emitter names are free text (map_panel.py's "Add Emitter" dialog has
+    no setMaxLength), and this name flows straight into
+    "<stem>_emitter_<id>_<name><suffix>". Truncating well under Windows'
+    ~255-character path component limit keeps an unusually long name from
+    pushing the whole filename past that limit and making open() raise
+    OSError partway through a CSV/text export; the marker_id already
+    prefixed onto every such filename keeps two truncated-to-the-same-text
+    names from colliding."""
     return (re.sub(r'[<>:"/\\|?*]', "_", name).strip() or "emitter")[:80]
 
 
@@ -148,10 +130,10 @@ def _rows_by_marker(emitter_rows: list[sqlite3.Row]) -> list[tuple[int, str, lis
     fetch_session_emitter_samples) into one (marker_id, name, rows) entry
     per distinct emitter, in first-appearance order - the shared "which
     rows belong to which emitter" logic export_excel/export_csv/
-    export_text all need for session 60's "each emitter individually
-    logged" ask, kept in one place so the three formats can't drift on it.
-    Uses each emitter's LATEST logged name (a rename mid-session should
-    label the sheet/file by what it was actually called, not stale)."""
+    export_text all need to log each emitter individually, kept in one
+    place so the three formats can't drift on it. Uses each emitter's
+    LATEST logged name (a rename mid-session should label the sheet/file
+    by what it was actually called, not stale)."""
     groups = []
     for marker_id, rows_iter in groupby(emitter_rows, key=lambda r: r["marker_id"]):
         rows = list(rows_iter)
@@ -223,11 +205,11 @@ def _turn_analysis_rows(
         if turn_radius_km is None:
             continue
         rows.append((
-            # Session 62 - pitch_deg is now a genuinely derived value (see
-            # compute_pitch_deg's own docstring), not a hardcoded None;
-            # still None for a row logged before this session's DB
-            # migration added the column at all (an old, pre-existing
-            # session's data - "unknown", not fabricated as 0).
+            # pitch_deg is a genuinely derived value (see
+            # compute_pitch_deg's own docstring); it reads as None for a
+            # row logged before the emitter_samples pitch_deg column
+            # existed (see database.py's _migrate) - "unknown", not
+            # fabricated as 0.
             row["name"], row["wall_time"], row["lat"], row["lon"], row["altitude_ft"], row["heading_deg"],
             row["bank_deg"], row["pitch_deg"], row["speed_kt"], turn_radius_km,
         ))
@@ -246,13 +228,12 @@ def export_csv(db_path: str | Path, session_id: int, out_path: str | Path) -> Ex
     result = ExportResult(primary_count=len(rows))
     emitter_rows = _emitter_rows_for_session(db_path, session_id)
     out_path = Path(out_path)
-    # Session 60, user ask: "all emitter should individually be logged in
-    # excel" - one companion file PER EMITTER instead of a single
-    # combined "_emitters.csv" mixing every emitter's rows together, same
-    # "each one individually" treatment as the Excel sheets below.
-    # marker_id is embedded in every filename so two emitters can never
-    # collide even if _safe_filename_part reduces two different names to
-    # the same sanitized text.
+    # One companion file PER EMITTER, rather than a single combined
+    # "_emitters.csv" mixing every emitter's rows together, matching the
+    # per-emitter Excel sheets below. marker_id is embedded in every
+    # filename so two emitters can never collide even if
+    # _safe_filename_part reduces two different names to the same
+    # sanitized text.
     for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
         emitter_path = out_path.with_name(
             f"{out_path.stem}_emitter_{marker_id}_{_safe_filename_part(name)}{out_path.suffix}"
@@ -306,14 +287,11 @@ def export_excel(db_path: str | Path, session_id: int, out_path: str | Path) -> 
         ws.append([row[col] for col in EXPORT_COLUMNS])
     _autosize_columns(ws)
 
-    # Session 60, user ask: "all emitter should individually be logged in
-    # excel" - one sheet PER EMITTER (was a single "Emitters" sheet mixing
-    # every emitter's rows together, sorted only by marker_id/time within
-    # it - real, if easy to miss, since it technically had "all the data",
-    # just not separated the way the ask specifically wants). Sheet name
-    # leads with the marker id (Excel truncates/sanitizes long or
-    # odd-charactered emitter names via _safe_sheet_name, so the id keeps
-    # each sheet unambiguous even if two truncate to the same text).
+    # One sheet PER EMITTER, rather than a single "Emitters" sheet mixing
+    # every emitter's rows together. Sheet name leads with the marker id
+    # (Excel truncates/sanitizes long or odd-charactered emitter names via
+    # _safe_sheet_name, so the id keeps each sheet unambiguous even if two
+    # truncate to the same text).
     used_sheet_names: set[str] = set()
     for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
         sheet_name = _safe_sheet_name(f"E{marker_id} {name}")
@@ -368,9 +346,8 @@ def export_text(db_path: str | Path, session_id: int, out_path: str | Path) -> E
     result = ExportResult(primary_count=len(rows))
     emitter_rows = _emitter_rows_for_session(db_path, session_id)
     out_path = Path(out_path)
-    # Session 60, user ask: "all emitter should individually be logged in
-    # excel" - one companion file PER EMITTER, same treatment as
-    # export_csv/export_excel above (see _rows_by_marker's own docstring).
+    # One companion file PER EMITTER, same treatment as export_csv/
+    # export_excel above (see _rows_by_marker's own docstring).
     for marker_id, name, marker_rows in _rows_by_marker(emitter_rows):
         e_widths = {col: len(col) for col in EMITTER_EXPORT_COLUMNS}
         for row in marker_rows:

@@ -61,12 +61,10 @@ CREATE TABLE IF NOT EXISTS emitter_samples (
 
 CREATE INDEX IF NOT EXISTS idx_emitter_samples_session ON emitter_samples(session_id);
 
--- Session 60, user ask: "when the pattern started and stopped for each
--- emitters and SUT aswell it should be shown live and should be logged" -
--- until now a pattern's start/stop was only ever an ephemeral in-memory
--- moment (a statusBar toast, the Patterns tab's live Status column) with
--- no durable record of it at all; a completed session's log had no way to
--- answer "when did pattern X actually start/stop" after the fact.
+-- Durable record of each pattern start/stop, for both the SUT and airborne
+-- emitters, so a completed session's log can answer "when did pattern X
+-- actually start/stop" after the fact (the live UI only ever showed this
+-- as an ephemeral statusBar toast / Patterns tab Status column).
 -- marker_id is NULL for the SUT's own pattern (it has no marker); source_
 -- name is always a human-readable label ("SUT (Main Aircraft)" or the
 -- emitter's own name) so a reader never needs to cross-reference
@@ -123,19 +121,18 @@ _INSERT_SAMPLE_SQL = (
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
-    # Session 56, user ask: "logging as to be faster... no data missing".
     # SQLite's default rollback-journal mode fsyncs on every commit AND
     # blocks any reader for the duration of a writer's transaction - a
     # real cost with FlightLogger committing every ~1s/50 samples,
     # MarkerStore committing on every single airborne-emitter position
     # update (4Hz per active emitter - see that class's own module
-    # docstring for the bigger fix alongside this one), and Replay reading
-    # the same file back, all against the same on-disk file. WAL mode lets
-    # writers append to a separate log file instead of rewriting pages in
-    # place, so readers (Replay) are never blocked by a live writer
-    # (Logging) and vice versa, and commits are cheaper (no full fsync of
-    # the main database file each time). synchronous=NORMAL is the
-    # standard, still crash-safe pairing WAL mode is documented for
+    # docstring for more), and Replay reading the same file back, all
+    # against the same on-disk file. WAL mode lets writers append to a
+    # separate log file instead of rewriting pages in place, so readers
+    # (Replay) are never blocked by a live writer (Logging) and vice
+    # versa, and commits are cheaper (no full fsync of the main database
+    # file each time). synchronous=NORMAL is the standard, still
+    # crash-safe pairing WAL mode is documented for
     # (https://www.sqlite.org/pragma.html#pragma_synchronous) - a NORMAL
     # commit can't corrupt the database on a crash, it can only (in the
     # rare case of an OS-level crash, not just an app crash) lose the very
@@ -159,27 +156,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(telemetry_samples)")}
     if "turn_radius_ft" not in columns:
         conn.execute("ALTER TABLE telemetry_samples ADD COLUMN turn_radius_ft REAL")
-    # bank_deg (session 33, user ask: airborne emitters "should be like
-    # real aircraft... roll... should also be shown and logged") -
-    # fgcore.mapping.emitters.compute_bank_deg's coordinated-turn bank
-    # angle, 0 for a straight leg or a non-airborne emitter kind.
+    # bank_deg: fgcore.mapping.emitters.compute_bank_deg's coordinated-turn
+    # bank angle, 0 for a straight leg or a non-airborne emitter kind.
     emitter_columns = {row[1] for row in conn.execute("PRAGMA table_info(emitter_samples)")}
     if "bank_deg" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN bank_deg REAL")
-    # pitch_deg (session 62, user ask: "see how sut is giving data i want
-    # it to be realistic like that for emitters") -
-    # fgcore.mapping.emitters.compute_pitch_deg's genuinely-derived climb/
-    # descent pitch angle, 0 for level flight or a non-airborne emitter
-    # kind - was hardcoded 0.0 everywhere and never even had a column to
-    # log a real value into before this.
+    # pitch_deg: fgcore.mapping.emitters.compute_pitch_deg's derived climb/
+    # descent pitch angle, 0 for level flight or a non-airborne emitter kind.
     if "pitch_deg" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN pitch_deg REAL")
-    # vertical_speed_fps (session 63 follow-up, user ask: "is the data
-    # logger updated accordingly" - pitch_deg's OWN source value
-    # (step_altitude_ft_toward's real climb/descent rate) was being
-    # derived every tick but never itself logged, unlike the SUT's own
-    # vertical_speed_fps which telemetry_samples has always recorded -
-    # a real, if narrow, gap this closes for parity between the two.
+    # vertical_speed_fps: the climb/descent rate that feeds pitch_deg
+    # (step_altitude_ft_toward's real rate), logged here for parity with
+    # the SUT's own vertical_speed_fps in telemetry_samples.
     if "vertical_speed_fps" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN vertical_speed_fps REAL")
 
@@ -243,10 +231,8 @@ def insert_emitter_samples(
     tuples - one snapshot per currently-placed emitter, logged
     periodically (MainWindow._log_emitter_snapshot) alongside ordinary
     telemetry so a later Replay can show "everything that was there", not
-    just the main aircraft's own path. bank_deg added session 33;
-    pitch_deg/vertical_speed_fps added session 62/63 - see this table's
-    own schema comment/_migrate for existing databases created before
-    any of these."""
+    just the main aircraft's own path. See _migrate for how these columns
+    are added to databases created before they existed."""
     if not rows:
         return
     conn.executemany(
@@ -276,12 +262,11 @@ def insert_pattern_event(
     dims_text: str | None,
     event: str,
 ) -> None:
-    """One row per pattern start/stop (session 60) - written immediately,
-    not buffered like insert_samples/insert_emitter_samples, since these
-    are rare (a handful per session, not 4-50Hz) and each one matters on
-    its own - there is no benefit to batching them and a real cost to
-    delaying one (a crash between "started" and the next flush would lose
-    it)."""
+    """One row per pattern start/stop - written immediately, not buffered
+    like insert_samples/insert_emitter_samples, since these are rare (a
+    handful per session, not 4-50Hz) and each one matters on its own -
+    there is no benefit to batching them and a real cost to delaying one
+    (a crash between "started" and the next flush would lose it)."""
     conn.execute(
         "INSERT INTO pattern_events (session_id, wall_time, marker_id, source_name, pattern_kind, dims_text, event) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",

@@ -1,21 +1,16 @@
-"""Shared in-place QTableWidgetItem update helper (session 54).
+"""Shared in-place QTableWidgetItem update helper.
 
 Several live tables in this app (EmittersPanel's main/Active Routes/
-Cross-Reference tables, PatternsPanel's Active Patterns table) are rebuilt
-from scratch on every telemetry tick or airborne-emitter tick (up to
-10Hz) by calling QTableWidgetItem(...) fresh for every cell of every row,
-regardless of whether anything actually changed - a real, measured
-performance problem reported by the user ("with approximately 8
-emitters: scrolling becomes slow... controls respond with noticeable
-delay"): 8 rows x 13 columns is 104 new QTableWidgetItem allocations
-every call, 10 times a second. set_cell updates a cell's text/background
-in place instead - a no-op when the displayed value hasn't actually
-changed - so every one of those tables can be refreshed as often as
-needed without the cost scaling with refresh rate the way full teardown/
-rebuild did. Factored out once here (rather than kept as a private copy
-in emitters_panel.py, which is where it was first written) so every
-table that needs this fix shares the exact same logic instead of risking
-two copies quietly drifting apart.
+Cross-Reference tables, PatternsPanel's Active Patterns table) are
+rebuilt on every telemetry tick or airborne-emitter tick (up to 10Hz).
+Calling QTableWidgetItem(...) fresh for every cell of every row on each
+tick would mean 8 rows x 13 columns allocating 104 new items every call,
+10 times a second - a real cost that scales with refresh rate and row
+count. set_cell updates a cell's text/background in place instead - a
+no-op when the displayed value hasn't actually changed - so a table can
+be refreshed as often as needed without that scaling problem. Factored
+out here so every table needing this shares the exact same logic instead
+of risking multiple copies drifting apart.
 """
 
 from PySide6.QtGui import QBrush, QColor

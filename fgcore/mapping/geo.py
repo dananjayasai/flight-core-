@@ -145,16 +145,14 @@ def cross_track_and_along_track_km(
     bearing to point 3 against the path's own bearing (further than 90
     degrees off means "behind").
 
-    Session 37 - added to let a pursuit-guidance controller (SUT pattern
-    following) measure how far off its intended curve the real aircraft
-    actually is, rather than only tracking raw cumulative distance flown
-    (which conflates genuine along-path progress with sideways drift - see
-    fgcore/gui/main_window.py's _update_sut_pattern_guidance for the real,
-    numerically-confirmed bug this closes: without this correction, a
-    pursuit-guidance aircraft measurably converges onto a smaller-radius
-    circle than the one actually configured, "cutting the corner" as
-    classic pure-pursuit tracking is known to do when steering purely by
-    odometry instead of correcting for actual position on the curve)."""
+    Used by the pursuit-guidance controller (SUT pattern following, see
+    fgcore/gui/main_window.py's _update_sut_pattern_guidance) to measure how
+    far off its intended curve the real aircraft actually is, rather than
+    only tracking raw cumulative distance flown - cumulative distance alone
+    conflates genuine along-path progress with sideways drift. Without this
+    cross-track correction, pure-pursuit tracking that steers purely by
+    odometry tends to converge onto a smaller-radius circle than the one
+    actually configured ("cutting the corner")."""
     angular_dist_13 = haversine_distance_km(lat1, lon1, lat3, lon3) / _EARTH_RADIUS_KM
     bearing_13 = math.radians(initial_bearing_deg(lat1, lon1, lat3, lon3))
     bearing_12 = math.radians(bearing_deg)
@@ -164,12 +162,10 @@ def cross_track_and_along_track_km(
     # 1.0000000000000002) - mathematically impossible, routinely happens in
     # floating point for a point essentially ON the path.
     #
-    # Session 61 - guarded division found by review: cos(cross_track_rad)
-    # is exactly 0 only when point 3 is a literal quarter of Earth's
-    # circumference away (~10,007km) and exactly perpendicular to the
-    # path - a degenerate input this module's own docstring already
-    # scopes out ("a few hundred km at most", this function's actual use
-    # is SUT pattern-tracking over at most a few km), never reachable
+    # cos(cross_track_rad) is exactly 0 only when point 3 is a literal
+    # quarter of Earth's circumference away (~10,007km) and exactly
+    # perpendicular to the path - a degenerate input outside this module's
+    # documented range ("a few hundred km at most") and never reachable
     # through this app's real call sites, but cheap to guard against
     # outright rather than let a freak input raise ZeroDivisionError out
     # of a per-sample guidance path.
@@ -189,16 +185,14 @@ def angle_diff_deg(from_deg: float, to_deg: float) -> float:
     (-180, 180]: positive means to_deg is clockwise/right of from_deg,
     negative means counter-clockwise/left - e.g. angle_diff_deg(350, 10) is
     +20 (a turn through north), not -340 (backwards through south). The
-    standard "+180, mod 360, -180" wraparound idiom, factored out here
-    (session 25 - found live-duplicated three ways: this module's own
-    Angle of Arrival math in emitters.py's compute_aoa_deg, the Navigation
-    panel's heading-error calc in main_window.py's _on_sample, and session
-    replay's heading interpolation) rather than left as an unlabeled
-    one-liner repeated wherever two headings/bearings need comparing.
+    standard "+180, mod 360, -180" wraparound idiom, factored out here as a
+    single shared implementation since it's needed by this module's own
+    Angle of Arrival math (emitters.py's compute_aoa_deg), the Navigation
+    panel's heading-error calc (main_window.py's _on_sample), and replay's
+    heading interpolation - rather than left as an unlabeled one-liner
+    repeated at each call site.
 
-    Worked example (same one compute_aoa_deg's own docstring already
-    verified this formula against, before it existed as a shared
-    function): from_deg=0 (north), to_deg=90 (east) -> +90 (right turn);
+    Worked example: from_deg=0 (north), to_deg=90 (east) -> +90 (right turn);
     from_deg=0, to_deg=270 (west) -> -90 (left turn).
     """
     return ((to_deg - from_deg + 180) % 360) - 180

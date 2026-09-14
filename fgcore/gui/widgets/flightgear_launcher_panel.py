@@ -1,8 +1,6 @@
 """Launch/Stop/status controls for FlightGear itself, shown above the map
-on the Flight tab. Replaces the old _FlightGearStatusStrip placeholder
-("Launch/Stop controls land here in a follow-up pass") from session 12 -
-see fgcore/launcher/flightgear_launcher.py for the actual subprocess
-handling, this widget is presentation only.
+on the Flight tab. This widget is presentation only - see
+fgcore/launcher/flightgear_launcher.py for the actual subprocess handling.
 
 Paths (fgfs.exe / FG_ROOT / TerraSync dir / custom aircraft folder), the
 default airport, and the selected aircraft all persist via
@@ -10,11 +8,9 @@ AppSettingsStore, same pattern as EmittersPanel's FG_HOME field - installs
 vary machine to machine, so nothing here is hardcoded the way
 scripts/Launch-FlightGear-India.ps1's $FgfsPath/$FgRoot are.
 
-Aircraft picker: session 15 addition, closing the "stuck with only one
-aircraft" gap - build_launch_args() never passed --aircraft= at all before
-this, so FlightGear always launched whatever its own last-used aircraft
-was, with no way to choose from this GUI. The combo is populated by
-MainWindow scanning FG_ROOT/Aircraft/*/*-set.xml (see
+The aircraft picker lets the launch command choose a specific aircraft
+instead of always using whatever FlightGear last had selected. The combo
+is populated by MainWindow scanning FG_ROOT/Aircraft/*/*-set.xml (see
 fgcore/launcher/flightgear_launcher.py::discover_aircraft) plus, if set, a
 second custom folder passed to fgfs.exe as --fg-aircraft= - so an aircraft
 installed outside FG_ROOT (not just what ships with FG_ROOT) shows up too.
@@ -98,11 +94,11 @@ class FlightGearLauncherPanel(QGroupBox):
             lambda: self.airport_changed.emit(self._airport_edit.text().strip().upper())
         )
 
-        # Aircraft picker - editable so a known-but-not-yet-scanned aircraft
-        # id can still be typed directly; population happens via
-        # set_available_aircraft() (MainWindow rescans FG_ROOT/the custom
-        # folder above whenever either path changes) rather than this
-        # widget touching the filesystem itself.
+        # Editable so a known-but-not-yet-scanned aircraft id can still be
+        # typed directly; population happens via set_available_aircraft()
+        # (MainWindow rescans FG_ROOT/the custom folder above whenever
+        # either path changes) rather than this widget touching the
+        # filesystem itself.
         self._aircraft_combo = QComboBox()
         self._aircraft_combo.setEditable(True)
         self._aircraft_combo.setMinimumWidth(160)
@@ -112,8 +108,7 @@ class FlightGearLauncherPanel(QGroupBox):
         refresh_aircraft_btn.setToolTip("Re-scan FG_ROOT and the custom aircraft folder for installed aircraft.")
         refresh_aircraft_btn.clicked.connect(self.refresh_aircraft_requested)
 
-        # Session 37, user ask: "auto start button for sut" - off by
-        # default (see AppSettingsStore.get_auto_start_engine_enabled's
+        # Off by default (see AppSettingsStore.get_auto_start_engine_enabled's
         # docstring for why this is best-effort, not guaranteed for every
         # aircraft). Placed next to Launch/Stop since it only matters at
         # launch time - --prop:/sim/presets/running is a launch-time-only

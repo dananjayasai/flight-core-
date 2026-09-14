@@ -1,6 +1,4 @@
-"""Fuel & Weather tab (session 18) - user's own explicit ask: "add another
-tab for where we can add unlimited fuel and do all other weather controls
-through there... like a toggle... make it easy for use".
+"""Fuel & Weather tab.
 
 Fuel: a plain on/off toggle (/sim/freeze/fuel, one of FlightGear's own
 built-in freeze categories - the real "unlimited fuel" cheat) plus a
@@ -129,9 +127,8 @@ class EnvironmentPanel(QWidget):
         weather_toggle_row.addWidget(clear_preset_btn)
         weather_toggle_row.addWidget(stormy_preset_btn)
 
-        # -- Time of day (session 37, user ask: "time settings like morning
-        # noon evening night options in fuel weather") - one-click presets,
-        # same spirit as Clear Skies/Stormy Weather above. Best-effort (see
+        # -- Time of day: one-click presets, same spirit as Clear
+        # Skies/Stormy Weather above. Best-effort (see
         # AutopilotController.set_time_of_day's docstring) - live-writes
         # /sim/time/gmt using the aircraft's current longitude to roughly
         # match the chosen local time of day, so it doesn't need Manual

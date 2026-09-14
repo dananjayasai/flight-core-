@@ -1,5 +1,5 @@
-"""Compact media-player-style transport bar for session Replay (session 27),
-docked directly under the map (Flight tab) - the actual moment-to-moment
+"""Compact media-player-style transport bar for session Replay, docked
+directly under the map (Flight tab) - the actual moment-to-moment
 playback controls (seek/play/pause/step/stop/speed) belong next to what
 they're controlling, not tucked away in the System tab's own ReplayPanel,
 which stays focused on the one-time "pick a session and load it" setup

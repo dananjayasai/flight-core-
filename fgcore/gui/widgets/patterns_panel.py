@@ -1,18 +1,17 @@
-"""Dedicated "Patterns" section (session 15) for authoring the three preset
-airborne-emitter flight patterns - Circle, Racetrack, Figure-8 - plus
-(session 16) a Custom Waypoints card for a hand-built route, all from
-custom lat/long, rather than needing to first place an emitter on the map,
-open its control dialog, and click "Generate..." (fgcore/gui/widgets/
+"""Dedicated "Patterns" section for authoring the three preset
+airborne-emitter flight patterns - Circle, Racetrack, Figure-8 - plus a
+Custom Waypoints card for a hand-built route, all from custom lat/long,
+rather than needing to first place an emitter on the map, open its
+control dialog, and click "Generate..." (fgcore/gui/widgets/
 emitters_panel.py's _PatternGeneratorDialog, still there for editing an
 existing emitter's route in place - this tab is for *starting* a new one
 in one step, that dialog is for *editing* one already flying).
 
 Each pattern kind gets its own always-visible card showing exactly the
 dimensions that define its shape - height (altitude), length, diameter -
-per the user's own ask, rather than one generic form that hides the
-other kinds' fields in a QStackedWidget. "Start Pattern"/"Start Custom
-Route" creates a brand-new airborne emitter and immediately flies the
-route - one click instead of the previous three-step flow.
+rather than one generic form that hides the other kinds' fields in a
+QStackedWidget. "Start Pattern"/"Start Custom Route" creates a brand-new
+airborne emitter and immediately flies the route in one click.
 
 Live data for patterns started here isn't tracked separately from ordinary
 airborne-emitter routes - MainWindow tags the same _airborne_emitter_state
@@ -51,10 +50,8 @@ from fgcore.mapping.emitters import bank_to_turn_radius_km, format_cycle_duratio
 _LIVE_COLUMNS = (
     "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Diameter (km)", "Length (km)",
     "Orientation (deg)", "Speed (kt)", "Waypoint", "Distance to Next (km)", "Bank (deg)", "Turn Radius (km)",
-    # Session 54, user ask: "add accurate pattern timing... Cycle: 4,
-    # Status: RUNNING, Elapsed: 00:47.32, Last Duration: 01:45.46,
-    # Completed Cycles: 3" - see MainWindow._on_airborne_emitter_tick's
-    # own pattern_cycle_status call for where this is actually computed.
+    # Cycle timing - see MainWindow._on_airborne_emitter_tick's own
+    # pattern_cycle_status call for where this is actually computed.
     "Cycle", "Status", "Elapsed", "Last Duration", "Completed Cycles",
 )
 _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
@@ -62,14 +59,8 @@ _WAYPOINT_TABLE_COLUMNS = ("Lat", "Lon")
 
 # Single source of truth for default pattern dimensions/altitude/speed -
 # MainWindow._DEFAULT_PATTERN_PARAMS (used by the map's "Fly Pattern
-# Here" shortcut, session 16) builds from these same values instead of
-# keeping its own separate copy, so the two entry points can never
-# silently drift apart again. REAL BUG found session 36: session 33
-# raised these tab defaults (5->10km circle, etc.) but missed updating
-# main_window.py's own hardcoded copy, so the map shortcut kept handing
-# out the OLD, smaller sizes indefinitely - a real, if minor, contributor
-# to reports of patterns looking wrong/too tight, since the map shortcut
-# is the more casual, "right-click and go" entry point.
+# Here" shortcut) builds from these same values instead of keeping its
+# own separate copy, so the two entry points can't silently drift apart.
 DEFAULT_PATTERN_DIMENSIONS: dict[str, dict[str, float]] = {
     "circle": {"diameter_km": 10.0},
     "racetrack": {"length_km": 15.0, "diameter_km": 8.0, "orientation_deg": 0.0},
@@ -80,11 +71,9 @@ DEFAULT_PATTERN_SPEED_KT = 80.0
 PATTERN_KIND_TITLES = {"circle": "Circle", "racetrack": "Racetrack", "figure8": "Figure-8"}
 
 # (params_key, label, min, max, decimals) per kind - shared by the
-# Patterns tab's own cards AND MapPatternParamsDialog (session 36, user
-# ask: "make an option where can set how big the pattern should be" -
-# the map's "Fly Pattern Here" shortcut used to have no way to set
-# dimensions at all, always using DEFAULT_PATTERN_DIMENSIONS verbatim),
-# so field ranges/precision can't drift between the two UIs either.
+# Patterns tab's own cards AND MapPatternParamsDialog (the map's
+# "Fly Pattern Here" shortcut), so field ranges/precision can't drift
+# between the two UIs.
 DIMENSION_FIELD_SPECS: dict[str, list[tuple[str, str, float, float, int]]] = {
     "circle": [("diameter_km", "Diameter (km):", 0.1, 500.0, 2)],
     "racetrack": [
@@ -131,7 +120,7 @@ class _PatternCard(QGroupBox):
     pattern handler to build the matching generate_*_waypoints() call."""
 
     start_requested = Signal(str, dict)  # kind, params - fly with a new airborne emitter
-    fly_with_sut_requested = Signal(str, dict)  # kind, params - fly with the main aircraft instead (session 16)
+    fly_with_sut_requested = Signal(str, dict)  # kind, params - fly with the main aircraft instead
 
     def __init__(self, title: str, kind: str, dimension_fields: list[tuple[str, str, QDoubleSpinBox]], parent=None):
         super().__init__(title, parent)
@@ -211,17 +200,13 @@ class _PatternCard(QGroupBox):
 
 class _CustomWaypointsCard(QGroupBox):
     """A hand-built waypoint route, separate from the three generated
-    presets above - the user's own explicit ask ("we should be able to add
-    custom waypoints aswell, make something separate for that"), since
-    before this the only way to give an airborne emitter a custom route was
-    to first place it via the map's right-click menu, then open its control
-    dialog, then use the Route section there. This card does the same
-    add-waypoint-rows-by-hand thing, but as a first-class entry point that
-    creates the emitter and starts the route in one step, matching how the
-    three preset cards already work."""
+    presets above. Provides the same add-waypoint-rows-by-hand mechanism as
+    an emitter's own control dialog Route section, but as a first-class
+    entry point that creates the emitter and starts the route in one step,
+    matching how the three preset cards work."""
 
     start_requested = Signal(str, dict)  # always "custom", params - fly with a new airborne emitter
-    fly_with_sut_requested = Signal(str, dict)  # always "custom", params - fly with the main aircraft (session 16)
+    fly_with_sut_requested = Signal(str, dict)  # always "custom", params - fly with the main aircraft
 
     def __init__(self, parent=None):
         super().__init__("Custom Waypoints", parent)
@@ -337,12 +322,9 @@ class _CustomWaypointsCard(QGroupBox):
 
 
 class MapPatternParamsDialog(QDialog):
-    """"Fly Pattern Here" (map right-click) used to always use fixed
-    default dimensions (DEFAULT_PATTERN_DIMENSIONS) with no way to change
-    them without a trip to the Patterns tab - session 36, user ask: "make
-    an option where can set how big the pattern should be for both sut
-    and airborne emitters". This dialog asks for the same dimension/
-    altitude/speed/repeat fields _PatternCard already does (via the same
+    """Lets "Fly Pattern Here" (map right-click) set pattern size without a
+    trip to the Patterns tab. Asks for the same dimension/altitude/speed/
+    repeat fields _PatternCard already does (via the same
     DIMENSION_FIELD_SPECS - can't drift out of sync in range/precision
     either), pre-filled from an optional `initial` dict (falling back to
     the shared defaults), for whichever kind was actually right-clicked.
@@ -397,38 +379,32 @@ class PatternsPanel(QWidget):
 
     pattern_start_requested = Signal(str, dict)  # kind ("circle"/"racetrack"/"figure8"/"custom"), params
     # Same params, but "fly it with the main aircraft" instead of a new
-    # airborne emitter (session 16) - see MainWindow._on_pattern_fly_with_sut_requested.
+    # airborne emitter - see MainWindow._on_pattern_fly_with_sut_requested.
     pattern_fly_with_sut_requested = Signal(str, dict)
     pattern_stop_requested = Signal(int)  # marker_id
     # Row double-clicked - PatternsPanel doesn't own the control dialog
     # (EmittersPanel does, so there's still exactly one dialog per emitter
     # no matter which tab you reach it from); MainWindow bridges this.
     open_control_dialog_requested = Signal(int)
-    # Session 33 (user ask: "a clear button for the pattern for only
-    # emitters and sut separately") - two distinct, independent stop
-    # actions rather than one shared/ambiguous "Clear" that's unclear
-    # which side it affects.
+    # Two distinct, independent stop actions rather than one shared/
+    # ambiguous "Clear" that's unclear which side it affects.
     sut_pattern_stop_requested = Signal()
     all_emitter_patterns_clear_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._active_patterns: list[dict] = []
-        # Session 54 - the single shared EmitterIdentityRegistry MainWindow
-        # owns (see fgcore/mapping/emitter_identity.py's own module
-        # docstring). None until MainWindow calls set_identity_registry.
+        # The single shared EmitterIdentityRegistry MainWindow owns (see
+        # fgcore/mapping/emitter_identity.py's own module docstring). None
+        # until MainWindow calls set_identity_registry.
         self._identity_registry: EmitterIdentityRegistry | None = None
 
-        # Defaults raised session 33 (user ask: "points added in map is to
-        # small for aircraft to do the maneuver") - a fast aircraft's real
-        # achievable turn radius at typical pattern speeds is on the order
-        # of 1-3km even at a fairly steep bank, so the old 2-2.5km default
-        # radii left very little margin. Session 33 also replaced the
-        # SUT's polygon-chasing with real pursuit-guidance curve tracking
-        # (see MainWindow._update_sut_pattern_guidance), which removes the
-        # other half of the old problem - these bumps are now about
-        # comfortable margin/visibility, not working around a polygon-vs-
-        # arrival-threshold mismatch.
+        # Default dimensions give comfortable margin for an aircraft's real
+        # achievable turn radius at typical pattern speeds, which is on the
+        # order of 1-3km even at a fairly steep bank - a smaller default
+        # radius leaves too little margin for the SUT's pursuit-guidance
+        # curve tracking to follow accurately (see
+        # MainWindow._update_sut_pattern_guidance).
         circle_card = _PatternCard("Circle", "circle", _dimension_fields_for("circle"))
         racetrack_card = _PatternCard("Racetrack", "racetrack", _dimension_fields_for("racetrack"))
         figure8_card = _PatternCard("Figure-8", "figure8", _dimension_fields_for("figure8"))
@@ -455,8 +431,7 @@ class PatternsPanel(QWidget):
         # scrolling (ScrollBarAlwaysOff, matching every other section's
         # vertical-only layout) - three full-width dimension forms side by
         # side would just clip off-screen past whatever width the window
-        # happens to be, silently losing access to the third card. Found by
-        # actually rendering this panel and looking, not assumed.
+        # happens to be, silently losing access to the third card.
         cards_column = QVBoxLayout()
         for card in self._cards:
             cards_column.addWidget(card)
@@ -473,8 +448,8 @@ class PatternsPanel(QWidget):
         for col in range(1, len(_LIVE_COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
-        # SUT pattern status + its own dedicated stop button (session 33) -
-        # separate from the emitter live table below since the SUT isn't a
+        # SUT pattern status + its own dedicated stop button - separate
+        # from the emitter live table below since the SUT isn't a
         # marker/row in that table at all (see MainWindow._sut_pattern's
         # own comment for why it's tracked independently).
         self._sut_pattern_label = QLabel("SUT: not flying a pattern")
@@ -537,11 +512,9 @@ class PatternsPanel(QWidget):
         tick (1Hz) - same cadence/shape as EmittersPanel.refresh_active_
         routes, filtered to only pattern-tagged emitters.
 
-        diameter_km/length_km/orientation_deg (session 37, user ask: "we
-        should be able to see the height, width and diameter of all the
-        patterns... make it seperately") are shown as their own numeric
-        columns alongside the existing combined dimensions_text - not a
-        replacement for it, since the free-text column still reads
+        diameter_km/length_km/orientation_deg are shown as their own
+        numeric columns alongside the existing combined dimensions_text -
+        not a replacement for it, since the free-text column still reads
         naturally at a glance ("Diameter 10.00 km"), while these separate
         columns are what actually let the values be scanned/compared
         across many active patterns at once, or sorted, without parsing
@@ -549,18 +522,16 @@ class PatternsPanel(QWidget):
         length/orientation) - entry.get() leaves those blank rather than
         showing a fabricated 0.
 
-        cycle_status (session 54, a PatternCycleStatus or None - see
+        cycle_status (a PatternCycleStatus or None - see
         fgcore.mapping.emitters.pattern_cycle_status's own docstring) adds
-        Cycle/Status/Elapsed/Last Duration/Completed Cycles - user ask:
-        "add accurate pattern timing... Cycle: 4, Status: RUNNING,
-        Elapsed: 00:47.32, Last Duration: 01:45.46, Completed Cycles: 3".
-        None only for a route not yet evaluated once (the very first tick
-        after Start Pattern) - shown as blanks, not fabricated zeros.
+        Cycle/Status/Elapsed/Last Duration/Completed Cycles. None only for
+        a route not yet evaluated once (the very first tick after Start
+        Pattern) - shown as blanks, not fabricated zeros.
 
-        Session 54 perf fix: uses the same in-place set_cell (see
-        table_utils.py) as EmittersPanel's own tables, for the same
-        reason - this table is rebuilt every airborne-emitter tick (4Hz)
-        regardless of whether anything in it actually changed."""
+        Uses the same in-place set_cell (see table_utils.py) as
+        EmittersPanel's own tables, for the same reason - this table is
+        rebuilt every airborne-emitter tick (4Hz) regardless of whether
+        anything in it actually changed."""
         self._active_patterns = active_patterns
         if self._live_table.rowCount() != len(active_patterns):
             self._live_table.setRowCount(len(active_patterns))

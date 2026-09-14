@@ -3,11 +3,10 @@
 # Install: copy this file into FlightGear's per-user settings directory,
 # in a "Nasal" subfolder:
 #   %APPDATA%\flightgear.org\Nasal\flightcore_emitters.nas
-# (that directory is FlightGear's own $FG_HOME - confirmed via
-# Nasal/globals.nas in FlightGear's own shipped data: it loads and runs
-# every .nas file under $FG_HOME/Nasal/ automatically, on every startup,
-# for any aircraft, with no launch flag and no change to FG_ROOT or any
-# aircraft file needed). See certification/requirements/
+# FlightGear's own Nasal/globals.nas (in FlightGear's shipped data) loads
+# and runs every .nas file under $FG_HOME/Nasal/ automatically, on every
+# startup, for any aircraft, with no launch flag and no change to FG_ROOT
+# or any aircraft file needed. See certification/requirements/
 # BASELINE_REQUIREMENTS.md's REQ-EM-100..130 for the full requirement.
 #
 # What this does: creates FLIGHTCORE_EMITTER_SLOT_COUNT pre-allocated
@@ -18,161 +17,110 @@
 # this script's own /ai/models/flightcore-emitter[N]/... properties.
 # Nothing else in FlightGear writes to those properties, so external
 # telnet `set` calls against them are the sole authority over each
-# slot's position - exactly what FlightCore's autopilot controller does
-# for its own commands already, just for a model instead of the
-# player's own aircraft.
+# slot's position - the same approach FlightCore's autopilot controller
+# uses for the player's own aircraft, applied here to a model instead.
 #
 # Each slot starts inactive at 0,0 (mid-ocean, effectively invisible -
 # the model's own range animation hides it past 15km) until FlightCore
 # writes real coordinates to it.
 #
-# Property-tree/model-link layer verified live 2026-08-05 (session 12).
-# Visual rendering tested live 2026-08-14 (session 13) and found NOT
-# working - see the "load" node comment below for the real bug found and
-# fixed. The fix itself was installed and run against real FlightGear, but
-# a clean screenshot confirming the model is now visible wasn't obtained
-# before that session's testing time ran out.
+# The model file (FLIGHTCORE_EMITTER_MODEL_PATH below) is stock FlightGear
+# data - a low-poly aircraft shape built for exactly this kind of use
+# (distant/AI traffic), portable across any install with no aircraft
+# add-on dependency. Its own animations (elevator/aileron rotation, gear
+# select) reference properties relative to this model's own node (e.g.
+# surface-positions/elevator-pos-norm) that this script never sets - they
+# simply stay at their default of 0, which reads as neutral control
+# surfaces and gear retracted, both reasonable for something meant to
+# look like it's cruising.
 #
-# Session 15: while chasing the still-open visibility confirmation, found
-# the model itself was also a poor pick even once the "load" fix landed -
-# Models/Maritime/Misc/MarkerBuoy.xml is a small ocean marker buoy, not an
-# aircraft silhouette, so even a working render would have looked like an
-# unfamiliar dot rather than something recognizable as "the airborne
-# emitter (aircraft)" that the app's own naming and this file's own header
-# call it. Swapped to Models/Aircraft/F-15-lowpoly.xml - also stock
-# FlightGear data (so it's just as portable across installs as the buoy
-# was, no aircraft add-on dependency), but an actual low-poly aircraft
-# shape built for exactly this kind of use (distant/AI traffic). Its own
-# animations (elevator/aileron rotation, gear select) reference properties
-# relative to this model's own node (e.g. surface-positions/elevator-pos-
-# norm) that this script never sets - they simply stay at their default of
-# 0, which reads as neutral control surfaces and gear retracted, both
-# reasonable for something meant to look like it's cruising.
+# Emitter motion is smoothed with a per-frame interpolation layer rather
+# than snapping straight to each new position. FlightCore can only push a
+# fresh authoritative position over telnet a few times a second at best
+# (each round trip against real FlightGear costs several hundred ms - see
+# fgcore/network/telnet_client.py and AutopilotController._submit's own
+# docstring for the measured numbers), and FlightGear's model manager has
+# no interpolation of its own for a plain scenery placement like this
+# (that's a real AIBase-object feature this lightweight approach
+# deliberately doesn't use - a plain property-bag model, portable across
+# any install, not a full AI traffic object). position/*-deg (written by
+# FlightCore) is the interpolation TARGET; a separate interp/display-*-deg
+# sub-tree (which the model's *-deg-prop indirection points to instead)
+# eases smoothly toward that target every rendered frame, over
+# FLIGHTCORE_EMITTER_INTERP_DURATION_SEC. Whenever FlightCore pushes a
+# genuinely new target, the interpolation restarts from wherever the
+# model is CURRENTLY displayed (not the old target), so back-to-back
+# updates never produce a visible discontinuity even if one arrives
+# before the previous leg finished easing in.
 #
-# Session 22: user report, live - emitter motion "going like a slideshow",
-# should be smooth "like how our sut will fly". Root cause: FlightCore can
-# only push a fresh authoritative position over telnet a few times a
-# second at best (each round trip against real FlightGear costs several
-# hundred ms - see fgcore/network/telnet_client.py and
-# AutopilotController._submit's own docstring for the measured numbers),
-# and this model's *-deg-prop indirection used to point straight at the
-# raw position/*-deg properties FlightCore writes - so the model held
-# perfectly still between updates, then teleported the instant a new one
-# landed. The model manager itself has no interpolation of its own for a
-# plain scenery placement like this (that's a real AIBase-object feature
-# this lightweight approach deliberately doesn't use - see this file's own
-# header comment on why: a plain property-bag model, portable across any
-# install, not a full AI traffic object).
+# The per-frame tick resolves every slot's property nodes exactly once,
+# in flightcore_init_emitters, and caches the resulting props.Node
+# references in flightcore_emitter_slots rather than re-resolving them by
+# name/index every frame. Re-resolving by name every frame
+# (props.globals.getNode("ai/models",1).getChild("flightcore-emitter", i,
+# 1)) scales with how many *other* children /ai/models has, including any
+# AI/multiplayer traffic that accumulates over a session, and can
+# collapse FlightGear's own frame time as that list grows. Caching the
+# resolved handles up front keeps the hot path to pure
+# getValue()/setDoubleValue() calls with no name or index lookups
+# anywhere - the same "cache the node, don't re-look-it-up" pattern
+# FlightGear's own per-frame instrument/animation Nasal code uses
+# throughout stock fgdata.
 #
-# Fixed by adding a per-frame interpolation layer entirely inside this
-# script: position/*-deg (written by FlightCore, unchanged - no wire
-# protocol change needed) is now the interpolation TARGET, and a new
-# interp/display-*-deg sub-tree (which the model's *-deg-prop indirection
-# now points to instead) eases smoothly toward that target every rendered
-# frame, over FLIGHTCORE_EMITTER_INTERP_DURATION_SEC. Whenever FlightCore
-# pushes a genuinely new target, the interpolation restarts from wherever
-# the model is CURRENTLY displayed (not the old target) - so back-to-back
-# updates never produce a visible discontinuity even if one arrives before
-# the previous leg finished easing in.
-#
-# REAL BUG, found live (session 23, same day): the first version of this
-# per-frame loop re-resolved every slot's properties by NAME every single
-# frame - props.globals.getNode("ai/models",1).getChild("flightcore-
-# emitter", i, 1), 32 times a frame. That lookup's cost scales with how
-# many *other* children /ai/models has too (real AI/multiplayer traffic
-# spawning over the course of a session, not just this script's own 32) -
-# fine right after a restart when that list is still short, progressively
-# more expensive the longer the session ran and the more traffic
-# accumulated, until FlightGear's own frame time collapsed entirely
-# (confirmed live: the embedded view visibly froze mid-runway, telnet
-# round trips that used to take ~0.3s took 60+ seconds). Fixed by
-# resolving every property node exactly ONCE, in flightcore_init_emitters,
-# and caching the resulting props.Node references in
-# flightcore_emitter_slots - the per-frame tick below now does pure
-# getValue()/setDoubleValue() calls on already-resolved handles, no name
-# or index lookups anywhere in the hot path, the same "cache the node,
-# don't re-look-it-up" pattern FlightGear's own per-frame instrument/
-# animation Nasal code uses throughout stock fgdata.
-#
-# REAL BUG, found live (session 59, user report: "turn radius isnt fixed
-# at all... make the emitter work like the real aircraft does" - closed-
-# loop simulation confirmed the underlying turn-radius NUMBER is exact to
-# 6 decimal places, so the problem had to be here instead): this was
-# tuned to 0.4s back when FlightCore could only realistically push a new
-# authoritative position every few seconds at best (telnet, before
-# session 56/57's fixes). Once positions arrive reliably every ~250ms
-# (the airborne-emitter tick interval - both the fast UDP feed and the
-# now-batched telnet path settle close to this), a 0.4s ease is LONGER
-# than the gap between updates - every new target lands before the
-# previous ease ever finishes, restarting it again and again (see this
-# file's own "restarts from wherever the model is CURRENTLY displayed"
-# comment above) so the displayed position/bank NEVER actually catches up
-# to the true target, perpetually trailing behind by a chunk of the ease
-# window instead of just smoothing between infrequent updates the way it
-# was designed to. On a turn, lagging behind the true position like that
-# visibly cuts inside the configured radius, and lagging behind the true
-# bank angle means the model never actually shows the correct bank either
-# - exactly the "doesn't fly like a real aircraft would for this turn"
-# symptom, despite the underlying math driving it being exact. Shortened
-# to comfortably clear the ~250ms update interval instead of exceeding
-# it, so the ease actually completes and settles between updates again,
-# same as it did when 0.4s was still shorter than the real gap between
-# them.
-#
-# Session 63, user ask: "see how sut is giving data i want it to be
-# realistic like that for emitters" - session 62 gave AutopilotController.
-# set_airborne_emitter_position a genuinely-derived climb/descent pitch
-# angle to push (fgcore.mapping.emitters.compute_pitch_deg), instead of
-# emitters always flying dead level with no pitch concept at all. Added a
-# full pitch-deg-prop indirection here mirroring roll-deg-prop exactly
-# (target/display/from/last-target nodes, the same plain-lerp easing, the
-# same *-deg-prop pointer on the model) - EXPERIMENTAL like the roll
-# addition once was: pitch-deg-prop is a standard FGAIModel/model-
-# placement property (mirroring heading-deg-prop/roll-deg-prop, both
-# already live-confirmed - session 12/13/33), but this specific one
-# hasn't been independently re-confirmed against a live FlightGear render
-# yet. Until then, an emitter's altitude genuinely changes during a climb/
-# descent (already sent via the existing altitude property, unaffected by
-# this change) even if the model doesn't yet visibly tilt nose-up/down
-# doing it.
+# Pitch (orientation/pitch-deg) mirrors roll-deg-prop's indirection
+# exactly (target/display/from/last-target nodes, the same plain-lerp
+# easing, the same *-deg-prop pointer on the model), driven by a
+# genuinely derived climb/descent pitch angle
+# (fgcore.mapping.emitters.compute_pitch_deg) so an emitter's model tilts
+# nose-up/down instead of always flying dead level. pitch-deg-prop is a
+# standard FGAIModel/model-placement property, the same family as
+# heading-deg-prop/roll-deg-prop, but is EXPERIMENTAL here pending
+# independent confirmation against a live FlightGear render.
+
+# Tuned to comfortably clear the ~250ms interval FlightCore's
+# airborne-emitter tick pushes new positions at (both the fast UDP feed
+# and the batched telnet path settle close to this) rather than exceeding
+# it. If the ease duration were longer than the gap between updates, each
+# new target would land before the previous ease finished, restarting it
+# again and again so the displayed position/bank would perpetually trail
+# the true target instead of settling between updates - visibly cutting
+# inside the configured turn radius and never showing the correct bank
+# angle, even though the underlying position/bank math is exact.
 var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.15;
 
-# Cached per-slot node handles, built once by flightcore_init_emitters -
-# see the REAL BUG note above for why the per-frame tick must never
-# re-resolve these by name/index.
+# Cached per-slot node handles, built once by flightcore_init_emitters and
+# never re-resolved by name/index in the per-frame tick - see the header
+# comment above for why that distinction matters for frame time.
 var flightcore_emitter_slots = [];
 
 # Must match fgcore/autopilot/controller.py's AIRBORNE_EMITTER_SLOT_COUNT -
 # see that constant's comment for why this number, not GPU/CPU power, is
 # what actually caps concurrent emitters, and why both need to change
-# together (raised from 8 to 32, session 16).
-# Session 33: user ask - "can we use the jaguar model itself or any other
-# custom model". FlightGear's model manager loads whatever this path
+# together.
+#
+# FlightGear's model manager loads whatever FLIGHTCORE_EMITTER_MODEL_PATH
 # points to (relative to FG_ROOT, or an add-on aircraft's own directory)
 # ONCE, at flightcore_init_emitters() time - unlike position/heading/roll
-# above, it isn't a live-settable property, so changing it means editing
-# this line (FlightCore's "Install Emitter Control Script" step now
-# offers to write a chosen model path in here for you - see
+# above, it isn't a live-settable property, so changing the model
+# requires editing this line (FlightCore's "Install Emitter Control
+# Script" step can write a chosen model path in here - see
 # MainWindow._on_install_emitter_script_requested) and reinstalling +
-# restarting FlightGear, same one-time-setup flow the script itself
-# already needs. Applies to ALL 32 slots uniformly - every emitter placed
-# after that looks like this model, not a per-emitter choice (a genuinely
-# different, larger feature: FlightGear doesn't support swapping an
-# already-loaded model's file at runtime, only which position/orientation
-# properties drive it).
+# restarting FlightGear, the same one-time-setup flow the script itself
+# already needs. It applies to ALL slots uniformly - every emitter placed
+# after that looks like this model, not a per-emitter choice, since
+# FlightGear doesn't support swapping an already-loaded model's file at
+# runtime, only which position/orientation properties drive it.
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
 
-# Chase view (session 33/34, user ask: "can we view the airborne emitter
-# 3d person view") - see flightcore_emitter_view.xml's own header comment
-# for the full picture (view number, --config= loading, why eye=SUT/
-# target=this). /sim/flightcore/chase-target/slot is settable via
-# AutopilotController.view_airborne_emitter() - -1 means "nothing
-# selected", left at whatever it was (0,0 initially) so the view simply
-# has no meaningful target until a slot is actually chosen. Cached node
-# handles, resolved once in flightcore_init_emitters, same "don't
-# re-lookup in the per-frame path" rule as flightcore_emitter_slots
-# itself (see the REAL BUG note on that array for why this matters).
+# Chase view target - see flightcore_emitter_view.xml's own header
+# comment for the full picture (view number, config loading, why
+# eye=SUT/target=this). /sim/flightcore/chase-target/slot is settable via
+# AutopilotController.view_airborne_emitter(); -1 means "nothing
+# selected", left at whatever it was (0,0 initially) so the view has no
+# meaningful target until a slot is actually chosen. These node handles
+# are resolved once in flightcore_init_emitters, same "don't re-lookup in
+# the per-frame path" rule as flightcore_emitter_slots itself.
 var flightcore_chase_slot_node = nil;
 var flightcore_chase_lat_node = nil;
 var flightcore_chase_lon_node = nil;
@@ -183,17 +131,15 @@ var flightcore_init_emitters = func {
     # Lets FlightCore's Python side tell "script not installed at all"
     # (get_property on this path fails/errors) apart from "an OLDER copy
     # of this script is installed" (this reports a smaller number than
-    # AIRBORNE_EMITTER_SLOT_COUNT expects) - session 34, live user report:
-    # emitters beyond a certain count ("8") silently never appeared in
-    # FlightGear, even though FlightCore itself believed all 32 slots
-    # existed. Root cause: FLIGHTCORE_EMITTER_SLOT_COUNT was raised from
-    # 8 to 32 back in session 16, but re-running "Install Emitter Control
-    # Script" (which is what actually copies a newer copy of this file
-    # into $FG_HOME/Nasal/) is a manual step nothing forces - an install
-    # from before that session is still sitting there with the OLD value,
-    # so this script only ever allocated 8 real slots no matter what the
-    # Python side (which reads the current controller.py constant, no
-    # install/restart needed) assumes is available.
+    # AIRBORNE_EMITTER_SLOT_COUNT expects). Raising
+    # FLIGHTCORE_EMITTER_SLOT_COUNT only takes effect once "Install
+    # Emitter Control Script" has actually copied the updated file into
+    # $FG_HOME/Nasal/ and FlightGear has restarted - that's a manual step
+    # nothing forces, so an older install can keep allocating fewer slots
+    # than the Python side (which just reads the current controller.py
+    # constant) assumes are available. Comparing this property against
+    # the expected count lets the app detect that mismatch instead of
+    # emitters beyond the old limit silently never appearing.
     props.globals.getNode("sim/flightcore/script-slot-count", 1).setIntValue(FLIGHTCORE_EMITTER_SLOT_COUNT);
     var chase_node = props.globals.getNode("sim/flightcore/chase-target", 1);
     flightcore_chase_slot_node = chase_node.getNode("slot", 1);
@@ -208,21 +154,17 @@ var flightcore_init_emitters = func {
         var lon_node = ai_node.getNode("position/longitude-deg", 1);
         var alt_node = ai_node.getNode("position/altitude-ft", 1);
         var hdg_node = ai_node.getNode("orientation/true-heading-deg", 1);
-        # roll-deg (session 33, user ask: the emitter "should be like real
-        # aircraft... how it turns... roll") - AutopilotController.
-        # set_airborne_emitter_position now pushes a coordinated-turn bank
-        # angle here (fgcore.mapping.emitters.compute_bank_deg), 0 while
-        # flying straight.
+        # roll-deg: AutopilotController.set_airborne_emitter_position
+        # pushes a coordinated-turn bank angle here
+        # (fgcore.mapping.emitters.compute_bank_deg), 0 while flying
+        # straight, so the emitter visibly banks into its turns like a
+        # real aircraft.
         var roll_node = ai_node.getNode("orientation/roll-deg", 1);
-        # pitch-deg (session 63, user ask: "see how sut is giving data i
-        # want it to be realistic like that for emitters" - emitters used
-        # to fly at a constant altitude with no climb/descend concept at
-        # all, so pitch was always exactly 0, the model's own default
-        # already, and this property didn't exist. AutopilotController.
-        # set_airborne_emitter_position now pushes a genuinely derived
-        # climb/descent pitch angle here (fgcore.mapping.emitters.
-        # compute_pitch_deg), 0 while flying level - same "0 for a
-        # straight/level leg" pattern roll_node already established.
+        # pitch-deg: AutopilotController.set_airborne_emitter_position
+        # pushes a genuinely derived climb/descent pitch angle here
+        # (fgcore.mapping.emitters.compute_pitch_deg), 0 while flying
+        # level - the same "0 for a straight/level leg" pattern roll_node
+        # uses.
         var pitch_node = ai_node.getNode("orientation/pitch-deg", 1);
         lat_node.setDoubleValue(0);
         lon_node.setDoubleValue(0);
@@ -231,8 +173,8 @@ var flightcore_init_emitters = func {
         roll_node.setDoubleValue(0);
         pitch_node.setDoubleValue(0);
 
-        # interp/display-*-deg (session 22) - what the model actually
-        # renders at, eased toward position/*-deg every frame by
+        # interp/display-*-deg is what the model actually renders at,
+        # eased toward position/*-deg every frame by
         # flightcore_emitter_interp_tick below rather than snapping
         # straight to it. Starts equal to the parked position/* above -
         # nothing to ease from yet on the very first frame.
@@ -251,8 +193,8 @@ var flightcore_init_emitters = func {
         display_pitch_node.setDoubleValue(0);
 
         # Cache every node this slot's per-frame tick will ever touch,
-        # resolved by name/index exactly once - see the REAL BUG note
-        # above flightcore_emitter_slots for why this matters.
+        # resolved by name/index exactly once - see the header comment
+        # above for why the hot path must never repeat this lookup.
         append(flightcore_emitter_slots, {
             target_lat: lat_node,
             target_lon: lon_node,
@@ -295,37 +237,32 @@ var flightcore_init_emitters = func {
         var model_node = models_node.getChild("model", n, 1);
         model_node.getNode("path", 1).setValue(FLIGHTCORE_EMITTER_MODEL_PATH);
         # Points at the smoothed interp/display-*-deg properties, not
-        # position/*-deg directly (session 22 - see this file's own header
-        # comment on why).
+        # position/*-deg directly - see the header comment above on why.
         model_node.getNode("latitude-deg-prop", 1).setValue(display_lat_node.getPath());
         model_node.getNode("longitude-deg-prop", 1).setValue(display_lon_node.getPath());
         model_node.getNode("elevation-ft-prop", 1).setValue(display_alt_node.getPath());
         model_node.getNode("heading-deg-prop", 1).setValue(display_hdg_node.getPath());
-        # Session 33 - same *-deg-prop indirection as heading above, for
-        # the coordinated-turn bank angle AutopilotController now pushes
-        # (see this file's own roll_node comment above).
+        # Same *-deg-prop indirection as heading above, for the
+        # coordinated-turn bank angle AutopilotController pushes (see the
+        # roll_node comment above).
         model_node.getNode("roll-deg-prop", 1).setValue(display_roll_node.getPath());
-        # Session 63 - same indirection again, for the genuinely-derived
-        # climb/descent pitch angle (see this file's own pitch_node
-        # comment above). EXPERIMENTAL alongside the rest of this session's
-        # change: pitch-deg-prop is a standard FGAIModel/model-placement
-        # property mirroring heading-deg-prop/roll-deg-prop exactly (both
-        # already live-confirmed, session 12/13/33), but this specific one
-        # hasn't been independently re-confirmed against a live FlightGear
-        # render yet.
+        # Same indirection again, for the genuinely derived climb/descent
+        # pitch angle (see the pitch_node comment above). pitch-deg-prop
+        # is a standard FGAIModel/model-placement property mirroring
+        # heading-deg-prop/roll-deg-prop exactly, but is EXPERIMENTAL here
+        # pending independent confirmation against a live FlightGear
+        # render.
         model_node.getNode("pitch-deg-prop", 1).setValue(display_pitch_node.getPath());
-        # REAL BUG, found and fixed by live-testing (session 13): setting
-        # path/*-prop siblings alone does NOT make FlightGear's model
-        # manager actually instantiate the model into the 3D scene -
-        # confirmed live, the property tree held correct values the whole
-        # time but nothing ever rendered. tanker.nas (this script's own
-        # stated reference - see the header comment) does one more thing
-        # right after setting these same properties: create a "load" child
-        # node, then immediately remove it. That create-then-remove is
-        # what actually triggers the model manager's listener to notice
-        # and load the new /models/model[n] entry - a real, documented
-        # FlightGear internal quirk, not obvious from the property schema
-        # alone. Missing this line is why the model was invisible.
+        # Setting path/*-prop siblings alone does NOT make FlightGear's
+        # model manager actually instantiate the model into the 3D scene -
+        # the property tree holds correct values but nothing renders.
+        # tanker.nas (this script's own stated reference - see the header
+        # comment) does one more thing right after setting these same
+        # properties: create a "load" child node, then immediately remove
+        # it. That create-then-remove is what actually triggers the model
+        # manager's listener to notice and load the new /models/model[n]
+        # entry - a real FlightGear internal quirk, not obvious from the
+        # property schema alone.
         model_node.getNode("load", 1).remove();
     }
 };
@@ -337,13 +274,13 @@ var flightcore_init_emitters = func {
 # slots: clear_airborne_emitter (fgcore/autopilot/controller.py) resets a
 # removed emitter's position/*-deg back to 0,0 so the model parks back out
 # of visual range - skipping inactive slots here would freeze the display
-# at its last real position forever instead, silently undoing that fix.
+# at its last real position forever instead of parking it.
 #
 # Every node this loop touches comes from flightcore_emitter_slots
 # (cached once by flightcore_init_emitters) - deliberately no
-# props.globals.getNode/getChild calls anywhere in this function. See the
-# REAL BUG note above flightcore_emitter_slots for why that distinction is
-# what actually matters here, not just a style preference.
+# props.globals.getNode/getChild calls anywhere in this function, since
+# that per-frame cost is what actually matters for frame time (see the
+# header comment above).
 var flightcore_emitter_interp_tick = func {
     var dt = getprop("/sim/time/delta-realtime-sec") or 0;
     # Clamp a huge dt (e.g. after the sim was paused or stalled loading
@@ -390,21 +327,17 @@ var flightcore_emitter_interp_tick = func {
             # finished easing in still can't produce a visible
             # discontinuity.
             #
-            # REAL BUG, found live (session 23, same day as the caching
-            # fix above): this used to only check lat/lon. AutopilotController.
-            # set_airborne_emitter_position sends lat/lon/alt/heading(/roll,
-            # session 33) as SEPARATE, non-atomic telnet round trips
-            # (~0.3-0.4s apart each) - if the lat/lon-triggered ease
-            # finished (t already reached 1.0) before a later field's write
-            # landed on its own, later frame, there was no trigger to start
-            # a new ease for it - that display value just froze at whatever
-            # it was, never catching up to the real target at all.
-            # Confirmed live (heading, before roll existed): pushed a new
-            # lat/lon/heading together, lat/lon eased in and settled
-            # correctly, heading never moved from its old value. Checking
-            # every field fixes it generically - any one of them changing
-            # on its own now correctly restarts the ease for all of them
-            # together.
+            # Every field is checked individually, not just lat/lon:
+            # AutopilotController.set_airborne_emitter_position sends
+            # lat/lon/alt/heading/roll as SEPARATE, non-atomic telnet
+            # round trips (~0.3-0.4s apart each). If only lat/lon
+            # triggered a new ease, a field that changed on a later,
+            # separate round trip after the lat/lon-triggered ease had
+            # already finished (t reached 1.0) would have nothing to
+            # restart its own ease - that display value would freeze at
+            # whatever it was and never catch up to the real target.
+            # Checking every field means any one of them changing on its
+            # own correctly restarts the ease for all of them together.
             slot.from_lat.setDoubleValue(slot.display_lat.getValue());
             slot.from_lon.setDoubleValue(slot.display_lon.getValue());
             slot.from_alt.setDoubleValue(slot.display_alt.getValue());
@@ -460,13 +393,13 @@ var flightcore_emitter_interp_tick = func {
         }
     }
 
-    # Chase view target mirror (session 33/34) - copies whichever slot is
-    # currently selected's already-eased display position into the small
-    # property group flightcore_emitter_view.xml's view targets, so
-    # switching /sim/flightcore/chase-target/slot is all a viewer needs to
-    # do to retarget - no per-slot views, no property-path changes at
-    # runtime. -1 (nothing selected, or an out-of-range value) leaves the
-    # target properties untouched rather than indexing invalid.
+    # Chase view target mirror: copies whichever slot is currently
+    # selected's already-eased display position into the small property
+    # group flightcore_emitter_view.xml's view targets, so switching
+    # /sim/flightcore/chase-target/slot is all a viewer needs to do to
+    # retarget - no per-slot views, no property-path changes at runtime.
+    # -1 (nothing selected, or an out-of-range value) leaves the target
+    # properties untouched rather than indexing invalid.
     var chase_slot = flightcore_chase_slot_node.getValue();
     if (chase_slot != nil and chase_slot >= 0 and chase_slot < size(flightcore_emitter_slots)) {
         var target_slot = flightcore_emitter_slots[chase_slot];

@@ -7,6 +7,42 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-15 (session 65) - Source code comments rewritten as plain technical documentation
+
+**User ask**: "remove all unwanted comments about user changes in code, only
+should write doc strings containing what the code does and what will it do
+with its appropriate comments" - plus removing any AI-authorship mentions
+from comments/docs, and no longer appending the assistant attribution
+trailer to commits going forward.
+
+Every comment and docstring across `fgcore/` (34 `.py`/`.nas`/`.xml`
+files, ~16,000 lines) had been written in a development-history style:
+session numbers, quoted or paraphrased requests, "REAL BUG found live"
+narration, before/after changelog framing. Rewritten to plain, present-
+tense documentation of what each piece of code does and why - the
+technical substance (units, edge cases, invariants, FlightGear-specific
+quirks, protocol rationale) was kept in every case, only the changelog
+narration around it was removed. Handled as 9 parallel passes (one per
+module/widget group, plus `main_window.py` on its own given its size),
+each independently verified to still parse/compile and to preserve
+`fgcore/protocol/flightcore_emitter_feed.xml` / `flightcore_emitter_view.xml`'s
+requirement that no XML comment body contain a literal `--`.
+
+`PROGRESS_LOG.md`/`HOW_TO_USE.md` keep their existing session-log format
+(a history log is supposed to record history) - only the handful of
+direct mentions of "Claude" in `PROGRESS_LOG.md` were reworded to drop
+the AI-authorship framing.
+
+**Verification**: every `fgcore/**/*.py` file parses cleanly
+(`ast.parse`); both protocol `.xml` files are still well-formed with a
+clean comment body; the full regression suite is unchanged at 78/78
+green (comment-only edits, zero logic/behavior changes anywhere).
+
+**Going forward**: commits from this point on no longer append an
+assistant attribution trailer.
+
+---
+
 ## 2026-09-15 (session 64) - REAL BUG found by review: a stopped emitter's bank/pitch froze forever instead of leveling, and its altitude edits could silently do nothing
 
 **User ask**: "fix any bugs and glitches found in the app." Dispatched 3
@@ -1290,12 +1326,12 @@ new `test_flyto_speed_altitude_and_ground_gate.py` (4 cases). Full
 regression suite: 56/59 scripts green, same 3 pre-existing unrelated
 stale-script failures as every session since 38.
 
-**Process note**: mid-session, another Claude session working the same
-repo concurrently found the same live bug independently and was editing
-the same file - coordinated via a cross-session message rather than both
-committing conflicting changes; it stood down and let this session land
-the fix once it confirmed the in-progress work (the safe_to_steer gate in
-particular) was already correct and more complete than its own version.
+**Process note**: mid-session, another concurrent working session on the
+same repo found the same live bug independently and was editing the same
+file - coordinated via a cross-session message rather than both
+committing conflicting changes; it stood down once it confirmed the
+in-progress work (the safe_to_steer gate in particular) was already
+correct and more complete than its own version.
 
 **How to apply going forward**: whenever a fix closes a real gap for ONE
 entry point into shared steering logic (patterns, here), check whether
@@ -3906,9 +3942,9 @@ India) loaded and usable fully offline, said space wasn't a concern, and
 asked whether the rig (i9-14th-gen/32GB/RTX 4060) could handle more
 concurrent emitters (answered: yes, easily - the 8-emitter cap was a
 software limit, raised to 32 in session 16). Also asked for further
-improvements at Claude's own judgment, which led to re-testing session
-16's "Fly To" fix with a real flight - and finding it deeper and more
-interesting than expected.
+improvements at the developer's own judgment, which led to re-testing
+session 16's "Fly To" fix with a real flight - and finding it deeper and
+more interesting than expected.
 
 - **World map tiles fetched via `scripts/fetch_map_tiles.py --region
   world`**, zoom 0-6 first (5461 tiles, confirmed working), then extended

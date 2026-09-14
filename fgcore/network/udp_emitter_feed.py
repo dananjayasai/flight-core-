@@ -1,11 +1,10 @@
-"""Fast, fire-and-forget UDP position feed for airborne emitters (session
-57, EXPERIMENTAL - not yet confirmed against a real FlightGear session).
+"""Fast, fire-and-forget UDP position feed for airborne emitters.
+EXPERIMENTAL - not yet confirmed against a real FlightGear render.
 
-User ask: "we need 15 ms or even less per emitter." Even a perfectly
-batched telnet round trip (session 56's fix) still costs FlightGear's own
-real per-command service delay (~0.3-0.4s, documented in
+Even a perfectly batched telnet round trip still costs FlightGear's own
+per-command service delay (~0.3-0.4s, documented in
 autopilot/controller.py) - there is no way to get meaningfully below that
-while waiting for any reply at all. The only way to actually reach
+while waiting for any reply at all. The only way to reach
 millisecond-scale latency is to stop waiting for a reply: this sends
 plain UDP datagrams matching FlightGear's OWN generic-protocol INPUT
 format (see fgcore/protocol/flightcore_emitter_feed.xml's own header
@@ -35,7 +34,7 @@ as "parked", not as a fabricated real position.
 
 EMITTER_SLOT_COUNT is 24, NOT AutopilotController.AIRBORNE_EMITTER_
 SLOT_COUNT's full 32 - deliberately excludes the top 8 slots reserved
-for session Replay's own ghosts (fgcore/gui/main_window.py's
+for Replay's own ghosts (fgcore/gui/main_window.py's
 _REPLAY_RESERVED_SLOT_COUNT), which stay on the telnet path always. This
 feed resending its own idea of a slot's position (parked, if nothing
 live is registered there) on its own schedule would otherwise fight with
@@ -43,15 +42,13 @@ Replay's own telnet-based ghost push on ITS schedule over the exact same
 property - splitting the slot ranges avoids that outright instead of
 trying to reconcile two independent writers of the same property.
 
-Session 63 - pitch added as a 6th field per slot (was 5: lat/lon/alt/
-heading/roll), following session 62's "emitters should be realistic like
-SUT" work giving pitch a genuine, derived, non-zero value during a
-climb/descent for the first time. EXPERIMENTAL, like the rest of this
-module: flightcore_emitters.nas's new pitch-deg-prop indirection hasn't
-been independently confirmed against a live FlightGear render this
-session (only heading-deg-prop/roll-deg-prop, the two properties it
-mirrors, are session 12/13/33 live-confirmed) - see that file's own
-header comment.
+Pitch is the 6th field per slot (after lat/lon/alt/heading/roll), giving
+it a genuine, derived, non-zero value during a climb/descent rather than
+always sending zero. EXPERIMENTAL, like the rest of this module:
+flightcore_emitters.nas's pitch-deg-prop indirection hasn't been
+independently confirmed against a live FlightGear render, unlike
+heading-deg-prop/roll-deg-prop, the two properties it mirrors - see that
+file's own header comment.
 """
 
 import socket
@@ -59,11 +56,11 @@ import socket
 # Live-emitter slot pool only - see this module's own docstring for why
 # this is 24, not AutopilotController.AIRBORNE_EMITTER_SLOT_COUNT's full
 # 32. Must match flightcore_emitter_feed.xml's own actual chunk count
-# (144 = this x 6 fields, since session 63 added pitch) - both need to
-# change together if it's ever raised, same as flightcore_emitters.nas's
-# own slot-count comment already requires for the telnet path. Not
-# imported from controller.py to avoid this lightweight, telnet-
-# independent module pulling in Qt/threading just for one integer.
+# (144 = this x 6 fields, including pitch) - both need to change together
+# if it's ever raised, same as flightcore_emitters.nas's own slot-count
+# comment already requires for the telnet path. Not imported from
+# controller.py to avoid this lightweight, telnet-independent module
+# pulling in Qt/threading just for one integer.
 EMITTER_SLOT_COUNT = 24
 
 _PARKED_SLOT = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)

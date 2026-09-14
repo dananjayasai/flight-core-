@@ -3,8 +3,7 @@
 
 In-scope for DO-178C purposes (see certification/PSAC.md sec 1.1) - built
 from certification/requirements/BASELINE_REQUIREMENTS.md's REQ-EM-*
-entries, written before this module (requirements-first, unlike the
-reverse-documented session-11 baseline).
+entries.
 """
 
 import bisect
@@ -24,21 +23,16 @@ _KT_TO_KMH = 1.852
 _GRAVITY_MS2 = 9.80665
 _FT_TO_M = 0.3048
 
-# Session 62, user ask: "see how sut is giving data i want it to be
-# realistic like that for emitters" - SUT's roll/pitch/vertical speed come
-# from FlightGear's real flight-dynamics model, so a turn rolls in/out
-# smoothly over a couple seconds (limited by real control authority) and
-# a climb/descent has a real, gradually-established vertical speed. An
-# emitter's bank angle used to SNAP instantly to compute_bank_deg's exact
-# value the instant a turn segment started (and back to 0 the instant it
-# ended), and altitude/pitch were hardcoded flat with no climb/descent
-# concept at all - see step_bank_deg_toward/step_altitude_ft_toward/
-# compute_pitch_deg below, which add realistic rate-limited transitions
-# on top of the exact values compute_bank_deg/the pattern's own configured
-# altitude already establish, without touching the exact lat/lon path
-# math at all (bank_deg/altitude_ft/pitch_deg are display+logged values
-# only - see compute_bank_deg's own docstring on this same point - so
-# ramping them here can't introduce any drift into the actual flown path).
+# step_bank_deg_toward/step_altitude_ft_toward/compute_pitch_deg below give
+# an emitter the same kind of realistic, rate-limited roll/climb transitions
+# that SUT gets from FlightGear's own flight-dynamics model: a turn rolls
+# in/out smoothly over a couple of seconds instead of snapping instantly to
+# compute_bank_deg's exact target value, and altitude/pitch change at a
+# bounded climb/descent rate instead of jumping straight to a new target.
+# These ramp only bank_deg/altitude_ft/pitch_deg, which are display+logged
+# values only (see compute_bank_deg's own docstring) - the exact lat/lon
+# path math is untouched, so ramping them can't introduce drift into the
+# actual flown path.
 #
 # 10 deg/sec is a typical general-aviation/light-fighter standard
 # roll-into-a-turn rate (a lazy, comfortable roll-in, not a snap-roll) -
@@ -80,12 +74,11 @@ def compute_aoa_deg(
     heading/nose - i.e. "if I'm flying this heading right now, how many
     degrees do I need to turn, and which way, to point straight at the
     emitter." Range -180..+180: 0 = dead ahead, positive = the emitter is
-    to the right (clockwise from the nose), negative = to the left. Same
-    shared shortest-path wraparound formula (geo.angle_diff_deg, session
-    25 - factored out after being found live-duplicated three ways) as the
-    Navigation panel's heading-error computation and session replay's
+    to the right (clockwise from the nose), negative = to the left. Uses
+    the same shared shortest-path wraparound formula (geo.angle_diff_deg)
+    as the Navigation panel's heading-error computation and replay's
     heading interpolation, both in main_window.py - if the underlying
-    formula is ever changed, all three follow automatically now instead of
+    formula is ever changed, all three follow automatically instead of
     silently disagreeing on sign convention.
 
     How it works: first get the true compass bearing FROM the aircraft TO
@@ -266,23 +259,20 @@ def advance_along_route(
 
 
 # ---------------------------------------------------------------------------
-# Closed-form flight paths (session 22) - replaces advance_along_route's
-# per-tick dead reckoning for anything that flies a defined pattern/route.
+# Closed-form flight paths - replace advance_along_route's per-tick dead
+# reckoning for anything that flies a defined pattern/route.
 #
-# Real problems found live with the tick-based approach above: (1) a
-# "circle" was actually generate_circle_waypoints's 16-sided polygon flown
-# as straight lines between waypoints - each leg genuinely IS dead straight,
-# and with a default-sized circle and default speed that first straight leg
-# takes long enough to read as "it's not curving at all" rather than "it's
-# one facet of a many-sided polygon" (user report: "i clicked on circle
-# option its going straight"); (2) position only ever updated once a second
+# Two limitations of the tick-based, waypoint-polygon approach above: (1)
+# generate_circle_waypoints approximates a circle as a 16-sided polygon
+# flown as straight lines, so at default size/speed the first straight leg
+# is long enough to read as "not curving at all" rather than as one facet
+# of a many-sided polygon; (2) position only updates once per tick
 # (_AIRBORNE_EMITTER_TICK_INTERVAL_MS), which on both the 2D map and
-# (worse) in FlightGear's own 3D view reads as a discrete jump/teleport
-# every second rather than continuous motion (user report: "going like a
-# slideshow", "should act like a real aircraft").
+# FlightGear's own 3D view reads as a discrete jump rather than continuous
+# motion.
 #
-# Segment/position_at_elapsed_time below fix both at once: a flight path is
-# a start position/heading plus an ordered list of Segments (a straight run
+# Segment/position_at_elapsed_time below address both: a flight path is a
+# start position/heading plus an ordered list of Segments (a straight run
 # at constant heading, or a constant-radius/constant-turn-rate arc - a real
 # turn, not a polygon corner), and position_at_elapsed_time evaluates the
 # EXACT position/heading at any elapsed time directly from that fixed
@@ -292,7 +282,7 @@ def advance_along_route(
 # and exact. flightcore_emitters.nas evaluates this same math on the
 # FlightGear side every rendered frame (~69fps typical) instead of only
 # ever seeing whatever position FlightCore last pushed over telnet once a
-# second - see that file's own header comment.
+# tick - see that file's own header comment.
 # ---------------------------------------------------------------------------
 
 
@@ -339,27 +329,23 @@ def segment_duration_sec(segment: Segment, speed_kt: float) -> float:
 
 @dataclass(frozen=True)
 class PatternCycleStatus:
-    """Live pattern-timing/cycle-count info (session 54, user ask: "add
-    accurate pattern timing for both airborne emitters and SUT... Cycle:
-    4, Status: RUNNING, Elapsed: 00:47.32, Last Duration: 01:45.46,
-    Completed Cycles: 3... when a repeating pattern starts another cycle,
-    do not hide the timing information"). Deliberately a pure function of
-    already-tracked state (laps_completed, path_progress_km,
-    total_path_length_km, speed_kt) rather than new persisted timer state
-    of its own - both the SUT (MainWindow._sut_pattern's existing
-    laps_completed, session 51) and an airborne emitter (derived fresh
-    every tick from its own exact elapsed-time evaluation - see
-    pattern_cycle_status's own docstring) already have everything this
-    needs, so there's no second "when did this cycle start" clock to drift
-    out of sync with the path-following logic that already exists.
+    """Live pattern-timing/cycle-count info for both airborne emitters and
+    SUT. Deliberately a pure function of already-tracked state
+    (laps_completed, path_progress_km, total_path_length_km, speed_kt)
+    rather than new persisted timer state of its own - both the SUT
+    (MainWindow._sut_pattern's existing laps_completed) and an airborne
+    emitter (derived fresh every tick from its own exact elapsed-time
+    evaluation - see pattern_cycle_status's own docstring) already have
+    everything this needs, so there's no second "when did this cycle
+    start" clock to drift out of sync with the path-following logic that
+    already exists.
 
     cycle_number: 1-based - the very first pass is "Cycle 1", not 0.
     completed_cycles: laps_completed itself, unchanged (0 until the first
     full lap actually finishes).
     elapsed_in_cycle_sec: time flown so far in the CURRENT (still in
-    progress) cycle - resets to ~0 the instant a new cycle begins, per the
-    user's own "reset the current-cycle timer while preserving the
-    previous cycle's duration" ask.
+    progress) cycle - resets to ~0 the instant a new cycle begins, while
+    last_cycle_duration_sec preserves the previous cycle's own duration.
     cycle_duration_sec: how long one full lap takes at speed_kt - None for
     a stopped pattern (speed_kt <= 0, nothing to divide by) or a
     non-repeating one that hasn't finished its single pass yet.
@@ -408,8 +394,8 @@ def pattern_cycle_status(
 
 
 def format_cycle_duration(seconds: float | None) -> str:
-    """mm:ss.cc (matches the user's own example format, "00:47.32") - "--"
-    for None (nothing timed yet)."""
+    """Formats a duration as mm:ss.cc (e.g. "00:47.32") - "--" for None
+    (nothing timed yet)."""
     if seconds is None:
         return "--"
     minutes, remainder = divmod(max(0.0, seconds), 60.0)
@@ -430,11 +416,9 @@ def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
     centripetal acceleration the turn radius/speed require, its vertical
     component still supports weight) - used here purely so an airborne
     emitter LOOKS like it's actually banking into the curve it's flying
-    instead of sliding around it flat (session 33, user ask: the emitter
-    "should be like real aircraft what it does how it turns... roll,
-    pitch"). Not a certified/traced calculation (see this module's own
-    DO-178C scope note above) - a visual/telemetry-display aid, nothing
-    else in this app depends on it for correctness."""
+    instead of sliding around it flat. Not a certified/traced calculation
+    (see this module's own DO-178C scope note above) - a visual/telemetry-
+    display aid, nothing else in this app depends on it for correctness."""
     if segment is None or segment.kind != "arc" or speed_kt <= 0 or segment.radius_km <= 0:
         return 0.0
     speed_ms = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0
@@ -444,12 +428,11 @@ def compute_bank_deg(segment: Segment | None, speed_kt: float) -> float:
 
 
 def step_bank_deg_toward(current_bank_deg: float, target_bank_deg: float, dt_sec: float) -> float:
-    """Session 62 - moves current_bank_deg toward target_bank_deg by at
-    most _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC * dt_sec, instead of snapping
-    straight to it - the roll-rate-limited realism compute_bank_deg's own
-    docstring didn't have (it returns the exact TARGET bank for the
-    current segment, with no notion of "how long it takes to get there").
-    Called every tick with whatever compute_bank_deg (or 0.0 for a
+    """Moves current_bank_deg toward target_bank_deg by at most
+    _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC * dt_sec, instead of snapping
+    straight to it - compute_bank_deg only returns the exact TARGET bank
+    for the current segment, with no notion of "how long it takes to get
+    there". Called every tick with whatever compute_bank_deg (or 0.0 for a
     straight/manual leg) returns as target_bank_deg, so both rolling INTO
     a turn and rolling back OUT of one ease at the same realistic rate -
     a real aircraft's control authority doesn't care which direction it's
@@ -466,10 +449,10 @@ def step_bank_deg_toward(current_bank_deg: float, target_bank_deg: float, dt_sec
 def step_altitude_ft_toward(
     current_altitude_ft: float, target_altitude_ft: float, dt_sec: float
 ) -> tuple[float, float]:
-    """Session 62 - moves current_altitude_ft toward target_altitude_ft
-    at a bounded, realistic climb/descent rate (_EMITTER_CLIMB_RATE_FPS)
-    instead of a manual altitude edit or a new target snapping instantly
-    to the new value the way it always used to. Returns (new_altitude_ft,
+    """Moves current_altitude_ft toward target_altitude_ft at a bounded,
+    realistic climb/descent rate (_EMITTER_CLIMB_RATE_FPS) instead of
+    snapping instantly to a manual altitude edit or a new target value.
+    Returns (new_altitude_ft,
     vertical_speed_fps) - vertical_speed_fps is the ACTUAL rate used this
     tick (0.0 once/if target is reached, not the nominal climb rate
     forever), so it directly feeds compute_pitch_deg below and can be
@@ -486,13 +469,11 @@ def step_altitude_ft_toward(
 
 
 def compute_pitch_deg(vertical_speed_fps: float, speed_kt: float) -> float:
-    """Session 62 - derives a real pitch angle from an emitter's actual
-    climb/descent rate and groundspeed, replacing the "always exactly
-    0.0" placeholder this app used everywhere emitter pitch was needed
-    (this app has no separate airspeed-vs-groundspeed/wind model for
-    emitters, so groundspeed doubles as the horizontal-speed term here,
-    same simplification compute_bank_deg already makes for turn speed).
-    Geometrically the pitch angle of the velocity vector above/below the
+    """Derives a real pitch angle from an emitter's actual climb/descent
+    rate and groundspeed (this app has no separate airspeed-vs-groundspeed/
+    wind model for emitters, so groundspeed doubles as the horizontal-speed
+    term here, same simplification compute_bank_deg already makes for turn
+    speed). Geometrically the pitch angle of the velocity vector above/below the
     horizontal: atan2(vertical component, horizontal component) - the
     same relationship a real aircraft's flight-path angle has to its
     climb rate and groundspeed. Returns 0.0 for a stopped emitter
@@ -508,9 +489,9 @@ def compute_pitch_deg(vertical_speed_fps: float, speed_kt: float) -> float:
 
 def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:
     """Inverse of compute_bank_deg's coordinated-turn relation - r = v^2 /
-    (g * tan(bank)) - for display purposes (session 33): showing a live
-    "turn radius ~X km" reading next to a bank angle is more concretely
-    meaningful than the angle alone. None for level flight (bank ~0, no
+    (g * tan(bank)) - for display purposes: showing a live "turn radius ~X
+    km" reading next to a bank angle is more concretely meaningful than the
+    angle alone. None for level flight (bank ~0, no
     turn radius - not "an infinite circle") or a stopped emitter."""
     if abs(bank_deg) < 0.05 or speed_kt <= 0:
         return None
@@ -530,10 +511,9 @@ _MAX_REASONABLE_BANK_DEG = 60.0
 def min_achievable_turn_radius_km(speed_kt: float, max_bank_deg: float = _MAX_REASONABLE_BANK_DEG) -> float:
     """Inverse of bank_to_turn_radius_km, evaluated AT max_bank_deg - "the
     tightest circle a coordinated turn can achieve at speed_kt without
-    exceeding max_bank_deg of bank." Session 40, user ask: "if its set
-    small it should be able to its minimum like how a real flight would" -
-    used to warn (not silently fail) when a configured pattern's own turn
-    radius is tighter than this: a real aircraft asked to turn tighter
+    exceeding max_bank_deg of bank." Used to warn (not silently fail) when
+    a configured pattern's own turn radius is tighter than this: a real
+    aircraft asked to turn tighter
     than it physically can will fly the tightest circle IT can manage
     instead (which is exactly what the pursuit-guidance fix already
     degrades to gracefully - see fgcore/gui/main_window.py's
@@ -563,9 +543,8 @@ def _arc_position(
     many smaller calls chained together would be - there's no
     accumulation step to drift.
 
-    Worked example (used to catch a sign error before trusting this - see
-    test_queue_coalescing.py-style verification, re-run this by hand if
-    the formula is ever touched): starting at (0,0) heading 90 (east) in a
+    Worked example (re-run this by hand if the formula is ever touched to
+    check for a sign error): starting at (0,0) heading 90 (east) in a
     clockwise turn of radius R - the turn center is 90 degrees clockwise
     of heading 90, i.e. bearing 180 (south) from the start, distance R.
     After a full 360 degree turn, angle_flown_deg=360 must land back on
@@ -702,21 +681,17 @@ def _closest_point_on_arc_km(
     # exactly opposite the arc, over 90 degrees automatically), not a
     # position an autopilot would ever actually be lined up near.
     #
-    # Session 61 REAL BUG found by review: this used to be plain
-    # min(raw_angle_deg, turn_extent_deg) - which only ever clamps toward
-    # the END of the arc whenever raw_angle_deg > turn_extent_deg, even
-    # when raw_angle_deg is actually much closer to the START by wrapping
-    # the other way around the circle. Concretely: a 180-degree turn with
-    # a point at raw_angle_deg=350 (only 10 degrees "before" the arc's own
-    # start, the short way around) used to clamp to angle_from_start_deg
-    # =180 (the far END of the turn) instead of ~0 (its actual near
-    # START) - an error of the entire turn's own arc length. This directly
-    # corrupts project_onto_path_km/project_onto_path_tracked_km's
-    # progress and cross-track distance for a racetrack's two 180-degree
-    # turns (a circle/figure-8 loop is unaffected - turn_extent_deg is
-    # already 360 there, skipping this branch entirely) - a strong
-    # candidate for the previously-unreproduced "racetrack pattern...
-    # locks at one turn" report (commit d213ce83).
+    # Simply clamping via min(raw_angle_deg, turn_extent_deg) would always
+    # clamp toward the END of the arc whenever raw_angle_deg > turn_extent_deg,
+    # even when raw_angle_deg is actually much closer to the START by
+    # wrapping the other way around the circle - e.g. for a 180-degree turn,
+    # raw_angle_deg=350 is only 10 degrees "before" the arc's own start the
+    # short way around, so it must clamp near 0 (the START), not to 180
+    # (the far END). Getting this wrong corrupts project_onto_path_km/
+    # project_onto_path_tracked_km's progress and cross-track distance for
+    # a racetrack's two 180-degree turns (a circle/figure-8 loop is
+    # unaffected - turn_extent_deg is already 360 there, skipping this
+    # branch entirely).
     if turn_extent_deg >= 360.0:
         angle_from_start_deg = raw_angle_deg
     elif raw_angle_deg <= turn_extent_deg:
@@ -754,17 +729,14 @@ def tangent_intercept_point_km(
     the circle (no tangent line exists - nothing to intercept, already
     time to just track normally).
 
-    Session 46 follow-up, user ask: "make the transition when getting
-    into a pattern smoooth it should know and be ready when it gets in
-    the pattern... how would u do it". Closed-loop simulation showed the
-    existing nearest-point+lookahead pursuit, while itself smooth and non-
-    oscillating (session 46 already fixed actual hunting), can still need
-    an unnecessarily large initial turn when starting far from the curve -
-    purely because its aim point is always "wherever (lat, lon) currently
-    projects onto the circle", which bears no relationship to a GOOD
-    intercept geometry at all. Aiming at the true tangent point instead
-    means the very FIRST commanded heading already anticipates the curve
-    ahead, rather than only correcting into it once nearly on top of it.
+    Nearest-point+lookahead pursuit alone, while smooth and non-oscillating,
+    can still need an unnecessarily large initial turn when starting far
+    from the curve - purely because its aim point is always "wherever
+    (lat, lon) currently projects onto the circle", which bears no
+    relationship to a GOOD intercept geometry at all. Aiming at the true
+    tangent point instead means the very FIRST commanded heading already
+    anticipates the curve ahead, rather than only correcting into it once
+    nearly on top of it.
 
     Geometry: in the right triangle formed by the aircraft, the circle's
     center, and a tangent point (the tangent line is perpendicular to the
@@ -862,13 +834,12 @@ def project_onto_path_km(
     time in practice, since each of their segments is either a single full
     loop or one straight leg with no ambiguity against its neighbors.
 
-    Session 37, real bug found via closed-loop simulation (not live
-    FlightGear - see fgcore/gui/main_window.py's
-    _update_sut_pattern_guidance docstring): pursuit guidance driven purely
-    off raw distance_flown_km (no position feedback at all) measurably
-    converges onto a SMALLER-radius circle than the one actually
-    configured - classic "pure pursuit cuts the corner" behavior. Feeding
-    THIS function's progress_km into the guidance loop instead closes that
+    Feeds the pursuit-guidance controller (see fgcore/gui/main_window.py's
+    _update_sut_pattern_guidance docstring): guidance driven purely off raw
+    distance_flown_km (no position feedback at all) measurably converges
+    onto a SMALLER-radius circle than the one actually configured -
+    classic "pure pursuit cuts the corner" behavior. Feeding THIS
+    function's progress_km into the guidance loop instead closes that
     feedback gap: if the aircraft drifts inside the curve, its projected
     progress advances slower than raw distance flown would suggest (since
     a lot of that raw motion is sideways, not along-track), which correctly
@@ -894,7 +865,7 @@ def _closest_point_on_segment_km(
 ) -> tuple[float, float]:
     """Shared per-segment "closest point" logic for BOTH straight and arc
     segments, factored out of project_onto_path_km so
-    project_onto_path_tracked_km (session 51) can reuse the exact same
+    project_onto_path_tracked_km can reuse the exact same
     per-segment geometry without duplicating it - returns
     (perpendicular_distance_km, along_segment_km), the latter clamped to
     the segment's own [0, its own length] extent."""
@@ -933,54 +904,42 @@ def project_onto_path_tracked_km(
     current_segment_index: int,
     last_along_segment_km: float,
 ) -> tuple[float, float, int, float]:
-    """Session 51, real live bug found from a user report ("figure 8 has
-    issues... almost did 8 but next half it circled around") and confirmed
-    via closed-loop simulation: project_onto_path_km's plain "check every
-    segment, keep whichever is globally nearest" search works fine for a
-    circle (only one segment, nothing to confuse it with) or a racetrack
-    (whose arcs are PARTIAL 180-degree turns with a real "before start"/
-    "past end" boundary - see _closest_point_on_arc_km's own clamping
-    comment), but breaks down for a figure-8: its two loops are both FULL
-    360-degree arcs sharing one tangent crossing point, and a full loop has
-    no "past the end" region at all (every angle in [0, 360) is a valid
-    position on it) - so once the aircraft reaches that crossing point
-    (having just finished loop 1), it is still, geometrically, sitting
-    essentially ON loop 1's own circle too (the two circles touch there),
-    and the plain nearest-point search keeps re-attributing its position
-    to loop 1, measuring progress as wrapping back to loop 1's own START
-    instead of ever recognizing "this position is now the START of loop
-    2". Confirmed directly via simulation: progress climbed to ~31km (loop
-    1's own ~31.4km length) then reset to ~0km, forever, on every single
-    lap - loop 2 was never reached even once in a long simulated flight.
+    """Stateful counterpart to project_onto_path_km, needed because a plain
+    "check every segment, keep whichever is globally nearest" search
+    (project_onto_path_km's approach) works fine for a circle (only one
+    segment) or a racetrack (whose arcs are PARTIAL 180-degree turns with a
+    real "before start"/"past end" boundary - see _closest_point_on_arc_km's
+    own clamping comment), but breaks down for a figure-8: its two loops
+    are both FULL 360-degree arcs sharing one tangent crossing point, and a
+    full loop has no "past the end" region at all (every angle in [0, 360)
+    is a valid position on it). Once the aircraft reaches that crossing
+    point (having just finished loop 1), it is still, geometrically,
+    sitting essentially ON loop 1's own circle too (the two circles touch
+    there), so a plain nearest-point search keeps re-attributing its
+    position to loop 1 instead of ever recognizing "this position is now
+    the start of loop 2" - progress would climb to loop 1's own length,
+    then reset to ~0 forever, never reaching loop 2.
 
-    FIRST fix attempt caught wrong by simulation before shipping: comparing
-    perpendicular distance to the current vs. next segment (advancing once
-    the next one is closer by a real margin) sounds reasonable, but is
-    fundamentally unreliable right at a tangent point - a real aircraft's
-    ordinary pursuit-tracking "cuts the corner" slightly (the same known,
-    already-accepted residual bias other sessions have documented), which
-    consistently favors whichever circle it's currently flying even as it
-    approaches the crossing, since the bias pulls it toward that circle's
-    OWN side of the shared tangent line - the perpendicular-distance gap
-    shrinks smoothly toward zero right at the crossing but empirically
-    never actually flips sign. Confirmed directly: simulated logging of
-    both distances all the way to the crossing point showed loop 1 staying
-    marginally closer than loop 2 for the entire approach, by design of
-    the bias, not by chance.
+    Comparing perpendicular distance to the current vs. next segment (and
+    advancing once the next one is closer by a real margin) is not a
+    reliable fix: ordinary pursuit-tracking "cuts the corner" slightly,
+    which consistently biases the measured distance toward whichever
+    circle is currently being flown, right through the crossing - the
+    perpendicular-distance gap between the two segments shrinks smoothly
+    toward zero at the crossing but never actually flips sign.
 
-    Fixed properly by not comparing DIFFERENT segments' geometry against
-    each other at all - instead tracks how far along the CURRENT segment
+    Instead, this function avoids comparing DIFFERENT segments' geometry
+    against each other at all: it tracks how far along the CURRENT segment
     the aircraft is (last_along_segment_km, carried in from the previous
-    tick) and detects that SEGMENT's own completion the exact same way the
-    existing whole-path lap-completion logic already does (a large
-    backward jump in progress = wrapped) - just scoped to one segment
-    instead of the whole path. This works because every segment in every
-    one of these preset patterns (circle/racetrack/figure-8) is visited
-    exactly once per lap by construction - a wrap of the CURRENT segment's
-    own progress always means "move on to the next segment in the
-    sequence", exactly how a real flight computer advances through a
-    route's legs one at a time rather than re-deriving "which leg" from
-    position alone every tick.
+    tick) and detects that SEGMENT's own completion the same way the
+    existing whole-path lap-completion logic does (a large backward jump
+    in progress = wrapped) - just scoped to one segment instead of the
+    whole path. This works because every segment in each of these preset
+    patterns (circle/racetrack/figure-8) is visited exactly once per lap by
+    construction - a wrap of the CURRENT segment's own progress always
+    means "move on to the next segment in the sequence", exactly how a
+    real flight computer advances through a route's legs one at a time
+    rather than re-deriving "which leg" from position alone every tick.
 
     Returns (progress_km, cross_track_km, next_segment_index, next_along_
     segment_km) - the last two are what the CALLER passes back in as
@@ -995,13 +954,12 @@ def project_onto_path_tracked_km(
     full-loop transition (figure-8 only) lands the re-measured along_km
     exactly at the 0/360-degree seam, and ordinary floating-point noise in
     the aircraft's real (not-exactly-on-the-crossing-point) position can
-    occasionally put that re-measurement on either side of the seam - seen
-    once in an extended (multiple-lap) simulation as a single tick briefly
-    re-reading the just-finished loop before immediately correcting itself
-    on the very next tick, with no lasting effect on tracking and no
-    repeat of the original "never reaches loop 2" bug. Not fully eliminated
-    here since it's a one-tick, self-correcting artifact of exact-boundary
-    floating point, not the structural bug this function exists to fix."""
+    occasionally put that re-measurement on either side of the seam,
+    causing a single tick to briefly re-read the just-finished loop before
+    immediately correcting itself on the next tick. This is a one-tick,
+    self-correcting artifact of exact-boundary floating point, not the
+    structural nearest-point-search issue this function exists to fix, so
+    it is left as-is rather than guarded against."""
     if not segments:
         return 0.0, 0.0, 0, 0.0
     current_segment_index = current_segment_index % len(segments)
@@ -1026,10 +984,10 @@ def project_onto_path_tracked_km(
     # degree turn) instead CLAMPS at its own full length for any position
     # past its end (see _closest_point_on_segment_km/_closest_point_on_
     # arc_km's own clamping) - it never "wraps" on its own at all, so a
-    # backward-jump check alone would never fire for it (confirmed by
-    # simulation: a racetrack got stuck pinned at a straight leg's own
-    # full length instead of ever reaching its first turn). Caught via a
-    # tight epsilon on "am I sitting exactly at this segment's own clamped
+    # backward-jump check alone would never fire for it, leaving a
+    # racetrack stuck pinned at a straight leg's own full length instead of
+    # ever reaching its first turn. Caught via a tight epsilon on "am I
+    # sitting exactly at this segment's own clamped
     # end" instead - a full loop practically never lands there exactly
     # (it wraps via modulo well before floating-point could coincide with
     # the boundary), so this can't be confused with genuinely still
@@ -1064,9 +1022,8 @@ def sample_flight_path(
     start_lat: float, start_lon: float, start_heading_deg: float, segments: list[Segment], points_per_arc: int = 24
 ) -> list[tuple[float, float]]:
     """Dense (lat, lon) polyline tracing segments exactly - for DRAWING a
-    pattern's true shape on the map (session 33, user ask: "make it in a
-    way we can see how big a circle, figure of 8 and racetrack" is), not
-    for flight timing (see position_at_elapsed_time for that). A straight
+    pattern's true shape on the map, not for flight timing (see
+    position_at_elapsed_time for that). A straight
     segment only needs its two endpoints; an arc is sampled at
     points_per_arc even steps so it actually looks curved rather than like
     a straight line between its own two endpoints - 24 steps per full
@@ -1298,16 +1255,14 @@ def generate_figure8_waypoints(
 
 
 # ---------------------------------------------------------------------------
-# Recorded-trajectory interpolation (session 28) - shared by session
-# Replay's own main-aircraft path AND every emitter that was present during
-# the recorded session ("everything should be shown in replay", user's own
-# ask). Deliberately placed here rather than in main_window.py, the same
-# home every other "position of a moving thing over time" calculation in
-# this codebase already has (position_at_elapsed_time above,
-# advance_airborne_position) - a real inconsistency a code review flagged
-# for the first version of Replay (main_window.py owned this same math
-# itself) and left as a deliberate follow-up, now addressed while
-# generalizing it to more than one trajectory anyway.
+# Recorded-trajectory interpolation - shared by Replay's own main-aircraft
+# path and every emitter that was present during the recorded session, so
+# a replayed session shows everything that was on the map at the time.
+# Deliberately placed here rather than in main_window.py, the same home
+# every other "position of a moving thing over time" calculation in this
+# codebase already has (position_at_elapsed_time above,
+# advance_airborne_position), rather than duplicating this logic per
+# trajectory kind in main_window.py.
 # ---------------------------------------------------------------------------
 
 
@@ -1350,16 +1305,14 @@ def interpolate_recorded_trajectory(samples: list[RecordedSample], position_sec:
         s = samples[0]
         return s.lat, s.lon, s.altitude_ft, s.heading_deg, s.speed_kt
 
-    # Clamped to the trajectory's OWN first/last "t", not [0, duration] -
-    # real bug found via code review: for the main aircraft samples[0].t
-    # is always 0 by construction, so max(0.0, ...) happened to look
-    # correct there, but an emitter added partway through a recorded
-    # session (its own first sample's "t" > 0, since "t" is shared across
-    # every trajectory - see _on_replay_session_load_requested) would get
-    # linearly extrapolated BACKWARD past its actual first recorded
-    # position for any position_sec before it appeared, contradicting this
-    # function's own docstring promise to "never extrapolate before the
-    # first". Holding at the first sample for any earlier position_sec
+    # Clamped to the trajectory's OWN first/last "t", not [0, duration]:
+    # for the main aircraft samples[0].t is always 0 by construction, but
+    # an emitter added partway through a recorded session has its own
+    # first sample's "t" > 0 (since "t" is shared across every trajectory -
+    # see _on_replay_session_load_requested). Clamping to [0, duration]
+    # instead would linearly extrapolate that emitter's position BACKWARD
+    # past its actual first recorded position for any position_sec before
+    # it appeared. Holding at the first sample for any earlier position_sec
     # matches "this emitter wasn't there yet, so it's exactly where it
     # first appeared" rather than inventing a position before that.
     position_sec = max(samples[0].t, min(position_sec, samples[-1].t))
@@ -1369,20 +1322,19 @@ def interpolate_recorded_trajectory(samples: list[RecordedSample], position_sec:
     span = b.t - a.t
     frac = (position_sec - a.t) / span if span > 0 else 0.0
     lat = a.lat + (b.lat - a.lat) * frac
-    # Session 61 bug found by review: this used to be a naive lerp
-    # (a.lon + (b.lon - a.lon) * frac) with no antimeridian wraparound -
-    # heading three lines below already uses angle_diff_deg specifically
-    # to avoid this, but longitude was missed even though it wraps at
-    # +-180 the exact same way a compass heading wraps at 0/360.
-    # Concretely: a.lon=179.0, b.lon=-179.0 (a 2-degree hop across the
-    # 180-degree meridian) used to lerp to lon=0.0 at the midpoint -
-    # teleporting to the opposite side of the planet - instead of the
-    # true ~+-180 the aircraft/emitter actually passed through. Only
-    # matters for a recorded trajectory that crosses the International
-    # Date Line during Replay; angle_diff_deg's shortest-path formula
-    # works identically for longitude as for heading (both are just
-    # degrees on a 360-degree circle), normalized back to (-180, 180]
-    # afterward since unlike heading, longitude isn't stored mod 360.
+    # A naive lerp (a.lon + (b.lon - a.lon) * frac) has no antimeridian
+    # wraparound: longitude wraps at +-180 the exact same way a compass
+    # heading wraps at 0/360 (heading three lines below already uses
+    # angle_diff_deg for this reason), so a.lon=179.0, b.lon=-179.0 (a
+    # 2-degree hop across the 180-degree meridian) would naively lerp to
+    # lon=0.0 at the midpoint - teleporting to the opposite side of the
+    # planet - instead of the true ~+-180 the aircraft/emitter actually
+    # passed through. This matters for a recorded trajectory that crosses
+    # the International Date Line during Replay. angle_diff_deg's
+    # shortest-path formula works identically for longitude as for heading
+    # (both are just degrees on a 360-degree circle), normalized back to
+    # (-180, 180] afterward since unlike heading, longitude isn't stored
+    # mod 360.
     lon = ((a.lon + angle_diff_deg(a.lon, b.lon) * frac + 180.0) % 360.0) - 180.0
     alt = a.altitude_ft + (b.altitude_ft - a.altitude_ft) * frac
     speed_kt = a.speed_kt + (b.speed_kt - a.speed_kt) * frac
