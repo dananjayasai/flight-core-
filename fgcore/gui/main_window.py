@@ -1908,8 +1908,14 @@ class MainWindow(QMainWindow):
         # registered emitter's real position here, once, right as the
         # connection comes up - covers both moving and parked emitters.
         for state in self._airborne_emitter_state.values():
+            # Session 63 - also resends this emitter's real bank/pitch on
+            # reconnect, not just position/heading - a real value stuck at
+            # the telnet default of 0.0 here would contradict an emitter
+            # that's genuinely mid-turn or mid-climb the instant the
+            # connection comes back up.
             self._autopilot.set_airborne_emitter_position(
-                state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"]
+                state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"],
+                roll_deg=state.get("bank_deg", 0.0), pitch_deg=state.get("pitch_deg", 0.0),
             )
         # Same gap, same fix, for session replay's ghosts (session 25 code
         # review, generalized session 28 to cover every replayed emitter
@@ -3173,15 +3179,27 @@ class MainWindow(QMainWindow):
             # one-shot push below should say where it actually is right
             # now; the regular tick loop's own next push (within
             # _AIRBORNE_EMITTER_TICK_INTERVAL_MS) carries the real,
-            # ramped value from there.
+            # ramped value from there. Same reasoning for bank/pitch
+            # (session 63) - segments=None above will ramp them back to
+            # level over the next few ticks, but AT THIS EXACT MOMENT the
+            # emitter may genuinely still be banked/climbing from before
+            # the edit, so this one-shot push should say so truthfully
+            # rather than silently reporting a level flight that hasn't
+            # actually happened yet.
             push_altitude_ft = state["altitude_ft"]
+            push_bank_deg = state.get("bank_deg", 0.0)
+            push_pitch_deg = state.get("pitch_deg", 0.0)
         else:
             self._register_airborne_emitter(marker_id, lat, lon, altitude_ft, heading_deg, speed_kt)
             slot = self._airborne_emitter_state[marker_id]["slot"]
             push_altitude_ft = altitude_ft
+            push_bank_deg = 0.0
+            push_pitch_deg = 0.0
         self._refresh_markers()
         if self._autopilot is not None:
-            self._autopilot.set_airborne_emitter_position(slot, lat, lon, push_altitude_ft, heading_deg)
+            self._autopilot.set_airborne_emitter_position(
+                slot, lat, lon, push_altitude_ft, heading_deg, roll_deg=push_bank_deg, pitch_deg=push_pitch_deg
+            )
         self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
 
     def _on_airborne_route_set(self, marker_id: int, waypoints: list, repeat: bool, speed_kt: float) -> None:
@@ -3442,7 +3460,8 @@ class MainWindow(QMainWindow):
             # ever could (no round trip, not just a faster one).
             if self._autopilot is not None and self._emitter_feed_sender is None:
                 self._autopilot.set_airborne_emitter_position(
-                    state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"], roll_deg=bank_deg
+                    state["slot"], new_lat, new_lon, state["altitude_ft"], state["heading_deg"],
+                    roll_deg=bank_deg, pitch_deg=state["pitch_deg"],
                 )
             moved = True
             distance_to_next_km = None
@@ -3541,7 +3560,10 @@ class MainWindow(QMainWindow):
             # Emitters tab reflects whichever channel is actually live.
             send_started_at = time.perf_counter()
             self._emitter_feed_sender.send({
-                state["slot"]: (state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"], state.get("bank_deg", 0.0))
+                state["slot"]: (
+                    state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"],
+                    state.get("bank_deg", 0.0), state.get("pitch_deg", 0.0),
+                )
                 for state in self._airborne_emitter_state.values()
             })
             send_elapsed_ms = (time.perf_counter() - send_started_at) * 1000.0

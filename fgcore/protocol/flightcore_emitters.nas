@@ -118,6 +118,23 @@
 # it, so the ease actually completes and settles between updates again,
 # same as it did when 0.4s was still shorter than the real gap between
 # them.
+#
+# Session 63, user ask: "see how sut is giving data i want it to be
+# realistic like that for emitters" - session 62 gave AutopilotController.
+# set_airborne_emitter_position a genuinely-derived climb/descent pitch
+# angle to push (fgcore.mapping.emitters.compute_pitch_deg), instead of
+# emitters always flying dead level with no pitch concept at all. Added a
+# full pitch-deg-prop indirection here mirroring roll-deg-prop exactly
+# (target/display/from/last-target nodes, the same plain-lerp easing, the
+# same *-deg-prop pointer on the model) - EXPERIMENTAL like the roll
+# addition once was: pitch-deg-prop is a standard FGAIModel/model-
+# placement property (mirroring heading-deg-prop/roll-deg-prop, both
+# already live-confirmed - session 12/13/33), but this specific one
+# hasn't been independently re-confirmed against a live FlightGear render
+# yet. Until then, an emitter's altitude genuinely changes during a climb/
+# descent (already sent via the existing altitude property, unaffected by
+# this change) even if the model doesn't yet visibly tilt nose-up/down
+# doing it.
 var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.15;
 
 # Cached per-slot node handles, built once by flightcore_init_emitters -
@@ -195,15 +212,24 @@ var flightcore_init_emitters = func {
         # aircraft... how it turns... roll") - AutopilotController.
         # set_airborne_emitter_position now pushes a coordinated-turn bank
         # angle here (fgcore.mapping.emitters.compute_bank_deg), 0 while
-        # flying straight. No matching pitch property - emitters fly at
-        # constant altitude today (no climb feature), so pitch would
-        # always be exactly 0, the model's own default already.
+        # flying straight.
         var roll_node = ai_node.getNode("orientation/roll-deg", 1);
+        # pitch-deg (session 63, user ask: "see how sut is giving data i
+        # want it to be realistic like that for emitters" - emitters used
+        # to fly at a constant altitude with no climb/descend concept at
+        # all, so pitch was always exactly 0, the model's own default
+        # already, and this property didn't exist. AutopilotController.
+        # set_airborne_emitter_position now pushes a genuinely derived
+        # climb/descent pitch angle here (fgcore.mapping.emitters.
+        # compute_pitch_deg), 0 while flying level - same "0 for a
+        # straight/level leg" pattern roll_node already established.
+        var pitch_node = ai_node.getNode("orientation/pitch-deg", 1);
         lat_node.setDoubleValue(0);
         lon_node.setDoubleValue(0);
         alt_node.setDoubleValue(0);
         hdg_node.setDoubleValue(0);
         roll_node.setDoubleValue(0);
+        pitch_node.setDoubleValue(0);
 
         # interp/display-*-deg (session 22) - what the model actually
         # renders at, eased toward position/*-deg every frame by
@@ -216,11 +242,13 @@ var flightcore_init_emitters = func {
         var display_alt_node = interp_node.getNode("display-alt-ft", 1);
         var display_hdg_node = interp_node.getNode("display-heading-deg", 1);
         var display_roll_node = interp_node.getNode("display-roll-deg", 1);
+        var display_pitch_node = interp_node.getNode("display-pitch-deg", 1);
         display_lat_node.setDoubleValue(0);
         display_lon_node.setDoubleValue(0);
         display_alt_node.setDoubleValue(0);
         display_hdg_node.setDoubleValue(0);
         display_roll_node.setDoubleValue(0);
+        display_pitch_node.setDoubleValue(0);
 
         # Cache every node this slot's per-frame tick will ever touch,
         # resolved by name/index exactly once - see the REAL BUG note
@@ -231,21 +259,25 @@ var flightcore_init_emitters = func {
             target_alt: alt_node,
             target_hdg: hdg_node,
             target_roll: roll_node,
+            target_pitch: pitch_node,
             display_lat: display_lat_node,
             display_lon: display_lon_node,
             display_alt: display_alt_node,
             display_hdg: display_hdg_node,
             display_roll: display_roll_node,
+            display_pitch: display_pitch_node,
             from_lat: interp_node.getNode("from-lat-deg", 1),
             from_lon: interp_node.getNode("from-lon-deg", 1),
             from_alt: interp_node.getNode("from-alt-ft", 1),
             from_hdg: interp_node.getNode("from-heading-deg", 1),
             from_roll: interp_node.getNode("from-roll-deg", 1),
+            from_pitch: interp_node.getNode("from-pitch-deg", 1),
             last_target_lat: interp_node.getNode("last-target-lat-deg", 1),
             last_target_lon: interp_node.getNode("last-target-lon-deg", 1),
             last_target_alt: interp_node.getNode("last-target-alt-ft", 1),
             last_target_hdg: interp_node.getNode("last-target-heading-deg", 1),
             last_target_roll: interp_node.getNode("last-target-roll-deg", 1),
+            last_target_pitch: interp_node.getNode("last-target-pitch-deg", 1),
             t: interp_node.getNode("t", 1),
         });
 
@@ -273,6 +305,15 @@ var flightcore_init_emitters = func {
         # the coordinated-turn bank angle AutopilotController now pushes
         # (see this file's own roll_node comment above).
         model_node.getNode("roll-deg-prop", 1).setValue(display_roll_node.getPath());
+        # Session 63 - same indirection again, for the genuinely-derived
+        # climb/descent pitch angle (see this file's own pitch_node
+        # comment above). EXPERIMENTAL alongside the rest of this session's
+        # change: pitch-deg-prop is a standard FGAIModel/model-placement
+        # property mirroring heading-deg-prop/roll-deg-prop exactly (both
+        # already live-confirmed, session 12/13/33), but this specific one
+        # hasn't been independently re-confirmed against a live FlightGear
+        # render yet.
+        model_node.getNode("pitch-deg-prop", 1).setValue(display_pitch_node.getPath());
         # REAL BUG, found and fixed by live-testing (session 13): setting
         # path/*-prop siblings alone does NOT make FlightGear's model
         # manager actually instantiate the model into the 3D scene -
@@ -318,12 +359,14 @@ var flightcore_emitter_interp_tick = func {
         var target_alt = slot.target_alt.getValue() or 0;
         var target_hdg = slot.target_hdg.getValue() or 0;
         var target_roll = slot.target_roll.getValue() or 0;
+        var target_pitch = slot.target_pitch.getValue() or 0;
 
         var last_target_lat = slot.last_target_lat.getValue();
         var last_target_lon = slot.last_target_lon.getValue();
         var last_target_alt = slot.last_target_alt.getValue();
         var last_target_hdg = slot.last_target_hdg.getValue();
         var last_target_roll = slot.last_target_roll.getValue();
+        var last_target_pitch = slot.last_target_pitch.getValue();
 
         if (last_target_lat == nil) {
             # Never seen this slot before (right after flightcore_init_emitters,
@@ -335,10 +378,11 @@ var flightcore_emitter_interp_tick = func {
             slot.display_alt.setDoubleValue(target_alt);
             slot.display_hdg.setDoubleValue(target_hdg);
             slot.display_roll.setDoubleValue(target_roll);
+            slot.display_pitch.setDoubleValue(target_pitch);
             slot.t.setDoubleValue(1.0);
         } elsif (target_lat != last_target_lat or target_lon != last_target_lon
                  or target_alt != last_target_alt or target_hdg != last_target_hdg
-                 or target_roll != last_target_roll) {
+                 or target_roll != last_target_roll or target_pitch != last_target_pitch) {
             # FlightCore pushed a fresh authoritative position/heading/
             # altitude/roll this frame - start a new interpolation leg from
             # wherever the model is CURRENTLY displayed, not from the
@@ -366,6 +410,7 @@ var flightcore_emitter_interp_tick = func {
             slot.from_alt.setDoubleValue(slot.display_alt.getValue());
             slot.from_hdg.setDoubleValue(slot.display_hdg.getValue());
             slot.from_roll.setDoubleValue(slot.display_roll.getValue());
+            slot.from_pitch.setDoubleValue(slot.display_pitch.getValue());
             slot.t.setDoubleValue(0.0);
         }
         slot.last_target_lat.setDoubleValue(target_lat);
@@ -373,6 +418,7 @@ var flightcore_emitter_interp_tick = func {
         slot.last_target_alt.setDoubleValue(target_alt);
         slot.last_target_hdg.setDoubleValue(target_hdg);
         slot.last_target_roll.setDoubleValue(target_roll);
+        slot.last_target_pitch.setDoubleValue(target_pitch);
 
         var t = slot.t.getValue();
         if (t == nil) t = 1.0;
@@ -386,17 +432,20 @@ var flightcore_emitter_interp_tick = func {
             var from_alt = slot.from_alt.getValue();
             var from_hdg = slot.from_hdg.getValue();
             var from_roll = slot.from_roll.getValue();
+            var from_pitch = slot.from_pitch.getValue();
 
             slot.display_lat.setDoubleValue(from_lat + (target_lat - from_lat) * t);
             slot.display_lon.setDoubleValue(from_lon + (target_lon - from_lon) * t);
             slot.display_alt.setDoubleValue(from_alt + (target_alt - from_alt) * t);
-            # Roll is a plain lerp, not wraparound like heading below - a
-            # coordinated-turn bank angle (compute_bank_deg) stays well
-            # within +-90deg in normal flight and never crosses the +-180
+            # Roll/pitch are a plain lerp, not wraparound like heading below
+            # - a coordinated-turn bank angle (compute_bank_deg) and a
+            # climb/descent pitch angle (compute_pitch_deg) both stay well
+            # within +-90deg in normal flight and never cross the +-180
             # wrap boundary, so there's no shortest-path ambiguity to
             # resolve here the way there is for a heading that can cross
             # 0/360.
             slot.display_roll.setDoubleValue(from_roll + (target_roll - from_roll) * t);
+            slot.display_pitch.setDoubleValue(from_pitch + (target_pitch - from_pitch) * t);
             # Heading needs shortest-path wraparound interpolation, not a
             # naive lerp - e.g. 350 -> 10 is a 20 degree turn through
             # 360/0, not a 340 degree turn backwards through 180. Same

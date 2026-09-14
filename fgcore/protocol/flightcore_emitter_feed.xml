@@ -16,13 +16,21 @@
 
   Targets the EXACT SAME properties flightcore_emitters.nas already treats as
   authoritative (position/*-deg, position/altitude-ft, orientation/true-
-  heading-deg, orientation/roll-deg) - that script needs ZERO changes: it
-  already eases its own displayed model toward whatever's currently sitting
-  in these properties, however they got there. This is purely a faster way to
-  WRITE the same properties telnet `set` used to, side by side with it - see
-  fgcore/network/udp_emitter_feed.py for the sender, gated by the Emitters
-  panel's "Enable fast emitter position feed" checkbox (off by default, like
-  every other not-yet-confirmed-live FlightGear-side mechanism this app has).
+  heading-deg, orientation/roll-deg, orientation/pitch-deg) - that script needs
+  ZERO changes: it already eases its own displayed model toward whatever's
+  currently sitting in these properties, however they got there. This is
+  purely a faster way to WRITE the same properties telnet `set` used to, side
+  by side with it - see fgcore/network/udp_emitter_feed.py for the sender,
+  gated by the Emitters panel's "Enable fast emitter position feed" checkbox
+  (off by default, like every other not-yet-confirmed-live FlightGear-side
+  mechanism this app has).
+
+  Session 63: added a 6th chunk per slot for orientation/pitch-deg, following
+  session 62's "emitters should be realistic like SUT" work giving pitch a
+  genuine, derived, non-zero value during a climb/descent for the first time -
+  flightcore_emitters.nas's own pitch-deg-prop indirection is new alongside it
+  and, like the rest of this experimental feed, not yet independently
+  confirmed against a live FlightGear render.
 
   Only covers slots 0-23 - the LIVE emitter pool - deliberately
   excluding the top 8 slots (24-31) reserved for session Replay's own ghosts
@@ -74,6 +82,11 @@
         <node>/ai/models/flightcore-emitter[0]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot0_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[0]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot1_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[1]/position/latitude-deg</node>
@@ -97,6 +110,11 @@
         <name>slot1_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[1]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot1_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[1]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot2_lat</name>
@@ -124,6 +142,11 @@
         <node>/ai/models/flightcore-emitter[2]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot2_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[2]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot3_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[3]/position/latitude-deg</node>
@@ -147,6 +170,11 @@
         <name>slot3_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[3]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot3_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[3]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot4_lat</name>
@@ -174,6 +202,11 @@
         <node>/ai/models/flightcore-emitter[4]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot4_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[4]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot5_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[5]/position/latitude-deg</node>
@@ -197,6 +230,11 @@
         <name>slot5_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[5]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot5_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[5]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot6_lat</name>
@@ -224,6 +262,11 @@
         <node>/ai/models/flightcore-emitter[6]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot6_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[6]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot7_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[7]/position/latitude-deg</node>
@@ -247,6 +290,11 @@
         <name>slot7_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[7]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot7_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[7]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot8_lat</name>
@@ -274,6 +322,11 @@
         <node>/ai/models/flightcore-emitter[8]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot8_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[8]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot9_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[9]/position/latitude-deg</node>
@@ -297,6 +350,11 @@
         <name>slot9_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[9]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot9_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[9]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot10_lat</name>
@@ -324,6 +382,11 @@
         <node>/ai/models/flightcore-emitter[10]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot10_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[10]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot11_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[11]/position/latitude-deg</node>
@@ -347,6 +410,11 @@
         <name>slot11_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[11]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot11_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[11]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot12_lat</name>
@@ -374,6 +442,11 @@
         <node>/ai/models/flightcore-emitter[12]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot12_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[12]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot13_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[13]/position/latitude-deg</node>
@@ -397,6 +470,11 @@
         <name>slot13_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[13]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot13_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[13]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot14_lat</name>
@@ -424,6 +502,11 @@
         <node>/ai/models/flightcore-emitter[14]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot14_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[14]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot15_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[15]/position/latitude-deg</node>
@@ -447,6 +530,11 @@
         <name>slot15_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[15]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot15_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[15]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot16_lat</name>
@@ -474,6 +562,11 @@
         <node>/ai/models/flightcore-emitter[16]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot16_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[16]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot17_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[17]/position/latitude-deg</node>
@@ -497,6 +590,11 @@
         <name>slot17_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[17]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot17_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[17]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot18_lat</name>
@@ -524,6 +622,11 @@
         <node>/ai/models/flightcore-emitter[18]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot18_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[18]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot19_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[19]/position/latitude-deg</node>
@@ -547,6 +650,11 @@
         <name>slot19_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[19]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot19_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[19]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot20_lat</name>
@@ -574,6 +682,11 @@
         <node>/ai/models/flightcore-emitter[20]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot20_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[20]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot21_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[21]/position/latitude-deg</node>
@@ -597,6 +710,11 @@
         <name>slot21_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[21]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot21_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[21]/orientation/pitch-deg</node>
       </chunk>
       <chunk>
         <name>slot22_lat</name>
@@ -624,6 +742,11 @@
         <node>/ai/models/flightcore-emitter[22]/orientation/roll-deg</node>
       </chunk>
       <chunk>
+        <name>slot22_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[22]/orientation/pitch-deg</node>
+      </chunk>
+      <chunk>
         <name>slot23_lat</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[23]/position/latitude-deg</node>
@@ -647,6 +770,11 @@
         <name>slot23_roll</name>
         <type>double</type>
         <node>/ai/models/flightcore-emitter[23]/orientation/roll-deg</node>
+      </chunk>
+      <chunk>
+        <name>slot23_pitch</name>
+        <type>double</type>
+        <node>/ai/models/flightcore-emitter[23]/orientation/pitch-deg</node>
       </chunk>
     </input>
   </generic>

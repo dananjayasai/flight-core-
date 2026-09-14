@@ -407,26 +407,33 @@ class AutopilotController(QObject):
     # -- airborne emitters ---------------------------------------------------
 
     def set_airborne_emitter_position(
-        self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float, roll_deg: float = 0.0
+        self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float,
+        roll_deg: float = 0.0, pitch_deg: float = 0.0,
     ) -> None:
         """Moves airborne emitter slot (0..AIRBORNE_EMITTER_SLOT_COUNT-1) to
-        the given position/heading/bank - requires flightcore_emitters.nas
-        installed in FlightGear's $FG_HOME/Nasal/ (see that file's header
-        comment). A no-op set of property writes if it isn't installed,
-        same as the KAP 140 methods on an aircraft without one.
+        the given position/heading/bank/pitch - requires flightcore_
+        emitters.nas installed in FlightGear's $FG_HOME/Nasal/ (see that
+        file's header comment). A no-op set of property writes if it
+        isn't installed, same as the KAP 140 methods on an aircraft
+        without one.
 
         roll_deg (session 33, user ask: the emitter "should be like real
         aircraft... how it turns... roll") - fgcore.mapping.emitters.
         compute_bank_deg's coordinated-turn bank angle, so a turning
         emitter visibly banks into the curve in FlightGear's own 3D view
-        instead of sliding around it flat. Deliberately NOT also sending a
-        pitch property here: emitters fly at constant altitude today (no
-        climb feature exists), so pitch is always exactly 0 - the model's
-        own default - and pushing a constant value every tick would only
-        add another real telnet round-trip's worth of cost (see _submit's
-        own docstring on how tight that budget already is) for zero
-        visible effect. Add it here if a climb-capable pattern is ever
-        built.
+        instead of sliding around it flat.
+
+        pitch_deg (session 63, user ask: "see how sut is giving data i
+        want it to be realistic like that for emitters") -
+        fgcore.mapping.emitters.compute_pitch_deg's genuinely-derived
+        climb/descent pitch angle - this docstring used to say "add it
+        here if a climb-capable pattern is ever built" (session 33, back
+        when emitters flew at constant altitude with no climb concept at
+        all); session 62 built exactly that (a manual altitude edit now
+        climbs/descends realistically instead of snapping), so this
+        parameter now exists. Same "skip when unchanged" change-detection
+        as roll_deg below - 0.0 (level) most of the time, a real value
+        only while actually climbing/descending.
 
         REAL BUG found live (session 33, user report: emitter motion
         "going like start stop start stop" after roll_deg was added):
@@ -458,7 +465,7 @@ class AutopilotController(QObject):
         for a level, constant-radius-turn (or straight-line) emitter."""
         desired = {
             "active": True, "lat": lat_deg, "lon": lon_deg,
-            "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg,
+            "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg, "pitch": pitch_deg,
         }
         last = self._last_sent_emitter_state.get(slot)
         # Session 61 bug found by review: fields used to be a plain
@@ -500,6 +507,8 @@ class AutopilotController(QObject):
             fields.append(("heading", _airborne_emitter_path(slot, "orientation/true-heading-deg"), heading_deg))
         if last is None or last.get("roll") != roll_deg:
             fields.append(("roll", _airborne_emitter_path(slot, "orientation/roll-deg"), roll_deg))
+        if last is None or last.get("pitch") != pitch_deg:
+            fields.append(("pitch", _airborne_emitter_path(slot, "orientation/pitch-deg"), pitch_deg))
         if not fields:
             return
 

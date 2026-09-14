@@ -7,6 +7,60 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-15 (session 63) - Pitch wired end to end to FlightGear's own 3D model (EXPERIMENTAL)
+
+Follow-up to session 62's disclosed scope boundary: "not done this
+session: wiring a pitch value to the Nasal-side 3D model's visual
+orientation... a real next step, but a separate, larger, FlightGear-side
+change." Picked that up: FlightCore's genuinely-derived climb/descent
+pitch (`compute_pitch_deg`) now actually reaches FlightGear's 3D model,
+not just the Emitters tab table and the database.
+
+- **`flightcore_emitters.nas`**: added a full `pitch-deg-prop`
+  indirection mirroring `roll-deg-prop` exactly - a new `orientation/
+  pitch-deg` property per slot, the same target/display/from/last-target
+  interpolation nodes roll already has, the same plain-lerp easing (no
+  wraparound needed, same reasoning as roll), and the model's own
+  `pitch-deg-prop` now points at the eased `display-pitch-deg` value.
+- **`AutopilotController.set_airborne_emitter_position`**: gained a
+  `pitch_deg` parameter, change-detected independently of roll/lat/lon/
+  alt/heading (same memoized-fields mechanism session 61 hardened) - the
+  docstring literally used to say "add it here if a climb-capable pattern
+  is ever built"; session 62 built exactly that.
+- **Fast UDP feed**: `UdpEmitterFeedSender.send()` now sends a 6th field
+  per slot (was 5); `flightcore_emitter_feed.xml` regenerated with 144
+  chunks (was 120, `EMITTER_SLOT_COUNT x 6`) - verified well-formed with
+  no forbidden double-hyphen in its comment (the exact class of bug
+  session 58 found and fixed once already).
+- Also fixed two smaller pre-existing gaps found while touching this
+  code: the reconnect resync (`_on_autopilot_connected`) and the manual-
+  edit one-shot push (`_on_airborne_emitter_edited`) never resent an
+  emitter's real bank/pitch, only position/heading - both now send the
+  emitter's actual current values instead of silently defaulting to 0.0.
+
+**EXPERIMENTAL, same disclosure as everything else FlightGear-side this
+app does**: `pitch-deg-prop` is a standard FGAIModel/model-placement
+property mirroring `heading-deg-prop`/`roll-deg-prop` exactly (both
+already live-confirmed against real FlightGear - session 12/13/33), but
+this specific one hasn't been independently re-confirmed against a live
+render yet. Requires the same two steps as every other FlightGear-side
+change this project has shipped: click **Install Emitter Control
+Script** again (recopies both the updated Nasal script and the
+regenerated fast-feed XML) and restart FlightGear. Please retest live
+and report back whether a climbing/descending emitter's model actually
+tilts nose-up/down now, or just changes altitude without visibly
+pitching.
+
+New `test_session63_pitch_wiring.py` (5 cases: telnet path sends/change-
+detects pitch independently; the UDP feed sends a real 6th field per
+slot; end-to-end through MainWindow reaches both the telnet push and the
+UDP packet; the Nasal script's source contains the full mirrored
+indirection; the regenerated XML is well-formed with a clean comment).
+Fixed 3 pre-existing tests with stale fixed-arity FakeAutopilot stubs or
+hardcoded field/chunk counts. Full regression suite: 76/76 green.
+
+---
+
 ## 2026-09-09 (session 62) - Emitters now behave realistically like SUT: rate-limited bank/altitude transitions, genuinely derived pitch/vertical speed
 
 **User ask**: "see how sut is giving data i want it to be realistic like
