@@ -15,8 +15,49 @@ layout, data flow, and the staged build plan.
 | Terrain hosting | **Self-hosted quantized-mesh tiles** (converted from the DTED/SRTM source via an open tool such as CTOD), served locally alongside the rest of the app | Cesium ion (the paid hosting service) is NOT required — it has a free tier that's fine for prototyping, but self-hosting keeps the India-scoped dataset fully offline-capable and avoids an external service dependency for a defense-context app. |
 | Imagery | Whatever open satellite basemap is already acceptable for the 2D map's regional scope, draped via Cesium's standard imagery-layer API | Reuses a decision already made elsewhere in the app rather than introducing a second one. |
 | 3D models | **glTF** (`.glb`), Cesium's native and best-supported format | Also Blender's own standard export target — so "let the user bring a custom Blender model" and "the format Cesium renders best" are the same format, no conversion step needed. |
-| Line-of-sight, Stage 1 | CPU-side terrain-profile sampling along the line between two points, checked against Earth-curvature-corrected height | Simple, provably correct, easy to unit-test against known terrain profiles — deliberately not the shader yet. |
+| Line-of-sight, Stage 1 | **Az-El horizon mask per ground-based emitter** (STK's own actual technique — see below), plus a straight-line terrain-profile check for the airborne-to-airborne/SUT case | Matches how the real tool does it, not a guess — see "How STK actually does this" below. |
 | Line-of-sight, Stage 2 | GPU shader-based real-time viewshed (terrain-height-vs-line-of-sight comparison per pixel) | Published, proven technique; this is the piece that actually exceeds STK's report-based output by being a live, continuously-updating visual surface instead of a static computed table. |
+
+### How STK actually does this (researched, not assumed)
+
+STK's core concept is **Access**: a computed time interval during which an
+unbroken line exists between two objects — a start time and a stop time,
+not just a single yes/no snapshot. It has two distinct fidelity modes for
+ground-based sensors/emitters, and the difference matters for
+performance, not just accuracy:
+
+1. **Line Of Sight constraint (simple mode)**: treats the ground as
+   locally flat at the facility's own altitude — a positive elevation
+   angle to the target means access. No terrain data needed at all; this
+   is the cheap default.
+2. **Az-El Mask (terrain-aware mode)**: for a fixed ground facility, STK
+   casts rays outward at each azimuth ONCE, records the minimum
+   elevation angle terrain allows at that azimuth, and stores this as a
+   precomputed horizon mask. Checking access to any target afterward is
+   then just: compute the target's azimuth/elevation from the facility
+   (cheap trigonometry), look up the mask's required elevation at that
+   azimuth (interpolated between the nearest two precomputed rays), and
+   compare — no per-check terrain sampling at all.
+
+**This directly shapes FlightCore's own design, not just STK's**: a
+ground/marine/ship emitter's position is fixed (or changes rarely
+relative to how often airborne emitters move past it), so precomputing
+its own Az-El horizon mask once (recomputed only if its position/terrain
+changes) and doing a cheap lookup against every moving airborne target
+every tick is both the historically-proven approach AND the fast one —
+avoiding the O(targets × terrain samples) cost a naive
+"ray-trace-every-pair-every-tick" design would otherwise pay, consistent
+with this project's own established discipline of profiling before
+assuming a design is fast enough. The straight-line terrain-profile
+check (original Stage 1 plan) remains the right tool specifically for
+the airborne-to-airborne or SUT-to-airborne case, where neither endpoint
+is a fixed facility a mask could be precomputed for.
+
+**Data model addition**: an `AccessReading` (visible/occluded,
+elevation-deg, azimuth-deg, slant-range-km, and — when occluded — the
+blocking point) mirrors STK's own Azimuth-Elevation-Range (AER) access
+report shape, both for on-screen readout and for a future exported log,
+the same way `emitter_samples` already logs telemetry.
 
 ## Data models
 

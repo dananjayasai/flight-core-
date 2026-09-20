@@ -57,5 +57,13 @@ viewer.camera.setView({
   ),
 });
 
-// Cesium's own orbit/pan/zoom camera controls are on by default - nothing
-// else needed for Stage 1a's "camera controls work" criterion.
+// Cesium's own orbit/pan/zoom camera controls are on by default, but its
+// own default zoomFactor (5.0 - "a multiplier for the speed at which the
+// camera will zoom", per ScreenSpaceCameraController's own docs) feels
+// slow, especially zooming out from a close-in view - each scroll tick
+// covers a smaller fraction of the remaining distance the higher up you
+// already are, so getting from ground level back out to a country-wide
+// view took many more scroll ticks than felt right. Raised well above
+// the default rather than a token bump, confirmed against the
+// documented property (not a private/undocumented one).
+viewer.scene.screenSpaceCameraController.zoomFactor = 15.0;
