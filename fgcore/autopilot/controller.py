@@ -311,10 +311,16 @@ class AutopilotController(QObject):
         self._pending: dict[str, "_Command"] = {}
         self._pending_lock = threading.Lock()
         # Per-slot memo of the last (active, lat, lon, alt, heading, roll)
-        # tuple actually included in a submitted set_airborne_emitter_
+        # dict actually included in a submitted set_airborne_emitter_
         # position() action - see that method's own docstring for why
-        # this exists.
-        self._last_sent_emitter_state: dict[int, tuple] = {}
+        # this exists. Read on the calling (GUI) thread, written from
+        # inside `action` on the worker thread - guarded by its own lock
+        # (not `_pending_lock`, which only protects `_pending`/`_queue`)
+        # since the two happen fully independently: a slot's memo can be
+        # read again well before that slot's own in-flight `action`
+        # finishes writing to it.
+        self._last_sent_emitter_state: dict[int, dict] = {}
+        self._last_sent_emitter_state_lock = threading.Lock()
         self._thread = QThread()
         self.moveToThread(self._thread)
         self._thread.started.connect(self._run)
@@ -441,7 +447,17 @@ class AutopilotController(QObject):
             "active": True, "lat": lat_deg, "lon": lon_deg,
             "alt": altitude_ft, "heading": heading_deg, "roll": roll_deg, "pitch": pitch_deg,
         }
-        last = self._last_sent_emitter_state.get(slot)
+        # Snapshotted under the lock, then read from the local copy for
+        # every comparison below - the real dict object can be mutated
+        # key-by-key by the worker thread (inside `action`, for a
+        # previous tick's still-in-flight submission) at any point during
+        # this method's own execution on the GUI thread; without a
+        # single-point-in-time copy, the several `last.get(...)` checks
+        # below could each observe a different, partially-updated memo
+        # for the same slot.
+        with self._last_sent_emitter_state_lock:
+            last = self._last_sent_emitter_state.get(slot)
+            last = dict(last) if last is not None else None
         # Each pending field is keyed to which desired[] entry it
         # corresponds to; the memo is only updated from inside `action`
         # itself, one entry at a time, immediately after each individual
@@ -483,10 +499,12 @@ class AutopilotController(QObject):
             return
 
         def action(client: TelnetPropertyClient):
-            memo = self._last_sent_emitter_state.setdefault(slot, {})
+            with self._last_sent_emitter_state_lock:
+                memo = self._last_sent_emitter_state.setdefault(slot, {})
             for key, path, value in fields:
                 client.set(path, value)
-                memo[key] = desired[key]
+                with self._last_sent_emitter_state_lock:
+                    memo[key] = desired[key]
         self._submit(action, f"airborne_emitter_set:{slot}")
 
     def clear_airborne_emitter(self, slot: int) -> None:

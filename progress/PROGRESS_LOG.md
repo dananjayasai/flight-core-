@@ -7,6 +7,102 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-20 (session 67) - Full-codebase bug/perf audit: 4 real findings fixed; PRD/architecture docs written for the 3D map; real-aircraft emitters approved as the direction
+
+**User asks**: real-aircraft-dynamics emitters (not just realistic
+kinematics), "fix through all the bug and see if anything needs
+optimized," start the 3D map work, confirm the pre-3D backup exists, and
+document system requirements.
+
+**Backup confirmed**: `Flight Core V2 - backup-2026-09-20-pre-3d` (a
+sibling folder, captured at commit `6187e000`, before any 3D-related
+change) already existed from the earlier planning session - verified
+rather than remade.
+
+**New docs, committed**: `PRD.md`, `architecture.md`,
+`architecture-essentials.md` (the approved 3D-map design: CesiumJS in
+`QWebEngineView`, glTF custom models, self-hosted DTED/SRTM terrain for
+India, two-stage line-of-sight) and `SYSTEM_REQUIREMENTS.md` (today's
+real requirements plus known, explicitly-estimated cost drivers for the
+3D view and real-aircraft emitters, to be replaced with measured numbers
+once built).
+
+**Real-aircraft-emitter fork resolved**: researched FlightGear's own AI
+options rather than guessing. Confirmed two genuinely different paths
+exist - FlightGear's built-in `FGAIAircraft` subsystem (one process,
+performance-envelope-based flight behavior, scales to today's 20-30+
+emitters) versus each emitter as its own real FlightGear process running
+a full JSBSim/YASim model over multiplayer (literally identical fidelity
+to the SUT, but a hard per-process resource ceiling - realistically a
+handful of emitters, not 20-30+). Presented both with a recommendation;
+user chose the first (realistic behavior, keeps current scale) -
+recorded as the decision in `architecture.md`. Not yet implemented -
+next up.
+
+**Bug/perf audit** (dispatched as a background full-codebase review, not
+a diff review - explicitly told to skip everything already fixed this
+session): 4 real, live findings, all fixed and verified same-session:
+
+1. **High severity, performance regression.** The airborne-emitter tick
+   loop called `_refresh_markers()` (a full `MarkerStore` DB reload +
+   `MapView`'s entire static-layer rebuild - background, graticule,
+   every marker baked into one `QPixmap`) on every tick a marker moved -
+   up to 20x/second since session 66's tick-rate change, 4x/second even
+   before it. `map_view.py`'s own comment already identifies redrawing
+   this layer at telemetry rate as "the map's main source of lag" - the
+   newer emitter-tick code path was defeating that same fix via a
+   different trigger. Since a marker's DB row is itself only written at
+   most once a second (`_MARKER_POSITION_PERSIST_INTERVAL_SEC`), reloading
+   it faster bought nothing. Fixed by throttling the call to the same
+   interval - verified 60 ticks over 3 seconds now trigger at most 3
+   refreshes, not 60.
+2. **Moderate severity, thread-safety.** `AutopilotController.
+   _last_sent_emitter_state` (the per-slot memo of what was last actually
+   sent to FlightGear) was read on the GUI thread and mutated on the
+   worker thread with no lock - unlike `_pending`, which already has one.
+   Given the ~0.3-0.4s real telnet round trip per field and a 50ms GUI
+   tick, a read could observe a partially-updated memo mid-write,
+   occasionally causing a redundant resend. Fixed with a dedicated lock;
+   the read now snapshots the memo under the lock instead of reading the
+   live dict across several separate comparisons. Verified with a
+   concurrency stress test (4 threads x 60 calls against the same slot
+   while a slowed-down fake telnet client widens the race window) - no
+   exception, no deadlock, final memo fully and consistently populated.
+3. **Correctness/UX, reachable at the audited 20-30+ emitter scale.**
+   Registering more than 24 simultaneous airborne emitters silently
+   reused a FlightGear slot already owned by another live one - both
+   then drive the same `/ai/models/flightcore-emitter[n]`, visibly
+   teleporting between two unrelated positions, with nothing telling the
+   user why (the 2D map, keyed by marker not slot, looked fine). Fixed:
+   a clear status-bar warning naming both emitters the moment a slot
+   collision actually happens. Verified: exactly 24 emitters - no
+   warning; the 25th - warns.
+4. **Correctness, low likelihood but a real gap.** `flightcore_emitters.
+   nas`'s cosmetic position easing used a naive linear lerp for
+   longitude, unlike heading three lines below it (which already does
+   shortest-path wraparound). The exact same class of bug was found and
+   fixed on the Python side back in session 62
+   (`interpolate_recorded_trajectory`/`angle_diff_deg`) but never ported
+   to this structurally identical Nasal code. A pattern crossing the
+   antimeridian (±180° longitude) would visibly snap the 3D model to the
+   opposite side of the globe for a frame. Fixed with the same "+180
+   +360, mod 360, -180" idiom already used for heading, applied twice
+   (once for the shortest delta, once more to wrap the result back into
+   longitude's own -180..180 range). EXPERIMENTAL like the rest of this
+   Nasal script's realism work - verified only via a pure-math replica of
+   the formula (Nasal itself needs a live FlightGear to execute), not a
+   live render.
+
+New test scripts: `test_marker_refresh_throttle_and_slot_warning.py` (2
+cases), `test_emitter_state_lock.py` (2 cases), `test_nasal_lon_
+wraparound_math.py` (4 cases) - all passing, plus the existing
+regression scripts re-run clean against the tick-loop change.
+
+**Not yet started**: the real-aircraft-emitter implementation itself and
+the 3D map's Stage 1a scaffolding - both next.
+
+---
+
 ## 2026-09-20 (session 66 continued) - Real remaining emitter latency found and fixed: not the UDP transport, an O(N^2) table and a too-conservative tick rate
 
 **User ask**: "make reduce the delay in udp even more look up in the

@@ -372,7 +372,19 @@ var flightcore_emitter_interp_tick = func {
             var from_pitch = slot.from_pitch.getValue();
 
             slot.display_lat.setDoubleValue(from_lat + (target_lat - from_lat) * t);
-            slot.display_lon.setDoubleValue(from_lon + (target_lon - from_lon) * t);
+            # Longitude needs the same shortest-path wraparound as heading
+            # below, not a naive lerp - e.g. from 179 to -179 is a 2 degree
+            # turn through the antimeridian, not a 358 degree turn the
+            # other way around the globe. Same "+180 +360, mod 360, -180"
+            # idiom as the heading fix below, applied twice: once to get
+            # the shortest signed delta, once more to wrap the interpolated
+            # result back into longitude's own -180..180 range (heading's
+            # own final wrap only needed 0..360, so it uses "+360" alone -
+            # see fgcore/mapping/emitters.py's interpolate_recorded_trajectory
+            # and angle_diff_deg for the equivalent fix already made on the
+            # Python side of this exact problem).
+            var lon_diff = math.mod(target_lon - from_lon + 180 + 360, 360) - 180;
+            slot.display_lon.setDoubleValue(math.mod(from_lon + lon_diff * t + 180 + 360, 360) - 180);
             slot.display_alt.setDoubleValue(from_alt + (target_alt - from_alt) * t);
             # Roll/pitch are a plain lerp, not wraparound like heading below
             # - a coordinated-turn bank angle (compute_bank_deg) and a

@@ -614,9 +614,12 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   pre-allocated slots in the FlightGear-side script, minus 8 reserved for
   session Replay's own ghosts - 1 for the aircraft's own replay plus 7 for
   replayed emitters - see "Replay" on the Flight tab) - a 25th real emitter
-  shares a slot with an earlier one, a known limit. Static/Marine/Ship
-  emitters have no such limit. Routes aren't remembered across app restarts
-  (same as manual altitude/heading/speed already weren't).
+  shares a slot with an earlier one, a known limit. **Session 67**: this
+  now shows a status-bar warning naming both emitters the moment it
+  actually happens, instead of silently letting two emitters drive the
+  same FlightGear 3D model. Static/Marine/Ship emitters have no such
+  limit. Routes aren't remembered across app restarts (same as manual
+  altitude/heading/speed already weren't).
 - **Active Routes**: every airborne emitter currently flying a route, at a
   glance - name, waypoint/segment progress, speed, repeat, distance to
   next - without opening each one's control dialog. Double-click a row to

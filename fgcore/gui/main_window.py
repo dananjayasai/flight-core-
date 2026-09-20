@@ -713,6 +713,12 @@ class MainWindow(QMainWindow):
         # recomputed - see _CROSS_REFERENCE_REFRESH_INTERVAL_SEC's own
         # comment. 0.0 so the very first tick always refreshes it.
         self._last_cross_reference_refresh_time = 0.0
+        # time.monotonic() the map's marker layer was last actually
+        # reloaded from MarkerStore - see _refresh_markers()'s call site
+        # in _on_airborne_emitter_tick for why this is throttled to
+        # _MARKER_POSITION_PERSIST_INTERVAL_SEC rather than every tick.
+        # 0.0 so the very first tick always refreshes it.
+        self._last_marker_map_refresh_time = 0.0
         # Last-known main-aircraft lat/lon, or None before any telemetry has
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
@@ -2282,6 +2288,31 @@ class MainWindow(QMainWindow):
         # everything else, so a replay running at the same time as real
         # emitters can never collide with one of them for a slot.
         self._next_airborne_slot = (self._next_airborne_slot + 1) % (AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT)
+        # _airborne_slot_to_marker_id only ever holds currently-registered
+        # emitters (an entry is deleted the moment its owner is removed -
+        # see _on_marker_remove_requested), so an entry already present
+        # here means a still-live emitter genuinely owns this slot: with
+        # more than AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT
+        # emitters registered at once, both now drive the same FlightGear
+        # AI model (both telnet and the fast UDP feed key purely by slot),
+        # so one visibly teleports between two unrelated aircrafts'
+        # positions every tick with nothing else in the UI explaining why
+        # - surfaced here rather than left as a silent, confusing mismatch
+        # between the 2D map (keyed by marker, unaffected) and FlightGear's
+        # own 3D view (keyed by slot).
+        existing_marker_id = self._airborne_slot_to_marker_id.get(slot)
+        if existing_marker_id is not None and existing_marker_id != marker_id:
+            existing_identity = self._emitter_identity_registry.get(existing_marker_id)
+            new_identity = self._emitter_identity_registry.get(marker_id)
+            existing_label = existing_identity.label if existing_identity is not None else f"marker {existing_marker_id}"
+            new_label = new_identity.label if new_identity is not None else f"marker {marker_id}"
+            self.statusBar().showMessage(
+                f"Warning: {new_label} shares a FlightGear slot with {existing_label} - "
+                f"more than {AIRBORNE_EMITTER_SLOT_COUNT - _REPLAY_RESERVED_SLOT_COUNT} airborne "
+                f"emitters are registered at once, so both will visibly conflict in FlightGear's "
+                f"own 3D view (the 2D map is unaffected).",
+                12000,
+            )
         # See this class's own _airborne_slot_to_marker_id comment for why
         # command_timed needs this reverse lookup.
         self._airborne_slot_to_marker_id[slot] = marker_id
@@ -3444,8 +3475,23 @@ class MainWindow(QMainWindow):
                 compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
             )
             self._last_cross_reference_refresh_time = now
-        if moved:
+        # _refresh_markers() reloads every marker from MarkerStore and
+        # invalidates MapView's cached static layer (background/graticule/
+        # markers, all baked into one QPixmap - see map_view.py's own
+        # comment on why: redrawing that whole layer at telemetry rate
+        # "was the map's main source of lag"). Calling it on every one of
+        # up to 20 ticks/sec bought nothing: a moving emitter's own DB row
+        # is itself only written at most once a second
+        # (_MARKER_POSITION_PERSIST_INTERVAL_SEC, via pending_marker_
+        # updates above), so 19 out of 20 reloads were rebuilding the
+        # entire static layer from now-identical data. Throttled to the
+        # same interval the underlying data can actually change at -
+        # this does not make marker positions any less fresh than they
+        # already were, it just stops repeating the same expensive
+        # rebuild for no new information.
+        if moved and now - self._last_marker_map_refresh_time >= _MARKER_POSITION_PERSIST_INTERVAL_SEC:
             self._refresh_markers()
+            self._last_marker_map_refresh_time = now
         if self._emitter_feed_sender is not None:
             # Sends every registered emitter's current position, not just
             # the ones that actually moved this tick (state["speed_kt"] <=
