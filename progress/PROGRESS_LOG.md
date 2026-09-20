@@ -53,9 +53,12 @@ internal function name worth chasing on its own.
 
 Regenerated all tiles, re-verified byte layout is still exactly correct
 uncompressed, and confirmed the terrain provider still assigns and no
-error fires in this project's own sandbox test - **the same visibility
-gap as every attempt this session applies here too: a live look is still
-needed to confirm this actually resolves it for real.**
+error fires in this project's own sandbox test.
+
+**LIVE-CONFIRMED WORKING** after a full FlightCore restart - user
+confirmed the 3D Map tab now renders correctly. Session 68's 3D-map work
+(real terrain, easier zoom, zoom buttons, axis triad, JS-console-to-
+Console-tab logging) is done and verified, not just committed.
 
 ---
 
