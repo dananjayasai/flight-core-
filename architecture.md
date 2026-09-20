@@ -152,21 +152,20 @@ real code.
 - No change to any existing test in the current 80+ script regression
   suite is expected — this is additive.
 
-## Open architectural fork (not yet decided)
+## Emitter realism fork — decided
 
-Flagged in `PRD.md`'s open questions: whether airborne emitters should
-eventually get full SUT-equivalent telemetry (throttle, RPM, fuel,
-airspeed vs. groundspeed) as **more fields on the existing kinematic
-model** (FlightCore keeps computing motion, just tracks/derives more of
-it — small, incremental, stays within the current architecture) versus
-**becoming real FlightGear AI aircraft with genuine flight dynamics**
-(JSBSim/YASim) instead of Nasal-scripted property puppets (a much larger
-change: it would move "what an emitter is" from a FlightCore-owned
-data structure to a FlightGear-owned simulated object, with correctness,
-performance, and Nasal-integration implications well beyond the 3D-map
-work this document covers). This fork is independent of the 3D-map work
-and should be resolved as its own brainstorming pass before any
-implementation starts on it.
+Flagged in `PRD.md`'s open questions and resolved on 2026-09-20: real
+JSBSim/YASim flight dynamics per emitter (each one its own FlightGear
+process, networked via multiplayer) would give literally identical
+fidelity to the SUT, but caps out at a handful of simultaneous emitters
+on realistic hardware — a hard per-process resource ceiling, not a
+tuning problem — incompatible with the app's current 20-30+ emitter
+scale. **Decision: use FlightGear's own built-in AI-aircraft subsystem
+(`FGAIAircraft`/the AI-models manager) instead**, staying inside the
+single existing FlightGear process. This is independent of the 3D-map
+work in this document; see `EMITTER_REALISM_DESIGN.md` for the concrete
+mechanism, since it's substantial enough to need its own spec, self-
+review, and approval before implementation — not yet built.
 
 ## Staged build plan
 
