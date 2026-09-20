@@ -7,6 +7,58 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-21 (session 68 continued 4) - Terrain still failing after the gzip-header fix; removed gzip entirely, added a no-cache profile
+
+**User report**: same error, same tile, but a DIFFERENT garbage number
+each time ("Invalid typed array length: 9157973577" this time vs.
+1793694615 before) - meaning the previous fix's file-header change alone
+didn't resolve it. A number that changes on repeated attempts against
+what should be unchanged file content is a real, specific signal: it
+points at something read inconsistently (stale/cached bytes, or a
+decompression step behaving differently between runs), not a fixed
+structural defect in the file - re-verified the file's own byte layout
+yet again (every single byte accounted for, zero leftover trailing
+data), which continued to check out perfectly on the Python side.
+
+**Two defensive fixes made together**, since each addresses a real,
+independently-justified risk and either could explain the symptom -
+not chosen by elimination, chosen because both are correct engineering
+regardless of which (or both) turns out to be the actual cause:
+
+1. **Removed gzip compression from .terrain tiles entirely.** It's
+   optional per the quantized-mesh spec - Cesium auto-detects the gzip
+   magic bytes and reads a tile as plain/uncompressed when absent.
+   Having already found and fixed one real gzip-header incompatibility
+   between Python's gzip output and whatever CesiumJS bundles for
+   decompression, a second unresolved symptom in the same area is reason
+   enough to remove that whole class of bug outright rather than keep
+   guessing at gzip dialect specifics - the bandwidth cost of skipping
+   compression is negligible at this validation scale (a few KB/tile).
+2. **Scene3DPanel now uses a dedicated, non-persistent,
+   no-disk-cache QWebEngineProfile** instead of the default one. This
+   feature's own terrain tiles have now been regenerated at the exact
+   same file:// paths multiple times this session with different byte
+   content each time - a stale cached copy of an earlier, differently-
+   sized tile is a concrete, plausible way to get exactly this "same
+   tile, different garbage length each attempt" symptom, and is worth
+   ruling out unconditionally during active development of a feature
+   whose own data changes this often.
+
+Also clarified something that looked more exotic than it is: the error's
+own "An error occurred in 'gm'" turned out to just be Cesium's minified
+class name for CesiumTerrainProvider itself (confirmed directly -
+`viewer.terrainProvider.constructor.name` prints `"gm"`) - a generic
+"something went wrong inside this provider" label, not a specific
+internal function name worth chasing on its own.
+
+Regenerated all tiles, re-verified byte layout is still exactly correct
+uncompressed, and confirmed the terrain provider still assigns and no
+error fires in this project's own sandbox test - **the same visibility
+gap as every attempt this session applies here too: a live look is still
+needed to confirm this actually resolves it for real.**
+
+---
+
 ## 2026-09-21 (session 68 continued 3) - The REAL reason terrain was broken: a gzip header field CesiumJS's own gunzip doesn't handle
 
 **Still broken after the tilt fix** - user report confirmed the globe

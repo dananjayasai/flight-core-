@@ -26,7 +26,6 @@ once this core mechanism is confirmed working end to end).
 """
 
 import argparse
-import gzip
 import json
 import math
 import os
@@ -125,17 +124,21 @@ def build_tileset(geotiff_path: str, out_dir: str, min_zoom: int, max_zoom: int)
                 tile_dir = os.path.join(out_dir, str(zoom), str(x))
                 os.makedirs(tile_dir, exist_ok=True)
                 tile_path = os.path.join(tile_dir, f"{y}.terrain")
-                # gzip.open(path, "wb") embeds the file's own basename in
-                # the gzip header (the FNAME field) - confirmed as the
-                # real cause of a live "RangeError: Invalid typed array
-                # length" crash in CesiumJS's own gunzip step, which
-                # doesn't handle that optional field correctly. Writing
-                # through a plain file handle with an explicit empty
-                # filename/mtime avoids it - a minimal, maximally
-                # compatible gzip header, still fully valid gzip.
-                with open(tile_path, "wb") as raw_f, gzip.GzipFile(
-                    fileobj=raw_f, mode="wb", filename="", mtime=0
-                ) as f:
+                # Written UNCOMPRESSED - gzip compression of .terrain
+                # tiles is optional per the quantized-mesh spec (Cesium
+                # auto-detects the gzip magic bytes and falls back to
+                # reading the tile as plain/uncompressed if absent), and
+                # two different gzip-header issues in a row (an embedded
+                # filename field, still unresolved even after removing
+                # it) pointed at real, hard-to-pin-down incompatibility
+                # between Python's gzip output and whatever decompressor
+                # CesiumJS bundles in this specific embedding
+                # environment. Removing gzip removes that whole class of
+                # bug outright - at only a few KB per tile, the bandwidth
+                # cost of skipping compression is negligible for this
+                # validation-scale dataset (real-world size becomes worth
+                # revisiting once full-India generation is in scope).
+                with open(tile_path, "wb") as f:
                     quantized_mesh_encoder.encode(f, positions, triangles, bounds=(min_lon, min_lat, max_lon, max_lat))
 
             xs = [x for x, _ in tiles]

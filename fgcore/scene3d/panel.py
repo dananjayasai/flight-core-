@@ -15,7 +15,7 @@ import logging
 import os
 
 from PySide6.QtCore import QUrl
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
@@ -54,7 +54,21 @@ class Scene3DPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._web_view = QWebEngineView(self)
-        self._web_view.setPage(_LoggingWebEnginePage(self._web_view))
+        # A dedicated, non-persistent profile with disk caching off - the
+        # terrain tiles/imagery/scene.js this view reads change during
+        # active development of this feature (regenerated tiles at the
+        # exact same file:// path more than once already this session),
+        # and a stale cached copy of an old, differently-sized tile is a
+        # real, concrete way to get exactly the kind of "same tile fails
+        # with a DIFFERENT garbage byte-length each time" symptom seen
+        # live - a classic stale-cache signature, not something a content
+        # fix alone can rule out. QWebEngineProfile(parent) with no
+        # storage name is already non-persistent (Qt's own "off the
+        # record" behavior); NoCache removes the in-memory HTTP cache
+        # layer too.
+        profile = QWebEngineProfile(self)
+        profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+        self._web_view.setPage(_LoggingWebEnginePage(profile, self._web_view))
         # index.html is loaded from the local filesystem (file://) but
         # loads CesiumJS itself from a CDN (see index.html's own comment -
         # not yet vendored locally) - QtWebEngine's default security
