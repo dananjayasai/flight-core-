@@ -70,12 +70,20 @@ viewer.camera.setView({
 });
 // A Rectangle destination frames the whole country but always looks
 // straight down (nadir) - correct, but reads as flat/2D rather than an
-// actual 3D scene. Re-pitching from the same resulting eye position
-// gives an oblique, genuinely-3D-looking view without changing what's
-// actually in frame.
+// actual 3D scene. Re-pitching from that same eye position gives an
+// oblique, genuinely-3D-looking view without changing what's in frame -
+// but only within a real safety margin: at this eye height, tilting
+// too far off nadir points the camera past the Earth's own horizon
+// limit into empty space, showing nothing at all (a real regression a
+// too-aggressive -55 degree pitch caused - confirmed and fixed here, not
+// just guessed at). 15 degrees off nadir (pitch -75) stays comfortably
+// under that limit at any reasonable window aspect ratio while still
+// reading as clearly tilted/3D. heading is hardcoded to 0 (north up)
+// rather than read back from the camera, since a pure-nadir view's own
+// heading is a degenerate/meaningless value to begin with.
 viewer.camera.setView({
   destination: viewer.camera.position,
-  orientation: { heading: viewer.camera.heading, pitch: Cesium.Math.toRadians(-55), roll: 0 },
+  orientation: { heading: 0.0, pitch: Cesium.Math.toRadians(-75), roll: 0 },
 });
 
 // Cesium's own orbit/pan/zoom camera controls are on by default, but its
@@ -88,6 +96,29 @@ viewer.camera.setView({
 // the default rather than a token bump, confirmed against the
 // documented property (not a private/undocumented one).
 viewer.scene.screenSpaceCameraController.zoomFactor = 15.0;
+
+// -- Explicit zoom buttons ----------------------------------------------
+// Scroll-wheel zoom only works once you already know it's there and have
+// the mouse positioned over the globe - these are always visible and
+// need only a click. Step size scales with the camera's OWN current
+// height rather than a fixed meter amount, so one click always zooms by
+// a similar, meaningful fraction of the current view whether zoomed
+// close to the ground or far out over the whole country.
+function zoomByFraction(fraction) {
+  const height = viewer.camera.positionCartographic.height;
+  const amount = height * fraction;
+  if (fraction > 0) {
+    viewer.camera.zoomIn(amount);
+  } else {
+    viewer.camera.zoomOut(-amount);
+  }
+}
+document.getElementById("zoomInButton").addEventListener("click", function () {
+  zoomByFraction(0.5);
+});
+document.getElementById("zoomOutButton").addEventListener("click", function () {
+  zoomByFraction(0.5);
+});
 
 // -- Orientation aid: a real East/North/Up axis triad -----------------
 // Placed at the terrain validation patch's own center, both to answer

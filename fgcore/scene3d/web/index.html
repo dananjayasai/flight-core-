@@ -31,10 +31,42 @@
       overflow: hidden;
       background: #05070c;
     }
+    /* Explicit click-to-zoom buttons, on top of (not instead of) scroll-
+       wheel zoom - scroll-wheel zoom needs the mouse to be positioned
+       over the globe and needs the user to know it's there at all;
+       these are always visible and discoverable regardless. */
+    #zoomControls {
+      position: absolute;
+      right: 14px;
+      bottom: 90px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 10;
+    }
+    #zoomControls button {
+      width: 34px;
+      height: 34px;
+      font-size: 20px;
+      font-weight: bold;
+      line-height: 1;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 4px;
+      background: rgba(30, 34, 42, 0.85);
+      color: #eee;
+      cursor: pointer;
+    }
+    #zoomControls button:hover {
+      background: rgba(55, 60, 70, 0.9);
+    }
   </style>
 </head>
 <body>
   <div id="cesiumContainer"></div>
+  <div id="zoomControls">
+    <button id="zoomInButton" title="Zoom in">+</button>
+    <button id="zoomOutButton" title="Zoom out">&minus;</button>
+  </div>
   <script src="scene.js"></script>
 </body>
 </html>

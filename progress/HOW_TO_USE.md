@@ -153,8 +153,11 @@ elevation data), and `EXPLAINER.md` for a plain-English walkthrough of
 Cesium/DTED/STK if you need to explain any of this to someone else.
 Select **3D Map** to see a rotatable/zoomable 3D Earth (mouse-drag to
 orbit, scroll to zoom - scroll speed increased in session 68, right-drag
-to pan) with satellite imagery, opening on a tilted (not straight-down)
-view so it actually reads as 3D.
+to pan, or use the **+ / -** zoom buttons in the bottom-right corner)
+with satellite imagery, opening on a tilted (not straight-down) view so
+it actually reads as 3D. (Session 68's first tilt attempt was too steep
+and could show a blank view instead of the globe on some window shapes -
+fixed same session with a shallower, safer tilt.)
 
 **Session 68: real terrain, in one place so far.** Around Delhi
 specifically (a small validation patch, roughly 77.0-77.3 E, 28.4-28.8

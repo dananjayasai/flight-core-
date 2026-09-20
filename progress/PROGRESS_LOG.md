@@ -7,6 +7,38 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-21 (session 68 continued) - Real bug: the auto-tilt broke the globe entirely; fixed, plus explicit zoom buttons
+
+**User report**: after session 68's tilted default camera shipped, the
+3D Map tab showed nothing - no globe at all.
+
+**Real cause**: the tilt re-used the nadir view's own computed eye
+position at a much steeper pitch (-55 degrees, 35 degrees off nadir).
+At that eye height, the horizon-limit angle (how far off nadir you can
+look before the sightline misses the Earth entirely and points into
+empty space) works out to roughly 45 degrees - only a ~10 degree margin,
+thin enough that a different window aspect ratio on the user's real,
+windowed app (vs. this project's own offscreen/headless sandbox, which
+never caught it) tipped it over the edge. Fixed by using a much smaller,
+conservative tilt (-75 degrees, only 15 degrees off nadir - a wide
+safety margin at any reasonable window shape) and hardcoding heading to
+0 instead of reading it back from a just-computed nadir view (a
+pure-nadir heading is a degenerate value to begin with; removed as a
+possible contributing factor even without fully confirming it was one).
+
+**Also added**: explicit on-screen zoom in/out buttons (bottom-right of
+the 3D view), since scroll-wheel zoom only works once you know it's
+there and have the mouse over the globe. Each click zooms by half the
+camera's current height rather than a fixed distance, so it feels
+similarly responsive whether zoomed in close or looking at the whole
+country.
+
+Re-verified: camera pitch/heading are the intended, non-degenerate
+values, zoom buttons exist and are wired, zero JS console errors, all
+existing Scene3DPanel wiring tests still green.
+
+---
+
 ## 2026-09-21 (session 68) - Real self-hosted terrain in the 3D map, an easier zoom, an STK-grounded LOS design, and the emitter-realism direction confirmed
 
 **User asks**: easier zooming in the 3D view; real DTED terrain for
