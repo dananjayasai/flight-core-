@@ -7,6 +7,64 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-20 (session 67 continued) - 3D Map Stage 1a: a real, working Cesium globe embedded in FlightCore; emitter-realism mechanism researched and spec'd
+
+**Emitter realism spec written**: `EMITTER_REALISM_DESIGN.md` records the
+concrete mechanism for the FGAIAircraft direction chosen this session -
+research into FlightGear's own AI-object framework found it supports
+direct per-frame position control (the same mode its own missile/AIM-9
+scripted-object example uses), not only autonomous flight-plan
+following, so FlightCore can keep 100% authority over its own pattern/
+route generation (circle, racetrack, figure-8, custom routes, live-edit
+dialogs, turn-radius physics - none of it changes) while emitters become
+real AI-aircraft objects instead of the current bespoke Nasal puppet.
+Flags concrete open questions that need live diagnosis against a running
+FlightGear session before any code changes - not yet implemented.
+
+**3D Map Stage 1a built and verified** (architecture.md's staged plan,
+first slice): `fgcore/scene3d/panel.py` (`Scene3DPanel`, a `QWebEngineView`
+loading `fgcore/scene3d/web/index.html`) wired in as a fourth peer of
+Map/FlightGear View/Replay on the Flight tab's existing view-switch
+toggle (same pattern, not a new top-level tab) - a **"3D Map"** button now
+shows a real, rotatable/zoomable Cesium 3D globe with satellite imagery,
+framed on the same India region the 2D map defaults to. No entities, no
+terrain elevation, no line-of-sight tools yet - explicitly Stage 1a only.
+
+**Real bug found and fixed while verifying this, not assumed working**:
+`loadFinished(True)` alone said the page loaded fine, but a JS-console
+capture (added specifically because "should work" isn't good enough
+here either) caught `Uncaught ReferenceError: Cesium is not defined` -
+QtWebEngine's default security policy silently blocks a local-content
+(`file://`) page from loading ANY remote resource, which broke the CDN
+`<script>` tag with zero visible symptom outside the browser's own
+console. Fixed by explicitly enabling
+`QWebEngineSettings.LocalContentCanAccessRemoteUrls` on the view.
+Re-verified afterward: zero console errors, `Cesium.VERSION` readable
+from the page, the Viewer widget actually mounted into the DOM.
+
+CesiumJS itself currently loads from a CDN (jsDelivr) rather than being
+vendored locally - self-hosting it (matching architecture.md's own
+"self-hosted, offline-capable" decision for terrain data) is a real,
+explicitly tracked follow-up, not done this session; needs internet the
+first time the 3D Map tab is opened each run. `PySide6-Addons` (bundles
+`QtWebEngineWidgets`/`QtWebEngineCore`) added to `requirements.txt` -
+was already present in this environment, confirmed rather than assumed.
+
+New `test_scene3d_stage1a.py` (Qt-side wiring: panel construction, view-
+stack switching, page load) and `test_scene3d_no_js_errors.py` (the real
+regression test for the bug above: loads through the actual
+`Scene3DPanel`, asserts `Cesium.VERSION` is readable and the Viewer
+mounted). Full existing regression suite re-run clean after the
+`main_window.py` changes.
+
+**Not yet visually confirmed**: an offscreen/headless screenshot came
+back blank (QWebEngineView's Chromium compositor needs a real GPU/window
+surface `grab()` can't reliably capture headless) - the console/DOM
+checks above are real, but actually looking at the rendered globe still
+needs a live look on your own machine.
+
+---
+
 ## 2026-09-20 (session 67) - Full-codebase bug/perf audit: 4 real findings fixed; PRD/architecture docs written for the 3D map; real-aircraft emitters approved as the direction
 
 **User asks**: real-aircraft-dynamics emitters (not just realistic

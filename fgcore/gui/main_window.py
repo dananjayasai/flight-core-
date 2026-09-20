@@ -118,6 +118,7 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
 from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
+from fgcore.scene3d.panel import Scene3DPanel
 from fgcore.settings_store import AppSettingsStore
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
@@ -609,6 +610,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._flightgear_launcher = FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
+        self._scene3d_panel = Scene3DPanel()
         self._property_tree_panel = PropertyTreePanel()
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
@@ -1061,23 +1063,33 @@ class MainWindow(QMainWindow):
         self._replay_view_button = QPushButton("Replay")
         self._replay_view_button.setObjectName("screenSwitchButton")
         self._replay_view_button.setCheckable(True)
+        # Fourth peer view (PRD.md/architecture.md's 3D battlespace view) -
+        # same toggle pattern as the three above, not a split, for the same
+        # reason: QWebEngineView is its own native window under the hood,
+        # so nothing else can overlap it either.
+        self._scene3d_view_button = QPushButton("3D Map")
+        self._scene3d_view_button.setObjectName("screenSwitchButton")
+        self._scene3d_view_button.setCheckable(True)
         view_button_group = QButtonGroup(self)
         view_button_group.setExclusive(True)
         view_button_group.addButton(self._map_view_button)
         view_button_group.addButton(self._flightgear_view_button)
         view_button_group.addButton(self._replay_view_button)
+        view_button_group.addButton(self._scene3d_view_button)
         view_button_group.buttonToggled.connect(self._on_view_toggle_changed)
 
         toggle_row = QHBoxLayout()
         toggle_row.addWidget(self._map_view_button)
         toggle_row.addWidget(self._flightgear_view_button)
         toggle_row.addWidget(self._replay_view_button)
+        toggle_row.addWidget(self._scene3d_view_button)
         toggle_row.addStretch(1)
 
         self._flight_view_stack = QStackedWidget()
         self._flight_view_stack.addWidget(self._map_panel)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
         self._flight_view_stack.addWidget(self._replay_panel)
+        self._flight_view_stack.addWidget(self._scene3d_panel)
 
         # A compact Launch/Stop bar pinned under the Map/FlightGear View
         # stack, so switching to the FlightGear View (or just flying)
@@ -3802,6 +3814,8 @@ class MainWindow(QMainWindow):
             self._flightgear_view_container.activate()
         elif button is self._replay_view_button:
             self._flight_view_stack.setCurrentWidget(self._replay_panel)
+        elif button is self._scene3d_view_button:
+            self._flight_view_stack.setCurrentWidget(self._scene3d_panel)
 
     def _set_active_target(self, lat: float, lon: float, name: str, marker_id: int | None = None) -> None:
         """Sets the target the Navigation panel tracks progress toward -

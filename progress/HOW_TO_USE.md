@@ -107,21 +107,23 @@ which of the three toggle buttons is currently selected - you can switch
 back to **Map** or **FlightGear View** while a replay is loaded or playing
 and it keeps running underneath.
 
-### Map / FlightGear View / Replay toggle
+### Map / FlightGear View / Replay / 3D Map toggle
 
-Below the FlightGear launch controls, three buttons - **Map**,
-**FlightGear View**, and **Replay** (moved here from the System tab in
-session 28) - switch the same screen area between the 2D map, FlightGear's
-own live 3D view embedded directly inside FlightCore's window (not a
-separate window), and the Replay setup panel (session picker, Load,
-Drive-FlightGear toggle, readout - see "Replay" below). Only one shows at a
-time - Qt itself doesn't allow drawing anything on top of an embedded
-window, so this is a toggle rather than a side-by-side split. Once
-FlightGear finishes loading after **Launch FlightGear**, the toggle
-switches to **FlightGear View** automatically. If FlightGear stops or
-crashes, that pane shows a placeholder ("FlightGear is not running...")
-instead of a dead/black area - switch back to **Map** any time,
-launching/stopping doesn't affect it.
+Below the FlightGear launch controls, four buttons - **Map**,
+**FlightGear View**, **Replay** (moved here from the System tab in
+session 28), and **3D Map** (session 67, Stage 1a) - switch the same
+screen area between the 2D map, FlightGear's own live 3D view embedded
+directly inside FlightCore's window (not a separate window), the Replay
+setup panel (session picker, Load, Drive-FlightGear toggle, readout -
+see "Replay" below), and FlightCore's own new 3D battlespace view (see
+"3D Map" below). Only one shows at a time - Qt itself doesn't allow
+drawing anything on top of an embedded window, so this is a toggle
+rather than a side-by-side split. Once FlightGear finishes loading after
+**Launch FlightGear**, the toggle switches to **FlightGear View**
+automatically. If FlightGear stops or crashes, that pane shows a
+placeholder ("FlightGear is not running...") instead of a dead/black
+area - switch back to **Map** any time, launching/stopping doesn't
+affect it.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
@@ -141,6 +143,28 @@ FlightCore's own Qt UI):
   View** to either **Map** or **Replay** (or FlightGear stopping/
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
+
+### 3D Map (session 67, Stage 1a - early, no entities yet)
+
+A new battlespace-visualization view, separate from FlightGear's own 3D
+view above - see `PRD.md`/`architecture.md` at the project root for the
+full plan (line-of-sight analysis, custom aircraft models, terrain
+elevation data). **This first slice is just the globe itself**: select
+**3D Map** to see a rotatable/zoomable 3D Earth (mouse-drag to orbit,
+scroll to zoom, right-drag to pan - Cesium's own default camera controls,
+nothing custom built yet) framed on the same India region the 2D map
+defaults to, with satellite imagery.
+
+**Not there yet, by design** (see architecture.md's staged build plan for
+what's coming): no aircraft/emitter models shown yet, no real terrain
+elevation (the ground is a smooth ellipsoid, not actual mountains/
+valleys), no line-of-sight tools yet.
+
+**Needs internet the first time it's opened each app run** - the 3D
+engine (CesiumJS) currently loads from an online CDN rather than being
+bundled with the app (self-hosting it, like the 2D map's own tile cache,
+is a tracked follow-up, not done yet). Once loaded, Chromium's own cache
+means reopening the tab again in the same run doesn't re-fetch it.
 
 ### Replay
 
