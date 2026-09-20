@@ -1,4 +1,9 @@
 .venv/
+# Dedicated Python 3.12 environment for fgcore/scene3d/terrain_prep/'s
+# offline tile-generation tooling only (rasterio/quantized-mesh-encoder
+# need it - see terrain_prep/README.md) - never imported by the running
+# app, and not meant to be committed like the app's own .venv isn't.
+.venv-terrain312/
 __pycache__/
 *.pyc
 flightgear_logs.sqlite3

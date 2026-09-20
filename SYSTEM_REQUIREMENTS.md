@@ -35,17 +35,53 @@ will add. Kept up to date alongside those docs.
   ~5 years should work but will render at lower quality/framerate than a
   discrete GPU; anything without functioning WebGL2 will not run the 3D
   view at all (the rest of the app is unaffected).
-- **PySide6 add-on**: `PySide6-Addons` (bundles `QtWebEngineWidgets`) —
-  not required by the current app, will be added to `requirements.txt`
-  when Stage 1a lands.
-- **Disk, additional**: self-hosted terrain tiles (India-scoped DTED/SRTM
-  converted to Cesium quantized-mesh) — estimated low single-digit GB for
-  a regional (India) extent at Level 1/2 resolution; exact figure will be
-  recorded here once the terrain-prep pipeline is built and run.
+- **Internet, first launch only (per session)**: the 3D Map tab currently
+  loads CesiumJS itself from a CDN, not a local copy — see "Vendoring
+  Cesium locally" below. Everything else in the app, including the
+  terrain tiles themselves once generated, works fully offline.
+- **PySide6 add-on**: `PySide6-Addons>=6.7` (bundles `QtWebEngineWidgets`/
+  `QtWebEngineCore`) — added to `requirements.txt`. Confirmed already
+  present alongside `PySide6` in this environment; installs the same way
+  if not.
+- **Disk, additional**: self-hosted terrain tiles
+  (`fgcore/scene3d/web/terrain/`) — committed to the repo like
+  `fgcore/data/tile_cache/` already is. Currently only a small validation
+  patch (~50KB, a handful of tiles around Delhi) while the pipeline is
+  proven out; full India coverage will need considerably more (order of
+  low single-digit GB, to be measured for real once generated rather than
+  estimated here).
 - **RAM**: no specific new floor identified yet; Chromium-based
   `QWebEngineView` typically adds on the order of a few hundred MB
-  resident while the 3D tab is open. Will be measured and recorded here
-  once Stage 1a is running.
+  resident while the 3D tab is open. Not yet measured against this app
+  specifically.
+
+### Generating/expanding terrain tiles (maintainer-only, NOT needed to run FlightCore)
+
+Building new terrain tiles - not running the app itself - needs a
+second, dedicated Python 3.12 environment, because the terrain-tiling
+libraries (`rasterio`, `quantized-mesh-encoder`) don't yet publish
+prebuilt Windows wheels for Python 3.14 (this project's own version),
+and building them from source needs a C++ compiler this project
+otherwise avoids requiring. See
+`fgcore/scene3d/terrain_prep/README.md` for full setup, including how to
+prepare this on a machine with internet access and transfer it to one
+without (`prepare_offline_bundle.py`) - verified end-to-end: a bundle
+built on a connected machine installs correctly with
+`pip install --no-index` on a simulated offline one.
+
+**This is never needed just to run FlightCore** - the generated tile
+files are ordinary static files, committed to the repo like everything
+else `fgcore/data/` already holds.
+
+### Vendoring Cesium locally (tracked, not done)
+
+CesiumJS itself (the 3D engine, not the terrain data) still loads from
+a CDN rather than being bundled with the app - Cesium's own recommended
+self-hosting method is copying its entire built `Build/Cesium` output
+folder (many files - Workers, Assets, ThirdParty libraries all referenced
+by relative path at runtime), which is real, non-trivial effort deferred
+for now in favor of shipping working functionality sooner. Tracked as a
+real follow-up so the 3D Map tab can work fully offline too.
 
 ## Additional requirements once real-aircraft emitters ship (pending design decision)
 

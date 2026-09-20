@@ -11,6 +11,15 @@
        recommended self-host method - copy the whole folder, since many
        of its features locate Workers/Assets/ThirdParty files by relative
        path at runtime) is tracked as a real follow-up, not done yet. -->
+  <script>
+    // Tells Cesium where to find its own Workers/Assets/ThirdParty files
+    // (used for off-main-thread terrain tile decoding, among other
+    // things) - without this, Cesium's own base-URL auto-detection can
+    // fail to resolve correctly when the library itself was loaded from
+    // a CDN into a file:// page, silently breaking anything that depends
+    // on a Worker script loading successfully.
+    window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/";
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Cesium.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.120.0/Build/Cesium/Widgets/widgets.css" />
   <style>

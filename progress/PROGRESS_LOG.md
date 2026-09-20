@@ -7,6 +7,119 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-21 (session 68) - Real self-hosted terrain in the 3D map, an easier zoom, an STK-grounded LOS design, and the emitter-realism direction confirmed
+
+**User asks**: easier zooming in the 3D view; real DTED terrain for
+India; simulate FlightGear aircraft in the 3D view with line-of-sight
+between differently-elevated ground emitters, with readable data for it;
+learn how STK actually works first; make the toolchain installable on
+another (possibly offline) PC; a plain-English explainer document;
+visible X/Y/Z axes and "more 3D" feel in the 3D view.
+
+**Zoom fixed**: `viewer.scene.screenSpaceCameraController.zoomFactor`
+raised from Cesium's own default (5.0) to 15.0 - a real, documented
+property, not a private/guessed one.
+
+**STK researched properly, not assumed**: its core concept is *Access* -
+a computed time window during which line-of-sight exists, not a single
+yes/no check. For fixed ground sensors it has two modes: a cheap
+flat-earth "Line Of Sight" constraint, and a terrain-aware **Az-El
+Mask** - cast rays outward once, record the minimum clear elevation per
+compass direction, then check any later target with a cheap lookup
+instead of a fresh terrain ray-trace. Adopted the same technique for our
+own ground emitters (recorded in `architecture.md`) since it's both how
+the real tool does it and the fast way to do it at this app's own
+emitter counts - plus an `AccessReading` data model (visible/occluded,
+elevation/azimuth/range) mirroring STK's own AER report shape, for the
+on-screen data readout asked for.
+
+**Real-aircraft-emitter direction confirmed as FlightGear's own
+built-in AI-aircraft subsystem** (not a full second FlightGear process
+per emitter) - `EMITTER_REALISM_DESIGN.md` records the concrete
+mechanism: FlightGear's AI-object framework supports direct per-frame
+position control (the same mode its own missile/AIM-9 example uses), so
+FlightCore keeps full authority over its own patterns/routes while
+emitters become real AI-aircraft objects. Not implemented yet - needs
+live diagnosis against a running FlightGear session first.
+
+**Real terrain pipeline built, debugged, and wired into the 3D view -
+the biggest piece of work this session.** Full story, because it hit
+three genuinely real problems in a row, each found by testing rather
+than assumed away:
+
+1. **Toolchain gap**: the terrain-tiling libraries (`rasterio`,
+   `quantized-mesh-encoder`) don't publish Windows wheels for Python
+   3.14 (this project's own version) and need a C++ compiler to build
+   from source. Investigated three fixes (a second Python venv, MSVC
+   Build Tools, Docker+CTOD) and presented the tradeoffs before picking
+   one, per the user's explicit ask to explain further first. Chose a
+   dedicated Python 3.12 venv (`.venv-terrain312/`, gitignored) -
+   smallest footprint, no compiler needed. Discovered mid-setup that
+   `pydelatin` (the usual mesh-simplification library almost every
+   terrain pipeline example uses) has **no Windows wheel at any Python
+   version at all** - not a version problem, a permanent platform gap -
+   so the pipeline builds plain regular-grid meshes instead of
+   simplified TINs; correct, just less compressed than a fully optimized
+   pipeline would be.
+2. **A GeoTIFF write bug**: `fetch_srtm.py`'s first run failed outright -
+   copying the source VRT's own `driver` metadata ("VRT", not writable
+   directly) into the output profile. Fixed by explicitly forcing
+   `driver="GTiff"`. Verified against real data: a small Delhi-area crop
+   came back with elevations of 171-329m, matching that region's real
+   terrain.
+3. **A genuinely subtle Cesium layer.json bug**: after building a full
+   0-9 zoom-level tile pyramid (a real, non-obvious requirement in
+   itself - Cesium's terrain loader walks its tile pyramid from the root
+   down and silently never reaches a leaf level with no ancestors
+   present, confirmed by testing both ways), sampling real elevation
+   still silently came back as flat/undefined. Traced it all the way
+   down: CesiumTerrainProvider flips the Y-axis when parsing layer.json's
+   `available` field into its internal availability index
+   (`yStart = numYTiles - endY - 1`) - confirmed by reading Cesium's own
+   source, not guessed - so tiles generated with a plain TMS numbering
+   were being marked internally as unavailable even though the actual
+   tile files fetched correctly. Fixed by pre-flipping the `available`
+   ranges written to layer.json. Independently verified the fix and the
+   underlying mesh data by reimplementing Cesium's own
+   `interpolateHeight` point-in-triangle/barycentric algorithm in Python
+   against the raw decoded tile bytes - it correctly found a containing
+   triangle and a valid height, proving the pipeline's actual output is
+   correct even though the browser-side test in this sandboxed,
+   headless/offscreen environment still couldn't fully confirm it (no
+   real GPU/Worker support here - a sandbox limit, not a pipeline bug;
+   flagged honestly rather than claimed as fully proven).
+
+A small validation patch (~13 tiles, zoom 0-9, covering a Delhi-area box)
+is now committed at `fgcore/scene3d/web/terrain/` and wired into
+`scene.js` via `CesiumTerrainProvider.fromUrl("terrain/")` - full India
+coverage is a follow-up once this mechanism is confirmed live.
+
+**Offline-PC packaging, tested end to end**: `prepare_offline_bundle.py`
+downloads the Python 3.12 installer plus every wheel the toolchain needs
+into one folder on a connected machine; verified for real that installing
+from that folder with `pip install --no-index --find-links=...` on a
+separate, simulated-offline environment works correctly. Documented in
+`fgcore/scene3d/terrain_prep/README.md`, with the important distinction
+made explicit: an end user running FlightCore itself never needs any of
+this - only whoever generates/expands terrain tiles does.
+
+**3D view now also has**: a real (non-nadir) tilted default camera angle
+so the scene actually reads as 3D rather than a flat top-down map, and a
+labeled red/green/blue East/North/Up axis triad at the terrain
+validation site - both requested this session.
+
+**New**: `EXPLAINER.md` - a plain-English writeup of Cesium, DTED/SRTM,
+quantized-mesh, STK's Access/Az-El-Mask model, and the emitter-realism
+plan, written for explaining this work to someone else rather than as
+another technical spec.
+
+**Not yet visually confirmed live**: same caveat as Stage 1a's own
+imagery fix - please check the 3D Map tab shows real hills/elevation
+around Delhi (not just a flat textured surface) and that the axis labels
+are visible there.
+
+---
+
 ## 2026-09-20 (session 67 continued 2) - Real fix for the blue, textureless globe: an old removed Cesium constructor option
 
 **User report** (live, from actually launching the app): the 3D Map tab

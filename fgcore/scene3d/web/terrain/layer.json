@@ -1,0 +1,94 @@
+{
+  "tilejson": "2.1.0",
+  "format": "quantized-mesh-1.0",
+  "version": "1.0.0",
+  "scheme": "tms",
+  "tiles": [
+    "{z}/{x}/{y}.terrain"
+  ],
+  "projection": "EPSG:4326",
+  "minzoom": 0,
+  "maxzoom": 9,
+  "available": [
+    [
+      {
+        "startX": 1,
+        "startY": 0,
+        "endX": 1,
+        "endY": 0
+      }
+    ],
+    [
+      {
+        "startX": 2,
+        "startY": 0,
+        "endX": 2,
+        "endY": 0
+      }
+    ],
+    [
+      {
+        "startX": 5,
+        "startY": 1,
+        "endX": 5,
+        "endY": 1
+      }
+    ],
+    [
+      {
+        "startX": 11,
+        "startY": 2,
+        "endX": 11,
+        "endY": 2
+      }
+    ],
+    [
+      {
+        "startX": 22,
+        "startY": 5,
+        "endX": 22,
+        "endY": 5
+      }
+    ],
+    [
+      {
+        "startX": 45,
+        "startY": 10,
+        "endX": 45,
+        "endY": 10
+      }
+    ],
+    [
+      {
+        "startX": 91,
+        "startY": 21,
+        "endX": 91,
+        "endY": 21
+      }
+    ],
+    [
+      {
+        "startX": 182,
+        "startY": 43,
+        "endX": 182,
+        "endY": 43
+      }
+    ],
+    [
+      {
+        "startX": 365,
+        "startY": 87,
+        "endX": 365,
+        "endY": 87
+      }
+    ],
+    [
+      {
+        "startX": 730,
+        "startY": 174,
+        "endX": 731,
+        "endY": 175
+      }
+    ]
+  ]
+}

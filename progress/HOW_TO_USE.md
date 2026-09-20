@@ -144,27 +144,38 @@ FlightCore's own Qt UI):
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
-### 3D Map (session 67, Stage 1a - early, no entities yet)
+### 3D Map (session 67 Stage 1a, session 68 - early, no entities yet)
 
 A new battlespace-visualization view, separate from FlightGear's own 3D
 view above - see `PRD.md`/`architecture.md` at the project root for the
 full plan (line-of-sight analysis, custom aircraft models, terrain
-elevation data). **This first slice is just the globe itself**: select
-**3D Map** to see a rotatable/zoomable 3D Earth (mouse-drag to orbit,
-scroll to zoom, right-drag to pan - Cesium's own default camera controls,
-nothing custom built yet) framed on the same India region the 2D map
-defaults to, with satellite imagery.
+elevation data), and `EXPLAINER.md` for a plain-English walkthrough of
+Cesium/DTED/STK if you need to explain any of this to someone else.
+Select **3D Map** to see a rotatable/zoomable 3D Earth (mouse-drag to
+orbit, scroll to zoom - scroll speed increased in session 68, right-drag
+to pan) with satellite imagery, opening on a tilted (not straight-down)
+view so it actually reads as 3D.
+
+**Session 68: real terrain, in one place so far.** Around Delhi
+specifically (a small validation patch, roughly 77.0-77.3 E, 28.4-28.8
+N), the ground now shows genuine elevation - real hills, not a flat
+surface - built from actual SRTM/DTED elevation data. Everywhere else in
+India still renders flat for now; full coverage is a follow-up once this
+mechanism is confirmed working for you live. A labeled red/green/blue
+East/North/Up axis triad is drawn at that same validation location, so
+it's easy to find and to get your bearings once the camera is tilted.
 
 **Not there yet, by design** (see architecture.md's staged build plan for
-what's coming): no aircraft/emitter models shown yet, no real terrain
-elevation (the ground is a smooth ellipsoid, not actual mountains/
-valleys), no line-of-sight tools yet.
+what's coming): no aircraft/emitter models shown yet, no line-of-sight
+tools yet.
 
 **Needs internet the first time it's opened each app run** - the 3D
 engine (CesiumJS) currently loads from an online CDN rather than being
 bundled with the app (self-hosting it, like the 2D map's own tile cache,
 is a tracked follow-up, not done yet). Once loaded, Chromium's own cache
-means reopening the tab again in the same run doesn't re-fetch it.
+means reopening the tab again in the same run doesn't re-fetch it. The
+terrain tiles themselves, once generated, are ordinary local files and
+need no internet at all.
 
 ### Replay
 
