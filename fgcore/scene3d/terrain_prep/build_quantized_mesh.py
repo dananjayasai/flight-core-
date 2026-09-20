@@ -125,7 +125,17 @@ def build_tileset(geotiff_path: str, out_dir: str, min_zoom: int, max_zoom: int)
                 tile_dir = os.path.join(out_dir, str(zoom), str(x))
                 os.makedirs(tile_dir, exist_ok=True)
                 tile_path = os.path.join(tile_dir, f"{y}.terrain")
-                with gzip.open(tile_path, "wb") as f:
+                # gzip.open(path, "wb") embeds the file's own basename in
+                # the gzip header (the FNAME field) - confirmed as the
+                # real cause of a live "RangeError: Invalid typed array
+                # length" crash in CesiumJS's own gunzip step, which
+                # doesn't handle that optional field correctly. Writing
+                # through a plain file handle with an explicit empty
+                # filename/mtime avoids it - a minimal, maximally
+                # compatible gzip header, still fully valid gzip.
+                with open(tile_path, "wb") as raw_f, gzip.GzipFile(
+                    fileobj=raw_f, mode="wb", filename="", mtime=0
+                ) as f:
                     quantized_mesh_encoder.encode(f, positions, triangles, bounds=(min_lon, min_lat, max_lon, max_lat))
 
             xs = [x for x, _ in tiles]

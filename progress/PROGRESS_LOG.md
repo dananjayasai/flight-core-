@@ -7,6 +7,50 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-21 (session 68 continued 3) - The REAL reason terrain was broken: a gzip header field CesiumJS's own gunzip doesn't handle
+
+**Still broken after the tilt fix** - user report confirmed the globe
+was back but still not rendering right (a different, deeper problem than
+the camera). Rather than guess a third time, wired the 3D view's own JS
+console output into FlightCore's Console tab first (see this session's
+other "route JS console into Console tab" entry) - the user then pasted
+the actual live error, which is exactly what cracked this:
+
+```
+Failed to obtain terrain tile X: 1 Y: 0 Level: 0. Error message:
+"RangeError: Invalid typed array length: 1793694615"
+```
+
+**Root cause**: `build_quantized_mesh.py` wrote tiles with
+`gzip.open(tile_path, "wb")` - opening by PATH embeds that file's own
+basename (e.g. "0.terrain") in the gzip header's optional FNAME field.
+CesiumJS's own bundled gunzip implementation doesn't handle that
+optional field correctly, misreading where the actual compressed data
+starts and producing garbage - a nonsense typed-array length - instead
+of a clean error or a correct decode. Confirmed directly: the on-disk
+file's gzip FLG byte was 0x08 (FNAME set); every tile had it, not just
+the one that happened to error first.
+
+**Fix**: write through a plain file handle into `gzip.GzipFile(fileobj=,
+filename="", mtime=0)` instead of `gzip.open(path)` - a minimal,
+maximally-compatible gzip header with no optional fields, still fully
+valid gzip. Regenerated all tiles; confirmed by direct inspection the
+FLG byte is now 0x00, and independently re-verified (same
+interpolateHeight-replica technique as session 68's first terrain
+debugging pass) that the actual vertex/triangle content is still
+correct after the change - this was a header-only fix, not a content
+one. The specific error from the live report no longer reproduces in
+this project's own sandbox test after regenerating.
+
+**Process note worth keeping**: the JS-console-to-Console-tab logging
+fix (this session) is what actually made this fixable in one more round
+instead of another guess - a live-only bug that produces literally zero
+visible trace anywhere in the running app is the hardest kind to fix
+correctly, and it's worth treating "can the user see the real error at
+all" as the first question next time something like this comes up again.
+
+---
+
 ## 2026-09-21 (session 68 continued) - Real bug: the auto-tilt broke the globe entirely; fixed, plus explicit zoom buttons
 
 **User report**: after session 68's tilted default camera shipped, the
