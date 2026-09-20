@@ -20,7 +20,18 @@ const imageryProvider = new Cesium.UrlTemplateImageryProvider({
 const terrainProvider = new Cesium.EllipsoidTerrainProvider();
 
 const viewer = new Cesium.Viewer("cesiumContainer", {
-  imageryProvider: imageryProvider,
+  // Viewer's old `imageryProvider` constructor option was removed years
+  // ago (deprecated in Cesium 1.104, gone by 1.107) in favor of
+  // `baseLayer` taking a real ImageryLayer instance, not a bare
+  // provider - passing the old option name is simply ignored with no
+  // error, silently falling back to Cesium's own default base layer
+  // (ImageryLayer.fromWorldImagery(), which needs a Cesium ion access
+  // token we never set) instead of throwing anything visible. That
+  // fallback failing is exactly what produced a plain, untextured blue
+  // globe instead of real imagery. `terrainProvider` (below) was NOT
+  // affected by this same deprecation - it's still a valid, current
+  // option.
+  baseLayer: new Cesium.ImageryLayer(imageryProvider),
   terrainProvider: terrainProvider,
   baseLayerPicker: false,
   geocoder: false,

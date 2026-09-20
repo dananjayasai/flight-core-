@@ -7,6 +7,45 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-20 (session 67 continued 2) - Real fix for the blue, textureless globe: an old removed Cesium constructor option
+
+**User report** (live, from actually launching the app): the 3D Map tab
+shows a rotatable globe with working camera controls, but it's a plain
+blue ball - no satellite imagery.
+
+**Root cause, confirmed against Cesium's own current documentation, not
+guessed**: `scene.js` constructed the Viewer with `imageryProvider:
+imageryProvider` - a constructor option Cesium deprecated in 1.104 and
+fully removed by 1.107. This build uses Cesium 1.120, so that option is
+simply unknown and silently ignored (no error, nothing in the console) -
+Viewer fell back to its own default base layer
+(`ImageryLayer.fromWorldImagery()`, which needs a Cesium ion access
+token this app never sets), which fails just as silently. Two silent
+failures stacked on top of each other are exactly why nothing showed up
+anywhere in the console for something this broken.
+
+**Fix**: `baseLayer: new Cesium.ImageryLayer(imageryProvider)` - the
+current, documented way to pass a custom imagery provider (confirmed
+`terrainProvider`, used right next to it, was NOT affected by this same
+deprecation - still valid as-is).
+
+**Honesty about verification**: re-ran the same console/DOM checks as
+Stage 1a's own tests - still zero JS errors, Cesium still initializes
+and mounts. Tried to go one step further and confirm real tile requests
+actually reach Esri's imagery server using a network-request interceptor,
+but this sandboxed/offscreen test environment's Chromium GPU context
+fails on its own (`Context lost during MakeCurrent` - a headless-
+rendering sandbox artifact unrelated to this fix, visible in the raw
+Chromium log even after the fix), which appears to block Cesium's
+render loop from ever reaching the point of requesting imagery tiles at
+all, independent of which option name is used. The API-misuse bug is
+definitely real and definitely fixed (documented, verifiable fact, not
+inferred) - **whether the globe now actually shows satellite imagery on
+your machine still needs your own confirmation**, since this sandbox
+can't render far enough to prove the pixels themselves.
+
+---
+
 ## 2026-09-20 (session 67 continued) - 3D Map Stage 1a: a real, working Cesium globe embedded in FlightCore; emitter-realism mechanism researched and spec'd
 
 **Emitter realism spec written**: `EMITTER_REALISM_DESIGN.md` records the
