@@ -7,6 +7,46 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-20 (session 66) - Root-caused the reported "Data Age" spikes for emitters: N synchronous DB commits per tick, not one
+
+**User report**: "we still have lot of spikes in data age... check on that for emitters."
+
+**Root cause, confirmed with a real benchmark, not a guess**: `_on_airborne_emitter_tick`
+called `MarkerStore.update_position()` once per active emitter, every
+250ms tick - each call its own synchronous SQLite commit on the GUI
+thread (map_markers, the restart-recovery table - a completely separate
+concern from the live telemetry/emitter_samples log). A controlled
+benchmark (same clean-disk conditions, WAL mode, 8 simulated emitters,
+400 ticks) measured N separate commits at a 5.84ms worst-case tick vs.
+0.16ms for one batched commit - a real, if occasional, cost that gets
+worse under real-world disk/antivirus contention or a WAL checkpoint
+landing on an unlucky tick. Since a QTimer-driven tick can't overlap the
+previous one still running, one slow tick delays every currently-active
+emitter's next update equally - exactly what a "Data Age" spike looks
+like (a brief, simultaneous jump across several emitters, not one
+emitter falling behind).
+
+**Fix**: `database.update_markers_batch()`/`MarkerStore.update_positions_
+batch()` persist several markers' positions in one shared commit instead
+of one each. `_on_airborne_emitter_tick` also now throttles how often a
+given emitter's position is actually persisted (`_MARKER_POSITION_
+PERSIST_INTERVAL_SEC = 1.0`, was every single 250ms tick) - this data is
+only ever read back on the next app launch, so sub-second freshness buys
+nothing, while writing it 4x/second per emitter only multiplied how many
+chances existed for one commit to land on a slow moment. Also corrected
+a stale comment (left over from before the persistent-connection fix)
+that still described `MarkerStore.update_position` as opening/closing a
+connection every call - it doesn't, hasn't since that fix.
+
+New `test_marker_persist_batch_throttle.py` (5 cases: one tick with
+several active emitters does exactly one batched commit, not N; a tick
+inside the throttle window commits nothing; the next tick past the
+throttle interval commits once for everyone again; positions genuinely
+land in the database; removing a marker prunes its throttle bookkeeping
+too). Full regression suite: 79/79 green.
+
+---
+
 ## 2026-09-15 (session 65) - Source code comments rewritten as plain technical documentation
 
 **User ask**: "remove all unwanted comments about user changes in code, only

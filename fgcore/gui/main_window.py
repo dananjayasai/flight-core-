@@ -155,12 +155,15 @@ _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # label, so submitting more often than the telnet worker can actually keep
 # up with just means FlightGear gets the freshest position once the
 # worker's free, not a growing backlog. Kept at 250 (4Hz) rather than
-# pushed further: MarkerStore.update_position opens/closes a real SQLite
-# connection on the GUI thread every tick for every moving emitter -
-# untested at much higher rates, and this alone doesn't fix FlightGear's
-# own 3D view smoothness (that's telnet-round-trip-bound regardless of
-# this value - see flightcore_emitters.nas for the real fix there).
+# pushed further since this alone doesn't fix FlightGear's own 3D view
+# smoothness (that's telnet-round-trip-bound regardless of this value -
+# see flightcore_emitters.nas for the real fix there).
 _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
+# How often each active emitter's position is actually persisted to
+# MarkerStore (map_markers, purely for restart recovery - see
+# _last_marker_persist_time's own comment) rather than every single
+# _AIRBORNE_EMITTER_TICK_INTERVAL_MS tick.
+_MARKER_POSITION_PERSIST_INTERVAL_SEC = 1.0
 # _log_emitter_snapshot's throttle skips logging an emitter whose state is
 # unchanged since its last snapshot, but forces one anyway at least this
 # often even when nothing changed - bounds how long an idle span can go
@@ -677,6 +680,16 @@ class MainWindow(QMainWindow):
         # periodic keepalive bounds that drift window instead of letting
         # it span an entire, potentially very long, idle period.
         self._last_logged_emitter_time: dict[int, float] = {}
+        # marker_id -> time.monotonic() this emitter's position was last
+        # actually written to MarkerStore (map_markers, the restart-
+        # persistence table - not the live telemetry/emitter_samples log
+        # above, an entirely different concern). Throttled to
+        # _MARKER_POSITION_PERSIST_INTERVAL_SEC rather than every tick:
+        # this position is only ever read back on the next app launch, so
+        # sub-second freshness buys nothing, while writing it every tick
+        # for every active emitter means every tick pays N synchronous
+        # SQLite commits (one per emitter) instead of at most one.
+        self._last_marker_persist_time: dict[int, float] = {}
         # Last-known main-aircraft lat/lon, or None before any telemetry has
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
@@ -2201,6 +2214,7 @@ class MainWindow(QMainWindow):
         # never populates these dicts.
         self._last_logged_emitter_state.pop(marker_id, None)
         self._last_logged_emitter_time.pop(marker_id, None)
+        self._last_marker_persist_time.pop(marker_id, None)
         self._refresh_markers()
 
         self._waypoint_queue = [wp for wp in self._waypoint_queue if wp[3] != marker_id]
@@ -3175,6 +3189,10 @@ class MainWindow(QMainWindow):
         moved = False
         active_routes = []
         active_patterns = []
+        # Collected across the whole loop and persisted in ONE shared
+        # commit after it, instead of one commit per emitter - see
+        # database.update_markers_batch's own docstring for why.
+        pending_marker_updates: list[tuple[int, float, float]] = []
         marker_names = {m.id: m.name for m in self._emitter_markers}
         now = time.monotonic()
         manual_tick_elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
@@ -3292,7 +3310,17 @@ class MainWindow(QMainWindow):
             state["altitude_ft"] = new_altitude_ft
             state["vertical_speed_fps"] = vertical_speed_fps
             state["pitch_deg"] = compute_pitch_deg(vertical_speed_fps, state["speed_kt"])
-            self._marker_store.update_position(marker_id, new_lat, new_lon)
+            # Persistence (map_markers, for restart recovery only) is
+            # throttled and batched - see _last_marker_persist_time's own
+            # comment for why writing this every tick, per emitter, was a
+            # real source of occasional GUI-thread stalls (visible as
+            # spikes in the Emitters tab's own Data Age column, which
+            # times how long ago THIS tick's live position update actually
+            # reached the emitter - a stall here delays that same tick for
+            # every emitter, not just this one).
+            if now - self._last_marker_persist_time.get(marker_id, 0.0) >= _MARKER_POSITION_PERSIST_INTERVAL_SEC:
+                pending_marker_updates.append((marker_id, new_lat, new_lon))
+                self._last_marker_persist_time[marker_id] = now
             self._map_panel.map_view.record_emitter_position(marker_id, new_lat, new_lon)
             # When the fast UDP feed is enabled, it (sent once below,
             # after this loop, covering every registered emitter in one
@@ -3366,6 +3394,8 @@ class MainWindow(QMainWindow):
                 last_update_rtt_ms=state.get("last_update_rtt_ms"),
                 data_age_sec=(time.time() - last_update_wall_time) if last_update_wall_time is not None else None,
             )
+        if pending_marker_updates:
+            self._marker_store.update_positions_batch(pending_marker_updates)
         self._emitters_panel.refresh_active_routes(active_routes)
         self._patterns_panel.refresh_active_patterns(active_patterns)
         # Emitter-to-emitter (not involving the main aircraft) range/

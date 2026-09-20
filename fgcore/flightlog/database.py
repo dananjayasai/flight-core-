@@ -316,6 +316,25 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
     conn.commit()
 
 
+def update_markers_batch(conn: sqlite3.Connection, updates: list[tuple[int, float, float]]) -> None:
+    """Persists many markers' positions in ONE transaction (one commit),
+    instead of the N separate commits calling update_marker() once per
+    marker would do. A commit is a real, if usually small, synchronous
+    write - on a hot per-tick path covering several emitters at once, N
+    separate commits both costs more overall and gives N separate chances
+    for one of them to land on a slow moment (e.g. a WAL checkpoint) and
+    stall the caller, instead of just one.
+
+    updates: (marker_id, lat, lon) tuples."""
+    if not updates:
+        return
+    conn.executemany(
+        "UPDATE map_markers SET lat = ?, lon = ? WHERE id = ?",
+        [(lat, lon, marker_id) for marker_id, lat, lon in updates],
+    )
+    conn.commit()
+
+
 def delete_marker(conn: sqlite3.Connection, marker_id: int) -> None:
     conn.execute("DELETE FROM map_markers WHERE id = ?", (marker_id,))
     conn.commit()

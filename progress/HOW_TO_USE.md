@@ -546,6 +546,13 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   behind every other one's own telnet round trip (measured live: up to
   3000-4000ms for whichever emitter was last in line); several emitters'
   updates now travel together in one shared round trip instead.
+  **Session 66**: a separate, real cause of occasional Data Age
+  spikes (a brief jump across several emitters at once, then back to
+  normal) was found and fixed - persisting an emitter's position for
+  restart-recovery used to commit to disk once per emitter every single
+  tick; now it's throttled to once a second per emitter and batched into
+  one shared commit, removing a real source of occasional GUI-thread
+  stalls that briefly delayed every emitter's update together.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

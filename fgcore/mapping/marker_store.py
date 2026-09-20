@@ -61,6 +61,13 @@ class MarkerStore:
     def update_position(self, marker_id: int, lat: float, lon: float) -> None:
         database.update_marker(self._conn, marker_id, lat, lon)
 
+    def update_positions_batch(self, updates: list[tuple[int, float, float]]) -> None:
+        """Persists several markers' positions in one shared transaction -
+        see database.update_markers_batch's own docstring for why this
+        matters on the per-tick airborne-emitter path (one commit for the
+        whole tick instead of one commit per emitter)."""
+        database.update_markers_batch(self._conn, updates)
+
     def remove(self, marker_id: int) -> None:
         database.delete_marker(self._conn, marker_id)
 
