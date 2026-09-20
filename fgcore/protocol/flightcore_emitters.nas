@@ -77,16 +77,20 @@
 # heading-deg-prop/roll-deg-prop, but is EXPERIMENTAL here pending
 # independent confirmation against a live FlightGear render.
 
-# Tuned to comfortably clear the ~250ms interval FlightCore's
-# airborne-emitter tick pushes new positions at (both the fast UDP feed
-# and the batched telnet path settle close to this) rather than exceeding
-# it. If the ease duration were longer than the gap between updates, each
-# new target would land before the previous ease finished, restarting it
-# again and again so the displayed position/bank would perpetually trail
-# the true target instead of settling between updates - visibly cutting
-# inside the configured turn radius and never showing the correct bank
-# angle, even though the underlying position/bank math is exact.
-var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.15;
+# Tuned to comfortably clear the ~50ms interval FlightCore's airborne-
+# emitter tick now pushes fresh positions at over the fast UDP feed (the
+# telnet path is slower still, real per-command service delay bottlenecked
+# well above this either way, so the same margin holds there too). If the
+# ease duration were longer than the gap between updates, each new target
+# would land before the previous ease finished, restarting it again and
+# again so the displayed position/bank would perpetually trail the true
+# target instead of settling between updates - visibly cutting inside the
+# configured turn radius and never showing the correct bank angle, even
+# though the underlying position/bank math is exact. This exact
+# relationship broke once already when the update interval was shortened
+# without shortening this to match - kept safely under whichever path's
+# update interval is currently shortest, not tied to one specific number.
+var FLIGHTCORE_EMITTER_INTERP_DURATION_SEC = 0.03;
 
 # Cached per-slot node handles, built once by flightcore_init_emitters and
 # never re-resolved by name/index in the per-frame tick - see the header

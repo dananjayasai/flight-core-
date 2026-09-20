@@ -7,6 +7,60 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-20 (session 66 continued) - Real remaining emitter latency found and fixed: not the UDP transport, an O(N^2) table and a too-conservative tick rate
+
+**User ask**: "make reduce the delay in udp even more look up in the
+internet for possible solutions to have least delay." Researched first
+rather than guessing - confirmed Nagle's algorithm (a common latency
+culprit) doesn't apply to UDP at all, and the fast feed's own
+`sendto()` call was already measured sub-millisecond in an earlier
+session. The transport was never the bottleneck. Profiling found the
+real one:
+
+**Finding 1 - an O(N^2) table recomputed every tick.** The Emitters
+tab's Cross-Reference table (every emitter's range/bearing/AOA to every
+OTHER emitter) was recomputed unconditionally on every single airborne-
+emitter tick. With a full slot's worth of emitters (24 = 552 ordered
+pairs), profiling showed this alone - the geo-math plus the resulting
+~2,000 Qt table-cell writes - consumed over half of the entire tick's
+own cost (p99 ~20ms, worst case ~37ms measured with real code). Fixed
+by throttling it to `_CROSS_REFERENCE_REFRESH_INTERVAL_SEC` (1/second) -
+a human reading a numbers table gets no benefit from a 20Hz refresh, and
+nothing else in the app reads this table's data. Re-profiled after the
+fix: same 24-emitter scenario now costs p99 ~1.6ms, worst case ~2.1ms -
+an 8-17x reduction.
+
+**Finding 2 - FlightGear was polling for data 5x more often than
+FlightCore bothered to generate any.** `ConnectionSettings.emitter_feed_
+rate_hz` (FlightGear's own generic-protocol INPUT poll rate) has been
+20Hz since the fast feed shipped; `_AIRBORNE_EMITTER_TICK_INTERVAL_MS`
+(how often FlightCore actually computes a fresh position to send) was
+still 250ms/4Hz - a leftover from before the fast feed existed, when a
+much slower rate was the practical ceiling for other reasons. With
+Finding 1 fixed and the tick's own cost now comfortably under 2ms even
+worst-case, raised to 50ms/20Hz to match - the real, benchmarked
+latency ceiling that remained, not the UDP mechanics themselves.
+
+**Consequence caught before shipping**: `flightcore_emitters.nas`'s own
+cosmetic easing window (`FLIGHTCORE_EMITTER_INTERP_DURATION_SEC`) was
+tuned to stay under the OLD 250ms interval - at the new 50ms interval it
+would have been 3x LONGER than the gap between updates, reintroducing
+the exact "perpetual lag, cuts inside the turn" bug a previous session
+already found and fixed once for a different rate change. Shortened to
+0.03s in the same change (EXPERIMENTAL, not yet confirmed against a
+live render, like the rest of this Nasal script's realism work) -
+**requires Install Emitter Control Script + restart FlightGear** to
+pick up.
+
+New `test_tick_rate_and_cross_ref_throttle.py` (3 cases: the new tick
+rate is in effect; a full second of ticks at the new rate only
+recomputes the O(N^2) table roughly once, not on every tick; position
+data itself still updates every tick regardless). Fixed one pre-existing
+test whose bank-angle assertion assumed the old 250ms tick interval.
+Full regression suite: 80/80 green.
+
+---
+
 ## 2026-09-20 (session 66) - Root-caused the reported "Data Age" spikes for emitters: N synchronous DB commits per tick, not one
 
 **User report**: "we still have lot of spikes in data age... check on that for emitters."

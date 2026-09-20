@@ -154,16 +154,35 @@ _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # faster error accumulation; (2) AutopilotController._submit coalesces by
 # label, so submitting more often than the telnet worker can actually keep
 # up with just means FlightGear gets the freshest position once the
-# worker's free, not a growing backlog. Kept at 250 (4Hz) rather than
-# pushed further since this alone doesn't fix FlightGear's own 3D view
-# smoothness (that's telnet-round-trip-bound regardless of this value -
-# see flightcore_emitters.nas for the real fix there).
-_AIRBORNE_EMITTER_TICK_INTERVAL_MS = 250
+# worker's free, not a growing backlog.
+#
+# 50 (20Hz) matches ConnectionSettings.emitter_feed_rate_hz - the rate
+# FlightGear's own generic-protocol INPUT reader polls the fast UDP feed
+# at. There is no benefit to generating fresh positions any slower than
+# the rate FlightGear is already willing to consume them (this used to be
+# 250ms/4Hz, meaning FlightGear polled 5x more often than there was
+# actually new data to read - the real bottleneck was never the UDP
+# transport itself, which is sub-millisecond, it was how often FlightCore
+# bothered to compute a new position at all). Confirmed safe by profiling
+# with a full slot's worth (24) of active emitters after fixing the
+# Cross-Reference table's own O(N^2) cost (see
+# _CROSS_REFERENCE_REFRESH_INTERVAL_SEC): the whole tick's own p99 cost
+# is under 2ms, comfortably inside a 50ms budget even in the worst case
+# measured. Still doesn't by itself fix FlightGear's own 3D view
+# smoothness when NOT using the fast feed (that path is telnet-round-
+# trip-bound regardless of this value - see flightcore_emitters.nas for
+# the real fix there).
+_AIRBORNE_EMITTER_TICK_INTERVAL_MS = 50
 # How often each active emitter's position is actually persisted to
 # MarkerStore (map_markers, purely for restart recovery - see
 # _last_marker_persist_time's own comment) rather than every single
 # _AIRBORNE_EMITTER_TICK_INTERVAL_MS tick.
 _MARKER_POSITION_PERSIST_INTERVAL_SEC = 1.0
+# How often the Emitters tab's Cross-Reference table (every emitter's
+# range/bearing/AOA to every OTHER emitter - an O(N^2) computation) is
+# actually recomputed, rather than every single airborne-emitter tick -
+# see its own call site's comment for the profiling that justified this.
+_CROSS_REFERENCE_REFRESH_INTERVAL_SEC = 1.0
 # _log_emitter_snapshot's throttle skips logging an emitter whose state is
 # unchanged since its last snapshot, but forces one anyway at least this
 # often even when nothing changed - bounds how long an idle span can go
@@ -690,6 +709,10 @@ class MainWindow(QMainWindow):
         # for every active emitter means every tick pays N synchronous
         # SQLite commits (one per emitter) instead of at most one.
         self._last_marker_persist_time: dict[int, float] = {}
+        # time.monotonic() the Cross-Reference table was last actually
+        # recomputed - see _CROSS_REFERENCE_REFRESH_INTERVAL_SEC's own
+        # comment. 0.0 so the very first tick always refreshes it.
+        self._last_cross_reference_refresh_time = 0.0
         # Last-known main-aircraft lat/lon, or None before any telemetry has
         # arrived - lets PatternsPanel's "Use Aircraft Position" button read
         # a live value without subscribing to the telemetry stream itself.
@@ -3400,13 +3423,27 @@ class MainWindow(QMainWindow):
         self._patterns_panel.refresh_active_patterns(active_patterns)
         # Emitter-to-emitter (not involving the main aircraft) range/
         # bearing/AOA - see compute_emitter_cross_readings' docstring.
-        # Recomputed every tick regardless of `moved` since a static
-        # emitter's cross-reading to a moving one still changes even
-        # though the static one itself never triggers `moved = True`.
-        airborne_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
-        self._emitters_panel.refresh_cross_readings(
-            compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
-        )
+        # Recomputed regardless of `moved` since a static emitter's
+        # cross-reading to a moving one still changes even though the
+        # static one itself never triggers `moved = True`.
+        #
+        # Throttled to _CROSS_REFERENCE_REFRESH_INTERVAL_SEC rather than
+        # every tick - real cost measured by profiling: this is an O(N^2)
+        # computation (every emitter paired with every other one) PLUS a
+        # full table rebuild, and with a full slot's worth of active
+        # emitters it dominated well over half of the entire tick's own
+        # cost (over a millisecond of pure Python math and Qt table-cell
+        # writes, on top of everything else the tick already does) -
+        # while a human reading a table of numbers gets no benefit from
+        # updating it faster than once a second, and no other part of the
+        # app reads this table's data (it's a display-only cross-check,
+        # not fed into any live logic).
+        if now - self._last_cross_reference_refresh_time >= _CROSS_REFERENCE_REFRESH_INTERVAL_SEC:
+            airborne_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
+            self._emitters_panel.refresh_cross_readings(
+                compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
+            )
+            self._last_cross_reference_refresh_time = now
         if moved:
             self._refresh_markers()
         if self._emitter_feed_sender is not None:

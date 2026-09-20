@@ -509,6 +509,14 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   climbing forever) the moment this feed took over from telnet, since
   only telnet updates were ever timed - it now times the fast feed's own
   send too, so the numbers actually reflect whichever channel is live.
+  **Session 66**: found (via profiling, not a guess) that FlightGear was
+  actually polling for fresh positions 5x more often than FlightCore
+  bothered to generate any - raised FlightCore's own update rate from 4Hz
+  to 20Hz to match, after first fixing an unrelated O(N^2) table that was
+  eating most of the old tick's own budget. Also shortened the Nasal
+  script's cosmetic easing window to match the faster rate - **click
+  Install Emitter Control Script again and restart FlightGear** to pick
+  up both.
 - **Table**: every emitter you've added, with live **Lat/Lon/Altitude/
   Heading/Speed**, **Range** and **AOA** (Angle of Arrival, degrees
   relative to your aircraft's nose - 0 = dead ahead, positive = right,
