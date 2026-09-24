@@ -59,6 +59,61 @@ blocking point) mirrors STK's own Azimuth-Elevation-Range (AER) access
 report shape, both for on-screen readout and for a future exported log,
 the same way `emitter_samples` already logs telemetry.
 
+### More STK ideas worth borrowing (screenshot + product-page research, 2026-09-24)
+
+The user shared a real STK screenshot (`GettingStarted` sample scenario —
+UAV, ship target, radar site, and satellites) plus STK's own marketing
+page. Cross-referencing both against what's already built or designed here:
+
+1. **Color-coded LOS lines drawn directly in the 3D scene**, not just a
+   numeric readout — the screenshot draws a distinct polyline for every
+   active access (cyan, red, gray, green all appear simultaneously,
+   one per link). This is a rendering detail on top of the already-designed
+   `AccessReading` (Stage 1d): render one `Cesium.Entity` polyline per
+   tracked pair, colored green when `visible` and red/dimmed when
+   occluded, rather than (or in addition to) a text readout. Cheap to add
+   once `AccessReading` exists — no new data model needed.
+2. **Sensor/coverage volumes as scene geometry** — the magenta torus and
+   cone shapes around the UAV in the screenshot are STK's rendered sensor
+   fields of regard (radar detection ring, EO/IR cone), not decoration.
+   For FlightCore this maps to drawing a `Cesium.Entity` cone or ellipse
+   per emitter using that emitter's own detection-range/beamwidth
+   parameters (already modeled for the 2D map's emitter patterns) —
+   makes the *reason* two entities have or lack access visible at a
+   glance instead of only inferable from the LOS line color.
+3. **A synchronized multi-panel layout** — STK's default workspace tiles a
+   3D view, a 2D ground-track map, and a small attitude/"body axes" inset
+   all playing the same scenario clock together, rather than one view at
+   a time. FlightCore currently keeps 2D Map / FlightGear View / Replay /
+   3D Map as separate tab peers. Worth a future decision (not yet made):
+   whether 3D should stay a peer tab or become a dockable panel so it can
+   sit side-by-side with the 2D map — flagged here as an open question,
+   not committed to either way yet.
+4. **A timeline/access-interval bar** — STK's bottom panel shows a
+   horizontal Gantt-style bar per tracked object, colored by interval
+   (e.g. sunlight, availability, access), scrubbable against the
+   scenario clock. This is the natural visual home for a history of
+   `AccessReading` results once Stage 1d exists: a green/red bar per
+   tracked pair showing when access was gained/lost over the session,
+   not just the current instant.
+5. **Attitude/body-axes mini-view** — a small secondary 3D view showing
+   just one aircraft's own body X/Y/Z axes and the sun vector, for
+   understanding orientation independent of position. Lower priority —
+   useful mainly once Stage 1c (real glTF models with a defined forward
+   axis) exists, since a bare placeholder entity has no meaningful body
+   frame to display yet.
+6. **Batch/what-if scenario runs** (STK's "batch scenario generation" for
+   sensitivity analysis) — running several pattern variations
+   automatically and reporting which maximizes LOS/access time. Noted as
+   a possible Stage 3+ idea, well past everything currently planned; not
+   scoped further here.
+
+None of the above is scheduled yet — they extend the already-planned
+Stage 1d (LOS) and Stage 1c (models) work rather than replacing it.
+Items 1 and 2 are the cheapest to fold into Stage 1d when it's built,
+since they render data that design already produces; items 3-6 are
+larger, separate decisions.
+
 ## Data models
 
 ### Python side (existing app, extended)
