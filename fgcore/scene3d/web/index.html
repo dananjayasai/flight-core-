@@ -59,6 +59,37 @@
     #zoomControls button:hover {
       background: rgba(55, 60, 70, 0.9);
     }
+    /* Camera view-snap buttons - jump to looking straight along the
+       East/North/Up axis, same visual treatment as the zoom buttons but
+       positioned separately (top-right) so the two controls don't crowd
+       into each other. */
+    #axisControls {
+      position: absolute;
+      right: 14px;
+      top: 14px;
+      display: flex;
+      flex-direction: row;
+      gap: 6px;
+      z-index: 10;
+    }
+    #axisControls button {
+      width: 34px;
+      height: 34px;
+      font-size: 14px;
+      font-weight: bold;
+      line-height: 1;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 4px;
+      background: rgba(30, 34, 42, 0.85);
+      color: #eee;
+      cursor: pointer;
+    }
+    #axisControls button:hover {
+      background: rgba(55, 60, 70, 0.9);
+    }
+    #axisXButton { color: #ff5a5a; }
+    #axisYButton { color: #6cff6c; }
+    #axisZButton { color: #4aa3ff; }
   </style>
 </head>
 <body>
@@ -66,6 +97,11 @@
   <div id="zoomControls">
     <button id="zoomInButton" title="Zoom in">+</button>
     <button id="zoomOutButton" title="Zoom out">&minus;</button>
+  </div>
+  <div id="axisControls">
+    <button id="axisXButton" title="Face east, looking along X">X</button>
+    <button id="axisYButton" title="Face north, looking along Y">Y</button>
+    <button id="axisZButton" title="Look straight down, along Z">Z</button>
   </div>
   <!-- Qt's own built-in resource, served from its compiled-in Qt
        resources (qrc://) rather than a file this project ships -

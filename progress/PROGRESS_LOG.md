@@ -7,6 +7,39 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70 continued 3) - Axis triad now follows the SUT, plus X/Y/Z camera-snap buttons
+
+User asked what to do about the axis triad (fixed far from the aircraft,
+reading as "tiny") and whether to make X/Y/Z easier to use - offered
+attach-to-SUT vs camera-snap buttons vs both; picked both.
+
+- `updateAxisTriadPosition` now recomputes the triad's 3 lines/labels in
+  place (no more create-once-and-forget `addAxisTriad`) - called from
+  `onEntityUpdated` every time "sut" gets a new position, so the triad
+  moves with the aircraft instead of sitting at the fixed Delhi
+  validation point forever. Falls back to that same fixed point only
+  before the SUT's first telemetry sample ever arrives.
+- Added X/Y/Z buttons (top-right, alongside the existing zoom buttons)
+  that snap the camera to look along each axis, centered on the SUT (or
+  the fallback point if it doesn't exist yet), via `camera.lookAt` +
+  releasing the transform lock immediately after so normal mouse orbit/
+  zoom still works afterward.
+- Real gotcha caught by testing rather than assuming: `HeadingPitchRange`'s
+  heading/pitch do NOT describe an offset-placement angle the camera then
+  looks back across (the name suggests that) - they become the camera's
+  own resulting heading/pitch directly, confirmed by reading
+  `viewer.camera.heading/pitch` straight from Cesium after each snap.
+  Comments and button behavior fixed to match the verified real
+  direction, not the assumed one.
+- Verified with a real test: pushed a real SUT telemetry sample far from
+  the Delhi point and confirmed the triad's own drawn position moved to
+  follow it; clicked each of the X/Y/Z buttons for real and read the
+  camera's actual heading/pitch back, confirming three distinct, correct
+  axis-aligned views (X: heading~90 level, Y: heading~0 level, Z:
+  pitch~-90 straight down).
+
+---
+
 ## 2026-09-24 (session 70 continued 2) - Auto Start Engine now tells you when it fails, instead of silently doing nothing
 
 **Root cause (found by reading the code, not testing live)**: "Auto Start

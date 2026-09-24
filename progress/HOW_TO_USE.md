@@ -196,6 +196,15 @@ between updates instead of jumping (a fixed ~0.3s smoothing window, so
 there's a small, deliberate, barely-noticeable lag behind the true
 live position in exchange for motion that actually reads as continuous).
 
+**Session 70 continued: the axis triad now follows the SUT**, instead of
+sitting fixed at the Delhi terrain-validation point regardless of where
+the aircraft actually is (before your first telemetry sample arrives
+each run, it still shows there as a sensible default). Two new buttons,
+**X** / **Y** / **Z**, sit at the top-right of the 3D view next to the
+zoom controls - click one to snap the camera to look straight along that
+axis (X = face east, Y = face north, Z = straight down), centered on the
+SUT, instead of hunting for the angle by hand with mouse-drag orbit.
+
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of
 the dot/line markers, and the real line-of-sight engine - Az-El horizon

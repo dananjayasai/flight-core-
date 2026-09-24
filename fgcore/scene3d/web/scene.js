@@ -134,56 +134,105 @@ document.getElementById("zoomOutButton").addEventListener("click", function () {
 });
 
 // -- Orientation aid: a real East/North/Up axis triad -----------------
-// Placed at the terrain validation patch's own center, both to answer
-// "which way is which" in a 3D view (unlike the 2D map, north isn't
-// always simply "up" once the camera tilts/rotates) and to give a
-// visible, obviously-3D reference right where the real elevation data
-// actually is. Colored red/green/blue for X(east)/Y(north)/Z(up),
-// matching the axis-color convention most 3D tools (Blender, CAD
-// software) already use, rather than inventing a new one.
+// Answers "which way is which" in a 3D view (unlike the 2D map, north
+// isn't always simply "up" once the camera tilts/rotates). Colored red/
+// green/blue for X(east)/Y(north)/Z(up), matching the axis-color
+// convention most 3D tools (Blender, CAD software) already use, rather
+// than inventing a new one.
+//
+// Follows the SUT once it exists (updateAxisTriadPosition, called from
+// onEntityUpdated) - a fixed-in-place triad far from wherever the
+// aircraft actually is reads as "tiny" and disconnected from what you're
+// looking at. Starts at TERRAIN_VALIDATION_CENTER (the one place real
+// elevation data exists) purely as a sensible default before any
+// telemetry has arrived, not because it's meant to remain a fixed
+// reference marker.
 const TERRAIN_VALIDATION_CENTER = { lon: 77.1, lat: 28.6 };
 const AXIS_LENGTH_METERS = 3000.0;
 
-function addAxisTriad(lon, lat) {
-  const origin = Cesium.Cartesian3.fromDegrees(lon, lat, 0);
-  const enuFrame = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
-
-  function axisEndpoint(localX, localY, localZ) {
-    const local = new Cesium.Cartesian3(localX, localY, localZ);
-    return Cesium.Matrix4.multiplyByPoint(enuFrame, local, new Cesium.Cartesian3());
-  }
-
-  const axes = [
-    { end: axisEndpoint(AXIS_LENGTH_METERS, 0, 0), color: Cesium.Color.RED, label: "X / East" },
-    { end: axisEndpoint(0, AXIS_LENGTH_METERS, 0), color: Cesium.Color.LIME, label: "Y / North" },
-    { end: axisEndpoint(0, 0, AXIS_LENGTH_METERS), color: Cesium.Color.DODGERBLUE, label: "Z / Up" },
+function createAxisTriad(origin) {
+  const specs = [
+    { local: new Cesium.Cartesian3(AXIS_LENGTH_METERS, 0, 0), color: Cesium.Color.RED, label: "X / East" },
+    { local: new Cesium.Cartesian3(0, AXIS_LENGTH_METERS, 0), color: Cesium.Color.LIME, label: "Y / North" },
+    { local: new Cesium.Cartesian3(0, 0, AXIS_LENGTH_METERS), color: Cesium.Color.DODGERBLUE, label: "Z / Up" },
   ];
-
-  for (const axis of axes) {
-    viewer.entities.add({
-      polyline: {
-        positions: [origin, axis.end],
-        width: 4,
-        material: axis.color,
-        clampToGround: false,
-      },
+  const axes = specs.map(function (spec) {
+    const line = viewer.entities.add({
+      polyline: { positions: [origin, origin], width: 4, material: spec.color, clampToGround: false },
     });
-    viewer.entities.add({
-      position: axis.end,
+    const label = viewer.entities.add({
+      position: origin,
       label: {
-        text: axis.label,
+        text: spec.label,
         font: "14px sans-serif",
-        fillColor: axis.color,
+        fillColor: spec.color,
         outlineColor: Cesium.Color.BLACK,
         outlineWidth: 2,
         style: Cesium.LabelStyle.FILL_AND_OUTLINE,
         verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
       },
     });
+    return { local: spec.local, line: line, label: label };
+  });
+  const triad = { axes: axes };
+  updateAxisTriadPosition(triad, origin);
+  return triad;
+}
+
+function updateAxisTriadPosition(triad, origin) {
+  const enuFrame = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+  for (const axis of triad.axes) {
+    const end = Cesium.Matrix4.multiplyByPoint(enuFrame, axis.local, new Cesium.Cartesian3());
+    axis.line.polyline.positions = [origin, end];
+    axis.label.position = end;
   }
 }
 
-addAxisTriad(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat);
+const axisTriad = createAxisTriad(Cesium.Cartesian3.fromDegrees(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat, 0));
+
+// -- Camera view-snap buttons ---------------------------------------------
+// Scroll/drag-to-orbit works but needs trial and error to land on a clean
+// axis-aligned view. These jump straight to looking along the East/
+// North/Up axis, centered on the SUT once it exists (falls back to the
+// terrain validation point before any telemetry has arrived, same as the
+// triad above). camera.lookAt + immediately releasing the transform lock
+// (lookAtTransform(IDENTITY)) is the standard Cesium pattern for "snap to
+// this view, then hand normal orbit/zoom control back to the user" -
+// without releasing it, mouse orbit afterward would stay locked relative
+// to this one target instead of behaving normally again.
+function currentTriadOrigin() {
+  const sutEntry = entities.get("sut");
+  if (sutEntry && sutEntry.point) {
+    return evalAnimatedPosition(sutEntry, performance.now());
+  }
+  return Cesium.Cartesian3.fromDegrees(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat, 0);
+}
+
+function snapCameraToAxis(headingDeg, pitchDeg) {
+  const origin = currentTriadOrigin();
+  const range = AXIS_LENGTH_METERS * 3.0;
+  viewer.camera.lookAt(
+    origin,
+    new Cesium.HeadingPitchRange(Cesium.Math.toRadians(headingDeg), Cesium.Math.toRadians(pitchDeg), range)
+  );
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+}
+
+// Verified empirically (not assumed): HeadingPitchRange's heading/pitch
+// become the resulting camera.heading/camera.pitch directly - heading=90
+// really does leave the camera FACING east (heading property reads 90
+// afterward), not offset-to-the-east-facing-west as the HeadingPitchRange
+// name might suggest. Confirmed with a real test reading viewer.camera.
+// heading/pitch straight from Cesium after each snap.
+document.getElementById("axisXButton").addEventListener("click", function () {
+  snapCameraToAxis(90, 0); // face east, looking along +X
+});
+document.getElementById("axisYButton").addEventListener("click", function () {
+  snapCameraToAxis(0, 0); // face north, looking along +Y
+});
+document.getElementById("axisZButton").addEventListener("click", function () {
+  snapCameraToAxis(0, -90); // pitch straight down, looking along +Z (heading is irrelevant at pitch=-90)
+});
 
 // -- Live entities (Stage 1b) --------------------------------------------
 // A point + a short heading-direction line + a text label, not an
@@ -331,6 +380,9 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
   // line marker has no meaningful way to show bank/pitch on its own, so
   // they're intentionally unused here rather than faked.
   updateRangeCircle(entityId);
+  if (entityId === "sut") {
+    updateAxisTriadPosition(axisTriad, newPosition);
+  }
 }
 
 function onEntityRemoved(entityId) {
