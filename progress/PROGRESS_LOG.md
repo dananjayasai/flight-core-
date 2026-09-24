@@ -7,6 +7,35 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70 continued 2) - Auto Start Engine now tells you when it fails, instead of silently doing nothing
+
+**Root cause (found by reading the code, not testing live)**: "Auto Start
+Engine(s)" is entirely a one-shot launch flag
+(`--prop:/sim/presets/running=true`, `fgcore/launcher/flightgear_launcher.py`)
+- best-effort and aircraft-dependent, since it only works if that
+aircraft's own Nasal startup/checklist logic actually reads and honors
+that preset. Checklist-gated aircraft (magnetos/mixture/fuel pump/starter
+sequencing) commonly ignore it and stay cold-and-dark. FlightCore never
+checked the outcome, so a failure looked exactly like doing nothing at
+all - can't tell "didn't try" from "tried and failed" without a fix.
+
+**Real, universal engine-start isn't possible** - every aircraft's own
+startup properties differ too much for one command to work everywhere -
+so this doesn't try to force a start. It makes the failure honest:
+`_on_flightgear_launch_requested` now remembers whether this launch asked
+for auto-start; once connected, `_on_autopilot_connected` schedules a
+one-shot check 8 seconds later (long enough for a genuinely-starting
+aircraft's own checklist logic to actually spin up) reading
+`/engines/engine[0]/running`, and shows a clear status message only if
+it's still false - silent when it actually worked, same as the existing
+emitter-script-detection check this mirrors. Verified with a real test
+using a fake autopilot: confirmed the check is skipped entirely when
+auto-start wasn't requested, fires and clears its own pending flag when
+it was, stays silent when the engine reports running, and shows the new
+warning when it doesn't.
+
+---
+
 ## 2026-09-24 (session 70 continued) - Bug sweep: replay stuck on map, 3D glitchy motion, per-emitter turn tabs
 
 User gave a large bundled bug/feature list after live-testing. Investigated

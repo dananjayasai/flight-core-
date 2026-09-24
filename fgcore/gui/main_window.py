@@ -207,6 +207,17 @@ _EMITTER_SCRIPT_CHECK_PATH = "/ai/models/flightcore-emitter[0]/active"
 # otherwise silently never render, indistinguishable from the script
 # being missing entirely without this separate check.
 _EMITTER_SCRIPT_SLOT_COUNT_PATH = "/sim/flightcore/script-slot-count"
+# "Auto Start Engine(s)" (flightgear_launcher_panel.py) is launch-args-only
+# (--prop:/sim/presets/running=true) - a best-effort preset FlightGear's
+# own aircraft-specific Nasal startup logic may or may not honor, with no
+# feedback either way today; a checklist-gated aircraft (magnetos/mixture/
+# fuel pump/starter sequencing) commonly ignores it and stays cold-and-
+# dark, silently. This path + the delay below turn that into an honest,
+# visible "it didn't work" instead of nothing at all - still can't force
+# a generic engine start (every aircraft's own startup properties differ
+# too much for one universal fix), just surfaces the failure.
+_ENGINE_RUNNING_CHECK_PATH = "/engines/engine[0]/running"
+_ENGINE_START_CHECK_DELAY_MS = 8000
 # Session replay's own timer, independent of the airborne emitter one
 # above, since replay runs whether or not any emitter exists. 100ms
 # (10Hz) for a reasonably smooth scrub/playhead on the map; the
@@ -673,6 +684,12 @@ class MainWindow(QMainWindow):
         # FlightGear's telnet server right now" number for the SUT side,
         # since unlike emitters there's no single "the" SUT command to pick.
         self._last_ap_command_rtt_ms: float | None = None
+        # True right after a launch with "Auto Start Engine(s)" checked, so
+        # _on_autopilot_connected knows to schedule the one-shot check below.
+        # Cleared the moment that check is scheduled, not when it resolves -
+        # this only ever needs to fire once per launch, not once per
+        # reconnect within the same FlightGear session.
+        self._pending_engine_start_check = False
         # Which airborne emitter (if any) FlightGear's chase view is
         # currently following, so removing that specific emitter can reset
         # the view instead of leaving it pointed at a now-empty slot (see
@@ -1948,6 +1965,18 @@ class MainWindow(QMainWindow):
         self._autopilot.get_property(_EMITTER_SCRIPT_CHECK_PATH)
         self._autopilot.get_property(_EMITTER_SCRIPT_SLOT_COUNT_PATH)
 
+        if self._pending_engine_start_check:
+            self._pending_engine_start_check = False
+            # Delayed, not checked immediately - a genuinely-starting
+            # aircraft's own Nasal checklist logic can take a few real
+            # seconds to spin the engine up even when everything works, so
+            # an immediate check would misreport a normal start as failed.
+            QTimer.singleShot(_ENGINE_START_CHECK_DELAY_MS, self._check_engine_auto_start)
+
+    def _check_engine_auto_start(self) -> None:
+        if self._autopilot is not None:
+            self._autopilot.get_property(_ENGINE_RUNNING_CHECK_PATH)
+
     def _poll_autopilot_state(self) -> None:
         if self._autopilot is None:
             return
@@ -2007,6 +2036,9 @@ class MainWindow(QMainWindow):
         if path == _EMITTER_SCRIPT_SLOT_COUNT_PATH:
             self._on_emitter_script_slot_count_result(value)
             return
+        if path == _ENGINE_RUNNING_CHECK_PATH:
+            self._on_engine_start_check_result(value)
+            return
         self._autopilot_panel.apply_live_value(path, value)
         self._autopilot_panel.apply_custom_result(path, value)
         self._route_manager_panel.apply_result(path, value)
@@ -2029,6 +2061,23 @@ class MainWindow(QMainWindow):
                 "Airborne emitter script not detected on this FlightGear session - emitters will show "
                 "on the map but won't appear in FlightGear itself. See Emitters panel -> "
                 "Install Emitter Control Script (then restart FlightGear).",
+                15000,
+            )
+
+    def _on_engine_start_check_result(self, value: str) -> None:
+        """See _ENGINE_RUNNING_CHECK_PATH's own comment - fires once,
+        _ENGINE_START_CHECK_DELAY_MS after a connect that followed a
+        launch with "Auto Start Engine(s)" checked. Deliberately only
+        warns on failure, same reasoning as _on_emitter_script_check_
+        result: a genuinely-started engine is the unremarkable expected
+        case. FlightGear's telnet reads back a bool property as "true"/
+        "false" (not "0"/"1" like the emitter script's own custom
+        property), so this checks that specific spelling rather than
+        reusing _on_emitter_script_check_result's parsing."""
+        if value.strip().lower() == "false":
+            self.statusBar().showMessage(
+                "Engine did not auto-start - this aircraft's own startup logic may not honor the "
+                "auto-start preset (common for checklist-gated aircraft). Start it manually if needed.",
                 15000,
             )
 
@@ -3818,10 +3867,14 @@ class MainWindow(QMainWindow):
         chase_view_config_path = ""
         if self._settings_store.get_emitter_chase_view_enabled():
             chase_view_config_path = str(Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitter_view.xml")
+        auto_start_engine = self._flightgear_launcher_panel.auto_start_engine_enabled()
+        # Consumed (and cleared) by _on_autopilot_connected once the next
+        # connection comes up - see _ENGINE_RUNNING_CHECK_PATH's own comment.
+        self._pending_engine_start_check = auto_start_engine
         self._flightgear_launcher.launch(
             fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
             emitter_chase_view_config_path=chase_view_config_path,
-            auto_start_engine=self._flightgear_launcher_panel.auto_start_engine_enabled(),
+            auto_start_engine=auto_start_engine,
             emitter_feed_enabled=self._settings_store.get_emitter_feed_enabled(),
         )
 

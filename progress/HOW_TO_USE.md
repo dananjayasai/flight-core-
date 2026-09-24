@@ -79,7 +79,12 @@ the same telemetry/telnet/TerraSync/airborne-start flags
    (`--prop:/sim/presets/running=true`). Launch-time only - there's no
    live equivalent, so toggling it after FlightGear is already running
    only takes effect on the next launch. Best-effort - depends on the
-   selected aircraft's own startup logic honoring the preset.
+   selected aircraft's own startup logic honoring the preset. **Session
+   70**: if it doesn't take (common for aircraft with a checklist-gated
+   startup), you now get a status bar message a few seconds after
+   connecting ("Engine did not auto-start...") instead of it silently
+   doing nothing - still can't force a start on every aircraft, just
+   tells you honestly when it didn't happen.
 4. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
    it to close (falls back to a forced kill after 5 seconds if it doesn't).
 5. Once FlightGear finishes loading, use the connection bar above as
