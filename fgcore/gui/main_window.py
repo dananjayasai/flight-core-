@@ -2331,46 +2331,96 @@ class MainWindow(QMainWindow):
             self._az_el_masks[marker.id] = mask
         return mask
 
+    def _emitter_lat_lon_height_m(
+        self, marker: MapMarker, elevation_grid: ElevationGrid
+    ) -> tuple[float, float, float] | None:
+        """(lat, lon, absolute height in meters) for an emitter marker -
+        shared by both loops in _update_los_readings so "how do I find out
+        where this emitter actually is, vertically" has exactly one
+        answer. None only for an airborne emitter with no live state yet
+        (registered but never ticked) - a ground/marine/ship marker always
+        has a real lat/lon already, so it always resolves."""
+        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            state = self._airborne_emitter_state.get(marker.id)
+            if state is None:
+                return None
+            # state["altitude_ft"] is already this emitter's real rendered
+            # altitude (see _on_airborne_emitter_tick's own
+            # bridge.entity_updated push) - used directly, not added to
+            # any ground elevation.
+            return state["lat"], state["lon"], state["altitude_ft"] * 0.3048
+        has_ground = elevation_grid.has_coverage(marker.lat, marker.lon)
+        ground_height_m = elevation_grid.height_m(marker.lat, marker.lon) if has_ground else 0.0
+        mast_height_m = (
+            marker.mast_height_agl_m if marker.mast_height_agl_m is not None else _LOS_DEFAULT_MAST_HEIGHT_M
+        )
+        return marker.lat, marker.lon, ground_height_m + mast_height_m
+
     def _update_los_readings(self) -> None:
-        """SUT-vs-each-emitter line-of-sight (fgcore.los.engine), throttled
-        to _LOS_CHECK_INTERVAL_SEC (called from _on_airborne_emitter_tick,
+        """Line-of-sight (fgcore.los.engine), throttled to
+        _LOS_CHECK_INTERVAL_SEC (called from _on_airborne_emitter_tick,
         same as the Cross-Reference table's own throttle - see that call
-        site's comment for the profiling reasoning this mirrors). Ground/
-        marine/ship emitters use a cached AzElMask (STK's own technique -
-        see architecture.md); airborne emitters use a straight-line
-        terrain check since neither side is a fixed facility a mask would
-        suit. Pushed to the 3D view via Scene3DBridge.access_updated so
-        the colored access/no-access lines there stay in sync with what
-        this actually computes, not recomputed independently in JS."""
-        if self._last_aircraft_position is None or self._last_aircraft_altitude_ft is None:
-            return
+        site's comment for the profiling reasoning this mirrors): SUT-vs-
+        each-emitter, AND (mirroring compute_emitter_cross_readings' own
+        "every unordered pair, not just vs. the aircraft" generalization)
+        every emitter-vs-emitter pair. Ground/marine/ship emitters use a
+        cached AzElMask (STK's own technique - see architecture.md) as the
+        observer whenever one side of a pair is fixed; airborne-vs-
+        airborne uses the straight-line terrain check since neither side
+        is a fixed facility a mask would suit. Pushed to the 3D view via
+        Scene3DBridge.access_updated so the colored access/no-access lines
+        there stay in sync with what this actually computes, not
+        recomputed independently in JS."""
         elevation_grid = self._get_elevation_grid()
         if elevation_grid is None:
             return
-        sut_lat, sut_lon = self._last_aircraft_position
-        sut_height_m = self._last_aircraft_altitude_ft * 0.3048
-        for marker in self._emitter_markers:
-            if marker.id is None:
-                continue
-            entity_id = f"emitter_{marker.id}"
-            if marker.kind is MarkerKind.EMITTER_AIRBORNE:
-                state = self._airborne_emitter_state.get(marker.id)
-                if state is None:
+
+        if self._last_aircraft_position is not None and self._last_aircraft_altitude_ft is not None:
+            sut_lat, sut_lon = self._last_aircraft_position
+            sut_height_m = self._last_aircraft_altitude_ft * 0.3048
+            for marker in self._emitter_markers:
+                if marker.id is None:
                     continue
-                # state["altitude_ft"] is already this emitter's real
-                # rendered altitude (see _on_airborne_emitter_tick's own
-                # bridge.entity_updated push) - used directly, not added
-                # to any ground elevation.
-                emitter_height_m = state["altitude_ft"] * 0.3048
-                reading = check_access_straight_line(
-                    sut_lat, sut_lon, sut_height_m, state["lat"], state["lon"], emitter_height_m, elevation_grid,
+                pos = self._emitter_lat_lon_height_m(marker, elevation_grid)
+                if pos is None:
+                    continue
+                lat, lon, height_m = pos
+                if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+                    reading = check_access_straight_line(sut_lat, sut_lon, sut_height_m, lat, lon, height_m, elevation_grid)
+                else:
+                    mask = self._get_az_el_mask(marker, elevation_grid)
+                    reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+                self._scene3d_panel.bridge.access_updated.emit(
+                    "sut", f"emitter_{marker.id}", reading.visible, reading.elevation_deg,
+                    reading.azimuth_deg, reading.slant_range_km,
                 )
-            else:
-                mask = self._get_az_el_mask(marker, elevation_grid)
-                reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
-            self._scene3d_panel.bridge.access_updated.emit(
-                "sut", entity_id, reading.visible, reading.elevation_deg, reading.azimuth_deg, reading.slant_range_km,
-            )
+
+        for i, marker_a in enumerate(self._emitter_markers):
+            if marker_a.id is None:
+                continue
+            pos_a = self._emitter_lat_lon_height_m(marker_a, elevation_grid)
+            if pos_a is None:
+                continue
+            for marker_b in self._emitter_markers[i + 1 :]:
+                if marker_b.id is None:
+                    continue
+                pos_b = self._emitter_lat_lon_height_m(marker_b, elevation_grid)
+                if pos_b is None:
+                    continue
+                a_is_ground = marker_a.kind is not MarkerKind.EMITTER_AIRBORNE
+                b_is_ground = marker_b.kind is not MarkerKind.EMITTER_AIRBORNE
+                if a_is_ground:
+                    mask = self._get_az_el_mask(marker_a, elevation_grid)
+                    reading = check_access_from_mask(mask, *pos_b)
+                elif b_is_ground:
+                    mask = self._get_az_el_mask(marker_b, elevation_grid)
+                    reading = check_access_from_mask(mask, *pos_a)
+                else:
+                    reading = check_access_straight_line(*pos_a, *pos_b, elevation_grid)
+                self._scene3d_panel.bridge.access_updated.emit(
+                    f"emitter_{marker_a.id}", f"emitter_{marker_b.id}", reading.visible,
+                    reading.elevation_deg, reading.azimuth_deg, reading.slant_range_km,
+                )
 
     def _marker_name(self, marker_id: int) -> str:
         """Small shared lookup for pattern-event logging (database.py's
@@ -2456,6 +2506,16 @@ class MainWindow(QMainWindow):
         # never added as a 3D entity (waypoints/destinations/airports).
         self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
         self._scene3d_panel.bridge.access_cleared.emit("sut", f"emitter_{marker_id}")
+        # Also clear any emitter-vs-emitter LOS line involving this
+        # marker (_update_los_readings' second loop) - emitted in both
+        # orderings since which side was "a" depends on marker id order,
+        # not something worth reconstructing here; scene.js's own
+        # onAccessCleared no-ops harmlessly for whichever ordering wasn't
+        # actually a tracked key.
+        for other in self._emitter_markers:
+            if other.id is not None and other.id != marker_id:
+                self._scene3d_panel.bridge.access_cleared.emit(f"emitter_{other.id}", f"emitter_{marker_id}")
+                self._scene3d_panel.bridge.access_cleared.emit(f"emitter_{marker_id}", f"emitter_{other.id}")
         self._az_el_masks.pop(marker_id, None)
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter

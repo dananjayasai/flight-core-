@@ -224,6 +224,14 @@ this falls back to always-visible rather than guessing. This first pass
 only checks SUT-vs-each-emitter, not emitter-vs-emitter - a tracked
 follow-up, not an oversight.
 
+**Session 73: emitters now draw LOS lines to each other too, not just to
+the SUT.** Every pair of placed emitters gets its own dashed line (same
+green-visible/red-blocked convention, same ~once-a-second update), so
+with three or more emitters placed you'll see a full mesh of lines
+between them in addition to each one's line to the SUT. Deleting an
+emitter now correctly clears its lines against every other emitter it
+was paired with, not only its line to the SUT.
+
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of
 the dot/line markers.

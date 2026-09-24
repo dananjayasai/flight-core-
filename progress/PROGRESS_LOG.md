@@ -7,6 +7,52 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 73) - LOS engine extended to emitter-vs-emitter access, not just SUT-vs-emitter
+
+Closes the scope note left when Slice B first shipped ("SUT-vs-each-
+emitter only, not full pairwise (emitter-vs-emitter) LOS"). Prompted by
+a generic "continue" with the LOS engine otherwise idle - this was the
+most natural, already-flagged next increment rather than a new user
+report.
+
+**What changed**: `MainWindow._update_los_readings()` now also loops
+over every unordered pair of emitters (`_emitter_markers[i+1:]`), the
+same pairing pattern already used by the existing O(N^2) emitter
+cross-reference refresh (`compute_emitter_cross_readings`), reusing the
+same `_LOS_CHECK_INTERVAL_SEC` throttle. A new shared helper,
+`_emitter_lat_lon_height_m(marker, elevation_grid)`, resolves any
+emitter's real lat/lon/height-above-terrain (airborne emitters from
+live `_airborne_emitter_state`, ground emitters from the elevation grid
+plus mast height) - both the pre-existing SUT-vs-emitter loop and the
+new emitter-vs-emitter loop call it now, instead of duplicating that
+logic. Dispatch mirrors the same rule as SUT-vs-emitter: an `AzElMask`
+(terrain horizon check) when either side is ground-kind, or a straight-
+line check when both are airborne.
+
+**Cleanup on removal extended too**: `_on_marker_remove_requested` now
+emits `access_cleared` for every OTHER emitter pair involving the
+removed marker (both id orderings, since the JS-side line cleanup is a
+harmless no-op for a key that was never drawn), not just its pair with
+the SUT - otherwise a stale LOS line would keep pointing at empty space
+after either endpoint's marker was deleted.
+
+**Verified with a real test** (`test_los_emitter_vs_emitter.py`, 5
+cases, all passed): a ground-vs-ground pair, a ground-vs-airborne pair,
+and an airborne-vs-airborne pair each produce a real `access_updated`
+signal with sensible values; two nearby high-altitude airborne emitters
+read visible to each other; and removing one emitter clears its LOS
+line against ANOTHER emitter (not just against the SUT). Also re-ran
+the full regression set afterward to confirm nothing else broke:
+`test_los_wiring_python.py` (original SUT-vs-emitter path, 3 cases),
+`test_scene3d_emitter_rings.py` (6 cases), `test_scene3d_stage1b_bridge.py`
+(3 cases), and `test_scene3d_no_js_errors.py` (2 cases) - all passed.
+
+**User-visible effect**: emitters now draw colored LOS lines to each
+other in the 3D view (green = visible, red = terrain-occluded), not
+only to the SUT.
+
+---
+
 ## 2026-09-24 (session 72) - Real bug found: custom waypoint routes turned with a zero-radius corner, not a real arc
 
 **User context**: pasted a real Nasal "turn anticipation" script (an FMS
