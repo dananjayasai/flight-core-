@@ -42,7 +42,7 @@ from pathlib import Path
 from openpyxl import Workbook
 
 from fgcore.flightlog import database
-from fgcore.mapping.emitters import bank_to_turn_radius_km
+from fgcore.mapping.emitters import bank_to_turn_radius_ft, bank_to_turn_radius_km
 
 # Deliberately narrower than the telemetry_samples schema: wall_time,
 # fuel_lbs, and on_ground are omitted from the exported report's column
@@ -82,13 +82,15 @@ EMITTER_EXPORT_COLUMNS = (
 # emitter sample where something was actually turning, "source" naming
 # which one ("SUT (Main Aircraft)" or the emitter's own name). pitch_deg
 # is a genuinely derived value for both sources (see
-# fgcore.mapping.emitters.compute_pitch_deg's own docstring). turn_radius_km
-# is always in kilometers for both sources (the SUT's own native
-# turn_radius_ft is converted so the two can be scanned/compared directly
-# without a unit conversion in your head).
+# fgcore.mapping.emitters.compute_pitch_deg's own docstring). Both
+# turn_radius_km and turn_radius_ft are always present (in km/ft
+# respectively) for both sources - the SUT's own native turn_radius_ft
+# needs no conversion; an emitter's is derived via bank_to_turn_radius_ft,
+# the exact same source bank_to_turn_radius_km already uses for the km
+# column, so the two units can never drift apart from each other.
 TURN_ANALYSIS_COLUMNS = (
     "source", "wall_time", "latitude_deg", "longitude_deg", "altitude_ft",
-    "heading_deg", "roll_deg", "pitch_deg", "speed_kt", "turn_radius_km",
+    "heading_deg", "roll_deg", "pitch_deg", "speed_kt", "turn_radius_km", "turn_radius_ft",
 )
 
 # Export-side column set for the sheet/file that surfaces pattern_events
@@ -198,10 +200,11 @@ def _turn_analysis_rows(
         rows.append((
             "SUT (Main Aircraft)", row["wall_time"], row["latitude_deg"], row["longitude_deg"],
             row["altitude_ft"], row["heading_deg"], row["roll_deg"], row["pitch_deg"],
-            row["airspeed_kt"], turn_radius_ft * _FT_TO_KM,
+            row["airspeed_kt"], turn_radius_ft * _FT_TO_KM, turn_radius_ft,
         ))
     for row in emitter_rows:
         turn_radius_km = bank_to_turn_radius_km(row["bank_deg"] or 0.0, row["speed_kt"] or 0.0)
+        turn_radius_ft = bank_to_turn_radius_ft(row["bank_deg"] or 0.0, row["speed_kt"] or 0.0)
         if turn_radius_km is None:
             continue
         rows.append((
@@ -217,7 +220,7 @@ def _turn_analysis_rows(
             # the per-emitter sheet naming below already guards against.
             f"E{row['marker_id']} {row['name']}", row["wall_time"], row["lat"], row["lon"],
             row["altitude_ft"], row["heading_deg"], row["bank_deg"], row["pitch_deg"],
-            row["speed_kt"], turn_radius_km,
+            row["speed_kt"], turn_radius_km, turn_radius_ft,
         ))
     rows.sort(key=lambda r: r[1])  # wall_time
     return rows

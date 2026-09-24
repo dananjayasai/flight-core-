@@ -7,6 +7,64 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 72) - Real bug found: custom waypoint routes turned with a zero-radius corner, not a real arc
+
+**User context**: pasted a real Nasal "turn anticipation" script (an FMS
+technique: estimate turn radius from a target turn rate, trigger the
+next waypoint early enough to roll out exactly on the new heading) and
+asked whether FlightCore uses this, plus re-asked for the standard
+R=V²/(g·tan(phi)) formula and turn radius shown in feet, not just km.
+
+**Investigated rather than assumed**: the coordinated-turn formula was
+already confirmed correct and wired in for PRESET patterns (circle/
+racetrack/figure8 - these build explicit "arc" Segments with a real
+radius at generation time). But `fgcore/mapping/emitters.py`'s
+`waypoints_to_segments` - used for a CUSTOM hand-built route (the control
+dialog's route table, or a "custom" pattern flown by either an airborne
+emitter or the SUT) - only ever produced "straight" Segments. That means
+every corner on a custom route was a literal, instantaneous zero-radius
+heading snap: `compute_bank_deg` returns 0 for any non-"arc" segment, so
+the aircraft never banked at all through a custom-route turn, no matter
+how sharp.
+
+**Real fix, not a port of the Nasal script**: since this app always knows
+the full route in advance (unlike a real FMS reacting live), the better
+fix is extending the ALREADY-EXISTING exact closed-form Segment system
+to custom routes too, rather than adding a live turn-anticipation
+trigger. `waypoints_to_segments(waypoints, speed_kt, max_bank_deg)` now
+fillets each interior corner with a real "arc" Segment sized from
+`min_achievable_turn_radius_km` (the tightest radius achievable at that
+speed within a sane bank limit), trimming the straight legs on each side
+by the standard tangent-fillet distance (`radius / tan(turn_angle/2)` -
+the same relation the Nasal script's own `transition_dist_nm` computes,
+just applied once analytically instead of estimated live every 0.5s).
+A corner too tight for its own adjacent legs' length caps the radius
+down to whatever fits, rather than producing an arc that overshoots past
+the waypoints - disclosed, not silently wrong. `speed_kt=0` (omitted)
+keeps the exact original straight-only behavior, so both call sites
+(`_pattern_flight_path`'s "custom" branch, `_on_airborne_route_start`)
+now pass the real configured speed through.
+
+**Also added turn radius in feet, not just km**, per the explicit ask:
+new `bank_to_turn_radius_ft` (built on the same shared core math as the
+existing `bank_to_turn_radius_km`, so the two units can't drift apart) -
+now shown in the Emitters panel's live tooltip text, a new "Turn Radius
+(ft)" table column, and a new `turn_radius_ft` column in every Turn
+Analysis Excel/CSV/text export, for both the SUT and every emitter.
+
+**Verified with real tests**: confirmed a 90-degree corner gets filleted
+with a correctly-signed, correctly-sized arc, the two straight legs are
+trimmed by the exact expected amount, flying the full path lands near
+the real final waypoint, and a too-tight corner correctly caps its
+radius instead of overshooting - then confirmed the same fix live
+through the actual `MainWindow`/tick-loop path: a real airborne emitter
+given a sharp-turn custom route now genuinely banks (previously always
+0) while flying through the corner. Feet values verified to agree with
+the existing km values via unit conversion, in both the live table and
+the Excel export, for both the SUT and an emitter.
+
+---
+
 ## 2026-09-24 (session 71 continued 2) - Slice B complete: the LOS engine is wired in and rendering live in the 3D view
 
 Finishes what session 71's earlier entries started - the standalone,

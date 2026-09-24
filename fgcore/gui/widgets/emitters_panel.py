@@ -46,6 +46,7 @@ from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     CrossReading,
     EmitterReading,
+    bank_to_turn_radius_ft,
     bank_to_turn_radius_km,
     generate_circle_waypoints,
     generate_figure8_waypoints,
@@ -69,6 +70,11 @@ _TABLE_COLUMNS = (
     # MainWindow._on_pattern_start_requested's own comment on what
     # "tagged" means).
     "Pattern",
+    # Same value as "Turn Radius (km)" above, in feet - appended rather
+    # than placed next to it so every existing column's fixed numeric
+    # index (used throughout this file's row-population code) stays
+    # unchanged.
+    "Turn Radius (ft)",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -422,8 +428,9 @@ class AirborneEmitterControlDialog(QDialog):
         # Bank/turn radius is only shown while actually turning - a constant
         # "Bank 0" on every straight leg would just be noise.
         turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt)
+        turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt)
         if turn_radius_km is not None:
-            text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{turn_radius_km:.2f} km)"
+            text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{turn_radius_km:.2f} km / {turn_radius_ft:,.0f} ft)"
         if route_len:
             text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
             if distance_to_next_km is not None:
@@ -746,6 +753,8 @@ class EmittersPanel(QWidget):
             else:
                 pattern_text = "--"
             set_cell(self._table, row, 15, pattern_text)
+            turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt) if bank_deg is not None else None
+            set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
 
     def clear(self) -> None:
         self._readings = []

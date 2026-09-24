@@ -487,17 +487,31 @@ def compute_pitch_deg(vertical_speed_fps: float, speed_kt: float) -> float:
     return math.degrees(math.atan2(vertical_speed_fps, horizontal_speed_fps))
 
 
-def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:
-    """Inverse of compute_bank_deg's coordinated-turn relation - r = v^2 /
-    (g * tan(bank)) - for display purposes: showing a live "turn radius ~X
-    km" reading next to a bank angle is more concretely meaningful than the
-    angle alone. None for level flight (bank ~0, no
-    turn radius - not "an infinite circle") or a stopped emitter."""
+def _bank_to_turn_radius_m(bank_deg: float, speed_kt: float) -> float | None:
+    """Shared core of bank_to_turn_radius_km/_ft below - inverse of
+    compute_bank_deg's coordinated-turn relation, r = v^2 / (g * tan(bank)).
+    None for level flight (bank ~0, no turn radius - not "an infinite
+    circle") or a stopped emitter."""
     if abs(bank_deg) < 0.05 or speed_kt <= 0:
         return None
     speed_ms = speed_kt * _KT_TO_KMH * 1000.0 / 3600.0
-    radius_m = (speed_ms**2) / (_GRAVITY_MS2 * math.tan(math.radians(abs(bank_deg))))
-    return radius_m / 1000.0
+    return (speed_ms**2) / (_GRAVITY_MS2 * math.tan(math.radians(abs(bank_deg))))
+
+
+def bank_to_turn_radius_km(bank_deg: float, speed_kt: float) -> float | None:
+    """bank_to_turn_radius, in kilometers - see _bank_to_turn_radius_m."""
+    radius_m = _bank_to_turn_radius_m(bank_deg, speed_kt)
+    return None if radius_m is None else radius_m / 1000.0
+
+
+def bank_to_turn_radius_ft(bank_deg: float, speed_kt: float) -> float | None:
+    """bank_to_turn_radius, in feet - see _bank_to_turn_radius_m. A
+    separate function (not a km-to-ft conversion left to each caller) so
+    every display of turn radius in feet goes through the exact same
+    source, the same reasoning bank_to_turn_radius_km itself already
+    documents."""
+    radius_m = _bank_to_turn_radius_m(bank_deg, speed_kt)
+    return None if radius_m is None else radius_m / _FT_TO_M
 
 
 # A conservative "hard but sane" bank limit for the feasibility check below
@@ -1140,20 +1154,72 @@ def figure8_flight_path(
     return center_lat, center_lon, start_heading, segments
 
 
-def waypoints_to_segments(waypoints: list[tuple[float, float]]) -> list[Segment]:
+def waypoints_to_segments(
+    waypoints: list[tuple[float, float]],
+    speed_kt: float = 0.0,
+    max_bank_deg: float = _MAX_REASONABLE_BANK_DEG,
+) -> list[Segment]:
     """Converts a plain hand-built waypoint list (Custom Waypoints card,
-    or the control dialog's route table) into straight Segments, one per
-    leg - lets position_at_elapsed_time drive a custom route exactly the
-    same way as a generated pattern (continuous, no per-tick drift),
-    without needing a second, separate evaluation path for the "no
-    inherent radius, just fly point to point" case. The path's start
-    position is waypoints[0] itself - callers use that as
-    (start_lat, start_lon), not the first Segment's endpoint."""
-    segments = []
+    or the control dialog's route table) into Segments - lets
+    position_at_elapsed_time drive a custom route exactly the same way as
+    a generated pattern (continuous, no per-tick drift).
+
+    speed_kt > 0 (real user ask, see PROGRESS_LOG.md session 71/72: a
+    custom route previously turned at every waypoint with an
+    instantaneous heading snap - a real, literal zero-radius corner, not
+    an approximation of one) fillets each interior corner with a real
+    constant-radius "arc" Segment, trimming the straight leg on each side
+    to make room for it - the standard tangent-line fillet construction
+    (trim_km = radius_km / tan(turn_angle/2), the same relation a real
+    flight-management-system's turn-anticipation logic uses to decide
+    when to START a turn, except computed once here from the FULL known
+    route rather than estimated live tick-by-tick - since this app always
+    knows the whole path in advance, there's no need for a live estimate
+    at all, only the exact geometry). The turn radius used is
+    min_achievable_turn_radius_km(speed_kt, max_bank_deg) - the tightest
+    radius a coordinated turn can hold at this speed without exceeding a
+    sane bank angle - capped further, per corner, to whatever the
+    adjacent straight legs actually have room for (a corner tighter than
+    its own legs are long still turns, just not at the full achievable
+    radius right there - disclosed, not silently wrong).
+
+    speed_kt <= 0 (a stopped/manually-positioned route, or unknown speed)
+    keeps the original straight-legs-only behavior exactly, unchanged.
+
+    The path's start position is waypoints[0] itself - callers use that
+    as (start_lat, start_lon), not the first Segment's endpoint."""
+    if len(waypoints) < 2:
+        return []
+    legs: list[list] = []  # [heading_deg, distance_km], mutable so corners can trim in place
     for (lat1, lon1), (lat2, lon2) in zip(waypoints, waypoints[1:]):
         heading_deg = initial_bearing_deg(lat1, lon1, lat2, lon2)
         distance_km = haversine_distance_km(lat1, lon1, lat2, lon2)
-        segments.append(Segment(kind="straight", heading_deg=heading_deg, distance_km=distance_km))
+        legs.append([heading_deg, distance_km])
+
+    if speed_kt <= 0 or len(legs) < 2:
+        return [Segment(kind="straight", heading_deg=h, distance_km=d) for h, d in legs]
+
+    radius_km = min_achievable_turn_radius_km(speed_kt, max_bank_deg)
+    segments: list[Segment] = []
+    for i in range(len(legs) - 1):
+        heading1, distance1 = legs[i]
+        heading2, distance2 = legs[i + 1]
+        turn_deg = angle_diff_deg(heading1, heading2)
+        if abs(turn_deg) < 1.0:
+            # Not a real corner (numerically straight-through) - no arc.
+            segments.append(Segment(kind="straight", heading_deg=heading1, distance_km=distance1))
+            continue
+        trim_km = radius_km / math.tan(math.radians(abs(turn_deg) / 2.0))
+        max_trim_km = min(distance1, distance2) / 2.0
+        if trim_km > max_trim_km:
+            trim_km = max_trim_km
+            this_radius_km = trim_km * math.tan(math.radians(abs(turn_deg) / 2.0))
+        else:
+            this_radius_km = radius_km
+        segments.append(Segment(kind="straight", heading_deg=heading1, distance_km=distance1 - trim_km))
+        segments.append(Segment(kind="arc", heading_deg=heading1, radius_km=this_radius_km, turn_deg=turn_deg))
+        legs[i + 1][1] = distance2 - trim_km  # this corner also eats into the START of the NEXT leg
+    segments.append(Segment(kind="straight", heading_deg=legs[-1][0], distance_km=legs[-1][1]))
     return segments
 
 

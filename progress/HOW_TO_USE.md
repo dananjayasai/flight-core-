@@ -703,7 +703,13 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     **Stop Route**. You can also build the route by **right-clicking the
     map** and choosing **Add Route Waypoint To** -> this emitter (offered
     for any airborne emitter, opening this dialog automatically if it
-    wasn't already) instead of typing lat/lon by hand.
+    wasn't already) instead of typing lat/lon by hand. **Session 72**: a
+    hand-built route's own corners now fly a real banked turn (a fillet
+    arc sized from the real achievable turn radius at your set Speed) -
+    previously every corner on a custom route was an instantaneous,
+    unbanked heading snap, a real zero-radius-turn bug. A corner too
+    sharp for its own short adjacent legs still turns, just at a tighter
+    radius than ideal, rather than overshooting past the waypoints.
   - **Live**: position/heading/speed and, while a route is active, which
     waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
     those fly an exact continuous arc now, not a polygon of waypoints) it's
@@ -712,6 +718,8 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     turn radius (session 33 - a real coordinated-turn bank, pushed to
     FlightGear so the model visibly banks into the curve, not just level
     while turning) - blank/omitted on a straight leg or a stopped emitter.
+    The Emitters tab's live table (and every Excel/CSV/text Turn Analysis
+    export) now shows turn radius in **both km and feet** (session 72).
   - **View This Emitter (3rd Person)** / **Stop Viewing** (session 35,
     experimental - see "Enable emitter chase view" above): switches
     FlightGear's own view to follow this emitter from the SUT's vantage

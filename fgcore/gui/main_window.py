@@ -406,7 +406,7 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
         waypoints = params["waypoints"]
         start_lat, start_lon = waypoints[0]
         start_heading = initial_bearing_deg(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]) if len(waypoints) > 1 else 0.0
-        return start_lat, start_lon, start_heading, waypoints_to_segments(waypoints)
+        return start_lat, start_lon, start_heading, waypoints_to_segments(waypoints, speed_kt=params.get("speed_kt", 0.0))
 
     center_lat = params["center_lat"]
     center_lon = params["center_lon"]
@@ -3365,7 +3365,7 @@ class MainWindow(QMainWindow):
         waypoints = state["pending_route_waypoints"]
         start_lat, start_lon = state["lat"], state["lon"]
         start_heading_deg = initial_bearing_deg(start_lat, start_lon, waypoints[0][0], waypoints[0][1])
-        segments = waypoints_to_segments([(start_lat, start_lon)] + list(waypoints))
+        segments = waypoints_to_segments([(start_lat, start_lon)] + list(waypoints), speed_kt=state.get("route_speed_kt", 0.0))
         state.update(
             segments=segments,
             route_index=0,
