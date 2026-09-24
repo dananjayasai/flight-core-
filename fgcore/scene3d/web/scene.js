@@ -107,18 +107,29 @@ viewer.scene.screenSpaceCameraController.zoomFactor = 15.0;
 // close to the ground or far out over the whole country.
 function zoomByFraction(fraction) {
   const height = viewer.camera.positionCartographic.height;
-  const amount = height * fraction;
+  // Floored to a real minimum distance - height can be very small (or,
+  // right over the terrain validation patch's own elevated ground,
+  // briefly negative relative to the ellipsoid) once zoomed in close,
+  // and a fraction of a near-zero or negative height produced a
+  // near-zero or negative zoom amount - clicking "zoom in" doing
+  // nothing, or even reversing, right when it should matter most.
+  const MIN_ZOOM_STEP_METERS = 50.0;
+  const amount = Math.max(Math.abs(height) * Math.abs(fraction), MIN_ZOOM_STEP_METERS);
   if (fraction > 0) {
     viewer.camera.zoomIn(amount);
   } else {
-    viewer.camera.zoomOut(-amount);
+    viewer.camera.zoomOut(amount);
   }
 }
 document.getElementById("zoomInButton").addEventListener("click", function () {
   zoomByFraction(0.5);
 });
 document.getElementById("zoomOutButton").addEventListener("click", function () {
-  zoomByFraction(0.5);
+  // Was calling zoomByFraction(0.5) here too - a real copy-paste bug
+  // that made both buttons zoom in, so "zoom out" visibly did nothing
+  // different from "zoom in" (or, depending on how it read, seemed to
+  // do nothing at all).
+  zoomByFraction(-0.5);
 });
 
 // -- Orientation aid: a real East/North/Up axis triad -----------------

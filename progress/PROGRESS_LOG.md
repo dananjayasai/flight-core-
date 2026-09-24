@@ -7,6 +7,39 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 69 continued) - Real bug: the zoom-out button secretly zoomed in too, plus the PATH fix
+
+**User report**: the 3D view's +/- zoom buttons "not working correctly."
+
+**Real cause, confirmed directly in the code**: a copy-paste bug -
+`zoomOutButton`'s click handler called `zoomByFraction(0.5)`, the exact
+same call `zoomInButton` makes. Both buttons zoomed in; "zoom out" never
+actually zoomed out. Fixed the wrong argument, and while in there added
+a floor on the zoom step size (`MIN_ZOOM_STEP_METERS`) - the step was
+computed as a fraction of the camera's own current height, which can go
+very small or briefly negative once zoomed in close over the terrain
+validation patch's own real elevation, which would have made further
+zoom-in clicks do less and less, or even reverse.
+
+Verified with a real test, not just read the fix and assumed it's right:
+constructed a live `Scene3DPanel`, clicked each button for real via
+`document.getElementById(...).click()`, and confirmed the camera's own
+height actually decreases on `+` and increases on `-`.
+
+**Also fixed this session**: a real environment issue found while
+testing - installing Python 3.12 last session (for the terrain
+toolchain) had put it ahead of this project's own Python 3.14 on the
+user-level PATH, so a bare `python` command silently ran the wrong
+interpreter (one without PySide6 installed at all). Asked before
+touching it since a PATH reorder is a system-wide change; user approved,
+reordered so 3.14 wins again for `python` while 3.12 stays reachable via
+`py -3.12` for the terrain toolchain. Takes effect in new terminal
+sessions only - the one this session's own tooling runs in still has the
+old PATH cached, which is why `py -3.14 ...`/`py -3.12 ...` continue to
+be used explicitly for testing here rather than bare `python`.
+
+---
+
 ## 2026-09-24 (session 69) - 3D Map Stage 1b: the SUT and every airborne emitter now show as live entities
 
 **Scene3DBridge built** (`fgcore/scene3d/bridge.py`) - exactly the small
