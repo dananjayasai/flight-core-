@@ -46,4 +46,10 @@ class MapMarker:
     lat: float
     lon: float
     range_km: float | None = None  # detection/range ring radius, emitters only
+    # Antenna/mast height above ground, emitters only - needed for real
+    # line-of-sight math (an Az-El horizon mask implicitly assumes 0m AGL
+    # without this). None (waypoints/destinations/airports, or an emitter
+    # placed before this field existed) means "unknown" - LOS falls back
+    # to the flat-earth simple mode for that emitter rather than guessing.
+    mast_height_agl_m: float | None = None
     id: int | None = None

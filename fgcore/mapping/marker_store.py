@@ -41,13 +41,15 @@ class MarkerStore:
                 lat=row["lat"],
                 lon=row["lon"],
                 range_km=row["range_km"],
+                mast_height_agl_m=row["mast_height_agl_m"],
             )
             for row in rows
         ]
 
     def add(self, marker: MapMarker) -> MapMarker:
         marker_id = database.insert_marker(
-            self._conn, marker.kind.value, marker.name, marker.lat, marker.lon, marker.range_km
+            self._conn, marker.kind.value, marker.name, marker.lat, marker.lon,
+            marker.range_km, marker.mast_height_agl_m,
         )
         marker.id = marker_id
         return marker
@@ -55,7 +57,7 @@ class MarkerStore:
     def add_many(self, markers: list[MapMarker]) -> None:
         database.insert_markers(
             self._conn,
-            [(m.kind.value, m.name, m.lat, m.lon, m.range_km) for m in markers],
+            [(m.kind.value, m.name, m.lat, m.lon, m.range_km, m.mast_height_agl_m) for m in markers],
         )
 
     def update_position(self, marker_id: int, lat: float, lon: float) -> None:

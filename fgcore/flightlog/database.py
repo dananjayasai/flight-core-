@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS map_markers (
     name TEXT NOT NULL,
     lat REAL NOT NULL,
     lon REAL NOT NULL,
-    range_km REAL
+    range_km REAL,
+    mast_height_agl_m REAL
 );
 
 CREATE TABLE IF NOT EXISTS map_background (
@@ -170,6 +171,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # the SUT's own vertical_speed_fps in telemetry_samples.
     if "vertical_speed_fps" not in emitter_columns:
         conn.execute("ALTER TABLE emitter_samples ADD COLUMN vertical_speed_fps REAL")
+    # mast_height_agl_m: an emitter's antenna/mast height above ground -
+    # needed for real line-of-sight math (Az-El horizon masks), which a
+    # bare lat/lon/range_km can't support at all (every emitter would
+    # otherwise implicitly sit at 0m AGL for LOS purposes).
+    marker_columns = {row[1] for row in conn.execute("PRAGMA table_info(map_markers)")}
+    if "mast_height_agl_m" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN mast_height_agl_m REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -284,20 +292,27 @@ def fetch_session_pattern_events(conn: sqlite3.Connection, session_id: int) -> l
 
 
 def insert_marker(
-    conn: sqlite3.Connection, kind: str, name: str, lat: float, lon: float, range_km: float | None
+    conn: sqlite3.Connection,
+    kind: str,
+    name: str,
+    lat: float,
+    lon: float,
+    range_km: float | None,
+    mast_height_agl_m: float | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km) VALUES (?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m) VALUES (?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m),
     )
     conn.commit()
     return cur.lastrowid
 
 
 def insert_markers(
-    conn: sqlite3.Connection, rows: list[tuple[str, str, float, float, float | None]]
+    conn: sqlite3.Connection, rows: list[tuple[str, str, float, float, float | None, float | None]]
 ) -> None:
-    """Bulk insert of (kind, name, lat, lon, range_km) tuples in one transaction.
+    """Bulk insert of (kind, name, lat, lon, range_km, mast_height_agl_m)
+    tuples in one transaction.
 
     Used for preloading thousands of airport markers at once - insert_marker()'s
     per-call commit() would mean thousands of individual transactions.
@@ -305,7 +320,7 @@ def insert_markers(
     if not rows:
         return
     conn.executemany(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m) VALUES (?, ?, ?, ?, ?, ?)",
         rows,
     )
     conn.commit()
@@ -348,7 +363,7 @@ def delete_all_markers(conn: sqlite3.Connection) -> None:
 def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
-        "SELECT id, kind, name, lat, lon, range_km FROM map_markers ORDER BY id"
+        "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m FROM map_markers ORDER BY id"
     ).fetchall()
 
 

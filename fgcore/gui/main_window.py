@@ -2381,17 +2381,32 @@ class MainWindow(QMainWindow):
 
         self.statusBar().showMessage("Removed marker", 5000)
 
-    def _on_emitter_added(self, lat: float, lon: float, kind: MarkerKind, name: str) -> None:
+    def _on_emitter_added(
+        self,
+        lat: float,
+        lon: float,
+        kind: MarkerKind,
+        name: str,
+        range_km: float | None,
+        mast_height_agl_m: float,
+    ) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
-        right-click "Add Emitter" submenu (MapPanel.emitter_added_requested).
-        Stored as a marker so it renders on the map and feeds the Emitters
-        tab's range/AOA table. EMITTER_AIRBORNE additionally gets a slot in
-        the airborne-emitter live-control state (see
-        _airborne_emitter_state) so it can be moved via the Emitters tab's
-        double-click edit dialog - see AutopilotController.set_airborne_emitter_position's
-        docstring for the FlightGear-side requirement (flightcore_emitters.nas
-        installed in $FG_HOME/Nasal/) this depends on."""
-        marker = self._marker_store.add(MapMarker(kind=kind, name=name, lat=lat, lon=lon))
+        right-click "Add Emitter" submenu (MapPanel.emitter_added_requested,
+        now via AddEmitterDialog rather than a bare name prompt - session
+        70, closing a real gap where range_km/mast_height_agl_m were never
+        settable through the UI at all, so the coverage-range ring could
+        never actually render and no emitter had a real height for
+        line-of-sight math to use). Stored as a marker so it renders on
+        the map and feeds the Emitters tab's range/AOA table.
+        EMITTER_AIRBORNE additionally gets a slot in the airborne-emitter
+        live-control state (see _airborne_emitter_state) so it can be
+        moved via the Emitters tab's double-click edit dialog - see
+        AutopilotController.set_airborne_emitter_position's docstring for
+        the FlightGear-side requirement (flightcore_emitters.nas installed
+        in $FG_HOME/Nasal/) this depends on."""
+        marker = self._marker_store.add(
+            MapMarker(kind=kind, name=name, lat=lat, lon=lon, range_km=range_km, mast_height_agl_m=mast_height_agl_m)
+        )
         self._refresh_markers()
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)

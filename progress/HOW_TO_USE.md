@@ -340,7 +340,12 @@ selected** - a compact transport bar (only live once a session is loaded):
     additionally supports live position control - see "Emitters" below
     and `INSTALL.md` Step 7 for the one-time setup. A plain Add Emitter
     always starts stationary - see the Emitters/Patterns tab for moving
-    ones.
+    ones. **Session 71**: now asks for a **Name**, **Detection range
+    (km)**, and **Mast/antenna height (m AGL)** in one dialog when you add
+    it - previously it only ever asked for a name, so the detection-range
+    ring (both on the 2D map and the 3D view) could never actually be
+    turned on for any emitter, and nothing had a real height for
+    line-of-sight calculations to use. Set range to 0 for no ring.
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
     (SUT)) - Circle/Racetrack/Figure-8, right here, no trip to the
     Patterns tab needed. Picking one pops a small dialog (session 36,

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
 from fgcore.gui.widgets.map_view import MapView
 from fgcore.mapping.background import MapBackground
 from fgcore.mapping.models import MapMarker
@@ -77,7 +78,8 @@ class MapPanel(QWidget):
     point_added_requested = Signal(float, float, str)  # lat, lon, name
     # An emitter was placed via the map's right-click "Add Emitter" submenu
     # - see MainWindow._on_emitter_added.
-    emitter_added_requested = Signal(float, float, object, str)  # lat, lon, MarkerKind, name
+    emitter_added_requested = Signal(float, float, object, str, object, float)
+    # lat, lon, MarkerKind, name, range_km (float or None), mast_height_agl_m
     background_changed = Signal(object)  # MapBackground, or None when cleared
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
@@ -251,11 +253,11 @@ class MapPanel(QWidget):
         self.point_added_requested.emit(lat, lon, name)
 
     def _on_emitter_context(self, lat: float, lon: float, kind) -> None:
-        name, ok = QInputDialog.getText(self, "Add Emitter", "Name this emitter:", text=kind.display_name)
-        if not ok:
+        dialog = AddEmitterDialog(kind.display_name, self)
+        if dialog.exec() != QDialog.Accepted:
             return
-        name = name.strip() or kind.display_name
-        self.emitter_added_requested.emit(lat, lon, kind, name)
+        name = dialog.name() or kind.display_name
+        self.emitter_added_requested.emit(lat, lon, kind, name, dialog.range_km(), dialog.mast_height_agl_m())
 
     def _on_fullscreen_toggled(self, checked: bool) -> None:
         if checked:

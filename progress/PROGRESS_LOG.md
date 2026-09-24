@@ -7,6 +7,45 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 71) - Real gap found starting the LOS engine: "Add Emitter" never actually let you set a range or height
+
+Starting Slice B (the real line-of-sight engine) needs every emitter to
+have a real height (an Az-El horizon mask is meaningless without one).
+Went looking for where to add a "mast height" field to the existing
+"Add Emitter" flow and found something bigger: **the map's right-click
+"Add Emitter" submenu only ever asked for a name** (a bare
+`QInputDialog.getText`) - `range_km` was never settable through the UI
+at all, anywhere, for any emitter. That means Slice A's own coverage-
+range ring (2D map's dashed circle AND the new 3D translucent ring) could
+never actually render for a real user-placed emitter - the feature was
+silently unreachable this whole time, not broken code, just no way to
+ever give it a non-None value.
+
+**Fixed both gaps together** since they're the same touch point:
+- New `AddEmitterDialog` (`fgcore/gui/widgets/add_emitter_dialog.py`)
+  asks for Name, Detection range (km, 0 = no ring), and Mast/antenna
+  height (m AGL) in one dialog - the same "ask right when it's needed"
+  pattern `MapPatternParamsDialog`/`WaypointTargetDialog` already use.
+- `MapMarker` gains `mast_height_agl_m: float | None = None`; `map_markers`
+  gets a matching DB column, with a `_migrate()` entry so an existing
+  database (created before this column existed) picks it up automatically
+  on next connect rather than breaking.
+- `MapPanel.emitter_added_requested` widened to carry both new values
+  through to `MainWindow._on_emitter_added`, which now actually stores
+  them on the `MapMarker`.
+
+**Verified with real tests**, not just a code read: drove the actual
+`_on_emitter_added` handler with real range/height values and confirmed
+they land on the marker, survive a real database round-trip (reload via
+`_refresh_markers`, not just the in-memory object), and - the actual
+payoff - produce a real coverage ring in the 3D view sized from that
+exact range, closing the loop Slice A opened but couldn't reach on its
+own. Separately verified the DB migration against a hand-built old-schema
+database with a pre-existing row, confirming it migrates cleanly and the
+old row reads back as `None` rather than raising.
+
+---
+
 ## 2026-09-24 (session 70 continued 5) - Real bug: axis-snap buttons reset the view to a fixed point instead of pivoting where you'd navigated to
 
 **User report**: "the x, y and z axis shouldn't keep resetting back to
