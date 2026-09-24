@@ -7,6 +7,65 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 71 continued) - The real LOS engine's core math, verified against actual Delhi terrain data
+
+First layer of Slice B (colored line-of-sight in the 3D view). Not
+wired into the live app yet - this is the standalone, independently
+testable engine underneath it.
+
+**`fgcore/los/elevation_grid.py`** - `ElevationGrid` reads a plain numpy
+`.npz` at runtime (no rasterio - it has no Windows wheel for FlightCore's
+own Python 3.14, so it can only ever run in the separate offline
+terrain-prep venv). Inverts the source GeoTIFF's own affine transform
+with plain numpy to go from (lat, lon) to (row, col), so using an
+exported grid needs nothing GDAL-related, only building one does.
+
+**`fgcore/scene3d/terrain_prep/export_elevation_grid.py`** (new,
+offline-venv-only) - reads a cached SRTM GeoTIFF via rasterio and dumps
+the raw height band + affine transform to that `.npz`. Actually ran this
+against a freshly re-fetched copy of the Delhi validation patch's own
+GeoTIFF (same bbox the existing `.terrain` tiles cover) to produce a real
+~4MB `fgcore/los/data/delhi_elevation.npz`, committed to the repo -
+not a stub, not synthetic data.
+
+**`fgcore/los/engine.py`** - `AzElMask` (STK's own actual technique, see
+architecture.md): casts rays outward from a fixed ground/marine/ship
+emitter at 2-degree azimuth steps, records the steepest elevation angle
+real terrain requires along each one, done once per placement/move.
+`check_access_from_mask` then just looks up a moving target's own
+azimuth against that precomputed profile - no terrain resampling per
+check. `check_access_straight_line` covers the other case (airborne-to-
+airborne, or vs. the SUT, where neither side is a fixed facility a mask
+would make sense for) via the standard "flattened profile" technique.
+Both apply a real 4/3-effective-Earth-radius curvature/refraction
+correction (`curvature_drop_m`), not a flat-Earth-only model - verified
+directly: a same-height target 50km away reads *below* the horizon
+(-0.17°), proving the correction is actually active, not a no-op.
+Everywhere outside real terrain coverage falls back to STK's own
+"simple mode" (flat-earth, always visible/0° minimum) rather than
+fabricating an occlusion from data that doesn't exist.
+
+**Verified against REAL Delhi terrain**, not mocked/synthetic heights:
+built a real `AzElMask` from the actual exported grid and confirmed its
+required-elevation profile genuinely varies by azimuth (real hills, not
+a flat number in every direction); confirmed a high-altitude target
+reads visible regardless of terrain; confirmed an emitter placed outside
+real coverage (Mumbai) correctly falls back to flat-earth at every
+azimuth; confirmed the straight-line check against real terrain runs
+end-to-end without error for both a clearly-visible high-altitude pair
+and a near-ground pair. Also caught and fixed a real gap while at it:
+`numpy` was never declared in `requirements.txt` at all - only worked on
+this machine because it happened to already be installed from earlier
+terrain work; a fresh install per `INSTALL.md` would have failed
+importing this new module.
+
+**Still ahead**: wiring this into `_on_sample`/`_on_airborne_emitter_tick`,
+a `Scene3DBridge.access_updated` signal, and rendering the colored
+access/no-access lines in the 3D view - the engine exists and is
+verified correct, but nothing calls it from the live app yet.
+
+---
+
 ## 2026-09-24 (session 71) - Real gap found starting the LOS engine: "Add Emitter" never actually let you set a range or height
 
 Starting Slice B (the real line-of-sight engine) needs every emitter to

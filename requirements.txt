@@ -1,3 +1,7 @@
 PySide6>=6.7
 PySide6-Addons>=6.7
 openpyxl>=3.1
+# fgcore/los/elevation_grid.py (Slice B's LOS engine) reads a plain numpy
+# elevation grid at runtime - only numpy itself, never rasterio (see that
+# module's own docstring for why rasterio can't be a main-app dependency).
+numpy>=1.26
