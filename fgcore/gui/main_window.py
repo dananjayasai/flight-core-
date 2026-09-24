@@ -2148,6 +2148,22 @@ class MainWindow(QMainWindow):
         markers = self._marker_store.load_all()
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
+        for marker in self._emitter_markers:
+            if marker.id is None:
+                continue
+            entity_id = f"emitter_{marker.id}"
+            self._scene3d_panel.bridge.emitter_style_updated.emit(
+                entity_id, marker.kind.name, marker.range_km or 0.0
+            )
+            if marker.kind is not MarkerKind.EMITTER_AIRBORNE:
+                # Static/marine/ship emitters never move and have no tick
+                # of their own pushing position to the 3D view (only
+                # EMITTER_AIRBORNE gets one, via _on_airborne_emitter_tick)
+                # - push it here instead, once per refresh, since a refresh
+                # already fires on every add/edit/remove.
+                self._scene3d_panel.bridge.entity_updated.emit(
+                    entity_id, marker.lat, marker.lon, 0.0, 0.0, 0.0, 0.0
+                )
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
@@ -2245,7 +2261,6 @@ class MainWindow(QMainWindow):
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
-            self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
             self._emitter_identity_registry.release(marker_id)
             # Only remove the slot mapping if this emitter still owns it (a
             # later emitter could already have taken it over via the
@@ -2253,6 +2268,11 @@ class MainWindow(QMainWindow):
             # _airborne_slot_to_marker_id comment).
             if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
                 del self._airborne_slot_to_marker_id[state["slot"]]
+        # Unconditional (not just the airborne branch above) since static/
+        # marine/ship emitters are now also pushed into the 3D view (see
+        # _refresh_markers) - a harmless no-op for any marker id that was
+        # never added as a 3D entity (waypoints/destinations/airports).
+        self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
         # kind, not just airborne) is keyed by marker_id, so it needs

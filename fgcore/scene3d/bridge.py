@@ -13,6 +13,12 @@ class Scene3DBridge(QObject):
     # Python -> JS. (entity_id, lat, lon, altitude_ft, heading_deg, bank_deg, pitch_deg)
     entity_updated = Signal(str, float, float, float, float, float, float)
     entity_removed = Signal(str)
+    # (entity_id, marker_kind_name, range_km) - an emitter's coverage-range
+    # ring, pushed separately from entity_updated's per-tick position/
+    # attitude since kind/range change far less often (only on add/edit,
+    # via MainWindow._refresh_markers) than position does. range_km <= 0
+    # means "no ring" (kind has no configured range).
+    emitter_style_updated = Signal(str, str, float)
     # (marker_kind_name, model_path) - Stage 1c, not used yet.
     model_assignment_changed = Signal(str, str)
 

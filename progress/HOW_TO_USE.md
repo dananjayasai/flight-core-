@@ -144,7 +144,7 @@ FlightCore's own Qt UI):
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
-### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities)
+### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings)
 
 A new battlespace-visualization view, separate from FlightGear's own 3D
 view above - see `PRD.md`/`architecture.md` at the project root for the
@@ -170,13 +170,25 @@ it's easy to find and to get your bearings once the camera is tilted.
 
 **Session 69: the SUT and every airborne emitter now show live**, updating
 in real time exactly as they move on the 2D map - each as a colored dot
-(cyan for the SUT, orange for emitters) with a short line showing which
-way it's pointed and a text label. Not an actual 3D aircraft shape yet -
-see "Not there yet" below for why.
+with a short line showing which way it's pointed and a text label. Not
+an actual 3D aircraft shape yet - see "Not there yet" below for why.
+
+**Session 70: static/marine/ship emitters are now visible in the 3D view
+too** (previously only the SUT and airborne emitters showed up here at
+all), each colored to match its kind on the 2D map (red = static, orange
+= airborne, light blue = marine, purple = ship). Any emitter with a
+configured detection range now also draws a translucent coverage-range
+ring on the ground around it, sized to that real range - the visual
+equivalent of the range circle already drawn on the 2D map. An emitter
+with no configured range simply shows no ring. This is a purely visual
+step (borrowed from how STK's own 3D view renders sensor coverage) - it
+doesn't compute or show actual line-of-sight yet.
 
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of
-the dot/line markers, no line-of-sight tools yet.
+the dot/line markers, and the real line-of-sight engine - Az-El horizon
+masks and colored access/no-access lines between entities - which is
+scoped and written up in architecture.md but not yet built.
 
 **Needs internet the first time it's opened each app run** - the 3D
 engine (CesiumJS) currently loads from an online CDN rather than being

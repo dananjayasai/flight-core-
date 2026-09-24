@@ -7,6 +7,67 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70) - Ground/marine/ship emitters now actually appear in the 3D view (STK "Slice A": coverage-range rings)
+
+**Context**: user shared a real STK screenshot (its `GettingStarted` UAV/
+ship/radar/satellite scenario) plus an STK product-page article, asking
+for more ideas and to "combine everything through flight gear data."
+Added a research subsection to `architecture.md` with six concrete STK
+UI ideas worth borrowing (colored LOS lines, sensor/coverage cones, a
+synchronized multi-panel layout, a timeline access-interval bar, an
+attitude/body-axes mini-view, batch what-if runs), then asked the user
+which to build first - they chose the cheap, purely-visual one (coverage
+rings), deferring the real LOS-math engine (masks + colored access
+lines) for later.
+
+**Real gap found while scoping "just add coverage cones"**: ground/
+static/marine/ship emitters had **no 3D presence at all** - only "sut"
+(via `_on_sample`) and `EMITTER_AIRBORNE` markers (via
+`_on_airborne_emitter_tick`) were ever pushed to `Scene3DBridge`. A
+static radar or ship emitter placed on the 2D map was simply invisible
+in the 3D view. Fixed as part of this slice, not scoped out, since a
+coverage ring around nothing wouldn't have meant anything.
+
+**What changed**:
+- `Scene3DBridge` gained `emitter_style_updated(entity_id, kind_name,
+  range_km)` - separate from `entity_updated`'s per-tick position/
+  attitude, since kind/range change far less often (only on add/edit).
+- `MainWindow._refresh_markers` (already the single rebuild point after
+  every marker add/edit/remove) now pushes style for every emitter-kind
+  marker, and pushes a one-time position for static/marine/ship markers
+  (they never move, so they don't need a tick of their own the way
+  airborne emitters do).
+- `_on_marker_remove_requested` now emits `entity_removed` for **any**
+  removed marker id (previously gated to the airborne branch only) - a
+  harmless no-op for a marker id that was never a 3D entity.
+- `scene.js`: added a `KIND_COLORS` palette mirroring `map_view.py`'s
+  `_MARKER_COLORS` (kept in sync manually, noted in a comment on both
+  sides), so the 3D view's emitter dots now match the 2D map's color
+  coding instead of all rendering as flat orange. Added `rangeCircle` -
+  a ground-clamped Cesium ellipse sized from `range_km`, created/updated
+  alongside each entity's position and removed alongside it. An emitter
+  with no configured `range_km` correctly gets no ring at all.
+
+**Verified with a real test**, not just a diff read: constructed a real
+`MainWindow`, added a static emitter (range_km=50) and a marine emitter
+(no range), called the real `_refresh_markers()`/`_on_marker_remove_requested`
+paths, and checked scene.js's own `entities` map via `runJavaScript` -
+confirmed the static emitter's ring radius is exactly 50000m, the two
+kinds render in different colors, the marine emitter (no range) gets no
+ring, and removing the marker removes both the entity and its ring.
+Also re-ran the Stage 1a/1b and zoom-button regression tests - all still
+pass.
+
+**Still deferred** (Slice B, not started): the real LOS engine (Az-El
+horizon masks, colored access lines) - needs a `mast_height_m` field on
+`MapMarker` (currently has no altitude at all) and a numpy-only
+elevation grid exported from the terrain-prep pipeline, since `rasterio`
+isn't available in the main app's Python 3.14 runtime. Real terrain-aware
+coverage would in any case only work inside the existing Delhi validation
+patch (76.64-77.34°E, 28.13-28.83°N) until full India terrain is built.
+
+---
+
 ## 2026-09-24 (session 69 continued) - Real bug: the zoom-out button secretly zoomed in too, plus the PATH fix
 
 **User report**: the 3D view's +/- zoom buttons "not working correctly."

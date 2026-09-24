@@ -198,14 +198,24 @@ addAxisTriad(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat);
 // unambiguous marker carries Stage 1b's actual point (proving live
 // position/heading data really reaches this view) without that risk.
 const HEADING_LINE_LENGTH_METERS = 400.0;
-const entities = new Map(); // entity_id -> { point, headingLine, label }
+const entities = new Map(); // entity_id -> { point, headingLine, rangeCircle, kind, rangeKm }
 
-function colorForEntityId(entityId) {
-  // No "kind" travels over the bridge (see bridge.py's entity_updated
-  // signature) - entity_id's own prefix is the only signal available,
-  // and MainWindow's wiring is what actually establishes that
-  // convention ("sut" vs "emitter_<marker_id>").
-  return entityId === "sut" ? Cesium.Color.CYAN : Cesium.Color.ORANGE;
+// Mirrors fgcore/gui/widgets/map_view.py's _MARKER_COLORS - kept here since
+// JS has no import path into that Python GUI module. If that palette
+// changes, update both so the 2D map and 3D view stay visually consistent.
+const KIND_COLORS = {
+  EMITTER_STATIC: Cesium.Color.fromBytes(255, 90, 90),
+  EMITTER_AIRBORNE: Cesium.Color.fromBytes(255, 160, 60),
+  EMITTER_MARINE: Cesium.Color.fromBytes(120, 200, 255),
+  EMITTER_SHIP: Cesium.Color.fromBytes(190, 150, 255),
+};
+
+function colorForEntityId(entityId, kindHint) {
+  if (entityId === "sut") {
+    return Cesium.Color.CYAN;
+  }
+  const kind = kindHint || (entities.get(entityId) || {}).kind;
+  return (kind && KIND_COLORS[kind]) || Cesium.Color.ORANGE;
 }
 
 function headingEndpoint(lon, lat, altitudeMeters, headingDeg) {
@@ -227,10 +237,11 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
   const altitudeMeters = altitudeFt * 0.3048;
   const position = Cesium.Cartesian3.fromDegrees(lon, lat, altitudeMeters);
   const headingEnd = headingEndpoint(lon, lat, altitudeMeters, headingDeg);
-  const color = colorForEntityId(entityId);
 
   let entry = entities.get(entityId);
-  if (!entry) {
+  const color = colorForEntityId(entityId, entry ? entry.kind : undefined);
+
+  if (!entry || !entry.point) {
     const point = viewer.entities.add({
       position: position,
       point: { pixelSize: 10, color: color, outlineColor: Cesium.Color.BLACK, outlineWidth: 1 },
@@ -253,7 +264,12 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
         clampToGround: false,
       },
     });
-    entry = { point: point, headingLine: headingLine };
+    // entry may already exist (with kind/rangeKm) if emitter_style_updated
+    // arrived before this entity's first position - preserve it rather
+    // than overwriting with a fresh object.
+    entry = entry || {};
+    entry.point = point;
+    entry.headingLine = headingLine;
     entities.set(entityId, entry);
   } else {
     entry.point.position = position;
@@ -263,6 +279,7 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
   // when Stage 1c's real models can actually display them - a point/
   // line marker has no meaningful way to show bank/pitch on its own, so
   // they're intentionally unused here rather than faked.
+  updateRangeCircle(entityId);
 }
 
 function onEntityRemoved(entityId) {
@@ -270,13 +287,83 @@ function onEntityRemoved(entityId) {
   if (!entry) {
     return;
   }
-  viewer.entities.remove(entry.point);
-  viewer.entities.remove(entry.headingLine);
+  if (entry.point) {
+    viewer.entities.remove(entry.point);
+  }
+  if (entry.headingLine) {
+    viewer.entities.remove(entry.headingLine);
+  }
+  if (entry.rangeCircle) {
+    viewer.entities.remove(entry.rangeCircle);
+  }
   entities.delete(entityId);
+}
+
+function onEmitterStyleUpdated(entityId, kind, rangeKm) {
+  let entry = entities.get(entityId);
+  if (!entry) {
+    // Style can arrive before this emitter's first position tick (e.g. a
+    // static/marine/ship emitter pushed once from _refresh_markers) -
+    // hold the style until onEntityUpdated creates the actual entities.
+    entry = {};
+    entities.set(entityId, entry);
+  }
+  entry.kind = kind;
+  entry.rangeKm = rangeKm;
+  if (entry.point) {
+    const color = colorForEntityId(entityId, kind);
+    entry.point.point.color = color;
+    entry.point.label.fillColor = color;
+    entry.headingLine.polyline.material = color;
+  }
+  updateRangeCircle(entityId);
+}
+
+function updateRangeCircle(entityId) {
+  const entry = entities.get(entityId);
+  if (!entry || !entry.point) {
+    return; // no known position yet - nothing to center a ring on
+  }
+  const hasRange = entry.rangeKm && entry.rangeKm > 0;
+  if (!hasRange) {
+    if (entry.rangeCircle) {
+      viewer.entities.remove(entry.rangeCircle);
+      entry.rangeCircle = null;
+    }
+    return;
+  }
+  const cartographic = Cesium.Cartographic.fromCartesian(
+    entry.point.position.getValue(viewer.clock.currentTime)
+  );
+  const groundPosition = Cesium.Cartesian3.fromRadians(
+    cartographic.longitude,
+    cartographic.latitude
+  );
+  const color = colorForEntityId(entityId, entry.kind);
+  const radiusMeters = entry.rangeKm * 1000.0;
+  if (!entry.rangeCircle) {
+    entry.rangeCircle = viewer.entities.add({
+      position: groundPosition,
+      ellipse: {
+        semiMinorAxis: radiusMeters,
+        semiMajorAxis: radiusMeters,
+        material: color.withAlpha(0.15),
+        outline: true,
+        outlineColor: color,
+        outlineWidth: 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      },
+    });
+  } else {
+    entry.rangeCircle.position = groundPosition;
+    entry.rangeCircle.ellipse.semiMinorAxis = radiusMeters;
+    entry.rangeCircle.ellipse.semiMajorAxis = radiusMeters;
+  }
 }
 
 new QWebChannel(qt.webChannelTransport, function (channel) {
   const bridge = channel.objects.bridge;
   bridge.entity_updated.connect(onEntityUpdated);
   bridge.entity_removed.connect(onEntityRemoved);
+  bridge.emitter_style_updated.connect(onEmitterStyleUpdated);
 });
