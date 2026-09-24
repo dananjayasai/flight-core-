@@ -1771,12 +1771,22 @@ class MainWindow(QMainWindow):
             self._replay_transport_bar.set_playback_state(self._replay_position_sec, self._replay_duration_sec, False)
 
     def _on_replay_stop_requested(self) -> None:
+        """Stop, unlike Pause, means "get out of replay mode entirely" -
+        previously this reset the playhead to 0 and redrew the replay
+        route/SUT/emitters there (_display_replay_position(0.0)), which
+        left them sitting on the map indefinitely afterward since nothing
+        else ever cleared them. That's real stale data mixed in with
+        whatever the live session draws next - fixed by actually clearing
+        the replay overlay (map_panel.clear_replay(), already used
+        elsewhere for a load that fails) instead of just moving it to the
+        start."""
         self._replay_playing = False
         self._replay_timer.stop()
         self._deactivate_replay_ghosts()
         self._replay_position_sec = 0.0
+        self._map_panel.clear_replay()
         if self._replay_has_data():
-            self._display_replay_position(0.0)
+            self._replay_transport_bar.set_playback_state(0.0, self._replay_duration_sec, False)
 
     def _on_replay_seek_requested(self, fraction: float) -> None:
         if not self._replay_has_data():

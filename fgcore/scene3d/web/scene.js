@@ -39,6 +39,7 @@ const viewer = new Cesium.Viewer("cesiumContainer", {
   selectionIndicator: false,
 });
 
+
 // Real terrain - self-hosted quantized-mesh tiles built by
 // fgcore/scene3d/terrain_prep/ (fetch_srtm.py + build_quantized_mesh.py)
 // from SRTM_GL1 (~30m/1 arc-sec, the same data USGS/NASA distribute
@@ -233,17 +234,51 @@ function headingEndpoint(lon, lat, altitudeMeters, headingDeg) {
   return Cesium.Matrix4.multiplyByPoint(enuFrame, local, new Cesium.Cartesian3());
 }
 
+// How far back (in real seconds) SampledPositionProperty keeps old
+// samples for each entity - trimmed on every update so a long-running
+// live session's position history doesn't grow unbounded in memory.
+//
+// Smoothing uses plain wall-clock time (performance.now()), not Cesium's
+// own viewer.clock: that clock only advances when Cesium's internal
+// render loop calls tick(), which is itself driven by
+// requestAnimationFrame - fine in the real, visible app, but tying the
+// interpolation MATH to it would make the two impossible to separate
+// (and impossible to test without a real compositor). A plain lerp keyed
+// off real elapsed time is correct regardless of whether/how often a
+// frame actually gets painted.
+const ENTITY_SMOOTH_DURATION_MS = 300; // comfortably more than one tick at the SUT's ~100ms or an emitter's 50ms cadence, so motion reads as continuous without visibly lagging behind new data
+
+function evalAnimatedPosition(entry, nowMs, result) {
+  result = result || new Cesium.Cartesian3();
+  const anim = entry.anim;
+  if (!anim) {
+    return Cesium.Cartesian3.clone(entry.lastPosition, result);
+  }
+  const span = anim.toTime - anim.fromTime;
+  const t = span > 0 ? Cesium.Math.clamp((nowMs - anim.fromTime) / span, 0, 1) : 1;
+  return Cesium.Cartesian3.lerp(anim.from, anim.to, t, result);
+}
+
 function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pitchDeg) {
   const altitudeMeters = altitudeFt * 0.3048;
-  const position = Cesium.Cartesian3.fromDegrees(lon, lat, altitudeMeters);
-  const headingEnd = headingEndpoint(lon, lat, altitudeMeters, headingDeg);
+  const newPosition = Cesium.Cartesian3.fromDegrees(lon, lat, altitudeMeters);
+  const nowMs = performance.now();
 
   let entry = entities.get(entityId);
   const color = colorForEntityId(entityId, entry ? entry.kind : undefined);
 
   if (!entry || !entry.point) {
+    // entry may already exist (with kind/rangeKm) if emitter_style_updated
+    // arrived before this entity's first position - preserve it rather
+    // than overwriting with a fresh object.
+    entry = entry || {};
+    entry.lastPosition = newPosition;
+    entry.anim = null; // brand new - nothing to animate FROM yet, just show it
+    entry.lastHeadingDeg = headingDeg;
     const point = viewer.entities.add({
-      position: position,
+      position: new Cesium.CallbackProperty(function (time, result) {
+        return evalAnimatedPosition(entry, performance.now(), result);
+      }, false),
       point: { pixelSize: 10, color: color, outlineColor: Cesium.Color.BLACK, outlineWidth: 1 },
       label: {
         text: entityId,
@@ -258,22 +293,38 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
     });
     const headingLine = viewer.entities.add({
       polyline: {
-        positions: [position, headingEnd],
+        // A CallbackProperty (not a fixed [start, end] pair) so the line
+        // tracks the SAME interpolated position the point is animating
+        // through, instead of jumping to a new fixed segment only when a
+        // fresh sample arrives.
+        positions: new Cesium.CallbackProperty(function () {
+          const currentPos = evalAnimatedPosition(entry, performance.now());
+          const carto = Cesium.Cartographic.fromCartesian(currentPos);
+          const end = headingEndpoint(
+            Cesium.Math.toDegrees(carto.longitude),
+            Cesium.Math.toDegrees(carto.latitude),
+            carto.height,
+            entry.lastHeadingDeg
+          );
+          return [currentPos, end];
+        }, false),
         width: 3,
         material: color,
         clampToGround: false,
       },
     });
-    // entry may already exist (with kind/rangeKm) if emitter_style_updated
-    // arrived before this entity's first position - preserve it rather
-    // than overwriting with a fresh object.
-    entry = entry || {};
     entry.point = point;
     entry.headingLine = headingLine;
     entities.set(entityId, entry);
   } else {
-    entry.point.position = position;
-    entry.headingLine.polyline.positions = [position, headingEnd];
+    // Animate FROM wherever the marker visually is right now (not from
+    // its last *target*) - starting a new lerp from the in-progress
+    // point avoids a visible snap-back if updates arrive faster than
+    // ENTITY_SMOOTH_DURATION_MS.
+    const fromPosition = evalAnimatedPosition(entry, nowMs);
+    entry.anim = { from: fromPosition, to: newPosition, fromTime: nowMs, toTime: nowMs + ENTITY_SMOOTH_DURATION_MS };
+    entry.lastPosition = newPosition;
+    entry.lastHeadingDeg = headingDeg;
   }
   // bankDeg/pitchDeg are pushed already (see bridge.py's signature) for
   // when Stage 1c's real models can actually display them - a point/

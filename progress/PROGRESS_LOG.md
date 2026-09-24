@@ -7,6 +7,85 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70 continued) - Bug sweep: replay stuck on map, 3D glitchy motion, per-emitter turn tabs
+
+User gave a large bundled bug/feature list after live-testing. Investigated
+every item first (4 parallel research passes reading the actual code)
+before touching anything, since several turned out to already be correct
+and didn't need a fix at all - see below. Fixed the three confirmed real
+bugs; the rest are follow-ups (waypoint speed/altitude popup, autostart
+reliability, axis-triad/SUT-model UX) or turned out not to be bugs.
+
+**Confirmed NOT bugs (verified by reading the code, not just asserting it):**
+- **Turn radius formula**: already correctly implemented -
+  `fgcore/mapping/emitters.py`'s `compute_bank_deg`/`bank_to_turn_radius_km`
+  use the real coordinated-turn relation `tan(bank) = v^2/(g*r)`, wired
+  into `_on_airborne_emitter_tick` for every pattern/route-following
+  emitter. No rewrite made - if turns still look wrong live, the likely
+  next place to check is a preset pattern's own configured radius (a
+  geometry choice, not a physics bug), not this formula.
+- **Emitter "Data Age" spikes**: real, accurate signal, not a smoothing
+  bug - it's `time.time() - last_update_wall_time`, and `last_update_
+  wall_time` only advances when a real telnet round trip to FlightGear
+  actually completes (`fgcore/gui/widgets/emitters_panel.py:732-736`).
+  All telnet I/O in the app shares one serialized queue/worker thread, so
+  the sawtooth pattern reflects genuine queue backlog and FlightGear's own
+  per-frame property-server servicing - smoothing it would hide real
+  latency information, so it's left alone.
+
+**Fixed: replay markers stuck on the map after Stop** - `clear_replay()`
+already existed (`map_view.py:602-606`) but was never called from Stop;
+`_on_replay_stop_requested` (`main_window.py`) called
+`_display_replay_position(0.0)` instead, which redraws the route/SUT/
+emitters at the start rather than removing them - so they sat on the map
+indefinitely, exactly the "stuck" symptom, until a new session loaded
+(which also never cleared the old one first). Now calls
+`self._map_panel.clear_replay()` on Stop. Verified with a real test:
+pushed replay state onto the map exactly as a live playback would, called
+the real Stop handler, and confirmed the route/position/emitters are
+actually gone afterward.
+
+**Fixed: 3D view motion was genuinely glitchy** - `scene.js` was doing
+plain, instant `Cartesian3` assignment on every position update with zero
+interpolation; between two updates (100ms apart for the SUT, 50ms for
+emitters) a marker sat frozen then snapped. First attempt used Cesium's
+`SampledPositionProperty` tied to `viewer.clock` - discovered via a real
+test that `viewer.clock.currentTime` never advances in this app's
+headless test environment (confirmed separately: `requestAnimationFrame`
+never fires at all with 0 real frames in 3 seconds under
+`QT_QPA_PLATFORM=offscreen`, since nothing is visibly compositing) and,
+more importantly, that even correctly wired it can't smooth a live feed
+this way at all - a fresh sample is always timestamped at its own
+arrival, so by the time it exists real time has already reached it, with
+no future sample to interpolate toward. Replaced with a manual lerp keyed
+off plain wall-clock time (`performance.now()`, confirmed to advance
+correctly in every environment) over a fixed 300ms window
+(`ENTITY_SMOOTH_DURATION_MS`), applied to a `Cesium.CallbackProperty` -
+independent of Cesium's render loop entirely, so it's both correct in the
+real app and actually testable here. Verified with a real test driving
+two real position updates through the actual bridge and sampling the
+entity's height mid-transition: confirmed a real interpolated value
+strictly between the old and new heights, settling exactly at the new
+target once the window elapses.
+
+**Fixed: Excel's Turn Analysis was one sheet mixing every source
+together** - `fgcore/flightlog/exporters.py`'s `export_excel` now gives
+the SUT and each emitter their own "Turns <source>" tab (via a new
+`_turn_analysis_rows_by_source` helper) instead of one merged,
+time-sorted "Turn Analysis" sheet. Also fixed a real latent bug found
+while doing this: two emitters sharing the same display name were
+indistinguishable in the shared "source" column (`row["name"]` alone,
+no marker_id) - now prefixed as `E<marker_id> <name>`, matching the
+disambiguation the per-emitter Telemetry sheets already had. Verified
+with a real test: two emitters deliberately given the identical name
+("Radar"), confirmed they land in two distinct, correctly-labeled tabs.
+No other concrete logging bugs were found on a careful read of the whole
+export module (row indices, column/header alignment, unit conversions,
+and DB connection handling all check out) - if a specific wrong number
+was spotted live, it needs its own report to chase down further.
+
+---
+
 ## 2026-09-24 (session 70) - Ground/marine/ship emitters now actually appear in the 3D view (STK "Slice A": coverage-range rings)
 
 **Context**: user shared a real STK screenshot (its `GettingStarted` UAV/

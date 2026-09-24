@@ -144,7 +144,7 @@ FlightCore's own Qt UI):
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
-### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings)
+### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings + smooth motion)
 
 A new battlespace-visualization view, separate from FlightGear's own 3D
 view above - see `PRD.md`/`architecture.md` at the project root for the
@@ -183,6 +183,13 @@ equivalent of the range circle already drawn on the 2D map. An emitter
 with no configured range simply shows no ring. This is a purely visual
 step (borrowed from how STK's own 3D view renders sensor coverage) - it
 doesn't compute or show actual line-of-sight yet.
+
+**Session 70 continued: motion is smooth now.** The SUT and every emitter
+used to snap instantly to each new position - most visible on the
+airborne emitters' 20Hz updates. Positions now interpolate smoothly
+between updates instead of jumping (a fixed ~0.3s smoothing window, so
+there's a small, deliberate, barely-noticeable lag behind the true
+live position in exchange for motion that actually reads as continuous).
 
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of
@@ -238,8 +245,12 @@ selected** - a compact transport bar (only live once a session is loaded):
   it to jump to any point instantly, whether playing or paused.
 - Below that, the transport buttons: **⏮ restart**, **⏪ 10s** (step back),
   **▶ Play / ⏸ Pause** (one button, swaps itself), **10s ⏩** (step
-  forward), **⏭** (jump to the end), **⏹ Stop** (resets to the start and,
-  if it was showing any, removes the FlightGear ghost(s)), and a **Speed**
+  forward), **⏭** (jump to the end), **⏹ Stop** (removes the FlightGear
+  ghost(s) if it was showing any, and - session 70 - actually clears the
+  replayed route/SUT/emitters off the 2D map too, instead of just resetting
+  them to the start position and leaving them drawn there; previously they
+  stayed on the map indefinitely after Stop, which could get confused with
+  a live session's own markers), and a **Speed**
   dropdown (0.5x-20x, changes how fast recorded time passes during Play -
   a scrub or step always jumps immediately regardless of this setting).
   Also shows which session is currently loaded.
@@ -992,12 +1003,15 @@ to save it out.
 dedicated turn-analysis breakdown (user ask: "can we seperately log the
 turn radius... when the flight starts to turn we should be able to
 analyze that with all the data from SUT and airborne emitters").
-- **Export Excel** adds a **Turn Analysis** sheet (both the SUT's and
-  every emitter's rows, filtered down to just the moments something was
-  actually turning, with a shared Source/Lat/Lon/Heading/Roll/Pitch/
-  Speed/Turn Radius column set so they can be scanned side by side
-  instead of hunting through the full flight for the interesting parts).
-  Absent if nothing ever turned.
+- **Export Excel** adds a **Turn Analysis** tab per source (the SUT and
+  each emitter get their own "Turns <name>" sheet - session 70, previously
+  one shared "Turn Analysis" sheet interleaved every source's rows
+  together by time, a mess to read with more than one emitter turning),
+  filtered down to just the moments something was actually turning, with
+  a shared Lat/Lon/Heading/Roll/Pitch/Speed/Turn Radius column set.
+  Two emitters given the same display name are still told apart (each
+  tab/row is labeled with its marker id too). Absent if nothing ever
+  turned.
 - **Session 60 ("all emitter should individually be logged in excel")**:
   Export Excel now adds one sheet PER EMITTER (`"E<id> <name>"`), not one
   shared "Emitters" sheet - each emitter's own logged snapshots on its

@@ -210,11 +210,40 @@ def _turn_analysis_rows(
             # row logged before the emitter_samples pitch_deg column
             # existed (see database.py's _migrate) - "unknown", not
             # fabricated as 0.
-            row["name"], row["wall_time"], row["lat"], row["lon"], row["altitude_ft"], row["heading_deg"],
-            row["bank_deg"], row["pitch_deg"], row["speed_kt"], turn_radius_km,
+            #
+            # Prefixed with marker_id (not just row["name"]) - two
+            # emitters given the same display name would otherwise be
+            # indistinguishable in this shared "source" column, same as
+            # the per-emitter sheet naming below already guards against.
+            f"E{row['marker_id']} {row['name']}", row["wall_time"], row["lat"], row["lon"],
+            row["altitude_ft"], row["heading_deg"], row["bank_deg"], row["pitch_deg"],
+            row["speed_kt"], turn_radius_km,
         ))
     rows.sort(key=lambda r: r[1])  # wall_time
     return rows
+
+
+def _turn_analysis_rows_by_source(
+    telemetry_rows: list[sqlite3.Row], emitter_rows: list[sqlite3.Row]
+) -> list[tuple[str, list[tuple]]]:
+    """Same rows as _turn_analysis_rows, grouped by source (SUT first, then
+    each emitter in first-appearance order) instead of merged into one
+    wall_time-sorted list - for Excel's own per-source Turn Analysis tabs,
+    where looking at one emitter's turns shouldn't mean scrolling past
+    every other source's rows interleaved by time."""
+    all_rows = _turn_analysis_rows(telemetry_rows, emitter_rows)
+    order: list[str] = []
+    grouped: dict[str, list[tuple]] = {}
+    for row in all_rows:
+        source = row[0]
+        if source not in grouped:
+            grouped[source] = []
+            order.append(source)
+        grouped[source].append(row)
+    if "SUT (Main Aircraft)" in order:
+        order.remove("SUT (Main Aircraft)")
+        order.insert(0, "SUT (Main Aircraft)")
+    return [(source, grouped[source]) for source in order]
 
 
 def export_csv(db_path: str | Path, session_id: int, out_path: str | Path) -> ExportResult:
@@ -312,13 +341,28 @@ def export_excel(db_path: str | Path, session_id: int, out_path: str | Path) -> 
             patterns_ws.append([row[col] for col in PATTERN_EVENT_COLUMNS])
         _autosize_columns(patterns_ws)
 
+    # One Turn Analysis tab PER SOURCE (the SUT, then each emitter),
+    # instead of a single "Turn Analysis" sheet interleaving every
+    # source's rows by wall_time - a mess to read once more than one
+    # emitter is turning. The shared "source" column is dropped from each
+    # tab's own columns since the tab name already says which source it
+    # is (TURN_ANALYSIS_COLUMNS[1:] skips it).
     turn_rows = _turn_analysis_rows(rows, emitter_rows)
     if turn_rows:
-        turns_ws = wb.create_sheet("Turn Analysis")
-        turns_ws.append(list(TURN_ANALYSIS_COLUMNS))
-        for row in turn_rows:
-            turns_ws.append(list(row))
-        _autosize_columns(turns_ws)
+        used_turn_sheet_names: set[str] = set()
+        for source, source_rows in _turn_analysis_rows_by_source(rows, emitter_rows):
+            sheet_name = _safe_sheet_name(f"Turns {source}")
+            if sheet_name in used_turn_sheet_names:
+                # Only reachable if two distinct sources' names truncate to
+                # the same 31 characters - fall back to a shorter, still-
+                # unique name rather than silently overwriting one sheet.
+                sheet_name = _safe_sheet_name(f"Turns {source}"[:27] + f" {len(used_turn_sheet_names)}")
+            used_turn_sheet_names.add(sheet_name)
+            turns_ws = wb.create_sheet(sheet_name)
+            turns_ws.append(list(TURN_ANALYSIS_COLUMNS[1:]))
+            for row in source_rows:
+                turns_ws.append(list(row[1:]))
+            _autosize_columns(turns_ws)
 
     wb.save(str(out_path))
     return ExportResult(
