@@ -7,6 +7,56 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 69) - 3D Map Stage 1b: the SUT and every airborne emitter now show as live entities
+
+**Scene3DBridge built** (`fgcore/scene3d/bridge.py`) - exactly the small
+`QObject` architecture.md already specced: `entity_updated`/
+`entity_removed`/`model_assignment_changed` signals out,
+`request_los_check` stubbed in (Stage 1d). `Scene3DPanel` now wires it
+through a real `QWebChannel` (registered as `"bridge"`), loading Qt's own
+built-in `qrc:///qtwebchannel/qwebchannel.js` resource - confirmed this
+resolves automatically with zero extra setup, not assumed.
+
+**MainWindow pushes live data through it** the same "only send what
+changed" way it already pushes to the 2D map: `_on_sample` (SUT
+telemetry) and `_on_airborne_emitter_tick` (every airborne emitter) each
+gained one `bridge.entity_updated.emit(...)` call at the same point they
+already update the 2D map/logging/UDP feed - no new state, no new
+polling loop. `_on_marker_remove_requested` emits `entity_removed` so a
+deleted emitter's 3D marker doesn't linger.
+
+**scene.js keeps a per-entity map** and renders each as a point + a
+short heading-direction line + a text label - deliberately NOT an
+oriented 3D shape yet. A bare placeholder shape's own default "up" axis
+doesn't point along its heading, so making one point the right way needs
+composing an extra fixed tilt into the orientation quaternion - real,
+doable, but a genuine way to ship something subtly-sideways that can't
+be visually verified from here. Stage 1c's real glTF models sidestep
+this entirely (a model's forward axis is authored into the file, so
+Cesium's own heading/pitch/roll orientation just works) - the simpler
+marker proves live position/heading data actually reaches the view
+without that risk in the meantime.
+
+Verified end to end through the real `QWebChannel` (not just that the
+Python signal fires): constructed a real `MainWindow`, pushed a real
+telemetry sample and ran a real airborne-emitter tick, then asked
+scene.js's own live JavaScript state whether the corresponding entity
+actually exists - confirmed for both the SUT and an emitter, and
+confirmed removed after `_on_marker_remove_requested`. Zero JS console
+errors through the whole flow. Full existing regression suite still
+green.
+
+**Environment note, worth flagging**: installing Python 3.12 for the
+terrain toolchain (session 68) put it ahead of this project's own Python
+3.14 on the user-level PATH, so a bare `python` command now resolves to
+3.12 (which doesn't have PySide6 installed) instead of the app's real
+interpreter. Not fixed yet - a PATH reorder is a system-wide change
+worth confirming with the user first rather than making silently;
+`py -3.14` explicitly still reaches the right one in the meantime (used
+for all testing in this session).
+
+---
+
 ## 2026-09-21 (session 68 continued 4) - Terrain still failing after the gzip-header fix; removed gzip entirely, added a no-cache profile
 
 **User report**: same error, same tile, but a DIFFERENT garbage number

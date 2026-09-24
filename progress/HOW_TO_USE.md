@@ -144,7 +144,7 @@ FlightCore's own Qt UI):
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
-### 3D Map (session 67 Stage 1a, session 68 - early, no entities yet)
+### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities)
 
 A new battlespace-visualization view, separate from FlightGear's own 3D
 view above - see `PRD.md`/`architecture.md` at the project root for the
@@ -168,9 +168,15 @@ mechanism is confirmed working for you live. A labeled red/green/blue
 East/North/Up axis triad is drawn at that same validation location, so
 it's easy to find and to get your bearings once the camera is tilted.
 
+**Session 69: the SUT and every airborne emitter now show live**, updating
+in real time exactly as they move on the 2D map - each as a colored dot
+(cyan for the SUT, orange for emitters) with a short line showing which
+way it's pointed and a text label. Not an actual 3D aircraft shape yet -
+see "Not there yet" below for why.
+
 **Not there yet, by design** (see architecture.md's staged build plan for
-what's coming): no aircraft/emitter models shown yet, no line-of-sight
-tools yet.
+what's coming): real 3D aircraft models (custom or default) instead of
+the dot/line markers, no line-of-sight tools yet.
 
 **Needs internet the first time it's opened each app run** - the 3D
 engine (CesiumJS) currently loads from an online CDN rather than being

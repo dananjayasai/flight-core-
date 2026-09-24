@@ -1,9 +1,10 @@
-// FlightCore 3D - Stage 1a/1a+: globe, camera controls, a first real
-// self-hosted terrain patch, and orientation aids (see architecture.md's
-// staged build plan - entities/bridge are still Stage 1b, not here yet).
-// No Cesium ion account/token is used anywhere in this file -
-// Cesium.Ion.defaultAccessToken is left unset deliberately, so nothing
-// here depends on a paid service.
+// FlightCore 3D - Stage 1b: globe, camera controls, a real terrain
+// patch, orientation aids, and now live entities (the SUT and every
+// emitter) pushed from Python via Scene3DBridge/QWebChannel - see
+// architecture.md's staged build plan for what's still ahead (custom
+// models, line-of-sight). No Cesium ion account/token is used anywhere
+// in this file - Cesium.Ion.defaultAccessToken is left unset
+// deliberately, so nothing here depends on a paid service.
 
 // Same imagery source as the 2D map (fgcore/gui/widgets/map_view.py's
 // tile cache, fetched via scripts/fetch_map_tiles.py from Esri's
@@ -171,3 +172,100 @@ function addAxisTriad(lon, lat) {
 }
 
 addAxisTriad(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat);
+
+// -- Live entities (Stage 1b) --------------------------------------------
+// A point + a short heading-direction line + a text label, not an
+// oriented 3D shape yet - deliberately. A bare cylinder/box's own local
+// "up" axis points along Cesium's local zenith by default, not along the
+// heading direction, so making one point the right way needs composing
+// an extra fixed tilt into the entity's own heading/pitch/roll
+// quaternion - real, doable, but a genuine way to ship a subtly-
+// sideways-pointing placeholder that can't be visually verified from
+// here. Stage 1c's real glTF models sidestep this entirely (a model's
+// own forward axis is authored into the file, so
+// Transforms.headingPitchRollQuaternion just works) - this simpler,
+// unambiguous marker carries Stage 1b's actual point (proving live
+// position/heading data really reaches this view) without that risk.
+const HEADING_LINE_LENGTH_METERS = 400.0;
+const entities = new Map(); // entity_id -> { point, headingLine, label }
+
+function colorForEntityId(entityId) {
+  // No "kind" travels over the bridge (see bridge.py's entity_updated
+  // signature) - entity_id's own prefix is the only signal available,
+  // and MainWindow's wiring is what actually establishes that
+  // convention ("sut" vs "emitter_<marker_id>").
+  return entityId === "sut" ? Cesium.Color.CYAN : Cesium.Color.ORANGE;
+}
+
+function headingEndpoint(lon, lat, altitudeMeters, headingDeg) {
+  const origin = Cesium.Cartesian3.fromDegrees(lon, lat, altitudeMeters);
+  const enuFrame = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+  const headingRad = Cesium.Math.toRadians(headingDeg);
+  // Local ENU: heading 0 = north (+Y), 90 = east (+X) - standard
+  // compass-to-ENU conversion, same convention already proven correct
+  // in addAxisTriad's own East/North axes above.
+  const local = new Cesium.Cartesian3(
+    Math.sin(headingRad) * HEADING_LINE_LENGTH_METERS,
+    Math.cos(headingRad) * HEADING_LINE_LENGTH_METERS,
+    0
+  );
+  return Cesium.Matrix4.multiplyByPoint(enuFrame, local, new Cesium.Cartesian3());
+}
+
+function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pitchDeg) {
+  const altitudeMeters = altitudeFt * 0.3048;
+  const position = Cesium.Cartesian3.fromDegrees(lon, lat, altitudeMeters);
+  const headingEnd = headingEndpoint(lon, lat, altitudeMeters, headingDeg);
+  const color = colorForEntityId(entityId);
+
+  let entry = entities.get(entityId);
+  if (!entry) {
+    const point = viewer.entities.add({
+      position: position,
+      point: { pixelSize: 10, color: color, outlineColor: Cesium.Color.BLACK, outlineWidth: 1 },
+      label: {
+        text: entityId,
+        font: "12px sans-serif",
+        fillColor: color,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.TOP,
+        pixelOffset: new Cesium.Cartesian2(0, 8),
+      },
+    });
+    const headingLine = viewer.entities.add({
+      polyline: {
+        positions: [position, headingEnd],
+        width: 3,
+        material: color,
+        clampToGround: false,
+      },
+    });
+    entry = { point: point, headingLine: headingLine };
+    entities.set(entityId, entry);
+  } else {
+    entry.point.position = position;
+    entry.headingLine.polyline.positions = [position, headingEnd];
+  }
+  // bankDeg/pitchDeg are pushed already (see bridge.py's signature) for
+  // when Stage 1c's real models can actually display them - a point/
+  // line marker has no meaningful way to show bank/pitch on its own, so
+  // they're intentionally unused here rather than faked.
+}
+
+function onEntityRemoved(entityId) {
+  const entry = entities.get(entityId);
+  if (!entry) {
+    return;
+  }
+  viewer.entities.remove(entry.point);
+  viewer.entities.remove(entry.headingLine);
+  entities.delete(entityId);
+}
+
+new QWebChannel(qt.webChannelTransport, function (channel) {
+  const bridge = channel.objects.bridge;
+  bridge.entity_updated.connect(onEntityUpdated);
+  bridge.entity_removed.connect(onEntityRemoved);
+});

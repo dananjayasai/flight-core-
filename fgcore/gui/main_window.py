@@ -1313,6 +1313,14 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.set_aircraft_position(
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
         )
+        # 3D Map (Stage 1b) - same push-only-what-changed shape as the 2D
+        # map line right above; "sut" is the fixed entity id scene.js
+        # recognizes for coloring the main aircraft distinctly from
+        # emitters (see scene.js's colorForEntityId).
+        self._scene3d_panel.bridge.entity_updated.emit(
+            "sut", sample.latitude_deg, sample.longitude_deg, sample.altitude_ft,
+            sample.heading_deg, sample.roll_deg, sample.pitch_deg,
+        )
         if self._emitter_markers:
             self._emitters_panel.refresh(
                 compute_emitter_readings(
@@ -2237,6 +2245,7 @@ class MainWindow(QMainWindow):
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
+            self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
             self._emitter_identity_registry.release(marker_id)
             # Only remove the slot mapping if this emitter still owns it (a
             # later emitter could already have taken it over via the
@@ -3459,6 +3468,15 @@ class MainWindow(QMainWindow):
                 bank_deg,
                 last_update_rtt_ms=state.get("last_update_rtt_ms"),
                 data_age_sec=(time.time() - last_update_wall_time) if last_update_wall_time is not None else None,
+            )
+            # 3D Map (Stage 1b) - a thin push through Scene3DBridge, same
+            # "only push what changed" shape as everything else this tick
+            # already updates; scene.js keeps its own per-entity Cesium
+            # state in sync, nothing about emitter state lives in the 3D
+            # view itself.
+            self._scene3d_panel.bridge.entity_updated.emit(
+                f"emitter_{marker_id}", new_lat, new_lon, state["altitude_ft"], state["heading_deg"],
+                bank_deg, state["pitch_deg"],
             )
         if pending_marker_updates:
             self._marker_store.update_positions_batch(pending_marker_updates)

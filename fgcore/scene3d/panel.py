@@ -5,19 +5,24 @@ MainWindow already uses for full-size views that can't overlap (Qt's
 createWindowContainer docs: nothing can be drawn on top of an embedded
 foreign window, hence a toggle rather than a split).
 
-Stage 1a/1a+: embeds CesiumJS (via QWebEngineView) showing a globe with
-imagery, a small real terrain patch, and working camera controls. No
-entities, no Scene3DBridge yet - see architecture.md's staged build plan
-for what each later stage adds.
+Stage 1b: globe, imagery, a real terrain patch, and now live entities -
+Scene3DBridge (see bridge.py) is wired to the page via QWebChannel, and
+MainWindow pushes the SUT's telemetry and every emitter's position
+through it exactly the same way it already pushes to the 2D map. No
+Scene3DBridge.request_los_check implementation or custom models yet -
+see architecture.md's staged build plan for what each later stage adds.
 """
 
 import logging
 import os
 
 from PySide6.QtCore import QUrl
+from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+from fgcore.scene3d.bridge import Scene3DBridge
 
 _WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _INDEX_HTML_PATH = os.path.join(_WEB_DIR, "index.html")
@@ -82,6 +87,15 @@ class Scene3DPanel(QWidget):
         self._web_view.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True
         )
+
+        # The only Python<->JS contact surface (see bridge.py's own
+        # docstring) - registered under the name "bridge", which
+        # scene.js's QWebChannel setup looks up by that exact string.
+        self.bridge = Scene3DBridge(self)
+        self._web_channel = QWebChannel(self._web_view.page())
+        self._web_channel.registerObject("bridge", self.bridge)
+        self._web_view.page().setWebChannel(self._web_channel)
+
         self._web_view.load(QUrl.fromLocalFile(_INDEX_HTML_PATH))
 
         layout = QVBoxLayout(self)

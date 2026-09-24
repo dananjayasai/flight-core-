@@ -67,6 +67,11 @@
     <button id="zoomInButton" title="Zoom in">+</button>
     <button id="zoomOutButton" title="Zoom out">&minus;</button>
   </div>
+  <!-- Qt's own built-in resource, served from its compiled-in Qt
+       resources (qrc://) rather than a file this project ships -
+       confirmed this resolves automatically with no extra setup once
+       QWebChannel is used from the Python side (panel.py). -->
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
   <script src="scene.js"></script>
 </body>
 </html>
