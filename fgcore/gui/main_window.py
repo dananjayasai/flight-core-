@@ -81,6 +81,7 @@ from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
+from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
@@ -756,6 +757,12 @@ class MainWindow(QMainWindow):
         # either, the same hazard the recurring push guards against.
         self._last_aircraft_on_ground: bool | None = None
         self._last_aircraft_agl_ft: float | None = None
+        # MSL altitude/true airspeed (as opposed to the AGL/groundspeed
+        # already tracked above) - only needed to pre-fill the waypoint
+        # altitude/speed dialog with the aircraft's own current values, so
+        # accepting it unchanged preserves today's heading-only behavior.
+        self._last_aircraft_altitude_ft: float | None = None
+        self._last_aircraft_airspeed_kt: float | None = None
         # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
         # instead of every telemetry sample (10Hz by default) - a GA
         # aircraft's bearing to a distant target doesn't change fast enough
@@ -1287,6 +1294,8 @@ class MainWindow(QMainWindow):
         self._last_aircraft_groundspeed_kt = None
         self._last_aircraft_on_ground = None
         self._last_aircraft_agl_ft = None
+        self._last_aircraft_altitude_ft = None
+        self._last_aircraft_airspeed_kt = None
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -1316,6 +1325,8 @@ class MainWindow(QMainWindow):
         self._last_aircraft_groundspeed_kt = sample.groundspeed_kt
         self._last_aircraft_on_ground = sample.on_ground
         self._last_aircraft_agl_ft = sample.altitude_agl_ft
+        self._last_aircraft_altitude_ft = sample.altitude_ft
+        self._last_aircraft_airspeed_kt = sample.airspeed_kt
         # Real time between consecutive UDP packets actually arriving
         # (sample.received_at is stamped by UdpTelemetryWorker at the
         # moment recvfrom() returns - see models/telemetry.py), not an
@@ -2237,7 +2248,22 @@ class MainWindow(QMainWindow):
         it (self._waypoint_queue) instead of jumping the Navigation panel
         straight to it - _on_sample advances through the queue in order as
         each one is actually reached, so the displayed bearing/distance/
-        ETA always matches what the aircraft is really flying toward."""
+        ETA always matches what the aircraft is really flying toward.
+
+        Session 70: also asks (via WaypointTargetDialog) the altitude/
+        speed the SUT should fly to reach this waypoint - pre-filled with
+        its own current altitude/speed, so accepting unchanged keeps the
+        previous heading-only behavior. Cancelling the dialog adds no
+        waypoint at all, same as dismissing the right-click menu itself
+        would (matching MapPatternParamsDialog's own convention)."""
+        dialog = WaypointTargetDialog(
+            name, self._last_aircraft_altitude_ft, self._last_aircraft_airspeed_kt, self,
+        )
+        if dialog.exec() != QDialog.Accepted:
+            return
+        altitude_ft = dialog.altitude_ft()
+        speed_kt = dialog.speed_kt()
+
         marker = self._marker_store.add(MapMarker(kind=MarkerKind.WAYPOINT, name=name, lat=lat, lon=lon))
         self._refresh_markers()
         self._on_add_marker_to_route(lat, lon, name)
@@ -2245,9 +2271,9 @@ class MainWindow(QMainWindow):
             self._autopilot.set_route_active(True)
             self._route_manager_panel.set_route_active_ui(True)
         if self._active_target is None:
-            self._set_active_target(lat, lon, name, marker.id)
+            self._set_active_target(lat, lon, name, marker.id, altitude_ft=altitude_ft, speed_kt=speed_kt)
         else:
-            self._waypoint_queue.append((lat, lon, name, marker.id))
+            self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
 
     def _marker_name(self, marker_id: int) -> str:
         """Small shared lookup for pattern-event logging (database.py's
@@ -3918,7 +3944,15 @@ class MainWindow(QMainWindow):
         elif button is self._scene3d_view_button:
             self._flight_view_stack.setCurrentWidget(self._scene3d_panel)
 
-    def _set_active_target(self, lat: float, lon: float, name: str, marker_id: int | None = None) -> None:
+    def _set_active_target(
+        self,
+        lat: float,
+        lon: float,
+        name: str,
+        marker_id: int | None = None,
+        altitude_ft: float | None = None,
+        speed_kt: float | None = None,
+    ) -> None:
         """Sets the target the Navigation panel tracks progress toward -
         and actually the target the aircraft flies toward: engages Heading
         Bug mode here with an initial bearing (same set_axis_mode/
@@ -3937,17 +3971,24 @@ class MainWindow(QMainWindow):
         leaving a stale target line/state pointing at a marker that no
         longer exists.
 
+        altitude_ft/speed_kt (session 70, from WaypointTargetDialog): an
+        explicit per-waypoint target, applied via Altitude Hold/Speed Hold
+        REGARDLESS of whether the aircraft is already flying - unlike the
+        stationary-only fallback below, the whole point of asking for
+        these is commanding a real climb/descent/speed change en route to
+        this specific waypoint. None (the default, every other caller -
+        Route Manager airport destinations, the reconnect resync) keeps
+        the original behavior untouched.
+
         Heading Bug alone commands roll only - it never touches throttle
         or elevator, so a stationary aircraft correctly never goes
-        anywhere no matter how correct the heading math is. A plain
-        waypoint has no speed/altitude field of its own the way a pattern
-        does (nothing here to honor if the aircraft is already flying), so
-        Speed Hold/Altitude Hold are only engaged, at the same generic
-        defaults the Patterns tab itself defaults to, when the aircraft is
-        genuinely stationary/taxiing - mirroring the same stationary-speed
-        gate used for SUT patterns. An aircraft already flying somewhere
-        keeps its own real speed/altitude entirely untouched; only its
-        heading changes.
+        anywhere no matter how correct the heading math is. When no
+        explicit altitude_ft/speed_kt was given, Speed Hold/Altitude Hold
+        are only engaged, at the same generic defaults the Patterns tab
+        itself defaults to, when the aircraft is genuinely stationary/
+        taxiing - mirroring the same stationary-speed gate used for SUT
+        patterns. An aircraft already flying somewhere then keeps its own
+        real speed/altitude entirely untouched; only its heading changes.
 
         Also gated the same way _on_sample's own recurring heading push
         is: this method's own one-time initial engage needs the same
@@ -3980,20 +4021,37 @@ class MainWindow(QMainWindow):
                 self._autopilot.set_axis_mode(HEADING_LOCK_PATH, "", None, None)
                 self._autopilot_panel.set_mode_selection(HEADING_LOCK_PATH, "Off", 0.0)
                 self._flyto_heading_disengaged_for_ground = True
-            current_groundspeed_kt = self._last_aircraft_groundspeed_kt
-            if current_groundspeed_kt is None or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT:
-                speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
-                self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, DEFAULT_PATTERN_SPEED_KT)
-                self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", DEFAULT_PATTERN_SPEED_KT)
-                altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
-                self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, DEFAULT_PATTERN_ALTITUDE_FT)
-                self._autopilot.engage_kap140_altitude(DEFAULT_PATTERN_ALTITUDE_FT)
-                self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", DEFAULT_PATTERN_ALTITUDE_FT)
+            if altitude_ft is not None or speed_kt is not None:
+                if speed_kt is not None:
+                    speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+                    self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, speed_kt)
+                    self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", speed_kt)
+                if altitude_ft is not None:
+                    altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+                    self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, altitude_ft)
+                    self._autopilot.engage_kap140_altitude(altitude_ft)
+                    self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", altitude_ft)
                 self.statusBar().showMessage(
-                    f"{name}: also engaging Speed Hold ({DEFAULT_PATTERN_SPEED_KT:.0f} kt) and Altitude Hold "
-                    f"({DEFAULT_PATTERN_ALTITUDE_FT:.0f} ft) to get the stationary aircraft moving",
+                    f"{name}: flying at {speed_kt:.0f} kt / {altitude_ft:.0f} ft"
+                    if speed_kt is not None and altitude_ft is not None
+                    else f"{name}: target altitude/speed set",
                     8000,
                 )
+            else:
+                current_groundspeed_kt = self._last_aircraft_groundspeed_kt
+                if current_groundspeed_kt is None or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT:
+                    speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+                    self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, DEFAULT_PATTERN_SPEED_KT)
+                    self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", DEFAULT_PATTERN_SPEED_KT)
+                    altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+                    self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, DEFAULT_PATTERN_ALTITUDE_FT)
+                    self._autopilot.engage_kap140_altitude(DEFAULT_PATTERN_ALTITUDE_FT)
+                    self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", DEFAULT_PATTERN_ALTITUDE_FT)
+                    self.statusBar().showMessage(
+                        f"{name}: also engaging Speed Hold ({DEFAULT_PATTERN_SPEED_KT:.0f} kt) and Altitude Hold "
+                        f"({DEFAULT_PATTERN_ALTITUDE_FT:.0f} ft) to get the stationary aircraft moving",
+                        8000,
+                    )
 
     def _engage_fly_to_heading(self, bearing_deg: float) -> None:
         """Heading Bug mode is what actually makes a generic-autopilot

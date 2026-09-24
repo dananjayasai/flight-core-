@@ -7,6 +7,51 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70 continued 4) - Adding a waypoint now asks the SUT's target altitude/speed, and actually applies it
+
+Investigated first (a dedicated research pass) rather than assuming this
+was a small UI-only addition: confirmed there was no existing per-
+waypoint altitude/speed concept anywhere (`MapMarker` has no such field,
+`_active_target`/`_waypoint_queue` are bare `(lat, lon, name, marker_id)`
+tuples), and that `_set_active_target` only ever engaged Altitude Hold/
+Speed Hold at generic hardcoded defaults, and only when the aircraft was
+already genuinely stationary/taxiing - an already-flying aircraft kept
+whatever altitude/speed it had, untouched, no matter what a new waypoint
+said. So this needed real controller-logic work, not just a popup that
+collects two numbers cosmetically.
+
+**New**: `fgcore/gui/widgets/waypoint_target_dialog.py`'s
+`WaypointTargetDialog` - pops up on every "Add Waypoint Here" (map
+right-click), pre-filled with the aircraft's own current altitude/speed
+(tracked via two new fields, `_last_aircraft_altitude_ft`/`_last_aircraft_
+airspeed_kt`, alongside the AGL/groundspeed already tracked) so accepting
+it unchanged preserves the previous heading-only behavior. Cancelling
+adds no waypoint at all, matching `MapPatternParamsDialog`'s own
+established convention.
+
+**`_set_active_target`** gained optional `altitude_ft`/`speed_kt`
+parameters: when given (from the dialog), Altitude Hold/Speed Hold engage
+at THOSE values regardless of whether the aircraft is already flying -
+the whole point being a real climb/descent/speed change en route to this
+specific waypoint, not just "get a parked aircraft moving." Every
+existing caller (Route Manager airport destinations, the reconnect
+resync) passes nothing and keeps the exact original stationary-only
+fallback behavior, verified unchanged by a dedicated test.
+
+**`_waypoint_queue`** widened to also carry each queued waypoint's own
+altitude/speed (`(lat, lon, name, marker_id, altitude_ft, speed_kt)`), so
+a second/third waypoint added while one's already active applies its OWN
+values once it becomes active, not the first waypoint's.
+
+Verified with real tests: adding a waypoint while the aircraft is already
+flying fast (not stationary) engages Altitude/Speed Hold at the dialog's
+own values (the actual gap this closes); a queued second waypoint carries
+its own distinct altitude/speed through to when it becomes active;
+existing callers with no explicit altitude/speed are provably unaffected
+in both the flying and stationary cases.
+
+---
+
 ## 2026-09-24 (session 70 continued 3) - Axis triad now follows the SUT, plus X/Y/Z camera-snap buttons
 
 User asked what to do about the axis triad (fixed far from the aircraft,

@@ -312,14 +312,22 @@ selected** - a compact transport bar (only live once a session is loaded):
   and they can't be accidentally deleted via the map's right-click "Remove"
   (that's reserved for markers you've actually placed).
 - **Right-click anywhere on the map** for:
-  - **Add Waypoint Here** - names the point, adds it as a marker, appends
-    it to the Route Manager's route, and activates the route
-    automatically - the aircraft heads there on its own, no separate
-    "Activate Route" click needed. Adding a second (or third, ...)
-    waypoint while the aircraft is still flying toward an earlier one
-    doesn't jump the Navigation panel to the new one - it queues, and the
-    panel automatically advances to each one in the order you added them,
-    as each is actually reached.
+  - **Add Waypoint Here** - names the point, then (session 70) asks the
+    altitude/speed you want the aircraft to fly to reach it - pre-filled
+    with its current altitude/speed, so clicking OK unchanged keeps the
+    old heading-only behavior; changing either field actually commands a
+    real climb/descent/speed change via Altitude Hold/Speed Hold, even if
+    the aircraft is already airborne and moving (previously Speed/
+    Altitude Hold only ever engaged automatically if the aircraft was
+    still stationary on the ground). Clicking Cancel adds no waypoint at
+    all. Once confirmed, it's added as a marker, appended to the Route
+    Manager's route, and the route activates automatically - the aircraft
+    heads there on its own, no separate "Activate Route" click needed.
+    Adding a second (or third, ...) waypoint while the aircraft is still
+    flying toward an earlier one doesn't jump the Navigation panel to the
+    new one - it queues (each with its own altitude/speed remembered),
+    and the panel automatically advances to each one in the order you
+    added them, as each is actually reached.
   - **Add Emitter** submenu - **Static**, **Airborne**, **Marine**, or
     **Ship**. All four show up as map markers and in the Emitters tab with
     live range/Angle of Arrival relative to your aircraft. **Airborne**
