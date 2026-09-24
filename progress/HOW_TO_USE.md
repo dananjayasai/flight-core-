@@ -211,11 +211,22 @@ currently looking, so navigating somewhere else first and then clicking
 X/Y/Z looks along that axis from there, not back at a fixed "start
 point."
 
+**Session 71: real line-of-sight lines.** Every placed emitter now draws
+a dashed line to the SUT once both have a known position - **green means
+visible, red means terrain is blocking the line** (real Az-El horizon-
+mask/terrain math against the actual Delhi elevation data, not a
+straight-line-distance guess). Updates about once a second (real terrain
+sampling per pair - no benefit updating faster than you can read it).
+Ground/marine/ship emitters use each one's own detection mast height
+(set in the "Add Emitter" dialog); airborne emitters use their live
+altitude. Outside the Delhi validation patch (no real terrain there yet),
+this falls back to always-visible rather than guessing. This first pass
+only checks SUT-vs-each-emitter, not emitter-vs-emitter - a tracked
+follow-up, not an oversight.
+
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of
-the dot/line markers, and the real line-of-sight engine - Az-El horizon
-masks and colored access/no-access lines between entities - which is
-scoped and written up in architecture.md but not yet built.
+the dot/line markers.
 
 **Needs internet the first time it's opened each app run** - the 3D
 engine (CesiumJS) currently loads from an online CDN rather than being

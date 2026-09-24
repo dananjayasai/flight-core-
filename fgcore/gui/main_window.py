@@ -83,6 +83,8 @@ from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
+from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
+from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -185,6 +187,17 @@ _MARKER_POSITION_PERSIST_INTERVAL_SEC = 1.0
 # actually recomputed, rather than every single airborne-emitter tick -
 # see its own call site's comment for the profiling that justified this.
 _CROSS_REFERENCE_REFRESH_INTERVAL_SEC = 1.0
+# How often the SUT-vs-each-emitter line-of-sight check (fgcore.los.engine)
+# is recomputed - same reasoning/cadence as _CROSS_REFERENCE_REFRESH_
+# INTERVAL_SEC above: real terrain sampling per pair, no benefit to a
+# human (or the 3D view's own colored lines) from updating faster than
+# once a second.
+_LOS_CHECK_INTERVAL_SEC = 1.0
+# Used as an emitter's absolute height (meters, MSL-ish) when it sits
+# outside real terrain coverage - matches architecture.md's own "STK
+# simple mode" (flat ground at the facility's own altitude): mast_height_
+# agl_m alone, since there's no real ground elevation to add it to.
+_LOS_DEFAULT_MAST_HEIGHT_M = 10.0
 # _log_emitter_snapshot's throttle skips logging an emitter whose state is
 # unchanged since its last snapshot, but forces one anyway at least this
 # often even when nothing changed - bounds how long an idle span can go
@@ -733,6 +746,18 @@ class MainWindow(QMainWindow):
         # recomputed - see _CROSS_REFERENCE_REFRESH_INTERVAL_SEC's own
         # comment. 0.0 so the very first tick always refreshes it.
         self._last_cross_reference_refresh_time = 0.0
+        # Loaded once, lazily, the first time a LOS check actually needs
+        # it (not eagerly in __init__) - False (not None) once a load has
+        # been attempted, so a missing/corrupt grid file is retried at
+        # most once per session rather than every single tick forever.
+        self._elevation_grid: ElevationGrid | None = None
+        self._elevation_grid_load_attempted = False
+        # One AzElMask per fixed ground/marine/ship emitter, keyed by
+        # marker_id - built once (see _get_az_el_mask) since those
+        # emitters never move, not recomputed every LOS check the way a
+        # straight-line check against a moving airborne emitter has to be.
+        self._az_el_masks: dict[int, AzElMask] = {}
+        self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
         # reloaded from MarkerStore - see _refresh_markers()'s call site
         # in _on_airborne_emitter_tick for why this is throttled to
@@ -2275,6 +2300,78 @@ class MainWindow(QMainWindow):
         else:
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
 
+    def _get_elevation_grid(self) -> ElevationGrid | None:
+        """Lazily loaded (not eagerly in __init__, since most sessions may
+        never place a ground emitter needing it) - attempted at most once
+        per session (self._elevation_grid_load_attempted) so a missing/
+        corrupt grid file doesn't retry the same failing disk read on
+        every single LOS check forever."""
+        if self._elevation_grid is None and not self._elevation_grid_load_attempted:
+            self._elevation_grid_load_attempted = True
+            try:
+                self._elevation_grid = ElevationGrid(DEFAULT_ELEVATION_GRID_PATH)
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not load elevation grid for line-of-sight checks: %s", exc)
+        return self._elevation_grid
+
+    def _get_az_el_mask(self, marker: MapMarker, elevation_grid: ElevationGrid) -> AzElMask:
+        """One mask per marker_id, built once and cached forever - ground/
+        marine/ship emitters never move once placed (only EMITTER_AIRBORNE
+        does - see MarkerKind's own docstring), and marker_id is never
+        reused (SQLite AUTOINCREMENT), so there's no staleness risk in
+        never invalidating this cache."""
+        mask = self._az_el_masks.get(marker.id)
+        if mask is None:
+            has_ground = elevation_grid.has_coverage(marker.lat, marker.lon)
+            ground_height_m = elevation_grid.height_m(marker.lat, marker.lon) if has_ground else 0.0
+            mast_height_m = (
+                marker.mast_height_agl_m if marker.mast_height_agl_m is not None else _LOS_DEFAULT_MAST_HEIGHT_M
+            )
+            mask = AzElMask(marker.lat, marker.lon, ground_height_m + mast_height_m, elevation_grid)
+            self._az_el_masks[marker.id] = mask
+        return mask
+
+    def _update_los_readings(self) -> None:
+        """SUT-vs-each-emitter line-of-sight (fgcore.los.engine), throttled
+        to _LOS_CHECK_INTERVAL_SEC (called from _on_airborne_emitter_tick,
+        same as the Cross-Reference table's own throttle - see that call
+        site's comment for the profiling reasoning this mirrors). Ground/
+        marine/ship emitters use a cached AzElMask (STK's own technique -
+        see architecture.md); airborne emitters use a straight-line
+        terrain check since neither side is a fixed facility a mask would
+        suit. Pushed to the 3D view via Scene3DBridge.access_updated so
+        the colored access/no-access lines there stay in sync with what
+        this actually computes, not recomputed independently in JS."""
+        if self._last_aircraft_position is None or self._last_aircraft_altitude_ft is None:
+            return
+        elevation_grid = self._get_elevation_grid()
+        if elevation_grid is None:
+            return
+        sut_lat, sut_lon = self._last_aircraft_position
+        sut_height_m = self._last_aircraft_altitude_ft * 0.3048
+        for marker in self._emitter_markers:
+            if marker.id is None:
+                continue
+            entity_id = f"emitter_{marker.id}"
+            if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+                state = self._airborne_emitter_state.get(marker.id)
+                if state is None:
+                    continue
+                # state["altitude_ft"] is already this emitter's real
+                # rendered altitude (see _on_airborne_emitter_tick's own
+                # bridge.entity_updated push) - used directly, not added
+                # to any ground elevation.
+                emitter_height_m = state["altitude_ft"] * 0.3048
+                reading = check_access_straight_line(
+                    sut_lat, sut_lon, sut_height_m, state["lat"], state["lon"], emitter_height_m, elevation_grid,
+                )
+            else:
+                mask = self._get_az_el_mask(marker, elevation_grid)
+                reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+            self._scene3d_panel.bridge.access_updated.emit(
+                "sut", entity_id, reading.visible, reading.elevation_deg, reading.azimuth_deg, reading.slant_range_km,
+            )
+
     def _marker_name(self, marker_id: int) -> str:
         """Small shared lookup for pattern-event logging (database.py's
         pattern_events.source_name), so a stopped/removed emitter's
@@ -2358,6 +2455,8 @@ class MainWindow(QMainWindow):
         # _refresh_markers) - a harmless no-op for any marker id that was
         # never added as a 3D entity (waypoints/destinations/airports).
         self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
+        self._scene3d_panel.bridge.access_cleared.emit("sut", f"emitter_{marker_id}")
+        self._az_el_masks.pop(marker_id, None)
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
         # kind, not just airborne) is keyed by marker_id, so it needs
@@ -3625,6 +3724,13 @@ class MainWindow(QMainWindow):
                 compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
             )
             self._last_cross_reference_refresh_time = now
+        # SUT-vs-each-emitter line-of-sight (fgcore.los.engine) - same
+        # throttle reasoning as the Cross-Reference table just above (real
+        # terrain sampling per emitter, no benefit from doing it faster
+        # than once a second).
+        if now - self._last_los_check_time >= _LOS_CHECK_INTERVAL_SEC:
+            self._update_los_readings()
+            self._last_los_check_time = now
         # _refresh_markers() reloads every marker from MarkerStore and
         # invalidates MapView's cached static layer (background/graticule/
         # markers, all baked into one QPixmap - see map_view.py's own

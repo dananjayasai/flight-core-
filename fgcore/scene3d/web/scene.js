@@ -477,9 +477,69 @@ function updateRangeCircle(entityId) {
   }
 }
 
+// -- Stage 1d: line-of-sight access lines --------------------------------
+// One colored polyline per tracked (entityIdA, entityIdB) pair, pushed
+// from MainWindow._update_los_readings (fgcore.los.engine) - this file
+// does no LOS math of its own, only renders what Python already computed
+// (same "thin relay" principle as everything else in this bridge). The
+// line's own endpoints are a CallbackProperty tracking both entities'
+// CURRENT animated position every frame, so it stays visually attached
+// to both as they move smoothly between the ~once-a-second access
+// recomputations - only the color/dashing changes when a fresh
+// access_updated arrives, not the line's positions.
+const losLines = new Map(); // "entityIdA|entityIdB" -> { line }
+
+function losLineKey(entityIdA, entityIdB) {
+  return entityIdA + "|" + entityIdB;
+}
+
+function currentEntityPosition(entityId) {
+  const entry = entities.get(entityId);
+  if (!entry || !entry.point) {
+    return null;
+  }
+  return evalAnimatedPosition(entry, performance.now());
+}
+
+function onAccessUpdated(entityIdA, entityIdB, visible, elevationDeg, azimuthDeg, slantRangeKm) {
+  const key = losLineKey(entityIdA, entityIdB);
+  let entry = losLines.get(key);
+  const color = visible ? Cesium.Color.LIME : Cesium.Color.RED;
+  if (!entry) {
+    const line = viewer.entities.add({
+      polyline: {
+        positions: new Cesium.CallbackProperty(function () {
+          const posA = currentEntityPosition(entityIdA);
+          const posB = currentEntityPosition(entityIdB);
+          return posA && posB ? [posA, posB] : [];
+        }, false),
+        width: 2,
+        material: new Cesium.PolylineDashMaterialProperty({ color: color, dashLength: 12.0 }),
+        clampToGround: false,
+      },
+    });
+    entry = { line: line };
+    losLines.set(key, entry);
+  } else {
+    entry.line.polyline.material = new Cesium.PolylineDashMaterialProperty({ color: color, dashLength: 12.0 });
+  }
+}
+
+function onAccessCleared(entityIdA, entityIdB) {
+  const key = losLineKey(entityIdA, entityIdB);
+  const entry = losLines.get(key);
+  if (!entry) {
+    return;
+  }
+  viewer.entities.remove(entry.line);
+  losLines.delete(key);
+}
+
 new QWebChannel(qt.webChannelTransport, function (channel) {
   const bridge = channel.objects.bridge;
   bridge.entity_updated.connect(onEntityUpdated);
   bridge.entity_removed.connect(onEntityRemoved);
   bridge.emitter_style_updated.connect(onEmitterStyleUpdated);
+  bridge.access_updated.connect(onAccessUpdated);
+  bridge.access_cleared.connect(onAccessCleared);
 });

@@ -21,6 +21,16 @@ class Scene3DBridge(QObject):
     emitter_style_updated = Signal(str, str, float)
     # (marker_kind_name, model_path) - Stage 1c, not used yet.
     model_assignment_changed = Signal(str, str)
+    # Stage 1d (line-of-sight): (entity_id_a, entity_id_b, visible,
+    # elevation_deg, azimuth_deg, slant_range_km) - mirrors
+    # fgcore.los.engine.AccessReading, pushed from MainWindow's own
+    # throttled LOS check (see _LOS_CHECK_INTERVAL_SEC) rather than
+    # computed here or in JS - this bridge stays a thin relay, same as
+    # entity_updated/emitter_style_updated above.
+    access_updated = Signal(str, str, bool, float, float, float)
+    # entity_id_a - the SUT/emitter pair is no longer being tracked (one
+    # side removed) - scene.js should remove any drawn access line for it.
+    access_cleared = Signal(str, str)
 
     # JS -> Python. Stage 1d (line-of-sight) - stubbed for now so the
     # bridge's JS-facing shape is already stable before that work starts.

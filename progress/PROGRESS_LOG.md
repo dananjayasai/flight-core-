@@ -7,6 +7,57 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 71 continued 2) - Slice B complete: the LOS engine is wired in and rendering live in the 3D view
+
+Finishes what session 71's earlier entries started - the standalone,
+verified LOS engine now actually runs in the live app and draws colored
+lines in the 3D view, not just existing as tested-in-isolation code.
+
+**`Scene3DBridge`** gained `access_updated(entity_id_a, entity_id_b,
+visible, elevation_deg, azimuth_deg, slant_range_km)` (mirrors
+`fgcore.los.engine.AccessReading`) and `access_cleared(entity_id_a,
+entity_id_b)` for when a tracked pair stops being tracked (an emitter
+removed) - same thin-relay principle as every other bridge signal.
+
+**`MainWindow._update_los_readings`**, called from the airborne-emitter
+tick and throttled to once a second (`_LOS_CHECK_INTERVAL_SEC`, same
+reasoning/cadence as the existing Cross-Reference table's own throttle -
+real terrain sampling per pair, no benefit updating faster than a human
+can read): computes SUT-vs-every-emitter access. Ground/marine/ship
+emitters get a cached `AzElMask` (`_get_az_el_mask` - built once per
+marker_id and never invalidated, since those emitters never move once
+placed and marker ids are never reused); airborne emitters get the
+straight-line terrain check every time, since they're always moving.
+`_get_elevation_grid` loads the real Delhi `.npz` lazily, once, with a
+one-shot warning (not a crash or a retry-every-tick loop) if it's ever
+missing/corrupt. Removing an emitter now also emits `access_cleared` and
+drops its cached mask.
+
+**`scene.js`** renders one dashed polyline per tracked pair - green when
+visible, red when occluded - whose endpoints are a `CallbackProperty`
+tracking both entities' own live (already-smoothed) positions every
+frame, so the line itself stays visually attached and smooth between the
+~once-a-second color/data updates rather than only moving in sync with
+those.
+
+**Scope note, not yet covered**: this pass is SUT-vs-each-emitter only,
+not full pairwise (emitter-vs-emitter) LOS - matches how
+`compute_emitter_readings` (SUT-vs-emitter) already existed separately
+from `compute_emitter_cross_readings` (emitter-vs-emitter) before this;
+a natural, deliberately deferred follow-up, not an oversight.
+
+**Verified end-to-end with real tests** against the real committed
+Delhi data: confirmed a real `access_updated` signal reaches the bridge
+with sensible values (a 5000ft SUT a few km from a 20m-mast ground
+emitter reads visible, as it should); confirmed the 3D view actually
+creates a green polyline entity between the two real (smoothed) entity
+positions; confirmed removing the emitter both clears its LOS tracking
+Python-side (`access_cleared`) and removes the drawn line in the 3D view.
+Full existing regression suite (Stage 1a/1b, emitter rings, smooth
+motion, no-JS-errors) re-run clean.
+
+---
+
 ## 2026-09-24 (session 71 continued) - The real LOS engine's core math, verified against actual Delhi terrain data
 
 First layer of Slice B (colored line-of-sight in the 3D view). Not
