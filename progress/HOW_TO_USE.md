@@ -202,8 +202,14 @@ the aircraft actually is (before your first telemetry sample arrives
 each run, it still shows there as a sensible default). Two new buttons,
 **X** / **Y** / **Z**, sit at the top-right of the 3D view next to the
 zoom controls - click one to snap the camera to look straight along that
-axis (X = face east, Y = face north, Z = straight down), centered on the
-SUT, instead of hunting for the angle by hand with mouse-drag orbit.
+axis (X = face east, Y = face north, Z = straight down), instead of
+hunting for the angle by hand with mouse-drag orbit. **Fixed same
+session**: these buttons initially always pivoted on the SUT (or the
+fixed Delhi point before the SUT existed) no matter where you'd actually
+navigated/zoomed the camera to - now they pivot on wherever you're
+currently looking, so navigating somewhere else first and then clicking
+X/Y/Z looks along that axis from there, not back at a fixed "start
+point."
 
 **Not there yet, by design** (see architecture.md's staged build plan for
 what's coming): real 3D aircraft models (custom or default) instead of

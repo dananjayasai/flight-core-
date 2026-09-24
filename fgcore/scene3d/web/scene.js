@@ -193,23 +193,36 @@ const axisTriad = createAxisTriad(Cesium.Cartesian3.fromDegrees(TERRAIN_VALIDATI
 // -- Camera view-snap buttons ---------------------------------------------
 // Scroll/drag-to-orbit works but needs trial and error to land on a clean
 // axis-aligned view. These jump straight to looking along the East/
-// North/Up axis, centered on the SUT once it exists (falls back to the
-// terrain validation point before any telemetry has arrived, same as the
-// triad above). camera.lookAt + immediately releasing the transform lock
-// (lookAtTransform(IDENTITY)) is the standard Cesium pattern for "snap to
-// this view, then hand normal orbit/zoom control back to the user" -
-// without releasing it, mouse orbit afterward would stay locked relative
-// to this one target instead of behaving normally again.
-function currentTriadOrigin() {
-  const sutEntry = entities.get("sut");
-  if (sutEntry && sutEntry.point) {
-    return evalAnimatedPosition(sutEntry, performance.now());
+// North/Up axis - pivoting on wherever the camera is CURRENTLY looking
+// (see cameraViewCenter below), not the SUT or a fixed point, so
+// navigating/zooming somewhere else and then clicking X/Y/Z looks along
+// that axis from there instead of yanking the view back to a "start
+// point" every time (a real bug: this used to always pivot on the SUT,
+// or the fixed terrain-validation point before the SUT existed,
+// regardless of where you'd actually navigated to). camera.lookAt +
+// immediately releasing the transform lock (lookAtTransform(IDENTITY)) is
+// the standard Cesium pattern for "snap to this view, then hand normal
+// orbit/zoom control back to the user" - without releasing it, mouse
+// orbit afterward would stay locked relative to this one target instead
+// of behaving normally again.
+function cameraViewCenter() {
+  const canvas = viewer.scene.canvas;
+  const screenCenter = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+  const picked = viewer.camera.pickEllipsoid(screenCenter, viewer.scene.globe.ellipsoid);
+  if (picked) {
+    return picked;
   }
-  return Cesium.Cartesian3.fromDegrees(TERRAIN_VALIDATION_CENTER.lon, TERRAIN_VALIDATION_CENTER.lat, 0);
+  // The camera can be tilted such that screen-center points off into
+  // space above the horizon, with no ellipsoid intersection at all -
+  // falls back to directly below the camera's own current position
+  // rather than an arbitrary fixed point, so the view still pivots
+  // somewhere near where you've actually navigated to.
+  const carto = viewer.camera.positionCartographic;
+  return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, 0);
 }
 
 function snapCameraToAxis(headingDeg, pitchDeg) {
-  const origin = currentTriadOrigin();
+  const origin = cameraViewCenter();
   const range = AXIS_LENGTH_METERS * 3.0;
   viewer.camera.lookAt(
     origin,

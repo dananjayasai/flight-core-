@@ -7,6 +7,35 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-24 (session 70 continued 5) - Real bug: axis-snap buttons reset the view to a fixed point instead of pivoting where you'd navigated to
+
+**User report**: "the x, y and z axis shouldn't keep resetting back to
+start point it should be able to see x axis from where we are zoomed at
+in the map."
+
+**Real cause**: `snapCameraToAxis` pivoted on `currentTriadOrigin()`,
+which always returned the SUT's position (or the fixed Delhi terrain-
+validation point before the SUT existed) - completely ignoring wherever
+the camera had actually been navigated/zoomed to. Clicking X/Y/Z always
+yanked the view back to one of those two fixed points instead of looking
+along that axis from where you currently were.
+
+**Fix**: replaced it with `cameraViewCenter()`, which ray-casts from the
+screen center through the camera's current view to the ellipsoid
+(`camera.pickEllipsoid`) to find the ground point actually being looked
+at right now - falling back to directly below the camera's own position
+only if that pick fails entirely (camera tilted up past the horizon,
+nothing to intersect).
+
+**Verified with a real test** deliberately designed to catch the exact
+old bug: navigated the camera to Mumbai (~72.8E/19.0N, far from Delhi and
+with no SUT entity created at all), clicked the Z button, and confirmed
+the camera ended up back over Mumbai - with an explicit assertion ruling
+out the old fixed Delhi point as the pivot, not just checking *a*
+plausible-looking result.
+
+---
+
 ## 2026-09-24 (session 70 continued 4) - Adding a waypoint now asks the SUT's target altitude/speed, and actually applies it
 
 Investigated first (a dedicated research pass) rather than assuming this
