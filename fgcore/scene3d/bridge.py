@@ -6,6 +6,7 @@ positions through it exactly the same way it already pushes them to the
 Cesium.Entity map in sync with whatever it's told.
 """
 
+import json
 from PySide6.QtCore import QObject, Signal, Slot
 
 
@@ -19,8 +20,26 @@ class Scene3DBridge(QObject):
     # via MainWindow._refresh_markers) than position does. range_km <= 0
     # means "no ring" (kind has no configured range).
     emitter_style_updated = Signal(str, str, float)
-    # (marker_kind_name, model_path) - Stage 1c, not used yet.
-    model_assignment_changed = Signal(str, str)
+    # Stage 1c: (kind_name, model_path, scale). kind_name matches
+    # Scene3DActorKind's member NAME (e.g. "SUT", "EMITTER_STATIC") - the
+    # same convention emitter_style_updated already uses for MarkerKind
+    # (marker.kind.name, not .value - see main_window.py's
+    # _refresh_markers), so scene.js's existing per-kind lookups extend
+    # naturally rather than needing a second naming convention.
+    model_assignment_changed = Signal(str, str, float)
+
+    # JS -> Python: a model failed to load client-side in Cesium (e.g. bad
+    # geometry Cesium itself rejects, even though it passed Python's own
+    # format validation in model_manager.py) - surfaces the failure back
+    # to whichever ModelAssignmentDialog triggered the import, instead of
+    # it silently vanishing into the browser's own JS console.
+    model_load_failed = Signal(str, str)  # (kind_name, error_message)
+
+    # Set by MainWindow to self._model_manager.list_assignments (a
+    # zero-arg callable) - mirrors the existing "inject a read-only state
+    # provider, avoid a hard import dependency" pattern already used
+    # elsewhere in this codebase (e.g. patterns_panel.py's own provider).
+    model_assignments_provider = None
     # Stage 1d (line-of-sight): (entity_id_a, entity_id_b, visible,
     # elevation_deg, azimuth_deg, slant_range_km) - mirrors
     # fgcore.los.engine.AccessReading, pushed from MainWindow's own
@@ -37,3 +56,22 @@ class Scene3DBridge(QObject):
     @Slot(str, str, result=str)
     def request_los_check(self, entity_id_a: str, entity_id_b: str) -> str:
         return ""
+
+    @Slot(str, str)
+    def report_model_load_error(self, kind_name: str, message: str) -> None:
+        self.model_load_failed.emit(kind_name, message)
+
+    @Slot(result=str)
+    def get_all_model_assignments(self) -> str:
+        """JSON-encoded [{"kind": "SUT", "model_path": "...", "scale": 1.0}, ...].
+        Called once by scene.js right after its own QWebChannel connects,
+        so the 3D view's initial models don't depend on winning a race
+        against MainWindow's own startup state (which could be pushed
+        before or after JS's channel callback actually runs - QWebChannel
+        connection is asynchronous on both sides)."""
+        if self.model_assignments_provider is None:
+            return "[]"
+        assignments = self.model_assignments_provider()
+        return json.dumps(
+            [{"kind": a.kind.name, "model_path": a.model_path, "scale": a.scale} for a in assignments]
+        )
