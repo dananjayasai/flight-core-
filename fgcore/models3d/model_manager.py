@@ -65,7 +65,8 @@ def _validate_glb(path: Path) -> None:
     except json.JSONDecodeError as exc:
         raise InvalidModelError(f"malformed .glb: JSON chunk is not valid JSON: {exc}") from exc
 
-    if not isinstance(gltf, dict) or not isinstance(gltf.get("meshes"), list):
+    meshes = gltf.get("meshes") if isinstance(gltf, dict) else None
+    if not isinstance(meshes, list) or not meshes:
         raise InvalidModelError("glTF file has no meshes - nothing to render")
 
 
