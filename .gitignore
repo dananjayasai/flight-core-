@@ -13,4 +13,14 @@ flightgear_logs.sqlite3
 flightgear_logs.sqlite3-shm
 flightgear_logs.sqlite3-wal
 .claude/settings.local.json
+# Full git worktree checkouts Claude Code creates for isolated agent runs -
+# each is a complete copy of the repo (including fgcore/data's tile cache),
+# not something to version alongside the real project.
+.claude/worktrees/
 .vscode/
+# graphify: machine-specific pointers (absolute interpreter/root paths) and
+# the regenerable extraction cache - graph.json/graph.html/GRAPH_REPORT.md
+# are the real deliverables and ARE committed.
+graphify-out/.graphify_python
+graphify-out/.graphify_root
+graphify-out/cache/
