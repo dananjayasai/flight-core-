@@ -92,6 +92,13 @@ CREATE TABLE IF NOT EXISTS map_markers (
     mast_height_agl_m REAL
 );
 
+CREATE TABLE IF NOT EXISTS model_assignments (
+    kind TEXT PRIMARY KEY,
+    model_path TEXT NOT NULL,
+    scale REAL NOT NULL DEFAULT 1.0,
+    is_default INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS map_background (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     image_path TEXT NOT NULL,
@@ -364,6 +371,33 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m FROM map_markers ORDER BY id"
+    ).fetchall()
+
+
+def upsert_model_assignment(
+    conn: sqlite3.Connection, kind: str, model_path: str, scale: float, is_default: bool
+) -> None:
+    """Inserts a new model_assignments row, or updates the existing one for
+    this kind - a kind always has at most one row (PRIMARY KEY), so this
+    is the only write path callers need (no separate insert/update)."""
+    conn.execute(
+        "INSERT INTO model_assignments (kind, model_path, scale, is_default) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(kind) DO UPDATE SET model_path = excluded.model_path, "
+        "scale = excluded.scale, is_default = excluded.is_default",
+        (kind, model_path, scale, int(is_default)),
+    )
+    conn.commit()
+
+
+def delete_model_assignment(conn: sqlite3.Connection, kind: str) -> None:
+    conn.execute("DELETE FROM model_assignments WHERE kind = ?", (kind,))
+    conn.commit()
+
+
+def list_model_assignments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT kind, model_path, scale, is_default FROM model_assignments ORDER BY kind"
     ).fetchall()
 
 
