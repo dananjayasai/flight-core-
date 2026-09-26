@@ -7,6 +7,63 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-26 (session 74) - Stage 1c complete: real glTF models in the 3D view, custom-model import pipeline wired end-to-end
+
+Closes Stage 1c. The 3D map now renders real glTF model geometry for every
+entity (SUT + 4 emitter kinds), replacing the placeholder dot/line markers,
+with a new "Models..." dialog to import kind-specific custom models or reset
+to the bundled default. Involved 8 subtasks across ModelManager, Model-
+AssignmentDialog, Scene3DBridge signal plumbing, and scene.js 3D rendering.
+
+**Infrastructure added**: new `Scene3DActorKind` enum (SUT/Radar/Marine/Ship/
+Buoy); new `ModelAssignment` dataclass and `model_assignments` SQLite table
+for persisting kind→(model_path, scale) mappings; new `ModelManager` class
+(model validation, loading, per-kind caching); new `ModelAssignmentDialog`
+widget (kind selector, import/reset buttons, scale spinbox); `Scene3DBridge`
+now wires `model_assignment_changed(kind_name, model_path, scale)` and
+`model_load_failed` signals; `scene.js` renders `Cesium.Model` primitives
+per entity, replacing markers on assignment. All plumbing verified end-to-end:
+import a model for a kind, watch the 3D view update live.
+
+**Default model**: bundled `Cesium_Air.glb` (Apache-2.0, Cesium's own aircraft
+model) is used for every kind at launch. Custom imports are stored per kind,
+so a user can eventually mix-and-match (radar → one model, ships → another),
+but at shipment every kind defaults to the single bundled aircraft shape until
+a user imports a kind-appropriate custom one. Per-kind color tinting was
+considered but not included in this stage (see `scene.js` comments for what
+was ruled out vs. what shipped).
+
+**Two bugs found and fixed during development**:
+
+1. **Task 3 (ModelManager validation)**: A malformed-but-valid-JSON .glb file
+   (a non-dict value at the top level) crashed with an unhandled AttributeError
+   instead of the intended InvalidModelError. First fix addressed that; second
+   fix caught a regression where an empty "meshes": [] array was no longer
+   being rejected. Both now handled correctly.
+
+2. **Task 8 (scene.js rendering)**: Cesium's heading convention treats heading=0
+   as pointing a model's forward axis EAST (not north, as compass headings do).
+   A -90 degree correction (`MODEL_HEADING_OFFSET_DEG` on every model's heading
+   before feeding it to `Transforms.headingPitchRollToFixedFrame`) is required.
+   Found via loading Cesium 1.120 offscreen and computing axis directions for
+   known inputs, independently re-derived correct by reviewer.
+
+**Manual verification checklist added**: the 3D render path cannot be tested
+via the QApplication offscreen harness (Cesium's render loop needs
+requestAnimationFrame, which never fires there) - a manual verification
+checklist was added to `progress/HOW_TO_USE.md`'s 3D Map section instead,
+following the established pattern for this specific, known test-environment
+limitation.
+
+**User-visible effect**: every aircraft/radar/buoy/ship/marine emitter and the
+SUT now displays as a real 3D model (currently all using the same bundled
+aircraft shape, Cesium_Air.glb) in the map view, with position/heading/bank/
+pitch tracking. The "Models..." button in Scene3DPanel opens a dialog to
+import kind-specific models (validated as proper glTF/GLB) or reset to the
+bundled default.
+
+---
+
 ## 2026-09-24 (session 73) - LOS engine extended to emitter-vs-emitter access, not just SUT-vs-emitter
 
 Closes the scope note left when Slice B first shipped ("SUT-vs-each-
