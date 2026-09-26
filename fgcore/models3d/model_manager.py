@@ -15,6 +15,9 @@ from pathlib import Path
 from fgcore.flightlog import database
 from fgcore.models3d.model_assignment import ModelAssignment, Scene3DActorKind
 
+# fgcore/models3d/model_manager.py -> repo root. model_assignments.model_path
+# is stored relative to this (the spec's "relative to the repo root").
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULTS_DIR = Path(__file__).resolve().parent / "defaults"
 _CUSTOM_DIR = Path(__file__).resolve().parent / "custom"
 
@@ -70,16 +73,47 @@ def _validate_glb(path: Path) -> None:
         raise InvalidModelError("glTF file has no meshes - nothing to render")
 
 
+def _to_stored_path(absolute_path: Path) -> str:
+    """Absolute on-disk path -> the repo-relative POSIX string actually
+    persisted in model_assignments.model_path (per the spec). Never
+    stores this machine's absolute directory layout, so moving/renaming
+    the project folder doesn't break every persisted row."""
+    return Path(absolute_path).resolve().relative_to(_REPO_ROOT).as_posix()
+
+
+def _resolve_row_path(row) -> str:
+    """A model_assignments row -> the absolute path to hand Cesium. A
+    default row always resolves to _DEFAULT_MODEL_PATH directly - its
+    stored model_path is informational only and never trusted, so the
+    default-vs-custom distinction rests solely on the is_default flag,
+    not on string equality against an absolute path. A custom row's
+    stored path is repo-relative; an absolute one (written by an early
+    Stage 1c dev build, before paths were made relative) is still
+    honoured as-is rather than silently dropped."""
+    if row["is_default"]:
+        return _DEFAULT_MODEL_PATH
+    stored = Path(row["model_path"])
+    return str(stored if stored.is_absolute() else _REPO_ROOT / stored)
+
+
 class ModelManager:
     def __init__(self, db_path):
         self._conn = database.connect(db_path)
         _CUSTOM_DIR.mkdir(parents=True, exist_ok=True)
 
-    def resolve_model_path(self, kind: Scene3DActorKind) -> tuple[str, float]:
+    def _row_for(self, kind: Scene3DActorKind):
         for row in database.list_model_assignments(self._conn):
             if row["kind"] == kind.value:
-                return row["model_path"], row["scale"]
-        return _DEFAULT_MODEL_PATH, 1.0
+                return row
+        return None
+
+    def resolve_model_path(self, kind: Scene3DActorKind) -> tuple[str, float]:
+        """(absolute model path, scale) for kind - the absolute path is
+        resolved here, at the point of use, never stored."""
+        row = self._row_for(kind)
+        if row is None:
+            return _DEFAULT_MODEL_PATH, 1.0
+        return _resolve_row_path(row), row["scale"]
 
     def list_assignments(self) -> list[ModelAssignment]:
         rows_by_kind = {row["kind"]: row for row in database.list_model_assignments(self._conn)}
@@ -92,12 +126,24 @@ class ModelManager:
                 result.append(
                     ModelAssignment(
                         kind=actor_kind,
-                        model_path=row["model_path"],
+                        model_path=_resolve_row_path(row),
                         scale=row["scale"],
                         is_default=bool(row["is_default"]),
                     )
                 )
         return result
+
+    def _delete_custom_file(self, row, keep: Path | None = None) -> None:
+        """Deletes the custom .glb a non-default row points at, if it
+        lives under _CUSTOM_DIR and isn't `keep` (the file about to
+        replace it, when the same bytes are re-imported)."""
+        if row is None or row["is_default"]:
+            return
+        old_path = Path(_resolve_row_path(row)).resolve()
+        if keep is not None and old_path == Path(keep).resolve():
+            return
+        if old_path.is_relative_to(_CUSTOM_DIR):
+            old_path.unlink(missing_ok=True)
 
     def import_custom_model(self, kind: Scene3DActorKind, source_path: Path, scale: float) -> ModelAssignment:
         source_path = Path(source_path)
@@ -106,20 +152,22 @@ class ModelManager:
         dest_path = _CUSTOM_DIR / f"{kind.value}_{digest}.glb"
         if not dest_path.exists():
             shutil.copyfile(source_path, dest_path)
-        database.upsert_model_assignment(self._conn, kind.value, str(dest_path), scale, False)
+        # Replacing an earlier custom model for this kind - remove its
+        # now-unreferenced file rather than orphaning it on disk.
+        self._delete_custom_file(self._row_for(kind), keep=dest_path)
+        database.upsert_model_assignment(self._conn, kind.value, _to_stored_path(dest_path), scale, False)
         return ModelAssignment(kind=kind, model_path=str(dest_path), scale=scale, is_default=False)
 
     def set_scale(self, kind: Scene3DActorKind, scale: float) -> ModelAssignment:
-        current_path, _ = self.resolve_model_path(kind)
-        is_default = current_path == _DEFAULT_MODEL_PATH
-        database.upsert_model_assignment(self._conn, kind.value, current_path, scale, is_default)
-        return ModelAssignment(kind=kind, model_path=current_path, scale=scale, is_default=is_default)
+        row = self._row_for(kind)
+        if row is None or row["is_default"]:
+            database.upsert_model_assignment(self._conn, kind.value, _to_stored_path(Path(_DEFAULT_MODEL_PATH)), scale, True)
+            return ModelAssignment(kind=kind, model_path=_DEFAULT_MODEL_PATH, scale=scale, is_default=True)
+        # Custom row: keep its stored (repo-relative) path exactly as-is.
+        database.upsert_model_assignment(self._conn, kind.value, row["model_path"], scale, False)
+        return ModelAssignment(kind=kind, model_path=_resolve_row_path(row), scale=scale, is_default=False)
 
     def reset_to_default(self, kind: Scene3DActorKind) -> ModelAssignment:
-        for row in database.list_model_assignments(self._conn):
-            if row["kind"] == kind.value and row["model_path"] != _DEFAULT_MODEL_PATH:
-                old_path = Path(row["model_path"])
-                if old_path.is_relative_to(_CUSTOM_DIR):
-                    old_path.unlink(missing_ok=True)
+        self._delete_custom_file(self._row_for(kind))
         database.delete_model_assignment(self._conn, kind.value)
         return ModelAssignment(kind=kind, model_path=_DEFAULT_MODEL_PATH, scale=1.0, is_default=True)

@@ -2442,6 +2442,9 @@ class MainWindow(QMainWindow):
         dialog = self._build_model_assignment_dialog()
         dialog.exec()
         self._scene3d_panel.bridge.model_load_failed.disconnect(dialog.on_model_load_failed)
+        # Parented to MainWindow, so without this every "Models..." click
+        # would leave one more dead dialog alive for the app's lifetime.
+        dialog.deleteLater()
 
     def _build_model_assignment_dialog(self) -> ModelAssignmentDialog:
         """Builds and fully wires (but does not show) the 3D Models

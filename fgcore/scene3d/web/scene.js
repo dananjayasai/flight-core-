@@ -299,16 +299,25 @@ function ensureModelForEntity(entityId, entry) {
   }
   entry.modelPath = assignment.modelPath;
   entry.modelScale = assignment.scale;
-  Cesium.Model.fromGltfAsync({ url: assignment.modelPath, scale: assignment.scale })
+  // A newer assignment may have superseded this one while the load was
+  // in flight - checked by both .then and .catch below.
+  function isStale() {
+    return entry.modelPath !== assignment.modelPath || entry.modelScale !== assignment.scale;
+  }
+  // minimumPixelSize: Cesium_Air.glb is ~21m nose-to-tail at scale 1.0,
+  // far below one pixel at the default all-of-India camera framing -
+  // without a floor every model would be invisible at normal zoom while
+  // the placeholder dot is already hidden. 64 is the low end of what
+  // Cesium's own samples use (64-128).
+  Cesium.Model.fromGltfAsync({ url: assignment.modelPath, scale: assignment.scale, minimumPixelSize: 64 })
     .then(function (model) {
-      // A newer assignment may have superseded this one while the load
-      // was in flight - discard a stale result rather than showing it.
-      // Same if the entity itself was removed meanwhile (otherwise an
-      // orphaned model would stay frozen at its last position forever).
-      if (entry.modelPath !== assignment.modelPath || entry.modelScale !== assignment.scale) {
-        return;
-      }
-      if (entities.get(entityId) !== entry) {
+      // Discard a stale result rather than showing it. Same if the
+      // entity itself was removed meanwhile (otherwise an orphaned model
+      // would stay frozen at its last position forever). Either way the
+      // discarded model is never added to the scene, so destroy it here
+      // to release its loader/ResourceCache references.
+      if (isStale() || entities.get(entityId) !== entry) {
+        model.destroy();
         return;
       }
       if (entry.model) {
@@ -323,13 +332,36 @@ function ensureModelForEntity(entityId, entry) {
       entry.headingLine.polyline.show = false;
     })
     .catch(function (error) {
+      // A superseded load's failure is no longer relevant - same
+      // staleness condition .then uses.
+      if (isStale()) {
+        return;
+      }
+      // Report once per (kind, modelPath) per import attempt, not once
+      // per entity - N emitters of one kind would otherwise produce N
+      // reports (and N stacked modal warnings if the dialog is open).
+      if (reportedModelFailures.get(kind) === assignment.modelPath) {
+        return;
+      }
+      reportedModelFailures.set(kind, assignment.modelPath);
+      // console.error too, not just the bridge: model_load_failed's only
+      // consumer is ModelAssignmentDialog, which only exists while it's
+      // open. panel.py's _LoggingWebEnginePage routes this into the
+      // Console tab, so a failure at app startup is still visible.
+      console.error("3D model failed to load for kind " + kind + " (" + assignment.modelPath + "): " + String(error));
       if (scene3dBridge) {
         scene3dBridge.report_model_load_error(kind, String(error));
       }
     });
 }
 
+// kind NAME -> the modelPath whose load failure has already been
+// reported. Cleared per kind whenever a new assignment arrives for it
+// (a new import/scale/reset attempt), so each attempt reports at most once.
+const reportedModelFailures = new Map();
+
 function onModelAssignmentChanged(kindName, modelPath, scale) {
+  reportedModelFailures.delete(kindName);
   modelAssignments.set(kindName, { modelPath: modelPath, scale: scale });
   for (const [entityId, entry] of entities) {
     if (kindForEntityId(entityId, entry.kind) === kindName) {

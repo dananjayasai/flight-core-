@@ -1,6 +1,7 @@
 """ModelAssignmentDialog - lets the user, per Scene3DActorKind, see the
-current 3D model, adjust its scale, import a custom .glb/.gltf to replace
-it, or reset back to the bundled default. Opened from Scene3DPanel's
+current 3D model, adjust its scale, import a custom .glb (binary glTF
+only - a plain JSON .gltf can't pass model_manager._validate_glb) to
+replace it, or reset back to the bundled default. Opened from Scene3DPanel's
 "Models..." button. Same "ask right when it's needed" QDialog pattern as
 AddEmitterDialog/WaypointTargetDialog.
 """
@@ -86,7 +87,7 @@ class ModelAssignmentDialog(QDialog):
         layout.addWidget(buttons)
 
     def _on_import_clicked(self, kind: Scene3DActorKind) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import Custom Model", "", "glTF Models (*.glb *.gltf)")
+        path, _ = QFileDialog.getOpenFileName(self, "Import Custom Model", "", "glTF Binary Models (*.glb)")
         if not path:
             return
         scale = self._rows[kind]["scale_spin"].value()
