@@ -240,10 +240,15 @@ colored dot and heading line disappear once the model has loaded (the
 text label stays, so same-kind entities can still be told apart). Until
 a model finishes loading (a moment after the view opens), the old dot/
 line still shows as a fallback. The **Models...** button above the 3D
-view opens a dialog to import your own `.glb`/`.gltf` model per entity
-kind (SUT, static/airborne/marine/ship emitter) and adjust its scale -
-changes apply live, no restart needed. A file that isn't a valid model
-is rejected with an error message rather than silently doing nothing.
+view opens a dialog to import your own `.glb` model per entity kind
+(SUT, static/airborne/marine/ship emitter) and adjust its scale -
+changes apply live, no restart needed. Only binary glTF (`.glb`) files
+are supported: from Blender, use File > Export > glTF 2.0 and set
+Format to **glTF Binary (.glb)** - not the "glTF Separate" or "glTF
+Embedded" (`.gltf`) options, which will be rejected. A file that
+isn't a valid model is rejected with an error message rather than
+silently doing nothing. If a model imports fine but then fails to load
+in the 3D view itself, the reason is logged in the **Console** tab.
 
 **Needs live confirmation - please check this once (this part can't be
 tested automatically, the 3D view only really renders in the running

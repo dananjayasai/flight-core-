@@ -9,29 +9,49 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ## 2026-09-26 (session 74) - Stage 1c complete: real glTF models in the 3D view, custom-model import pipeline wired end-to-end
 
-Closes Stage 1c. The 3D map now renders real glTF model geometry for every
-entity (SUT + 4 emitter kinds), replacing the placeholder dot/line markers,
-with a new "Models..." dialog to import kind-specific custom models or reset
-to the bundled default. Involved 8 subtasks across ModelManager, Model-
+Closes Stage 1c. The 3D map is now wired to render real glTF model geometry
+for every entity (SUT + 4 emitter kinds), replacing the placeholder dot/line
+markers, with a new "Models..." dialog to import kind-specific custom models
+or reset to the bundled default. Involved 9 tasks across ModelManager, Model-
 AssignmentDialog, Scene3DBridge signal plumbing, and scene.js 3D rendering.
 
-**Infrastructure added**: new `Scene3DActorKind` enum (SUT/Radar/Marine/Ship/
-Buoy); new `ModelAssignment` dataclass and `model_assignments` SQLite table
-for persisting kind→(model_path, scale) mappings; new `ModelManager` class
-(model validation, loading, per-kind caching); new `ModelAssignmentDialog`
-widget (kind selector, import/reset buttons, scale spinbox); `Scene3DBridge`
-now wires `model_assignment_changed(kind_name, model_path, scale)` and
+**Infrastructure added**: new `Scene3DActorKind` enum (`SUT`,
+`EMITTER_STATIC`, `EMITTER_AIRBORNE`, `EMITTER_MARINE`, `EMITTER_SHIP`); new
+`ModelAssignment` dataclass and `model_assignments` SQLite table for
+persisting kind→(model_path, scale) mappings (paths stored relative to the
+repo root, so moving the project folder doesn't break them); new
+`ModelManager` class (.glb validation, import/copy into
+`fgcore/models3d/custom/`, per-kind path+scale resolution, reset to default -
+no caching); new `ModelAssignmentDialog` widget (a grid with one row per
+kind: current model file name, scale spinbox, "Import Custom..." and "Reset
+to Default" buttons); `Scene3DBridge` now carries
+`model_assignment_changed(kind_name, model_path, scale)` and
 `model_load_failed` signals; `scene.js` renders `Cesium.Model` primitives
-per entity, replacing markers on assignment. All plumbing verified end-to-end:
-import a model for a kind, watch the 3D view update live.
+per entity (with a 64px minimum on-screen size so they stay visible when
+zoomed out), replacing markers on assignment. Model load failures are
+logged to the Console tab (via the JS console) as well as shown in the
+dialog when it's open, once per kind rather than once per entity.
+
+**What was verified, and what wasn't**: the Python side (ModelManager,
+dialog, MainWindow wiring) was verified with real throwaway scripts; the
+Python<->JS wiring was verified through code review; and scene.js's
+orientation math was verified by loading real Cesium 1.120 in an offscreen
+browser page and checking its output for known inputs. The actual live
+visual rendering - a model really appearing on screen, pointing the right
+way, banking/pitching correctly, a custom import replacing it live - has
+NOT been confirmed yet: the offscreen test harness can't render Cesium at
+all. That remains an open manual verification item, per the checklist in
+`progress/HOW_TO_USE.md`'s 3D Map section.
 
 **Default model**: bundled `Cesium_Air.glb` (Apache-2.0, Cesium's own aircraft
 model) is used for every kind at launch. Custom imports are stored per kind,
-so a user can eventually mix-and-match (radar → one model, ships → another),
+so a user can mix-and-match (static emitters → one model, ships → another),
 but at shipment every kind defaults to the single bundled aircraft shape until
-a user imports a kind-appropriate custom one. Per-kind color tinting was
-considered but not included in this stage (see `scene.js` comments for what
-was ruled out vs. what shipped).
+a user imports a kind-appropriate custom one. Only binary glTF (`.glb`) files
+can be imported - a plain JSON `.gltf` is rejected by validation. Deliberate
+scope cut: the spec's original idea of distinct per-kind default models (or
+per-kind color tinting of the shared one) was not implemented - every kind
+currently shows the same untinted model.
 
 **Two bugs found and fixed during development**:
 
@@ -55,12 +75,24 @@ checklist was added to `progress/HOW_TO_USE.md`'s 3D Map section instead,
 following the established pattern for this specific, known test-environment
 limitation.
 
-**User-visible effect**: every aircraft/radar/buoy/ship/marine emitter and the
-SUT now displays as a real 3D model (currently all using the same bundled
-aircraft shape, Cesium_Air.glb) in the map view, with position/heading/bank/
-pitch tracking. The "Models..." button in Scene3DPanel opens a dialog to
-import kind-specific models (validated as proper glTF/GLB) or reset to the
-bundled default.
+**User-visible effect (pending live confirmation, see above)**: every
+static/airborne/marine/ship emitter and the SUT should now display as a real
+3D model (currently all using the same bundled aircraft shape,
+Cesium_Air.glb) in the map view, with position/heading/bank/pitch tracking.
+The "Models..." button in Scene3DPanel opens a dialog to import kind-specific
+`.glb` models (validated as binary glTF 2.0 with at least one mesh) or reset
+to the bundled default.
+
+**Final whole-branch review fixes** (same session): models got
+`minimumPixelSize: 64` (they were sub-pixel at the default all-of-India
+view); DB paths made repo-relative, with default rows always resolving to
+the bundled model via `is_default` rather than a path comparison; load
+failures now also go to the Console tab, de-duplicated per kind, and a
+superseded load's failure is no longer reported; the file picker offers
+`.glb` only (it had advertised `.gltf`, which could never pass validation);
+re-importing a kind's custom model deletes its previous custom file; a
+discarded stale model is `destroy()`ed; the Models dialog is `deleteLater()`ed
+after closing instead of leaking one instance per open.
 
 ---
 
