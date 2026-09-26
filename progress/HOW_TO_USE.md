@@ -149,7 +149,7 @@ FlightCore's own Qt UI):
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
-### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings + smooth motion)
+### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings + smooth motion, session 74 real 3D models)
 
 A new battlespace-visualization view, separate from FlightGear's own 3D
 view above - see `PRD.md`/`architecture.md` at the project root for the
@@ -232,9 +232,41 @@ between them in addition to each one's line to the SUT. Deleting an
 emitter now correctly clears its lines against every other emitter it
 was paired with, not only its line to the SUT.
 
-**Not there yet, by design** (see architecture.md's staged build plan for
-what's coming): real 3D aircraft models (custom or default) instead of
-the dot/line markers.
+**Session 74 (Stage 1c): real 3D models instead of dots.** The SUT and
+every emitter now show as an actual 3D aircraft model (a bundled default
+model, `fgcore/models3d/defaults/Cesium_Air.glb`, until you assign your
+own) that points the way it's flying and banks/pitches with it - the
+colored dot and heading line disappear once the model has loaded (the
+text label stays, so same-kind entities can still be told apart). Until
+a model finishes loading (a moment after the view opens), the old dot/
+line still shows as a fallback. The **Models...** button above the 3D
+view opens a dialog to import your own `.glb`/`.gltf` model per entity
+kind (SUT, static/airborne/marine/ship emitter) and adjust its scale -
+changes apply live, no restart needed. A file that isn't a valid model
+is rejected with an error message rather than silently doing nothing.
+
+**Needs live confirmation - please check this once (this part can't be
+tested automatically, the 3D view only really renders in the running
+app):**
+1. Launch the app, place one static emitter and one airborne emitter
+   (with a pattern that includes a turn and a climb), and switch to the
+   **3D Map** view.
+2. Confirm the SUT and both emitters each show a real 3D aircraft model,
+   not a dot.
+3. Confirm each model's **nose points the direction it's actually
+   moving** (compare with its track on the 2D map) - not sideways or
+   backward.
+4. Watch the airborne emitter through a turn: it should visibly **bank
+   into the turn** (right wing down in a right turn), not just slide
+   around flat. During a climb its nose should tilt **up**.
+5. Click **Models...**, import a custom `.glb` for one kind, and confirm
+   it replaces that kind's model in the 3D view right away, without
+   restarting.
+6. Import a deliberately-invalid file (e.g. a renamed `.txt`) and
+   confirm a clear error appears instead of nothing happening.
+If the nose points 90 degrees off or the bank goes the wrong way, note
+which - the heading/roll convention was checked against Cesium's own
+math outside the app, but not yet by eye on a live flying model.
 
 **Needs internet the first time it's opened each app run** - the 3D
 engine (CesiumJS) currently loads from an online CDN rather than being

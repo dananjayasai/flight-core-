@@ -263,6 +263,120 @@ document.getElementById("axisZButton").addEventListener("click", function () {
 const HEADING_LINE_LENGTH_METERS = 400.0;
 const entities = new Map(); // entity_id -> { point, headingLine, rangeCircle, kind, rangeKm }
 
+// -- Stage 1c: real glTF models (replacing the placeholder point/line) ---
+// modelAssignments: kind NAME (e.g. "SUT", "EMITTER_STATIC") -> {modelPath, scale}.
+// Populated once at startup via bridge.get_all_model_assignments() (a
+// JS->Python round trip - avoids a race against MainWindow's own startup
+// state, which could be pushed before or after this page's own
+// QWebChannel connection finishes), and updated live whenever
+// ModelAssignmentDialog changes something (model_assignment_changed).
+const modelAssignments = new Map();
+let scene3dBridge = null; // set once the QWebChannel connects, at the bottom of this file
+
+function kindForEntityId(entityId, kindHint) {
+  if (entityId === "sut") {
+    return "SUT";
+  }
+  return kindHint || (entities.get(entityId) || {}).kind;
+}
+
+function ensureModelForEntity(entityId, entry) {
+  if (!entry.point) {
+    // No position yet (emitter_style_updated can arrive before an
+    // emitter's first entity_updated) - nothing to place a model at, and
+    // the preRender listener below needs entry.lastPosition. The
+    // entity-creation branch of onEntityUpdated calls this again once
+    // the entity actually exists.
+    return;
+  }
+  const kind = kindForEntityId(entityId, entry.kind);
+  const assignment = kind && modelAssignments.get(kind);
+  if (!assignment) {
+    return; // no assignment known yet (channel round trip hasn't returned) - keep the placeholder for now
+  }
+  if (entry.modelPath === assignment.modelPath && entry.modelScale === assignment.scale) {
+    return; // already showing this exact model/scale - nothing to do
+  }
+  entry.modelPath = assignment.modelPath;
+  entry.modelScale = assignment.scale;
+  Cesium.Model.fromGltfAsync({ url: assignment.modelPath, scale: assignment.scale })
+    .then(function (model) {
+      // A newer assignment may have superseded this one while the load
+      // was in flight - discard a stale result rather than showing it.
+      // Same if the entity itself was removed meanwhile (otherwise an
+      // orphaned model would stay frozen at its last position forever).
+      if (entry.modelPath !== assignment.modelPath || entry.modelScale !== assignment.scale) {
+        return;
+      }
+      if (entities.get(entityId) !== entry) {
+        return;
+      }
+      if (entry.model) {
+        viewer.scene.primitives.remove(entry.model);
+      }
+      entry.model = viewer.scene.primitives.add(model);
+      // The placeholder point/heading-line has served its purpose (Stage
+      // 1b proved live position/heading data reaches this view) - a real
+      // model replaces it visually. The text label stays, since it's
+      // still the only way to tell same-kind entities apart.
+      entry.point.point.show = false;
+      entry.headingLine.polyline.show = false;
+    })
+    .catch(function (error) {
+      if (scene3dBridge) {
+        scene3dBridge.report_model_load_error(kind, String(error));
+      }
+    });
+}
+
+function onModelAssignmentChanged(kindName, modelPath, scale) {
+  modelAssignments.set(kindName, { modelPath: modelPath, scale: scale });
+  for (const [entityId, entry] of entities) {
+    if (kindForEntityId(entityId, entry.kind) === kindName) {
+      ensureModelForEntity(entityId, entry);
+    }
+  }
+}
+
+// Cesium.Model has no CallbackProperty-style auto-tracking the way an
+// Entity's own position does - its modelMatrix must be reassigned
+// explicitly on every rendered frame to follow a moving entity. One
+// listener for every model-bearing entry, rather than one per entity,
+// since preRender already fires once per frame for the whole scene.
+//
+// Verified empirically (not assumed), per Stage 1c Task 8 Step 2 - by
+// evaluating Cesium 1.120's own Transforms.headingPitchRollToFixedFrame
+// (the same CDN build index.html loads) in a bare page and reading back
+// where the model's local axes land in the local East/North/Up frame:
+// - HEADING: Cesium heading 0 points the model's forward axis (+X, which
+//   is where Cesium's glTF axis correction puts a spec-conformant glTF's
+//   +Z-forward - also confirmed, as is Cesium_Air.glb's own nose really
+//   being +Z) EAST, not north, and positive heading turns it clockwise
+//   (heading 90 -> south). So compass heading H (0 = north) needs
+//   H - 90 here - passing H straight through would fly every model
+//   visibly 90 degrees sideways.
+// - PITCH: positive pitch raises the nose (forward axis gains +Up) - same
+//   sign as the pushed pitchDeg, no change needed.
+// - ROLL: positive roll lowers the RIGHT wing (the model's up axis tilts
+//   toward its own right-hand side) - same sign as compute_bank_deg's
+//   "positive = right bank" (fgcore/mapping/emitters.py) and FlightGear's
+//   own roll convention, so entry.lastBankDeg is used un-negated.
+const MODEL_HEADING_OFFSET_DEG = -90.0;
+viewer.scene.preRender.addEventListener(function () {
+  const nowMs = performance.now();
+  for (const [entityId, entry] of entities) {
+    if (!entry.model) {
+      continue;
+    }
+    const position = evalAnimatedPosition(entry, nowMs);
+    const headingRad = Cesium.Math.toRadians((entry.lastHeadingDeg || 0) + MODEL_HEADING_OFFSET_DEG);
+    const pitchRad = Cesium.Math.toRadians(entry.lastPitchDeg || 0);
+    const rollRad = Cesium.Math.toRadians(entry.lastBankDeg || 0);
+    const hpr = new Cesium.HeadingPitchRoll(headingRad, pitchRad, rollRad);
+    entry.model.modelMatrix = Cesium.Transforms.headingPitchRollToFixedFrame(position, hpr);
+  }
+});
+
 // Mirrors fgcore/gui/widgets/map_view.py's _MARKER_COLORS - kept here since
 // JS has no import path into that Python GUI module. If that palette
 // changes, update both so the 2D map and 3D view stay visually consistent.
@@ -337,6 +451,8 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
     entry.lastPosition = newPosition;
     entry.anim = null; // brand new - nothing to animate FROM yet, just show it
     entry.lastHeadingDeg = headingDeg;
+    entry.lastBankDeg = bankDeg;
+    entry.lastPitchDeg = pitchDeg;
     const point = viewer.entities.add({
       position: new Cesium.CallbackProperty(function (time, result) {
         return evalAnimatedPosition(entry, performance.now(), result);
@@ -378,6 +494,7 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
     entry.point = point;
     entry.headingLine = headingLine;
     entities.set(entityId, entry);
+    ensureModelForEntity(entityId, entry);
   } else {
     // Animate FROM wherever the marker visually is right now (not from
     // its last *target*) - starting a new lerp from the in-progress
@@ -387,11 +504,12 @@ function onEntityUpdated(entityId, lat, lon, altitudeFt, headingDeg, bankDeg, pi
     entry.anim = { from: fromPosition, to: newPosition, fromTime: nowMs, toTime: nowMs + ENTITY_SMOOTH_DURATION_MS };
     entry.lastPosition = newPosition;
     entry.lastHeadingDeg = headingDeg;
+    entry.lastBankDeg = bankDeg;
+    entry.lastPitchDeg = pitchDeg;
   }
-  // bankDeg/pitchDeg are pushed already (see bridge.py's signature) for
-  // when Stage 1c's real models can actually display them - a point/
-  // line marker has no meaningful way to show bank/pitch on its own, so
-  // they're intentionally unused here rather than faked.
+  // bankDeg/pitchDeg are only displayed once a real model replaces the
+  // placeholder (Stage 1c's preRender listener above) - a point/line
+  // marker has no meaningful way to show bank/pitch on its own.
   updateRangeCircle(entityId);
   if (entityId === "sut") {
     updateAxisTriadPosition(axisTriad, newPosition);
@@ -412,6 +530,9 @@ function onEntityRemoved(entityId) {
   if (entry.rangeCircle) {
     viewer.entities.remove(entry.rangeCircle);
   }
+  if (entry.model) {
+    viewer.scene.primitives.remove(entry.model);
+  }
   entities.delete(entityId);
 }
 
@@ -426,6 +547,7 @@ function onEmitterStyleUpdated(entityId, kind, rangeKm) {
   }
   entry.kind = kind;
   entry.rangeKm = rangeKm;
+  ensureModelForEntity(entityId, entry);
   if (entry.point) {
     const color = colorForEntityId(entityId, kind);
     entry.point.point.color = color;
@@ -537,9 +659,22 @@ function onAccessCleared(entityIdA, entityIdB) {
 
 new QWebChannel(qt.webChannelTransport, function (channel) {
   const bridge = channel.objects.bridge;
+  scene3dBridge = bridge;
   bridge.entity_updated.connect(onEntityUpdated);
   bridge.entity_removed.connect(onEntityRemoved);
   bridge.emitter_style_updated.connect(onEmitterStyleUpdated);
   bridge.access_updated.connect(onAccessUpdated);
   bridge.access_cleared.connect(onAccessCleared);
+  bridge.model_assignment_changed.connect(onModelAssignmentChanged);
+  bridge.get_all_model_assignments(function (assignmentsJson) {
+    const assignments = JSON.parse(assignmentsJson);
+    for (const a of assignments) {
+      // onModelAssignmentChanged (not just modelAssignments.set) so any
+      // entity whose entity_updated already arrived while this round trip
+      // was in flight gets its model now too - the SUT in particular has
+      // no emitter_style_updated to trigger ensureModelForEntity later,
+      // and onEntityUpdated's update branch deliberately doesn't either.
+      onModelAssignmentChanged(a.kind, a.model_path, a.scale);
+    }
+  });
 });
