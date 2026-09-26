@@ -68,6 +68,7 @@ from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
+from fgcore.gui.widgets.model_assignment_dialog import ModelAssignmentDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
@@ -119,6 +120,7 @@ from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_be
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.models.telemetry import TelemetrySample
+from fgcore.models3d.model_manager import ModelManager
 from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
 from fgcore.scene3d.panel import Scene3DPanel
@@ -846,6 +848,9 @@ class MainWindow(QMainWindow):
         self._ils_approach_active = False
 
         self._marker_store = MarkerStore(DB_PATH)
+        self._model_manager = ModelManager(DB_PATH)
+        self._scene3d_panel.bridge.model_assignments_provider = self._model_manager.list_assignments
+        self._scene3d_panel.models_dialog_requested.connect(self._on_models_dialog_requested)
         self._background_store = MapBackgroundStore(DB_PATH)
         # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
         # always shown on the map alongside whatever the user has placed -
@@ -2432,6 +2437,30 @@ class MainWindow(QMainWindow):
             if marker.id == marker_id:
                 return marker.name
         return f"Emitter {marker_id}"
+
+    def _on_models_dialog_requested(self) -> None:
+        dialog = self._build_model_assignment_dialog()
+        dialog.exec()
+        self._scene3d_panel.bridge.model_load_failed.disconnect(dialog.on_model_load_failed)
+
+    def _build_model_assignment_dialog(self) -> ModelAssignmentDialog:
+        """Builds and fully wires (but does not show) the 3D Models
+        dialog - kept separate from _on_models_dialog_requested's call to
+        QDialog.exec() specifically so tests can drive the dialog
+        directly without ever triggering that blocking modal event loop.
+        A real QDialog.exec() call with nothing to close it hangs forever
+        under offscreen/automated testing - a trap this project has hit
+        before (see progress/NOTES.md's "Modal QMessageBox/QDialog Hangs
+        Under Offscreen Testing" entry) - so this split exists precisely
+        to keep Task 7's own verification script from falling into it."""
+        dialog = ModelAssignmentDialog(self._model_manager, self)
+        dialog.model_previewed.connect(
+            lambda kind_name, model_path, scale: self._scene3d_panel.bridge.model_assignment_changed.emit(
+                kind_name, model_path, scale
+            )
+        )
+        self._scene3d_panel.bridge.model_load_failed.connect(dialog.on_model_load_failed)
+        return dialog
 
     def _on_marker_remove_requested(self, marker_id: int) -> None:
         """Right-click a marker on the map, choose "Remove" - see

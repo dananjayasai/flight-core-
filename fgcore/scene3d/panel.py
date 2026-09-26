@@ -16,11 +16,11 @@ see architecture.md's staged build plan for what each later stage adds.
 import logging
 import os
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, Signal
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from fgcore.scene3d.bridge import Scene3DBridge
 
@@ -56,6 +56,13 @@ class _LoggingWebEnginePage(QWebEnginePage):
 
 
 class Scene3DPanel(QWidget):
+    # Emitted when the user clicks "Models..." - MainWindow owns
+    # ModelManager (it needs the shared SQLite connection MainWindow's
+    # other stores already use), so this panel only requests the dialog
+    # rather than opening it directly, the same "panel requests, MainWindow
+    # handles" pattern map_panel.py's own signals already use.
+    models_dialog_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._web_view = QWebEngineView(self)
@@ -98,6 +105,13 @@ class Scene3DPanel(QWidget):
 
         self._web_view.load(QUrl.fromLocalFile(_INDEX_HTML_PATH))
 
+        self._models_button = QPushButton("Models...", self)
+        self._models_button.clicked.connect(self.models_dialog_requested.emit)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        button_row = QHBoxLayout()
+        button_row.addWidget(self._models_button)
+        button_row.addStretch(1)
+        layout.addLayout(button_row)
         layout.addWidget(self._web_view)
