@@ -53,18 +53,31 @@ table."
 - **Stage 1d's per-pair LOS lines are untouched** — this is an additive
   overlay, not a replacement.
 
-## Mechanism (revised 2026-09-27 after empirical API testing)
+## Mechanism (revised 2026-09-27, twice, after empirical API testing)
 
 **CPU-side grid LOS, computed in JavaScript, reusing the already-proven
-algorithm** — not a GPU shader technique. This was chosen after directly
-testing Cesium 1.120's real capabilities (see the revision note above):
-`viewer.scene.globe.getHeight(cartographic)` is confirmed (via the same
-offscreen-browser probing method) to be a genuine, **synchronous**, public,
-documented Cesium API that returns real terrain height at any lon/lat from
-already-loaded tiles — no async round trip, no private internals, no GPU
-shader work at all. This makes a straight-line LOS raymarch (exactly
-`fgcore/los/engine.py`'s `check_access_straight_line` algorithm, ported to
-JavaScript) directly usable client-side.
+algorithm** — not a GPU shader technique. Two rounds of directly testing
+Cesium 1.120's real capabilities (see the revision note above) shaped this:
+
+- Round 1 found `viewer.scene.globe.getHeight(cartographic)` is
+  synchronous and public, but in practice its correctness depends on
+  Cesium's internal render loop having actually loaded/selected the right
+  terrain tiles for the current camera view — in direct empirical testing
+  it returned a nonsense height (-6964m at a point known to be ~212m)
+  when tiles for that area weren't currently rendered, and never
+  populated `globe.tilesLoaded` at all in an offscreen test context. It's
+  tied to *what's currently being rendered*, not a reliable general-purpose
+  terrain query.
+- Round 2 found the fix: **`Cesium.sampleTerrainMostDetailed(terrainProvider, positions)`**
+  (or its sibling `Cesium.sampleTerrain`) is a top-level, promise-based,
+  public, documented Cesium API that fetches real height data directly
+  from the terrain *provider*, independent of the render loop or camera
+  view entirely. Confirmed empirically: sampling three points around the
+  Delhi validation center returned 212.07-212.09m — correct, consistent,
+  real SRTM-derived elevation, matching known Delhi elevation.
+
+This changes the architecture for the better, not just the algorithm's
+data source:
 
 1. **A lat/lon grid over the area around currently-placed emitters** (a
    bounding box around all emitter positions plus a fixed padding margin —
@@ -72,26 +85,35 @@ JavaScript) directly usable client-side.
    just because the user zoomed out to see all of India; not a fixed
    region either, so it follows emitters as they're added/moved). Grid
    resolution is an implementation-tuned constant (start around 60×60–
-   80×80 cells; see Testing/Performance below for how this gets tuned for
-   real).
-2. **Spread the recomputation across frames, not all at once.** Each
-   frame, only a slice of the grid's cells (e.g. 1/10th, cycling through
-   in order) gets recomputed against every current emitter — using the
-   same straight-line-raymarch-via-`getHeight()` check for every emitter
-   kind uniformly (ground emitters don't need Python's Az-El-mask
-   precomputation optimization here, since `getHeight()` calls ARE the
-   terrain sampling primitive either way — a straight-line check for every
-   pair is simpler and consistent, matching YAGNI). This is what makes
-   "continuously live" achievable without a single frame ever paying the
+   80×80 cells).
+2. **Batch-fetch the grid's terrain heights once via `sampleTerrainMostDetailed`**,
+   whenever the grid is first built or its bounding box shifts enough to
+   matter (emitters added/moved past some threshold) — NOT on every frame,
+   and NOT interleaved with the LOS math. Cache the results in a plain 2D
+   JS array. This is the only place Cesium's terrain API is called at all.
+3. **Per-frame cell-slice LOS update runs entirely against the cached
+   array** — pure JavaScript arithmetic (the same straight-line-raymarch
+   logic as `fgcore/los/engine.py`'s `check_access_straight_line`, ported
+   to read from the cached height array instead of an `ElevationGrid`),
+   with zero Cesium API calls in this hot path. Each frame, only a slice
+   of the grid's cells (e.g. 1/10th, cycling through in order) gets
+   recomputed against every current emitter — ground emitters don't need
+   Python's Az-El-mask precomputation optimization here (a straight-line
+   check for every pair is simpler and consistent, matching YAGNI, and
+   the underlying data access is now array-fast either way). This is what
+   makes "continuously live" achievable without a single frame paying the
    full (grid cells × emitters × raymarch steps) cost — the full grid
    still refreshes several times per second, just not literally every
-   frame cell-by-cell.
-3. **Color output**, per cell: 0 emitters see it = red or transparent
+   frame cell-by-cell. Because this hot path is now pure array lookups
+   and arithmetic rather than Cesium API calls, its performance ceiling is
+   far higher and far more predictable than the original `getHeight()`-
+   per-step design.
+4. **Color output**, per cell: 0 emitters see it = red or transparent
    (exact choice deferred to implementation — see Open Questions), 1+ = a
    green intensity that increases with coverage count, capped at a
    reasonable maximum shade so the gradient stays visually readable
    regardless of how many emitters overlap at one point.
-4. **Rendering the grid as a ground overlay** is an implementation-level
+5. **Rendering the grid as a ground overlay** is an implementation-level
    choice between individual `Cesium.Entity` rectangles (simpler code,
    likely worse performance at higher cell counts — Cesium's entity system
    has real per-entity overhead) and a single canvas-generated texture
@@ -103,18 +125,23 @@ JavaScript) directly usable client-side.
 This mirrors Stage 1c's own established pattern of verifying assumptions
 empirically before committing to a technique (the same offscreen-browser-
 based method that caught and fixed the heading-offset bug in Stage 1c, and
-this time caught a mechanism that wouldn't have worked at all before any
-implementation time was spent on it) — and reuses already-proven LOS logic
-rather than inventing new rendering-pipeline code from scratch, which is
-both lower-risk and less code than the original shadow-map design.
+this time caught first a mechanism that wouldn't have worked at all, then
+a data-source choice that would have been unreliable, before any
+implementation time was spent on either) — and reuses already-proven LOS
+logic rather than inventing new rendering-pipeline code from scratch,
+which is both lower-risk and less code than the original shadow-map
+design.
 
-**Real, load-bearing performance constraint to verify during
-implementation:** the per-call cost of `globe.getHeight()` is not yet
-measured. The (cells-per-frame-slice × emitters × raymarch-steps) budget
-must be tuned against that real, measured cost — this is exactly the kind
-of "verify, don't assume" measurement this project's own discipline
-requires before calling the feature done, and is called out explicitly as
-Task 1 of the implementation plan rather than left implicit.
+**Performance note (no longer a major open risk):** because the hot,
+per-frame path is now pure array/arithmetic work rather than a Cesium API
+call per raymarch step, the (cells-per-frame-slice × emitters ×
+raymarch-steps) budget is much less likely to be a real bottleneck than
+originally worried. The genuinely async, potentially-slower operation
+(the batch terrain fetch) happens rarely, not per-frame, so it's fine for
+it to take a real moment when the grid actually needs to move. Exact grid/
+slice-size tuning is still deferred to implementation (see Open
+Questions), but this is now a minor tuning pass, not a load-bearing
+feasibility question.
 
 ## Data flow
 
@@ -130,9 +157,11 @@ FlightGear -> existing telemetry/emitter-tick code (unchanged)
     -> MainWindow -> Scene3DBridge.entity_updated / emitter_style_updated (unchanged, Stage 1b/1c)
         -> scene.js's `entities` Map (unchanged, Stage 1b/1c)
             -> viewshed.js reads entities Map every frame (NEW)
-                -> grid rebuilt/repositioned when emitters move enough to matter (NEW)
-                    -> a slice of grid cells re-checked against every emitter via globe.getHeight() raymarch (NEW, every frame)
-                        -> ground-draped coverage overlay redrawn (NEW)
+                -> grid rebuilt/repositioned when emitters move enough to matter (NEW, rare)
+                    -> Cesium.sampleTerrainMostDetailed batch-fetches the grid's real heights once (NEW, async, rare)
+                        -> heights cached in a plain array (NEW)
+                            -> a slice of grid cells re-checked against every emitter via the cached-array LOS raymarch (NEW, every frame, pure JS)
+                                -> ground-draped coverage overlay redrawn (NEW)
 ```
 
 ## Module layout
@@ -175,19 +204,19 @@ ongoing cost when the feature isn't in use.
 ## Testing approach
 
 Unlike the original GPU-shader design, this revised mechanism is genuinely
-testable without a real render loop: `globe.getHeight()`, the grid-building
-math, and the ported straight-line LOS raymarch are all plain,
-synchronously-callable JavaScript functions with real inputs/outputs — no
-`requestAnimationFrame` dependency. The same offscreen-`QWebEngineView`
-harness this project already uses elsewhere (Stage 1c's Task 8 probing,
-and this spec's own revision above) CAN exercise this logic directly:
-construct the real Cesium viewer + load the real terrain tiles, call the
-ported LOS function against known emitter/point pairs with hand-computed
-expected visible/occluded answers (mirroring exactly how
-`fgcore/los/engine.py`'s own Python tests already validate the same
-algorithm), and assert on the results. This is a real, automatable
-verification path — a meaningful improvement over the original design's
-"no automated way to verify" limitation.
+testable without a real render loop, confirmed two ways during this spec's
+own investigation: (1) the LOS raymarch itself, once heights are cached in
+a plain array, is pure synchronous JavaScript with real inputs/outputs — no
+Cesium dependency at all, testable against a hand-built fake height array
+with a known visible/occluded answer, exactly mirroring how
+`fgcore/los/engine.py`'s own tests already validate the identical
+algorithm; (2) `Cesium.sampleTerrainMostDetailed` itself was confirmed,
+empirically, to work correctly in this project's offscreen test harness
+(returned real, correct Delhi-area elevations in direct testing) — so even
+the real terrain-fetching step can be exercised against the actual
+terrain data this project already ships, not just a mock. This is a real,
+automatable verification path — a meaningful improvement over the
+original shadow-map design's "no automated way to verify" limitation.
 
 Still not automatable: the actual visual appearance of the rendered
 overlay (does it draw in the right place, does the color gradient read
@@ -219,10 +248,11 @@ constants chosen during implementation (see Mechanism's performance note).
 - Exact color/alpha mapping for the 0-coverage case (fully transparent vs.
   a visible red tint) — an implementation-level visual choice, not
   something worth blocking spec approval on.
-- Exact grid resolution and cells-per-frame slice size — these are tuning
-  constants that depend on `globe.getHeight()`'s real measured per-call
-  cost (unknown until implementation measures it), not design decisions to
-  lock in ahead of time.
+- Exact grid resolution and cells-per-frame slice size — ordinary tuning
+  constants to pick during implementation and adjust after real on-screen
+  testing, not a load-bearing feasibility question anymore now that the
+  hot path is pure array/arithmetic work (see Mechanism's performance
+  note).
 - Terrain-only occlusion is the spec-mandated requirement. 3D models
   (Stage 1c) do NOT participate as occluders under this mechanism (a
   height-field raymarch has no way to know about arbitrary glTF model
