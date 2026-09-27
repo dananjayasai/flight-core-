@@ -408,3 +408,16 @@ function redrawViewshedOverlay() {
     viewshedState.overlayEntity.rectangle.material = new Cesium.ImageMaterialProperty({ image: canvas, transparent: true });
   }
 }
+
+// -- Toggle button click handler --
+
+document.getElementById("viewshedToggleButton").addEventListener("click", function () {
+  const button = document.getElementById("viewshedToggleButton");
+  if (viewshedState.enabled) {
+    disableViewshed();
+    button.classList.remove("active");
+  } else {
+    enableViewshed();
+    button.classList.add("active");
+  }
+});
