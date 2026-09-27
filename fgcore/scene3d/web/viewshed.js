@@ -50,6 +50,9 @@ function haversineDistanceKm(lat1, lon1, lat2, lon2) {
 // Python version) - injected so this function stays pure/unit-testable
 // and has zero Cesium-terrain-API dependency of its own; Task 2 wires a
 // real implementation backed by the cached height grid.
+//
+// Terrain-only occlusion: 3D models (Stage 1c) never block these LOS
+// checks - only the terrain heights returned by getHeightFn do.
 function isVisibleStraightLine(lat1, lon1, height1M, lat2, lon2, height2M, getHeightFn) {
   const rangeKm = haversineDistanceKm(lat1, lon1, lat2, lon2);
   const rangeM = rangeKm * 1000.0;
@@ -205,8 +208,23 @@ const viewshedState = {
   overlayEntity: null,  // set by Task 4; declared here so disableViewshed can reference it safely from this task onward
 };
 
+// Rebuild hysteresis: when a previous (non-empty) grid exists, the new
+// grid's bounds are the UNION of the old grid's bounds and the tight box
+// needed for the current emitters - never shrunk back down. Without this,
+// an airborne emitter flying a pattern wider than the tight box would
+// repeatedly exit/re-enter it, forcing a full reset (coverage zeroed,
+// heights re-fetched) on every crossing. A grid larger than strictly
+// needed is harmless; repeated overlay blackouts are not.
 function rebuildViewshedGrid() {
-  viewshedState.grid = buildViewshedGrid(entities);
+  const previousGrid = viewshedState.grid;
+  const newGrid = buildViewshedGrid(entities);
+  if (previousGrid && previousGrid.cols > 0 && previousGrid.rows > 0 && newGrid.cols > 0 && newGrid.rows > 0) {
+    newGrid.minLat = Math.min(newGrid.minLat, previousGrid.minLat);
+    newGrid.maxLat = Math.max(newGrid.maxLat, previousGrid.maxLat);
+    newGrid.minLon = Math.min(newGrid.minLon, previousGrid.minLon);
+    newGrid.maxLon = Math.max(newGrid.maxLon, previousGrid.maxLon);
+  }
+  viewshedState.grid = newGrid;
   viewshedState.coverageCounts = new Array(viewshedState.grid.cols * viewshedState.grid.rows).fill(0);
   viewshedState.nextCellIndex = 0;
   refreshViewshedGridHeights(viewshedState.grid).catch(function (error) {
@@ -261,20 +279,43 @@ function disableViewshed() {
   }
 }
 
+// Observer height above local terrain for every non-airborne emitter
+// (static/marine/ship). Mirrors Python's _LOS_DEFAULT_MAST_HEIGHT_M = 10.0
+// in fgcore/gui/main_window.py. Python also supports a per-marker
+// mast_height_agl_m override, but that value isn't plumbed to the 3D view
+// (doing so needs a Python change, out of scope for Stage 2) - so this
+// default is applied to every non-airborne emitter here, a deliberate,
+// accepted approximation.
+const VIEWSHED_DEFAULT_MAST_HEIGHT_M = 10.0;
+
 // Collects every current emitter's (lat, lon, heightM) - excludes "sut"
 // (this feature is about what EMITTERS can see, not the SUT).
-function collectViewshedEmitters() {
+//
+// Non-airborne emitters reach the 3D view at altitude 0.0 (main_window.py
+// only applies ground + mast height inside its own Python LOS engine), so
+// their carto.height is meaningless here - using it would bury every
+// observer below real terrain and every ray would be blocked. Their
+// observer height is instead the cached terrain height at their own
+// position plus VIEWSHED_DEFAULT_MAST_HEIGHT_M. Airborne emitters carry
+// their real altitude through a different path, so carto.height is used
+// unchanged for them.
+function collectViewshedEmitters(grid) {
   const result = [];
   for (const [entityId, entry] of entities) {
     if (entityId === "sut" || !entry.lastPosition) {
       continue;
     }
     const carto = Cesium.Cartographic.fromCartesian(entry.lastPosition);
-    result.push({
-      lat: Cesium.Math.toDegrees(carto.latitude),
-      lon: Cesium.Math.toDegrees(carto.longitude),
-      heightM: carto.height,
-    });
+    const lat = Cesium.Math.toDegrees(carto.latitude);
+    const lon = Cesium.Math.toDegrees(carto.longitude);
+    let heightM;
+    if (entry.kind === "EMITTER_AIRBORNE") {
+      heightM = carto.height;
+    } else {
+      const groundM = getGridCellHeight(grid, lat, lon);
+      heightM = (groundM === null || groundM === undefined ? 0 : groundM) + VIEWSHED_DEFAULT_MAST_HEIGHT_M;
+    }
+    result.push({ lat, lon, heightM });
   }
   return result;
 }
@@ -299,7 +340,7 @@ function updateViewshedFrame() {
   if (totalCells === 0) {
     return;
   }
-  const emitters = collectViewshedEmitters();
+  const emitters = collectViewshedEmitters(grid);
   const cellsThisFrame = Math.min(VIEWSHED_CELLS_PER_FRAME_SLICE, totalCells);
   for (let n = 0; n < cellsThisFrame; n++) {
     const cellIndex = (viewshedState.nextCellIndex + n) % totalCells;
@@ -338,8 +379,13 @@ function updateViewshedFrame() {
 // not frames) rather than after every single cell-slice update -
 // redrawing the canvas/material every frame regardless of whether enough
 // changed would be wasted work for no visible benefit at typical frame
-// rates.
-const VIEWSHED_REDRAW_EVERY_N_SLICES = 3;
+// rates. Set to 25 = ceil(70*70 / VIEWSHED_CELLS_PER_FRAME_SLICE) = one
+// redraw per full grid pass: each redraw assigns a new material to a
+// terrain-clamped rectangle, which makes Cesium rebuild its ground-
+// primitive batch - doing that ~20x/second risks flicker or an overlay
+// that rarely finishes rendering. Fixed constant matching the current
+// grid dimensions; revisit if VIEWSHED_GRID_COLS/ROWS or the slice size change.
+const VIEWSHED_REDRAW_EVERY_N_SLICES = 25;
 
 let viewshedRedrawCounter = 0;
 

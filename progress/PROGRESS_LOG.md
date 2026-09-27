@@ -34,8 +34,9 @@ discovered mid-implementation:
 
 **What actually shipped**: `Cesium.sampleTerrainMostDetailed` batch-
 fetches real terrain heights for an entire 70x70 sample grid once per
-grid rebuild (camera move far enough, or an emitter moving outside the
-current grid's bounds) into a cached JS array - no further Cesium API
+grid rebuild (triggered only by an emitter being placed or moving outside
+the current grid's bounds - the grid is the emitters' bounding box plus
+padding, and camera movement never affects it) into a cached JS array - no further Cesium API
 calls happen on the per-frame hot path at all. Each frame recomputes a
 small slice of that grid's cells (200 of them) against every placed
 emitter, using a straight-line LOS check ported to JavaScript from
@@ -78,6 +79,26 @@ which is what actually validates or invalidates the 70x70 grid size and
 200-cells-per-frame-slice constants chosen during implementation), is
 now a manual verification item in `progress/HOW_TO_USE.md`'s 3D Map
 section.
+
+**Final whole-branch review fix wave** (before merge):
+1. Critical: static/marine/ship emitters reach the 3D view at altitude
+   0.0 (their real ground + mast height is only applied inside Python's
+   own LOS engine), so the overlay treated them as buried below Delhi's
+   ~200-260m terrain and showed zero coverage for them - every earlier
+   test had hand-placed emitters at 260m and never exercised the real
+   0m data path. Non-airborne emitters now use the cached terrain height
+   at their position plus a 10m default mast (mirroring Python's
+   `_LOS_DEFAULT_MAST_HEIGHT_M`; per-marker mast overrides aren't
+   available to the JS side). Airborne emitters are unchanged.
+2. Grid rebuilds now grow the grid to the union of the old and new
+   bounds instead of re-fitting tightly, so a pattern-flying airborne
+   emitter doesn't repeatedly blank the overlay by crossing the boundary.
+3. The overlay now redraws once per full grid pass (every 25 slices)
+   instead of every 3, avoiding ~20Hz ground-primitive rebuilds.
+4. Known limitation (documented, not fixed): the grid is a fixed 70x70
+   cell count, not a fixed cell size, so emitters placed far apart
+   (especially a distant airborne one) coarsen the effective resolution
+   near any one area.
 
 ---
 

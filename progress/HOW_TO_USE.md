@@ -286,7 +286,8 @@ need no internet at all.
 visibility-coverage overlay for every placed emitter at once** (static,
 airborne, marine, ship - all kinds together, not one at a time). Off by
 default. Click it on and the ground gets draped with a color overlay
-built from a grid of sample cells (70x70 over the current view) - each
+built from a grid of sample cells (70x70, covering the area around all
+placed emitters - the camera view doesn't affect it) - each
 cell colors in wherever at least one placed emitter has a real, terrain-
 unobstructed line of sight to it, and stays uncolored/transparent where
 every emitter's view is blocked. This goes beyond Stage 1d's existing
@@ -296,9 +297,18 @@ is a combined "what can any emitter see" ground-surface view instead of
 individual line pairs. Updates continuously as emitters move (a small
 slice of the grid's cells is recomputed every frame rather than the
 whole grid at once, so it stays responsive instead of stalling on a
-big recompute); moving the view far enough that an emitter leaves the
-current grid's coverage automatically rebuilds the grid around the new
-area. Click **Coverage** again to turn it off - this fully stops the
+big recompute); if an emitter is placed or moves outside the current
+grid's area, the grid automatically rebuilds, growing to cover both the
+old area and the new position (it only grows, never shrinks back, so an
+airborne emitter flying a pattern doesn't keep blanking the overlay by
+repeatedly crossing a tight boundary). Moving the camera never rebuilds
+it. Because the grid is always 70x70 cells regardless of how big an area
+it covers, placing emitters far apart (especially a distant airborne
+emitter) stretches every cell and noticeably coarsens the coverage
+detail near any one area. Ground emitters (static/marine/ship) are
+treated as sitting 10m above the real terrain at their position (the
+same default mast height the 2D LOS lines use; a per-emitter mast height
+override isn't applied to this overlay yet). Click **Coverage** again to turn it off - this fully stops the
 per-frame update loop, not just hides the overlay, so it costs nothing
 while unused. Real terrain heights back this (batch-fetched once per
 grid rebuild via Cesium's own terrain-sampling API and cached, not
@@ -321,9 +331,10 @@ own verification can't render Cesium's actual output or measure real
 frame rate, so none of this has been watched live yet:**
 1. Click **Coverage** to turn it on.
 2. Place several emitters (including at least one **Airborne** one)
-   near the Delhi validation patch, at a height above the real
-   terrain there (roughly 200-260m locally) so line-of-sight against
-   real hills is actually being tested, not a flat fallback.
+   near the Delhi validation patch (roughly 77.0-77.3 E, 28.4-28.8 N)
+   so line-of-sight against real hills is actually being tested, not a
+   flat fallback. Include at least one static/marine/ship emitter and
+   confirm it shows coverage around itself too, not just the airborne one.
 3. Confirm the ground visibly colors (green) in the areas those
    emitters can actually see, and stays uncolored/transparent in areas
    terrain blocks them - not colored everywhere, and not blank
