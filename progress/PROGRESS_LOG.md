@@ -7,6 +7,80 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-28 (session 75) - Stage 2 complete: live, combined multi-emitter visibility-coverage overlay in the 3D view
+
+Closes Stage 2. The 3D map's Coverage toggle (top-left, off by default)
+now shows a ground-draped color overlay of combined visibility from every
+placed emitter at once (static/airborne/marine/ship together), updating
+live as emitters move - going beyond Stage 1d's existing per-pair
+SUT-to-emitter/emitter-to-emitter LOS lines, which are unchanged and
+still draw alongside it.
+
+**The design spec did not survive first contact with the real Cesium
+API, twice, before any of this stage's 5 implementation tasks even
+started** - both caught by empirical testing during spec-writing, not
+discovered mid-implementation:
+1. The original idea (`Cesium.ShadowMap` per emitter plus a combining
+   `PostProcessStage`, the standard shadow-mapping approach to multi-
+   observer viewshed) turned out to have no public API to actually
+   extract a shadow map's own depth texture for combining - Cesium
+   doesn't expose it.
+2. The first replacement idea, `viewer.scene.globe.getHeight()` for
+   per-cell terrain height, was tried and found unreliable in practice -
+   it returned a nonsense height (-6964m) when the render loop's own
+   terrain tiles for that area weren't currently loaded, which would
+   have silently corrupted coverage results at the worst possible time
+   (whenever the camera moved).
+
+**What actually shipped**: `Cesium.sampleTerrainMostDetailed` batch-
+fetches real terrain heights for an entire 70x70 sample grid once per
+grid rebuild (camera move far enough, or an emitter moving outside the
+current grid's bounds) into a cached JS array - no further Cesium API
+calls happen on the per-frame hot path at all. Each frame recomputes a
+small slice of that grid's cells (200 of them) against every placed
+emitter, using a straight-line LOS check ported to JavaScript from
+`fgcore/los/engine.py`'s own algorithm (the same math Stage 1d's per-pair
+lines already use) rather than a second, divergent implementation.
+Toggling Coverage off stops the per-frame slice loop entirely, not just
+hides the overlay - zero ongoing cost while unused.
+
+**Real, accepted limitation, not an oversight**: occlusion is terrain-
+only. The 3D models placed in Stage 1c do not block the coverage overlay
+the way real terrain does - per the spec's explicit scope, models
+participating as occluders was cut, since the height-field-raymarch
+mechanism has no per-model geometry to test against.
+
+**Two real bugs caught by this plan's own verification process before
+implementation began** (i.e. during spec review/task sequencing, not
+found live in a running app):
+1. A file-loading sequencing defect in the original task breakdown - the
+   Coverage button and its `<script>` tag were sequenced into the LAST
+   task, which meant every earlier task's own test script would have
+   tried to load a page that didn't yet include the file being tested.
+   Fixed by moving the toggle button/script wiring into the first task
+   instead.
+2. A missing grid-rebuild check for the case where a placed emitter
+   moves (or is placed) outside the currently-built grid's bounds -
+   without it, an emitter that flew out of the grid's coverage area
+   would just silently stop contributing to the overlay instead of
+   getting a freshly-built grid around its new position.
+
+**What was verified, and what wasn't**: the JS-side LOS port and grid/
+cell-slice logic were verified against `engine.py`'s own algorithm and
+with an offscreen Cesium 1.120 page for the terrain-sampling and grid-
+construction pieces (same test-harness pattern Stage 1c used). The
+actual on-screen result - the overlay visibly coloring green where
+emitters can see and staying blank where terrain blocks them, updating
+live as an emitter moves, and real frame-rate/responsiveness with
+Coverage on - has NOT been watched live yet. That, plus a real hardware
+frame-rate check (the offscreen harness can't measure that at all,
+which is what actually validates or invalidates the 70x70 grid size and
+200-cells-per-frame-slice constants chosen during implementation), is
+now a manual verification item in `progress/HOW_TO_USE.md`'s 3D Map
+section.
+
+---
+
 ## 2026-09-26 (session 74) - Stage 1c complete: real glTF models in the 3D view, custom-model import pipeline wired end-to-end
 
 Closes Stage 1c. The 3D map is now wired to render real glTF model geometry

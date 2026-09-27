@@ -281,6 +281,66 @@ means reopening the tab again in the same run doesn't re-fetch it. The
 terrain tiles themselves, once generated, are ordinary local files and
 need no internet at all.
 
+**Session 75 (Stage 2): a new "Coverage" toggle button, top-left of the
+3D view next to the existing zoom/axis controls, shows a live, combined
+visibility-coverage overlay for every placed emitter at once** (static,
+airborne, marine, ship - all kinds together, not one at a time). Off by
+default. Click it on and the ground gets draped with a color overlay
+built from a grid of sample cells (70x70 over the current view) - each
+cell colors in wherever at least one placed emitter has a real, terrain-
+unobstructed line of sight to it, and stays uncolored/transparent where
+every emitter's view is blocked. This goes beyond Stage 1d's existing
+per-pair dashed LOS lines (SUT-to-emitter, emitter-to-emitter), which
+still work exactly as before and aren't replaced by this - the overlay
+is a combined "what can any emitter see" ground-surface view instead of
+individual line pairs. Updates continuously as emitters move (a small
+slice of the grid's cells is recomputed every frame rather than the
+whole grid at once, so it stays responsive instead of stalling on a
+big recompute); moving the view far enough that an emitter leaves the
+current grid's coverage automatically rebuilds the grid around the new
+area. Click **Coverage** again to turn it off - this fully stops the
+per-frame update loop, not just hides the overlay, so it costs nothing
+while unused. Real terrain heights back this (batch-fetched once per
+grid rebuild via Cesium's own terrain-sampling API and cached, not
+resampled every frame), reusing the same straight-line LOS algorithm
+`fgcore/los/engine.py` already uses for Stage 1d's lines, ported to
+JavaScript for the per-frame hot path. **Terrain-only occlusion is a
+real, accepted limitation**: unlike a human eye, the overlay does not
+treat the 3D models added in Stage 1c as obstructions, so a model
+sitting between an emitter and a ground cell doesn't block that cell's
+coverage the way a real hill would - only terrain elevation blocks the
+view. Like Stage 1a's own terrain, real elevation data (and therefore
+meaningful, non-flat coverage results) currently only exists in the
+Delhi validation patch (roughly 77.0-77.3 E, 28.4-28.8 N) - elsewhere,
+the ground is flat, so coverage there isn't a meaningful test of the
+occlusion logic.
+
+**Needs live confirmation (Stage 2 Coverage overlay) - please check
+this once; the offscreen test harness used for the rest of this stage's
+own verification can't render Cesium's actual output or measure real
+frame rate, so none of this has been watched live yet:**
+1. Click **Coverage** to turn it on.
+2. Place several emitters (including at least one **Airborne** one)
+   near the Delhi validation patch, at a height above the real
+   terrain there (roughly 200-260m locally) so line-of-sight against
+   real hills is actually being tested, not a flat fallback.
+3. Confirm the ground visibly colors (green) in the areas those
+   emitters can actually see, and stays uncolored/transparent in areas
+   terrain blocks them - not colored everywhere, and not blank
+   everywhere.
+4. Fly or move the airborne emitter and confirm the colored area keeps
+   updating live as it moves, rather than freezing on its position at
+   the moment Coverage was turned on.
+5. Click **Coverage** again and confirm the overlay fully disappears.
+6. With Coverage on and a realistic number of emitters placed, check
+   real frame rate/responsiveness on your own hardware - this is the
+   one part of this stage that genuinely could not be measured in the
+   offscreen test harness, and it's what actually validates (or
+   invalidates) the grid size and per-frame cell-slice constants chosen
+   during development (a 70x70 grid, 200 cells recomputed per frame).
+   If it feels sluggish, that's exactly the kind of feedback needed to
+   retune those numbers.
+
 ### Replay
 
 Plays back a previously logged session's recorded flight - on the map, and
