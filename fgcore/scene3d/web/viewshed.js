@@ -61,7 +61,7 @@ function isVisibleStraightLine(lat1, lon1, height1M, lat2, lon2, height2M, getHe
     return true;
   }
   const flattenedHeight2 = height2M - curvatureDropM(rangeM);
-  const steps = Math.max(2, Math.round(rangeKm / VIEWSHED_RANGE_STEP_KM));
+  const steps = Math.max(2, Math.trunc(rangeKm / VIEWSHED_RANGE_STEP_KM));
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const sampleLat = lat1 + (lat2 - lat1) * t;
