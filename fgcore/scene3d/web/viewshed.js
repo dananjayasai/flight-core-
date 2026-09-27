@@ -325,4 +325,86 @@ function updateViewshedFrame() {
     viewshedState.coverageCounts[cellIndex] = count;
   }
   viewshedState.nextCellIndex = (viewshedState.nextCellIndex + cellsThisFrame) % totalCells;
+  viewshedRedrawCounter++;
+  if (viewshedRedrawCounter >= VIEWSHED_REDRAW_EVERY_N_SLICES) {
+    viewshedRedrawCounter = 0;
+    redrawViewshedOverlay();
+  }
+}
+
+// -- Ground overlay rendering --
+
+// Redraws the coverage overlay roughly this often (in cell-slice updates,
+// not frames) rather than after every single cell-slice update -
+// redrawing the canvas/material every frame regardless of whether enough
+// changed would be wasted work for no visible benefit at typical frame
+// rates.
+const VIEWSHED_REDRAW_EVERY_N_SLICES = 3;
+
+let viewshedRedrawCounter = 0;
+
+// 0 coverage = fully transparent (an explicit implementation choice per
+// the spec's Open Questions - lets terrain/imagery show through cleanly
+// where nothing can see, rather than tinting the whole grid red). 1+
+// coverage = green, intensity increasing with count, capped so the
+// gradient stays readable regardless of how many emitters overlap.
+const VIEWSHED_MAX_VISIBLE_COVERAGE_FOR_COLOR = 5;
+
+function coverageToRgba(count) {
+  if (count <= 0) {
+    return [0, 0, 0, 0];
+  }
+  const t = Math.min(count, VIEWSHED_MAX_VISIBLE_COVERAGE_FOR_COLOR) / VIEWSHED_MAX_VISIBLE_COVERAGE_FOR_COLOR;
+  // Alpha and green intensity both scale with coverage count - a single-
+  // emitter cell reads as a dim green, a many-emitter overlap reads as a
+  // bright, more opaque green.
+  const alpha = Math.round(60 + t * 140); // 60..200 out of 255
+  const green = Math.round(120 + t * 135); // 120..255 out of 255
+  return [0, green, 0, alpha];
+}
+
+function redrawViewshedOverlay() {
+  const grid = viewshedState.grid;
+  if (!grid || grid.cols === 0 || grid.rows === 0) {
+    return;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = grid.cols;
+  canvas.height = grid.rows;
+  const ctx = canvas.getContext("2d");
+  const imageData = ctx.createImageData(grid.cols, grid.rows);
+  for (let row = 0; row < grid.rows; row++) {
+    for (let col = 0; col < grid.cols; col++) {
+      const cellIndex = row * grid.cols + col;
+      const [r, g, b, a] = coverageToRgba(viewshedState.coverageCounts[cellIndex]);
+      // Canvas image rows run top-to-bottom; grid row 0 is the SOUTH edge
+      // (minLat) per gridCellLatLon's own lat formula - flip vertically
+      // so the image isn't drawn upside down relative to the ground.
+      const flippedRow = grid.rows - 1 - row;
+      const pixelIndex = (flippedRow * grid.cols + col) * 4;
+      imageData.data[pixelIndex] = r;
+      imageData.data[pixelIndex + 1] = g;
+      imageData.data[pixelIndex + 2] = b;
+      imageData.data[pixelIndex + 3] = a;
+    }
+  }
+  ctx.putImageData(imageData, 0, 0);
+
+  const rectangle = Cesium.Rectangle.fromDegrees(grid.minLon, grid.minLat, grid.maxLon, grid.maxLat);
+  if (!viewshedState.overlayEntity) {
+    viewshedState.overlayEntity = viewer.entities.add({
+      rectangle: {
+        coordinates: rectangle,
+        material: new Cesium.ImageMaterialProperty({ image: canvas, transparent: true }),
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      },
+    });
+  } else {
+    viewshedState.overlayEntity.rectangle.coordinates = rectangle;
+    // A fresh ImageMaterialProperty each redraw, rather than trying to
+    // mutate the existing one's image in place - simpler and guaranteed
+    // to actually refresh what Cesium renders, at the cost of one extra
+    // small object allocation every few cell-slice updates (cheap).
+    viewshedState.overlayEntity.rectangle.material = new Cesium.ImageMaterialProperty({ image: canvas, transparent: true });
+  }
 }
