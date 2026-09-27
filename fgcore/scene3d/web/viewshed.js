@@ -79,3 +79,106 @@ function isVisibleStraightLine(lat1, lon1, height1M, lat2, lon2, height2M, getHe
   }
   return true;
 }
+
+// -- Grid construction + terrain height batch-fetch --
+
+// Padding added around the bounding box of all placed emitters, in
+// degrees - generous enough that a straight-line check between two
+// emitters near the edge of the box still finds real terrain data for
+// its intermediate samples, without covering the whole camera view
+// regardless of zoom (see spec's Mechanism section for why).
+const VIEWSHED_GRID_PADDING_DEG = 0.05;
+// Starting default resolution - see spec's Open Questions: this is an
+// ordinary tuning constant, not a load-bearing feasibility question,
+// since the per-frame hot path (Task 3) is pure array/arithmetic work
+// against the cache this task builds, not a live Cesium API call.
+const VIEWSHED_GRID_COLS = 70;
+const VIEWSHED_GRID_ROWS = 70;
+
+// Builds a grid descriptor covering every non-SUT entity's current
+// position, with cellHeights left unpopulated (null) - call
+// refreshViewshedGridHeights separately to actually fetch real terrain
+// data, since that's an async operation and this function stays
+// synchronous/cheap to call whenever the entity set changes.
+function buildViewshedGrid(entitiesMap) {
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  let any = false;
+  for (const [entityId, entry] of entitiesMap) {
+    if (entityId === "sut" || !entry.lastPosition) {
+      continue;
+    }
+    const carto = Cesium.Cartographic.fromCartesian(entry.lastPosition);
+    const lat = Cesium.Math.toDegrees(carto.latitude);
+    const lon = Cesium.Math.toDegrees(carto.longitude);
+    minLat = Math.min(minLat, lat);
+    maxLat = Math.max(maxLat, lat);
+    minLon = Math.min(minLon, lon);
+    maxLon = Math.max(maxLon, lon);
+    any = true;
+  }
+  if (!any) {
+    // No emitters placed at all - an empty, degenerate grid. Callers
+    // (Task 3's update loop) must handle cols*rows === 0 gracefully.
+    return { minLat: 0, maxLat: 0, minLon: 0, maxLon: 0, cols: 0, rows: 0, cellHeights: [] };
+  }
+  minLat -= VIEWSHED_GRID_PADDING_DEG;
+  maxLat += VIEWSHED_GRID_PADDING_DEG;
+  minLon -= VIEWSHED_GRID_PADDING_DEG;
+  maxLon += VIEWSHED_GRID_PADDING_DEG;
+  const cols = VIEWSHED_GRID_COLS;
+  const rows = VIEWSHED_GRID_ROWS;
+  const cellHeights = new Array(cols * rows).fill(null);
+  return { minLat, maxLat, minLon, maxLon, cols, rows, cellHeights };
+}
+
+function gridCellLatLon(grid, col, row) {
+  const lat = grid.minLat + (grid.maxLat - grid.minLat) * ((row + 0.5) / grid.rows);
+  const lon = grid.minLon + (grid.maxLon - grid.minLon) * ((col + 0.5) / grid.cols);
+  return { lat, lon };
+}
+
+// Batch-fetches real terrain heights for every cell in the grid via
+// Cesium.sampleTerrainMostDetailed - confirmed empirically (see this
+// plan's spec, and this plan's own verification) to work correctly and
+// independently of the render loop, unlike viewer.scene.globe.getHeight().
+// Returns a promise that resolves once grid.cellHeights is fully
+// populated in place.
+function refreshViewshedGridHeights(grid) {
+  if (grid.cols === 0 || grid.rows === 0) {
+    return Promise.resolve();
+  }
+  const positions = [];
+  for (let row = 0; row < grid.rows; row++) {
+    for (let col = 0; col < grid.cols; col++) {
+      const { lat, lon } = gridCellLatLon(grid, col, row);
+      positions.push(Cesium.Cartographic.fromDegrees(lon, lat));
+    }
+  }
+  return Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, positions).then(function (updated) {
+    for (let i = 0; i < updated.length; i++) {
+      // height is undefined for a position outside the terrain
+      // provider's own coverage (e.g. outside the Delhi validation
+      // patch) - stored as-is, since isVisibleStraightLine's getHeightFn
+      // contract already treats undefined/null as "no data."
+      grid.cellHeights[i] = updated[i].height === undefined ? null : updated[i].height;
+    }
+  });
+}
+
+// The getHeightFn Task 1's isVisibleStraightLine expects, backed by this
+// grid's cache - nearest-cell lookup (no interpolation needed at this
+// resolution; a future refinement could bilinearly interpolate between
+// the 4 nearest cells if the grid ever gets coarse enough for that to
+// visibly matter). Returns null for a point outside the grid's own
+// bounding box entirely.
+function getGridCellHeight(grid, lat, lon) {
+  if (grid.cols === 0 || grid.rows === 0) {
+    return null;
+  }
+  if (lat < grid.minLat || lat > grid.maxLat || lon < grid.minLon || lon > grid.maxLon) {
+    return null;
+  }
+  const row = Math.min(grid.rows - 1, Math.floor(((lat - grid.minLat) / (grid.maxLat - grid.minLat)) * grid.rows));
+  const col = Math.min(grid.cols - 1, Math.floor(((lon - grid.minLon) / (grid.maxLon - grid.minLon)) * grid.cols));
+  return grid.cellHeights[row * grid.cols + col];
+}
