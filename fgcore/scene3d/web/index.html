@@ -90,6 +90,32 @@
     #axisXButton { color: #ff5a5a; }
     #axisYButton { color: #6cff6c; }
     #axisZButton { color: #4aa3ff; }
+    /* Stage 2: combined visibility-coverage overlay toggle - same visual
+       treatment as the zoom/axis buttons, positioned on the left side so
+       it doesn't crowd the existing right-side controls. */
+    #viewshedControls {
+      position: absolute;
+      left: 14px;
+      top: 14px;
+      z-index: 10;
+    }
+    #viewshedControls button {
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: bold;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 4px;
+      background: rgba(30, 34, 42, 0.85);
+      color: #eee;
+      cursor: pointer;
+    }
+    #viewshedControls button:hover {
+      background: rgba(55, 60, 70, 0.9);
+    }
+    #viewshedControls button.active {
+      background: rgba(40, 120, 50, 0.9);
+      border-color: rgba(140, 255, 140, 0.7);
+    }
   </style>
 </head>
 <body>
@@ -103,11 +129,15 @@
     <button id="axisYButton" title="Face north, looking along Y">Y</button>
     <button id="axisZButton" title="Look straight down, along Z">Z</button>
   </div>
+  <div id="viewshedControls">
+    <button id="viewshedToggleButton" title="Toggle combined emitter visibility coverage overlay">Coverage</button>
+  </div>
   <!-- Qt's own built-in resource, served from its compiled-in Qt
        resources (qrc://) rather than a file this project ships -
        confirmed this resolves automatically with no extra setup once
        QWebChannel is used from the Python side (panel.py). -->
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
   <script src="scene.js"></script>
+  <script src="viewshed.js"></script>
 </body>
 </html>
