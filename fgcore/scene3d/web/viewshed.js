@@ -182,3 +182,147 @@ function getGridCellHeight(grid, lat, lon) {
   const col = Math.min(grid.cols - 1, Math.floor(((lon - grid.minLon) / (grid.maxLon - grid.minLon)) * grid.cols));
   return grid.cellHeights[row * grid.cols + col];
 }
+
+// -- Per-frame cell-slice coverage update --
+
+// How many grid cells get re-checked (against every current emitter) per
+// rendered frame - the knob that spreads the full grid's recomputation
+// across several frames instead of paying the whole cost at once. An
+// ordinary tuning constant (see spec's Open Questions) - raise it for a
+// faster full-grid refresh at higher per-frame cost, lower it for the
+// opposite. 200 cells/frame * ~5 emitters * ~20 raymarch steps each is a
+// few tens of thousands of simple array-lookup+arithmetic operations per
+// frame - comfortably fast for pure JS, per this spec's own performance
+// note (the hot path has zero Cesium API calls).
+const VIEWSHED_CELLS_PER_FRAME_SLICE = 200;
+
+const viewshedState = {
+  enabled: false,
+  grid: null,
+  coverageCounts: [],  // parallel to grid.cellHeights, one count per cell
+  nextCellIndex: 0,
+  preRenderListener: null,
+  overlayEntity: null,  // set by Task 4; declared here so disableViewshed can reference it safely from this task onward
+};
+
+function rebuildViewshedGrid() {
+  viewshedState.grid = buildViewshedGrid(entities);
+  viewshedState.coverageCounts = new Array(viewshedState.grid.cols * viewshedState.grid.rows).fill(0);
+  viewshedState.nextCellIndex = 0;
+  refreshViewshedGridHeights(viewshedState.grid).catch(function (error) {
+    console.error("viewshed: failed to fetch grid terrain heights: " + String(error));
+  });
+}
+
+// True if any current emitter now falls outside the grid's own bounding
+// box - meaning the grid was built before this emitter existed (or moved
+// here), and needs rebuilding so this area gets real coverage. Checked
+// every frame in updateViewshedFrame below; cheap, since it only loops
+// over the (small) entity count, not the (much larger) grid cell count.
+function viewshedGridNeedsRebuild(grid) {
+  if (!grid) {
+    return true;
+  }
+  for (const [entityId, entry] of entities) {
+    if (entityId === "sut" || !entry.lastPosition) {
+      continue;
+    }
+    const carto = Cesium.Cartographic.fromCartesian(entry.lastPosition);
+    const lat = Cesium.Math.toDegrees(carto.latitude);
+    const lon = Cesium.Math.toDegrees(carto.longitude);
+    if (lat < grid.minLat || lat > grid.maxLat || lon < grid.minLon || lon > grid.maxLon) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function enableViewshed() {
+  if (viewshedState.enabled) {
+    return;
+  }
+  viewshedState.enabled = true;
+  rebuildViewshedGrid();
+  viewshedState.preRenderListener = viewer.scene.preRender.addEventListener(updateViewshedFrame);
+}
+
+function disableViewshed() {
+  if (!viewshedState.enabled) {
+    return;
+  }
+  viewshedState.enabled = false;
+  if (viewshedState.preRenderListener) {
+    viewshedState.preRenderListener(); // Cesium's addEventListener returns a remove function
+    viewshedState.preRenderListener = null;
+  }
+  if (viewshedState.overlayEntity) {
+    viewer.entities.remove(viewshedState.overlayEntity);
+    viewshedState.overlayEntity = null;
+  }
+}
+
+// Collects every current emitter's (lat, lon, heightM) - excludes "sut"
+// (this feature is about what EMITTERS can see, not the SUT).
+function collectViewshedEmitters() {
+  const result = [];
+  for (const [entityId, entry] of entities) {
+    if (entityId === "sut" || !entry.lastPosition) {
+      continue;
+    }
+    const carto = Cesium.Cartographic.fromCartesian(entry.lastPosition);
+    result.push({
+      lat: Cesium.Math.toDegrees(carto.latitude),
+      lon: Cesium.Math.toDegrees(carto.longitude),
+      heightM: carto.height,
+    });
+  }
+  return result;
+}
+
+function updateViewshedFrame() {
+  if (!viewshedState.enabled) {
+    return;
+  }
+  if (viewshedGridNeedsRebuild(viewshedState.grid)) {
+    // An emitter was added or moved outside the current grid's coverage
+    // area since it was last built - rebuild (which re-triggers the
+    // async height fetch too) so this area gets real coverage. This
+    // resets coverageCounts to all-zero (the overlay briefly reads as
+    // fully transparent) until the cell-slice loop below and subsequent
+    // frames repopulate it and the new heights arrive - an accepted,
+    // brief visual reset, not a bug, matching this feature's own
+    // "recomputes over several frames, not instantly" design.
+    rebuildViewshedGrid();
+  }
+  const grid = viewshedState.grid;
+  const totalCells = grid.cols * grid.rows;
+  if (totalCells === 0) {
+    return;
+  }
+  const emitters = collectViewshedEmitters();
+  const cellsThisFrame = Math.min(VIEWSHED_CELLS_PER_FRAME_SLICE, totalCells);
+  for (let n = 0; n < cellsThisFrame; n++) {
+    const cellIndex = (viewshedState.nextCellIndex + n) % totalCells;
+    const row = Math.floor(cellIndex / grid.cols);
+    const col = cellIndex % grid.cols;
+    const { lat, lon } = gridCellLatLon(grid, col, row);
+    const terrainHeightM = grid.cellHeights[cellIndex];
+    if (terrainHeightM === null || terrainHeightM === undefined) {
+      viewshedState.coverageCounts[cellIndex] = 0;
+      continue;
+    }
+    let count = 0;
+    for (const emitter of emitters) {
+      const visible = isVisibleStraightLine(
+        emitter.lat, emitter.lon, emitter.heightM,
+        lat, lon, terrainHeightM,
+        function (queryLat, queryLon) { return getGridCellHeight(grid, queryLat, queryLon); }
+      );
+      if (visible) {
+        count++;
+      }
+    }
+    viewshedState.coverageCounts[cellIndex] = count;
+  }
+  viewshedState.nextCellIndex = (viewshedState.nextCellIndex + cellsThisFrame) % totalCells;
+}
