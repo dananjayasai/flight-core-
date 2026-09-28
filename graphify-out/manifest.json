@@ -568,5 +568,11 @@
     "seen": 1790277195.4008338,
     "ast_hash": "8640041b52f74c39b88170cc7f680ddb",
     "semantic_hash": "8640041b52f74c39b88170cc7f680ddb"
+  },
+  "docs/superpowers/specs/2026-09-25-stage-1c-custom-3d-models-design.md": {
+    "mtime": 1790328413.2514617,
+    "seen": 1790328552.1266294,
+    "ast_hash": "d01748f4c6d7787d289ca7f4e5c76f2a",
+    "semantic_hash": ""
   }
 }

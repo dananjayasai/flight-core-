@@ -1,0 +1,572 @@
+{
+  ".mcp.json": {
+    "mtime": 1790251132.4375896,
+    "seen": 1790277195.4008338,
+    "ast_hash": "361ba34746353be58894a7b12a559441",
+    "semantic_hash": "361ba34746353be58894a7b12a559441"
+  },
+  "fgcore/__init__.py": {
+    "mtime": 1784649997.4667687,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/autopilot/__init__.py": {
+    "mtime": 1784650105.3477879,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/autopilot/controller.py": {
+    "mtime": 1789924577.6265035,
+    "seen": 1790277195.4008338,
+    "ast_hash": "c799d973045a4248d9ec52bcf246b9f0",
+    "semantic_hash": "c799d973045a4248d9ec52bcf246b9f0"
+  },
+  "fgcore/config.py": {
+    "mtime": 1789416748.765412,
+    "seen": 1790277195.4008338,
+    "ast_hash": "1d47aa229cc098be94f0037a9054b5f2",
+    "semantic_hash": "1d47aa229cc098be94f0037a9054b5f2"
+  },
+  "fgcore/flightlog/__init__.py": {
+    "mtime": 1784650143.1729758,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/flightlog/database.py": {
+    "mtime": 1790239499.4504983,
+    "seen": 1790277195.4008338,
+    "ast_hash": "732226fd1678f57b6a04d5df032f88a3",
+    "semantic_hash": "732226fd1678f57b6a04d5df032f88a3"
+  },
+  "fgcore/flightlog/exporters.py": {
+    "mtime": 1790241804.591859,
+    "seen": 1790277195.4008338,
+    "ast_hash": "2c5581e9ef4db488ed3317ae436b24a8",
+    "semantic_hash": "2c5581e9ef4db488ed3317ae436b24a8"
+  },
+  "fgcore/flightlog/logger.py": {
+    "mtime": 1789416496.629778,
+    "seen": 1790277195.4008338,
+    "ast_hash": "2fb351591c73659150dca642ffbce688",
+    "semantic_hash": "2fb351591c73659150dca642ffbce688"
+  },
+  "fgcore/gui/__init__.py": {
+    "mtime": 1784650220.175553,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/gui/app.py": {
+    "mtime": 1785862477.696213,
+    "seen": 1790277195.4008338,
+    "ast_hash": "a93b6e83fb4b069959504c7dd66ab33f",
+    "semantic_hash": "a93b6e83fb4b069959504c7dd66ab33f"
+  },
+  "fgcore/gui/main_window.py": {
+    "mtime": 1790242628.7856393,
+    "seen": 1790277195.4008338,
+    "ast_hash": "0b2d51a84368cc379501f00734c4a227",
+    "semantic_hash": "0b2d51a84368cc379501f00734c4a227"
+  },
+  "fgcore/gui/widgets/__init__.py": {
+    "mtime": 1784650223.1245236,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/gui/widgets/add_emitter_dialog.py": {
+    "mtime": 1790239563.4731288,
+    "seen": 1790277195.4008338,
+    "ast_hash": "5c84118dfb88d497b608879ab6d05f7c",
+    "semantic_hash": "5c84118dfb88d497b608879ab6d05f7c"
+  },
+  "fgcore/gui/widgets/autopilot_panel.py": {
+    "mtime": 1789416370.7619123,
+    "seen": 1790277195.4008338,
+    "ast_hash": "e81122ffe82bff79789b76f5b9d10dc2",
+    "semantic_hash": "e81122ffe82bff79789b76f5b9d10dc2"
+  },
+  "fgcore/gui/widgets/collapsible_section.py": {
+    "mtime": 1789416528.8763783,
+    "seen": 1790277195.4008338,
+    "ast_hash": "a2f8d31aa715ab0d786f72b5e57d9665",
+    "semantic_hash": "a2f8d31aa715ab0d786f72b5e57d9665"
+  },
+  "fgcore/gui/widgets/console_panel.py": {
+    "mtime": 1785769708.3698797,
+    "seen": 1790277195.4008338,
+    "ast_hash": "833d6f1c7a6655ab4f922aa2f4845239",
+    "semantic_hash": "833d6f1c7a6655ab4f922aa2f4845239"
+  },
+  "fgcore/gui/widgets/emitters_panel.py": {
+    "mtime": 1790241739.9997666,
+    "seen": 1790277195.4008338,
+    "ast_hash": "4f91230071d07a14136ddb663fa1dce2",
+    "semantic_hash": "4f91230071d07a14136ddb663fa1dce2"
+  },
+  "fgcore/gui/widgets/environment_panel.py": {
+    "mtime": 1789416413.7844038,
+    "seen": 1790277195.4008338,
+    "ast_hash": "b9eea485dc0ff23eb2b7b85e979e21c8",
+    "semantic_hash": "b9eea485dc0ff23eb2b7b85e979e21c8"
+  },
+  "fgcore/gui/widgets/flightgear_launcher_panel.py": {
+    "mtime": 1789416386.4453237,
+    "seen": 1790277195.4008338,
+    "ast_hash": "b93b1961cb22c73c1b8c010bb2c8154f",
+    "semantic_hash": "b93b1961cb22c73c1b8c010bb2c8154f"
+  },
+  "fgcore/gui/widgets/flightgear_view_container.py": {
+    "mtime": 1789416417.506321,
+    "seen": 1790277195.4008338,
+    "ast_hash": "7f224d53d48d781a1a3a75701a628707",
+    "semantic_hash": "7f224d53d48d781a1a3a75701a628707"
+  },
+  "fgcore/gui/widgets/logging_panel.py": {
+    "mtime": 1789416441.9085047,
+    "seen": 1790277195.4008338,
+    "ast_hash": "0989661ba12c602471a37f3786c881e3",
+    "semantic_hash": "0989661ba12c602471a37f3786c881e3"
+  },
+  "fgcore/gui/widgets/map_panel.py": {
+    "mtime": 1790239602.6737206,
+    "seen": 1790277195.4008338,
+    "ast_hash": "445179852175d581064b64dff7872ade",
+    "semantic_hash": "445179852175d581064b64dff7872ade"
+  },
+  "fgcore/gui/widgets/map_view.py": {
+    "mtime": 1789416993.0526154,
+    "seen": 1790277195.4008338,
+    "ast_hash": "f9fd21ef4c3371a5f1b53beab7425461",
+    "semantic_hash": "f9fd21ef4c3371a5f1b53beab7425461"
+  },
+  "fgcore/gui/widgets/navigation_panel.py": {
+    "mtime": 1786789561.8898108,
+    "seen": 1790277195.4008338,
+    "ast_hash": "cc861a3bceea46adaf70fb2273d039d6",
+    "semantic_hash": "cc861a3bceea46adaf70fb2273d039d6"
+  },
+  "fgcore/gui/widgets/patterns_panel.py": {
+    "mtime": 1789416672.9056299,
+    "seen": 1790277195.4008338,
+    "ast_hash": "e6fc97251f4ba31d315ee3887dbe8c8a",
+    "semantic_hash": "e6fc97251f4ba31d315ee3887dbe8c8a"
+  },
+  "fgcore/gui/widgets/property_tree_panel.py": {
+    "mtime": 1786628338.1454103,
+    "seen": 1790277195.4008338,
+    "ast_hash": "3ab686a1f2922976ea7f4265d74d5f23",
+    "semantic_hash": "3ab686a1f2922976ea7f4265d74d5f23"
+  },
+  "fgcore/gui/widgets/replay_panel.py": {
+    "mtime": 1789416464.0012286,
+    "seen": 1790277195.4008338,
+    "ast_hash": "0656b985efebe1c305c38b832bd417ee",
+    "semantic_hash": "0656b985efebe1c305c38b832bd417ee"
+  },
+  "fgcore/gui/widgets/replay_transport_bar.py": {
+    "mtime": 1789416479.835087,
+    "seen": 1790277195.4008338,
+    "ast_hash": "9a47d687bf0af36ea12552cb3bba1732",
+    "semantic_hash": "9a47d687bf0af36ea12552cb3bba1732"
+  },
+  "fgcore/gui/widgets/route_manager_panel.py": {
+    "mtime": 1789416443.5561697,
+    "seen": 1790277195.4008338,
+    "ast_hash": "6acc36df1992e8d88ee3f8fc6bc053a7",
+    "semantic_hash": "6acc36df1992e8d88ee3f8fc6bc053a7"
+  },
+  "fgcore/gui/widgets/table_utils.py": {
+    "mtime": 1789416504.66482,
+    "seen": 1790277195.4008338,
+    "ast_hash": "ad3ec6a12c834965d9d5c66331c8fda0",
+    "semantic_hash": "ad3ec6a12c834965d9d5c66331c8fda0"
+  },
+  "fgcore/gui/widgets/telemetry_panel.py": {
+    "mtime": 1789416391.7633119,
+    "seen": 1790277195.4008338,
+    "ast_hash": "0b3ef3a32e121cfce292ffb8607ed4e2",
+    "semantic_hash": "0b3ef3a32e121cfce292ffb8607ed4e2"
+  },
+  "fgcore/gui/widgets/waypoint_target_dialog.py": {
+    "mtime": 1790237491.6694052,
+    "seen": 1790277195.4008338,
+    "ast_hash": "56d5e32f1089a93c9eadf06686b8b1b7",
+    "semantic_hash": "56d5e32f1089a93c9eadf06686b8b1b7"
+  },
+  "fgcore/launcher/__init__.py": {
+    "mtime": 1786628130.7559319,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/launcher/flightgear_launcher.py": {
+    "mtime": 1789416673.550903,
+    "seen": 1790277195.4008338,
+    "ast_hash": "c835ac97af97cfc1abf154aa82fab6e9",
+    "semantic_hash": "c835ac97af97cfc1abf154aa82fab6e9"
+  },
+  "fgcore/launcher/window_embed.py": {
+    "mtime": 1789416730.6486733,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d4c965cd633a04afffb57f652df096f3",
+    "semantic_hash": "d4c965cd633a04afffb57f652df096f3"
+  },
+  "fgcore/los/__init__.py": {
+    "mtime": 1790239930.4670677,
+    "seen": 1790277195.4008338,
+    "ast_hash": "febb99039a00ad51a91c924d985be5c0",
+    "semantic_hash": "febb99039a00ad51a91c924d985be5c0"
+  },
+  "fgcore/los/elevation_grid.py": {
+    "mtime": 1790240359.5772328,
+    "seen": 1790277195.4008338,
+    "ast_hash": "f4bc0aca05d7b683f52649678bfe0db8",
+    "semantic_hash": "f4bc0aca05d7b683f52649678bfe0db8"
+  },
+  "fgcore/los/engine.py": {
+    "mtime": 1790240169.0663617,
+    "seen": 1790277195.4008338,
+    "ast_hash": "f2006b89a65e4ee2c4df1710a94201cc",
+    "semantic_hash": "f2006b89a65e4ee2c4df1710a94201cc"
+  },
+  "fgcore/mapping/__init__.py": {
+    "mtime": 1784650742.342839,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/mapping/airports.py": {
+    "mtime": 1785769481.8178556,
+    "seen": 1790277195.4008338,
+    "ast_hash": "19667d8cf131ac040fe67d345b75c91c",
+    "semantic_hash": "19667d8cf131ac040fe67d345b75c91c"
+  },
+  "fgcore/mapping/background.py": {
+    "mtime": 1785092355.950671,
+    "seen": 1790277195.4008338,
+    "ast_hash": "94393814e34963f4b9efc0f7119bad2c",
+    "semantic_hash": "94393814e34963f4b9efc0f7119bad2c"
+  },
+  "fgcore/mapping/emitter_identity.py": {
+    "mtime": 1789416370.2965734,
+    "seen": 1790277195.4008338,
+    "ast_hash": "612ff3c547d501be3c66c31e018dc390",
+    "semantic_hash": "612ff3c547d501be3c66c31e018dc390"
+  },
+  "fgcore/mapping/emitters.py": {
+    "mtime": 1790241675.4973893,
+    "seen": 1790277195.4008338,
+    "ast_hash": "375035e78576a37e5a7cd2590596d89e",
+    "semantic_hash": "375035e78576a37e5a7cd2590596d89e"
+  },
+  "fgcore/mapping/geo.py": {
+    "mtime": 1789416340.3939152,
+    "seen": 1790277195.4008338,
+    "ast_hash": "10f932c93381f0c958a44a7e1c1cb55a",
+    "semantic_hash": "10f932c93381f0c958a44a7e1c1cb55a"
+  },
+  "fgcore/mapping/marker_store.py": {
+    "mtime": 1790239548.3715055,
+    "seen": 1790277195.4008338,
+    "ast_hash": "b4fc54b39aaac1ea2c35ac0c6912bb81",
+    "semantic_hash": "b4fc54b39aaac1ea2c35ac0c6912bb81"
+  },
+  "fgcore/mapping/models.py": {
+    "mtime": 1790239507.792332,
+    "seen": 1790277195.4008338,
+    "ast_hash": "e95c4a71d64b17acdad52eaa72ac0e9a",
+    "semantic_hash": "e95c4a71d64b17acdad52eaa72ac0e9a"
+  },
+  "fgcore/mapping/web_mercator.py": {
+    "mtime": 1789416302.305753,
+    "seen": 1790277195.4008338,
+    "ast_hash": "97972ab7e6966c8fcf73f2a0f79ac964",
+    "semantic_hash": "97972ab7e6966c8fcf73f2a0f79ac964"
+  },
+  "fgcore/models/__init__.py": {
+    "mtime": 1784650020.6872418,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/models/telemetry.py": {
+    "mtime": 1785772217.1305442,
+    "seen": 1790277195.4008338,
+    "ast_hash": "e691eae7e9c19c3ff58329b7eb62c063",
+    "semantic_hash": "e691eae7e9c19c3ff58329b7eb62c063"
+  },
+  "fgcore/network/__init__.py": {
+    "mtime": 1784650038.3749864,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/network/telnet_client.py": {
+    "mtime": 1789416378.209171,
+    "seen": 1790277195.4008338,
+    "ast_hash": "4c48cebc4c7abda4f5754dad27a9d620",
+    "semantic_hash": "4c48cebc4c7abda4f5754dad27a9d620"
+  },
+  "fgcore/network/udp_emitter_feed.py": {
+    "mtime": 1789416415.0880826,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d1182ed0d09ca3501d90ab5d8bfa1c48",
+    "semantic_hash": "d1182ed0d09ca3501d90ab5d8bfa1c48"
+  },
+  "fgcore/network/udp_telemetry.py": {
+    "mtime": 1789416427.7949712,
+    "seen": 1790277195.4008338,
+    "ast_hash": "1dc54c715428f7b2f2510868b2e8f59e",
+    "semantic_hash": "1dc54c715428f7b2f2510868b2e8f59e"
+  },
+  "fgcore/scene3d/__init__.py": {
+    "mtime": 1789925327.028185,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/scene3d/bridge.py": {
+    "mtime": 1790240374.6600113,
+    "seen": 1790277195.4008338,
+    "ast_hash": "ef7197b3f9d55d3b7ef9d74a82cd6efc",
+    "semantic_hash": "ef7197b3f9d55d3b7ef9d74a82cd6efc"
+  },
+  "fgcore/scene3d/panel.py": {
+    "mtime": 1790231185.6183083,
+    "seen": 1790277195.4008338,
+    "ast_hash": "dfe52120b580f187d2d7681883b35fd3",
+    "semantic_hash": "dfe52120b580f187d2d7681883b35fd3"
+  },
+  "fgcore/scene3d/terrain_prep/__init__.py": {
+    "mtime": 1789928689.4282665,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "fgcore/scene3d/terrain_prep/build_quantized_mesh.py": {
+    "mtime": 1789931956.4354663,
+    "seen": 1790277195.4008338,
+    "ast_hash": "985e0295fa0bfa5195f7abe8dc67a02f",
+    "semantic_hash": "985e0295fa0bfa5195f7abe8dc67a02f"
+  },
+  "fgcore/scene3d/terrain_prep/export_elevation_grid.py": {
+    "mtime": 1790239918.3088982,
+    "seen": 1790277195.4008338,
+    "ast_hash": "2ea810e8f3432342f6379c630a63148c",
+    "semantic_hash": "2ea810e8f3432342f6379c630a63148c"
+  },
+  "fgcore/scene3d/terrain_prep/fetch_srtm.py": {
+    "mtime": 1789928737.1270883,
+    "seen": 1790277195.4008338,
+    "ast_hash": "1abddd22d61d30bac76b718a77235ea2",
+    "semantic_hash": "1abddd22d61d30bac76b718a77235ea2"
+  },
+  "fgcore/scene3d/terrain_prep/prepare_offline_bundle.py": {
+    "mtime": 1789930254.3670814,
+    "seen": 1790277195.4008338,
+    "ast_hash": "df8935da073d9fdd503f9ee49f203353",
+    "semantic_hash": "df8935da073d9fdd503f9ee49f203353"
+  },
+  "fgcore/scene3d/web/scene.js": {
+    "mtime": 1790240600.4422395,
+    "seen": 1790277195.4008338,
+    "ast_hash": "bec594895142e0aaeda81f2d27e3fc82",
+    "semantic_hash": "bec594895142e0aaeda81f2d27e3fc82"
+  },
+  "fgcore/scene3d/web/terrain/layer.json": {
+    "mtime": 1789931968.203454,
+    "seen": 1790277195.4008338,
+    "ast_hash": "f85c959a37271136c6aa09453755a8dd",
+    "semantic_hash": "f85c959a37271136c6aa09453755a8dd"
+  },
+  "fgcore/settings_store.py": {
+    "mtime": 1789416797.1106727,
+    "seen": 1790277195.4008338,
+    "ast_hash": "9bc67d0aeaf7c08345292992e86b6fd1",
+    "semantic_hash": "9bc67d0aeaf7c08345292992e86b6fd1"
+  },
+  "main.py": {
+    "mtime": 1786824636.506396,
+    "seen": 1790277195.4008338,
+    "ast_hash": "0caf6253760d44f3681f50d4f6dfa3ac",
+    "semantic_hash": "0caf6253760d44f3681f50d4f6dfa3ac"
+  },
+  "scripts/Launch-FlightGear-India.ps1": {
+    "mtime": 1786628818.5963216,
+    "seen": 1790277195.4008338,
+    "ast_hash": "3d9bf648a18a8b9dc3107899994c4a9d",
+    "semantic_hash": "3d9bf648a18a8b9dc3107899994c4a9d"
+  },
+  "scripts/benchmark_telnet.py": {
+    "mtime": 1786789852.933247,
+    "seen": 1790277195.4008338,
+    "ast_hash": "838f0ae03403be3857da0bc0f8931e3d",
+    "semantic_hash": "838f0ae03403be3857da0bc0f8931e3d"
+  },
+  "scripts/build_airport_list.py": {
+    "mtime": 1785858464.2365923,
+    "seen": 1790277195.4008338,
+    "ast_hash": "6cce829cf4ce309120b30865478f7aca",
+    "semantic_hash": "6cce829cf4ce309120b30865478f7aca"
+  },
+  "scripts/fetch_india_map.py": {
+    "mtime": 1785860263.026583,
+    "seen": 1790277195.4008338,
+    "ast_hash": "5c901fe827a0d8ed64e63fba26bb7745",
+    "semantic_hash": "5c901fe827a0d8ed64e63fba26bb7745"
+  },
+  "scripts/fetch_map_tiles.py": {
+    "mtime": 1788142722.4109566,
+    "seen": 1790277195.4008338,
+    "ast_hash": "83b11f4223eb830a4ada10661442c111",
+    "semantic_hash": "83b11f4223eb830a4ada10661442c111"
+  },
+  "scripts/simulate_fg.py": {
+    "mtime": 1786789703.8936703,
+    "seen": 1790277195.4008338,
+    "ast_hash": "367bf2924f2ae20b3b5d8b2b0f0b0f7c",
+    "semantic_hash": "367bf2924f2ae20b3b5d8b2b0f0b0f7c"
+  },
+  "CLAUDE.md": {
+    "mtime": 1790249810.6839993,
+    "seen": 1790277195.4008338,
+    "ast_hash": "8a6643a420fdad6bfb583523bc6cef16",
+    "semantic_hash": "8a6643a420fdad6bfb583523bc6cef16"
+  },
+  "EMITTER_REALISM_DESIGN.md": {
+    "mtime": 1789925050.0717728,
+    "seen": 1790277195.4008338,
+    "ast_hash": "2cc422ccc7c949439f20114b3a6b3075",
+    "semantic_hash": "2cc422ccc7c949439f20114b3a6b3075"
+  },
+  "EXPLAINER.md": {
+    "mtime": 1789930348.4652998,
+    "seen": 1790277195.4008338,
+    "ast_hash": "830a527a85f6538599af9b2c53657ebc",
+    "semantic_hash": "830a527a85f6538599af9b2c53657ebc"
+  },
+  "PRD.md": {
+    "mtime": 1789922993.70171,
+    "seen": 1790277195.4008338,
+    "ast_hash": "44280d97e16ad6c9657b3eaed4f1c1d4",
+    "semantic_hash": "44280d97e16ad6c9657b3eaed4f1c1d4"
+  },
+  "README.md": {
+    "mtime": 1786645198.2117467,
+    "seen": 1790277195.4008338,
+    "ast_hash": "77c9e16616a82f02d198d71131f83e6f",
+    "semantic_hash": "77c9e16616a82f02d198d71131f83e6f"
+  },
+  "SYSTEM_REQUIREMENTS.md": {
+    "mtime": 1789930376.8673208,
+    "seen": 1790277195.4008338,
+    "ast_hash": "301b20387ff8078c6d285f1cc50416e9",
+    "semantic_hash": "301b20387ff8078c6d285f1cc50416e9"
+  },
+  "architecture-essentials.md": {
+    "mtime": 1789923241.528518,
+    "seen": 1790277195.4008338,
+    "ast_hash": "b8de7269dc02c4694708c4f7fe92c8b6",
+    "semantic_hash": "b8de7269dc02c4694708c4f7fe92c8b6"
+  },
+  "architecture.md": {
+    "mtime": 1790232651.7963965,
+    "seen": 1790277195.4008338,
+    "ast_hash": "d68e048f0c826bd3db3d589bd8a8c441",
+    "semantic_hash": "d68e048f0c826bd3db3d589bd8a8c441"
+  },
+  "certification/CODING_STANDARD.md": {
+    "mtime": 1785937178.3360689,
+    "seen": 1790277195.4008338,
+    "ast_hash": "019ac2f80a4fade52d30de975fe6b8b9",
+    "semantic_hash": "019ac2f80a4fade52d30de975fe6b8b9"
+  },
+  "certification/PSAC.md": {
+    "mtime": 1785945626.9510994,
+    "seen": 1790277195.4008338,
+    "ast_hash": "70edb622c6dba759300caf4f482853a3",
+    "semantic_hash": "70edb622c6dba759300caf4f482853a3"
+  },
+  "certification/TRACEABILITY.md": {
+    "mtime": 1786649675.7775362,
+    "seen": 1790277195.4008338,
+    "ast_hash": "69bba7258d4b7bab90f5a7068be1220d",
+    "semantic_hash": "69bba7258d4b7bab90f5a7068be1220d"
+  },
+  "certification/requirements/BASELINE_REQUIREMENTS.md": {
+    "mtime": 1786649647.4632866,
+    "seen": 1790277195.4008338,
+    "ast_hash": "b521694dda86338d77a2cf4176b971a4",
+    "semantic_hash": "b521694dda86338d77a2cf4176b971a4"
+  },
+  "fgcore/scene3d/terrain_prep/README.md": {
+    "mtime": 1789930241.5291824,
+    "seen": 1790277195.4008338,
+    "ast_hash": "dc0a95e76a116c2fd552b9baaf776aef",
+    "semantic_hash": "dc0a95e76a116c2fd552b9baaf776aef"
+  },
+  "fgcore/scene3d/web/index.html": {
+    "mtime": 1790237122.2133706,
+    "seen": 1790277195.4008338,
+    "ast_hash": "030bb3714cbd337c4fa2e0d8c5e9af25",
+    "semantic_hash": "030bb3714cbd337c4fa2e0d8c5e9af25"
+  },
+  "progress/HOW_TO_USE.md": {
+    "mtime": 1790250990.1215768,
+    "seen": 1790277195.4008338,
+    "ast_hash": "2c3ab113a1f543ffece4528f0d2cb156",
+    "semantic_hash": "2c3ab113a1f543ffece4528f0d2cb156"
+  },
+  "progress/INSTALL.md": {
+    "mtime": 1788371121.9091337,
+    "seen": 1790277195.4008338,
+    "ast_hash": "66971e8f88b30ce94edd0fe3dc74e342",
+    "semantic_hash": "66971e8f88b30ce94edd0fe3dc74e342"
+  },
+  "progress/LIBRARIES.md": {
+    "mtime": 1785943942.628137,
+    "seen": 1790277195.4008338,
+    "ast_hash": "6fafc1fb5b57d545cf68b2b507c43463",
+    "semantic_hash": "6fafc1fb5b57d545cf68b2b507c43463"
+  },
+  "progress/NOTES.md": {
+    "mtime": 1787068040.7566168,
+    "seen": 1790277195.4008338,
+    "ast_hash": "3736177dcc6436d8485a34800b6a4f95",
+    "semantic_hash": "3736177dcc6436d8485a34800b6a4f95"
+  },
+  "progress/PROGRESS_LOG.md": {
+    "mtime": 1790250968.8580503,
+    "seen": 1790277195.4008338,
+    "ast_hash": "3cc60b95100573a9a0249f901037b0b9",
+    "semantic_hash": "3cc60b95100573a9a0249f901037b0b9"
+  },
+  "requirements.txt": {
+    "mtime": 1790240063.8938167,
+    "seen": 1790277195.4008338,
+    "ast_hash": "5516922628692b50883b0d6ece4bc8f5",
+    "semantic_hash": "5516922628692b50883b0d6ece4bc8f5"
+  },
+  "fgcore/data/india_map.jpg": {
+    "mtime": 1785862584.467024,
+    "seen": 1790277195.4008338,
+    "ast_hash": "062de1d36cbd0fd48d759490fff24167",
+    "semantic_hash": "062de1d36cbd0fd48d759490fff24167"
+  },
+  "fgcore/gui/icons/checkbox_check.png": {
+    "mtime": 1785851191.1149788,
+    "seen": 1790277195.4008338,
+    "ast_hash": "55bf66627171fb2af563b8b3cff5433e",
+    "semantic_hash": "55bf66627171fb2af563b8b3cff5433e"
+  },
+  "fgcore/gui/icons/flightcore_logo.png": {
+    "mtime": 1785862460.615524,
+    "seen": 1790277195.4008338,
+    "ast_hash": "8640041b52f74c39b88170cc7f680ddb",
+    "semantic_hash": "8640041b52f74c39b88170cc7f680ddb"
+  }
+}
