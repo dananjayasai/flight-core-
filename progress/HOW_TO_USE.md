@@ -806,15 +806,20 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   1Hz-throttled line-of-sight check that already feeds the 3D view's
   colored LOS lines), and the SUT's own aspect-dependent radar cross-
   section, via the exact single-pulse Swerling Case 1/2 closed-form
-  result (`Pd = Pfa ** (1/(1+SNR))`). Shows **"--"** whenever either side
-  has no detection configuration: the emitter's own **Radar type** is
-  "None", or nothing has picked the SUT's **Radar profile** yet (see
-  below - in practice this only shows once FlightGear has actually been
-  configured to launch). Shows a real **0%** rather than "--" for an
-  otherwise-configured pair that terrain is currently blocking - that's
-  a genuine computed result (zero probability of detection), not a
-  missing value. Updates on the same ~once-a-second cadence as the LOS
-  lines, not every telemetry sample.
+  result (`Pd = Pfa ** (1/(1+SNR))`). Shows **"--"** whenever a real
+  probability can't be computed for this reading - in practice this
+  means one of: the emitter's own **Radar type** is "None"; no SUT
+  telemetry has arrived yet this session (nothing to compare the emitter
+  against until the first sample lands); the elevation grid failed to
+  load entirely (LOS itself can't be computed, so neither can Detection
+  %); or, for an **airborne** emitter, it's been added but hasn't had
+  its first live position tick yet. (The SUT's own **Radar profile** is
+  not a real cause of "--" - it always has a real value, defaulting to
+  **Large aircraft** even before you've touched the combo.) Shows a real
+  **0%** rather than "--" for an otherwise-configured pair that terrain
+  is currently blocking - that's a genuine computed result (zero
+  probability of detection), not a missing value. Updates on the same
+  ~once-a-second cadence as the LOS lines, not every telemetry sample.
   - **Radar type** (Add Emitter dialog, session 76): pick which built-in
     radar preset this emitter uses for detection modeling - **Long-range
     search radar** (detects 1 m² at 400 km), **Fire-control radar**
@@ -823,15 +828,24 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     ring behavior completely unchanged (no Detection % computed for that
     emitter - always "--").
   - **Radar profile** (session 76): a new combo next to **Aircraft** on
-    the FlightGear launcher panel (Aircraft (SUT) tab and the Flight
-    tab's own compact launch bar) sets the SUT's own radar-cross-section
-    preset - **Small fighter**, **Large aircraft** (the default), or
-    **Low-observable** - each with its own aspect-dependent curve (0° =
-    nose-on through 180° = tail-on), so the same emitter shows a
-    different Detection % depending on both range and which way the SUT
-    is actually pointed at it, and a stealthier preset reads lower at
-    the same range/aspect than a bigger one. Persists across restarts
-    the same way the Aircraft selection does.
+    the FlightGear launcher panel on the **Aircraft (SUT) tab** sets the
+    SUT's own radar-cross-section preset - **Small fighter**, **Large
+    aircraft** (the default), or **Low-observable** - each with its own
+    aspect-dependent curve (0° = nose-on through 180° = tail-on), so the
+    same emitter shows a different Detection % depending on both range
+    and which way the SUT is actually pointed at it, and a stealthier
+    preset reads lower at the same range/aspect than a bigger one.
+    Persists across restarts the same way the Aircraft selection does.
+  - **Two physics simplifications worth knowing**: aspect angle is
+    derived from the SUT's heading (yaw) only - pitch/roll aren't
+    factored in, so a SUT flying nearly overhead a radar reads a more
+    nose/tail-on aspect than its real, closer-to-belly-on exposure would
+    be. And a radar preset's "detects X m² at Y km" spec is interpreted
+    as exactly 50% detection probability at that range/RCS/false-alarm
+    rate - a real manufacturer's spec sheet sometimes quotes a different
+    probability (e.g. 80% or 90%) for its stated range, so a preset's
+    reference range isn't necessarily what a real radar's spec sheet
+    would say if you looked it up.
   - **Emitter-vs-emitter detection is explicitly out of scope for this
     sub-project** - only the SUT has an RCS configuration here. The
     **Emitter Cross-Reference** table below also has a **Detection %**
@@ -854,11 +868,11 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
        aspect, rather than sitting frozen or stuck at "--".
     3. Add a second emitter with **Radar type** left at **None** and
        confirm its row always shows "--", regardless of range.
-    4. Back on the Aircraft (SUT) tab (or the Flight tab's compact
-       launch bar), switch the **Radar profile** combo to a different
-       preset and confirm the first emitter's Detection % changes for
-       the same position - **Low-observable** should read noticeably
-       lower than **Large aircraft** at the same range/aspect.
+    4. Back on the **Aircraft (SUT) tab**'s FlightGear launcher panel,
+       switch the **Radar profile** combo to a different preset and
+       confirm the first emitter's Detection % changes for the same
+       position - **Low-observable** should read noticeably lower than
+       **Large aircraft** at the same range/aspect.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

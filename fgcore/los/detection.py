@@ -77,7 +77,11 @@ def compute_detection_probability(range_km: float, rcs_m2: float, radar_k: float
     probability via detection_probability_from_snr. range_km == 0 would
     divide by zero (physically meaningless - a target can't be exactly
     co-located with the radar) and is not expected to occur given real
-    slant ranges; callers pass an actual computed AccessReading range."""
-    range_m = range_km * 1000.0
+    slant ranges; callers pass an actual computed AccessReading range.
+    Clamped to a 1m floor anyway as cheap insurance - this runs inside
+    the same 1Hz LOS tick as the pre-existing 3D-view LOS lines, so an
+    uncaught ZeroDivisionError here would have a disproportionate blast
+    radius (killing that whole tick, not just this one reading)."""
+    range_m = max(range_km * 1000.0, 1.0)
     snr = radar_k * rcs_m2 / (range_m ** 4)
     return detection_probability_from_snr(snr, pfa)

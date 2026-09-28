@@ -797,6 +797,7 @@ class MainWindow(QMainWindow):
         # accepting it unchanged preserves today's heading-only behavior.
         self._last_aircraft_altitude_ft: float | None = None
         self._last_aircraft_airspeed_kt: float | None = None
+        self._last_aircraft_heading_deg: float | None = None
         # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
         # instead of every telemetry sample (10Hz by default) - a GA
         # aircraft's bearing to a distant target doesn't change fast enough
@@ -1343,6 +1344,11 @@ class MainWindow(QMainWindow):
         self._last_aircraft_altitude_ft = None
         self._last_aircraft_airspeed_kt = None
         self._last_aircraft_heading_deg = None
+        # A previous session's Detection % values are meaningless once
+        # telemetry stops - without this, the Emitters tab would keep
+        # showing stale numbers until enough fresh 1Hz ticks after a
+        # reconnect happened to overwrite every marker id.
+        self._sut_detection_by_marker_id.clear()
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -2431,14 +2437,23 @@ class MainWindow(QMainWindow):
         )
         return marker.lat, marker.lon, ground_height_m + mast_height_m
 
-    def _radar_constant_for_preset(self, preset_name: str) -> float:
+    def _radar_constant_for_preset(self, preset_name: str) -> float | None:
         """Cached per-preset radar-equation constant (fgcore.los.detection.
         radar_equation_constant) - derived once per distinct preset name,
         not recomputed on every detection check, matching this class's
         existing self._az_el_masks caching discipline for the same
-        "expensive once, cheap forever after" reasoning."""
+        "expensive once, cheap forever after" reasoning. Returns None if
+        preset_name (persisted state - a MapMarker.radar_preset_id loaded
+        from the database) doesn't match any key in the current
+        RADAR_PRESETS - e.g. a stale value from before a future preset
+        rename - so a data-consistency drift degrades to "no detection
+        probability for this reading" instead of raising KeyError and
+        killing the whole 1Hz LOS tick (including the pre-existing 3D-view
+        LOS lines that don't depend on this feature at all)."""
         if preset_name not in self._radar_constant_cache:
-            preset = RADAR_PRESETS[preset_name]
+            preset = RADAR_PRESETS.get(preset_name)
+            if preset is None:
+                return None
             self._radar_constant_cache[preset_name] = radar_equation_constant(
                 preset.reference_range_km, preset.reference_rcs_m2, preset.pfa
             )
@@ -2450,22 +2465,30 @@ class MainWindow(QMainWindow):
         """Detection probability for one SUT-vs-emitter reading - None if
         either side lacks a detection configuration (the emitter has no
         radar_preset_id, matching MapMarker's own "None = geometric-LOS-
-        only" convention). An occluded (visible=False) reading is a real
-        computed 0.0, not None - see AccessReading.detection_probability's
-        own docstring for why (this is fgcore/los/engine.py:39-50's newest
-        field)."""
+        only" convention), OR if either side's persisted preset id/name
+        doesn't resolve to a real preset any more (see
+        _radar_constant_for_preset's docstring - same "degrade, don't
+        crash the tick" reasoning applies to an unknown SUT RCS preset id
+        from AppSettingsStore.get_sut_rcs_preset_id()). An occluded
+        (visible=False) reading is a real computed 0.0, not None - see
+        AccessReading.detection_probability's own docstring for why (this
+        is fgcore/los/engine.py:39-50's newest field)."""
         if marker.radar_preset_id is None:
             return None
         if not reading.visible:
             return 0.0
         rcs_preset_id = self._settings_store.get_sut_rcs_preset_id()
-        rcs_preset = RCS_PRESETS[rcs_preset_id]
+        rcs_preset = RCS_PRESETS.get(rcs_preset_id)
+        if rcs_preset is None:
+            return None
+        radar_preset = RADAR_PRESETS.get(marker.radar_preset_id)
+        radar_k = self._radar_constant_for_preset(marker.radar_preset_id)
+        if radar_preset is None or radar_k is None:
+            return None
         bearing_sut_to_emitter = initial_bearing_deg(sut_lat, sut_lon, emitter_lat, emitter_lon)
         heading = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else bearing_sut_to_emitter
         aspect_deg = abs(angle_diff_deg(heading, bearing_sut_to_emitter))
         rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
-        radar_k = self._radar_constant_for_preset(marker.radar_preset_id)
-        radar_preset = RADAR_PRESETS[marker.radar_preset_id]
         return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
 
     def _update_los_readings(self) -> None:

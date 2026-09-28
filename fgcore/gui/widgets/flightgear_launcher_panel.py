@@ -16,6 +16,8 @@ second custom folder passed to fgfs.exe as --fg-aircraft= - so an aircraft
 installed outside FG_ROOT (not just what ships with FG_ROOT) shows up too.
 """
 
+import logging
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -30,6 +32,8 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.los.rcs_presets import RCS_PRESETS
+
+_logger = logging.getLogger(__name__)
 
 
 def _browse_row(label_text: str, placeholder: str) -> tuple[QHBoxLayout, QLineEdit, QPushButton]:
@@ -112,7 +116,7 @@ class FlightGearLauncherPanel(QGroupBox):
             self._sut_rcs_combo.addItem(preset_name)
         self._sut_rcs_combo.setToolTip(
             "The SUT's own radar cross-section preset, used by the Emitters tab's "
-            "Detection %% column to model how detectable this aircraft is."
+            "Detection % column to model how detectable this aircraft is."
         )
         self._sut_rcs_combo.currentTextChanged.connect(self.sut_rcs_preset_changed)
         refresh_aircraft_btn = QPushButton("Refresh")
@@ -225,6 +229,18 @@ class FlightGearLauncherPanel(QGroupBox):
         index = self._sut_rcs_combo.findText(preset_id)
         if index >= 0:
             self._sut_rcs_combo.setCurrentIndex(index)
+        else:
+            # Unknown preset id (e.g. a persisted AppSettingsStore value
+            # from before a future preset rename) - fall back to the
+            # first/default item rather than silently leaving the combo
+            # showing whatever it already had, which would let the UI and
+            # the actual persisted setting visibly disagree.
+            _logger.warning(
+                "Unknown SUT RCS preset id %r - falling back to the first preset in the list.",
+                preset_id,
+            )
+            if self._sut_rcs_combo.count() > 0:
+                self._sut_rcs_combo.setCurrentIndex(0)
 
     def auto_start_engine_enabled(self) -> bool:
         return self._auto_start_engine_checkbox.isChecked()
