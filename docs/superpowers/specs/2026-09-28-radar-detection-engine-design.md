@@ -22,24 +22,60 @@ are separate, later specs that consume this engine unchanged.
 
 ## Why these specific formulas (not invented ones)
 
-**Detection probability from signal-to-noise ratio — Shnidman's
-equation (1976).** A radar doesn't detect or not-detect at a hard range
-cutoff; a target's radar cross-section (RCS) fluctuates as it changes
-aspect, and detection is inherently probabilistic. The Swerling target
-models are the standard way to characterize that fluctuation (Case 1:
-scan-to-scan RCS fluctuation, complex/many-scatterer target — the
-conventional choice for an aircraft-sized target, as opposed to Case 0's
-non-fluctuating point target). Shnidman's equation is specifically the
-published closed-form tool for relating detection probability, false-
-alarm probability, and required SNR *for Swerling's fluctuating-target
-cases* — Albersheim's equation (the other well-known closed-form
-formula in this space) is explicitly for the *non*-fluctuating case, and
-so doesn't apply once RCS varies with aspect, which this spec's Decision
-2 (RCS presets) requires. Both are standard, textbook tools (M.A.
-Richards, *Principles of Modern Radar*, ch. 6) implemented in real
-engineering software (e.g. MATLAB's Phased Array Toolbox `shnidman`
-function) — this is the field's actual practice, not an approximation
-of an approximation.
+**Detection probability from signal-to-noise ratio — the exact
+closed-form Swerling Case 1/2 result, not an approximation.** A radar
+doesn't detect or not-detect at a hard range cutoff; a target's radar
+cross-section (RCS) fluctuates as it changes aspect, and detection is
+inherently probabilistic. The Swerling target models are the standard
+way to characterize that fluctuation (Case 1/2: an exponentially-
+distributed RCS, the standard model for a complex, many-scatterer
+target — the conventional choice for an aircraft, as opposed to Case
+0/5's non-fluctuating point target). An earlier draft of this spec
+named Shnidman's equation (1976) here — the commonly-cited published
+tool for relating Pd/Pfa/SNR across all Swerling cases and multi-pulse
+integration — but its exact coefficients could not be independently
+verified against an authoritative source during implementation
+planning (every source found was either paywalled or a non-extractable
+scanned PDF), and this project does not ship a formula it can't verify
+line-for-line.
+
+Rather than risk an unverifiable set of coefficients, planning found
+something better: for the single-pulse case (`pulses_integrated = 1`,
+already this sub-project's committed scope — see "Explicitly out of
+scope" below), Swerling Case 1/2 detection with a square-law detector
+has a genuinely **exact, closed-form** relationship (not an
+approximation at all) between detection probability, false-alarm
+probability, and SNR:
+
+```
+Pd = Pfa ** (1 / (1 + SNR))
+```
+
+This falls directly out of the target's RCS being exponentially
+distributed (Swerling 1/2's own defining assumption) combined with a
+square-law detector against Gaussian noise — the combined signal+noise
+power is itself exponentially distributed with mean `(1 + SNR)` relative
+to the noise-only mean of 1, so `Pd = P(power > threshold) =
+exp(-threshold/(1+SNR)) = [exp(-threshold)]^(1/(1+SNR)) = Pfa^(1/(1+SNR))`
+(since `Pfa = exp(-threshold)` by the same noise-only distribution).
+This is a standard textbook result (appears in Skolnik's *Introduction
+to Radar Systems* and Richards' *Principles of Modern Radar* among
+others) — confirmed independently via this derivation and cross-checked
+against a published source during planning. It is *more* correct than
+Shnidman's own equation would have been for this sub-project's scope,
+not a downgrade: Shnidman's value is specifically for approximating
+multi-pulse integration and other Swerling cases in one general-purpose
+formula, neither of which this sub-project needs.
+
+**Consequence for the architecture**: this formula is directly
+invertible both directions (`Pd` from `SNR`, and `SNR` required for a
+target `Pd`, algebraically — `SNR = ln(Pfa)/ln(Pd) - 1`), so
+`detection.py` needs no bisection or numerical root-finding at all,
+simplifying the design described below. Multi-pulse integration
+remains explicitly out of scope (see below) — extending to
+`pulses_integrated > 1` later is a real, separate piece of work (needing
+either Shnidman's equation with independently-verified coefficients, or
+the exact multi-pulse Swerling integral), not a trivial parameter bump.
 
 **Radar presets specified the way real spec sheets are — reference
 detection range at a reference RCS, not raw RF parameters.** The free-
@@ -65,7 +101,7 @@ table column) — mirrors `fgcore/los/engine.py`'s own existing style
 ```
 fgcore/los/
   engine.py          # existing - geometric LOS (unchanged)
-  detection.py        # NEW - radar equation + Shnidman probability
+  detection.py        # NEW - radar equation + exact Swerling 1/2 Pd formula
   rcs_presets.py       # NEW - built-in aspect-dependent RCS curves
   radar_presets.py     # NEW - built-in radar-type presets
 ```
@@ -73,9 +109,8 @@ fgcore/los/
 ### Data flow
 
 1. An `AccessReading` is computed exactly as today (geometry, unchanged).
-2. If the reading is `visible` and both sides have a detection
-   configuration (a radar preset on the emitter, an RCS preset on the
-   SUT/aircraft), `detection.py` computes:
+2. If both sides have a detection configuration (a radar preset on the
+   emitter, an RCS preset on the SUT/aircraft), `detection.py` computes:
    - the aspect angle between the target's heading and the line from
      target to emitter,
    - the target's effective RCS at that aspect (interpolated from the
@@ -83,18 +118,20 @@ fgcore/los/
    - the received SNR via the free-space radar equation, using the
      emitter's radar preset's derived system constant and the actual
      slant range from the existing `AccessReading`,
-   - the detection probability via Shnidman's equation, given that SNR,
-     the radar preset's Pfa, and its Swerling case.
+   - the detection probability via the exact closed-form Swerling 1/2
+     result (`Pd = Pfa ** (1 / (1 + SNR))`), given that SNR and the
+     radar preset's Pfa.
 3. `AccessReading` gains a new optional field, `detection_probability:
-   float | None` (`None` when either side lacks a detection
-   configuration, or when `visible` is `False` — an occluded target has
-   0% detection probability by definition, but reported as `None`
-   distinguishes "computed and it's exactly 0%" from "not applicable,"
-   matching how `blocking_point` already uses `None` for "not relevant
-   in this case").
-4. If `visible` is `False`, `detection_probability` is `0.0` (not
-   `None`) — terrain-blocked is a real, computed zero, distinct from
-   "no detection configuration exists to compute one at all" (`None`).
+   float | None`. **`None` means exactly one thing: no detection
+   configuration exists on one or both sides** (matching how
+   `blocking_point` already uses `None` for "not relevant in this
+   case"). Whenever a configuration DOES exist, a real number is always
+   computed, `0.0` to `1.0` inclusive — including when `visible` is
+   `False`: an occluded target's detection probability is trivially
+   `0.0` (an actual computed physical result — SNR is effectively zero
+   with terrain in the way — not a missing value), so `detection.py`
+   short-circuits to `0.0` without running the radar equation at all
+   when `visible` is `False`, rather than skipping the field.
 
 ### Formulas (implemented in `detection.py`)
 
@@ -104,7 +141,7 @@ reference RCS `σ_ref` (m²), the underlying constant `K` (SI units,
 folding in transmit power, gains, wavelength, and losses) satisfies:
 
 ```
-SNR_ref_required = shnidman_required_snr(Pd=0.5, Pfa_ref, swerling_case)
+SNR_ref_required = ln(Pfa_ref) / ln(0.5) - 1   # required SNR for Pd=0.5 at this Pfa (see below)
 K = SNR_ref_required * (R_ref_m ** 4) / σ_ref
 ```
 
@@ -115,6 +152,26 @@ dependent RCS `σ`:
 ```
 SNR = K * σ / (R ** 4)
 ```
+
+**Detection probability from SNR — exact, not approximate (see "Why
+these specific formulas" above for the full derivation).**
+
+```
+Pd = Pfa ** (1 / (1 + SNR))
+```
+
+and its algebraic inverse, giving the SNR required to reach a target Pd
+at a given Pfa (used above to derive each preset's system constant):
+
+```
+SNR_required = ln(Pfa) / ln(Pd) - 1
+```
+
+Both are plain closed-form expressions — no bisection, no numerical
+root-finding, no iteration. `SNR` here is always a linear ratio (not
+dB); `detection.py` never needs a dB representation internally, since
+nothing in this sub-project displays raw SNR to the user (only the
+final `0-100%` detection probability is shown).
 
 **Aspect-dependent RCS lookup.** Each RCS preset is a small table of
 `(aspect_deg, rcs_m2)` pairs (aspect 0° = nose-on, 180° = tail-on,
@@ -128,18 +185,6 @@ from that emitter's own heading, already tracked for airborne emitters,
 or `None`/omitted for stationary ones, in which case RCS is looked up at
 whatever fixed aspect the preset's `0°` entry represents, documented as
 a stated simplification) and the true bearing from target to emitter.
-
-**Detection probability.** `shnidman_required_snr(pd, pfa,
-swerling_case, pulses_integrated=1)` returns the SNR (dB) needed to
-achieve `pd` at `pfa` for the given Swerling case (published closed-form
-polynomial approximation — see Shnidman 1976, or M.A. Richards *Principles
-of Modern Radar* ch. 6 for the exact coefficients this function
-implements). Rather than inverting this analytically for probability
-given an actual SNR (Shnidman's own equation runs required-SNR-from-Pd,
-not the reverse), `detection.py` solves for Pd from SNR via bisection
-against `shnidman_required_snr` itself (monotonic in Pd, so bisection
-converges reliably and needs no independent formula) — self-consistent
-with the same published equation, no separate curve to validate against.
 
 ### New data model fields
 
@@ -239,10 +284,12 @@ The corrected integration, given this:
   model a limited azimuth/elevation beam cutting off detection outside
   it. Documented as a known simplification; a real gap if a future need
   arises, not an oversight now.
-- Multiple-pulse integration (`pulses_integrated` parameter exists in
-  `shnidman_required_snr`'s signature for future use, but this sub-
-  project always passes `1` — single-look detection, the simplest
-  correct case).
+- Multiple-pulse integration — the exact `Pd = Pfa**(1/(1+SNR))` formula
+  this sub-project uses is specifically the single-pulse (single-look)
+  Swerling 1/2 result; extending to multiple integrated pulses later is
+  real, separate work (a genuinely different, more involved formula —
+  either Shnidman's equation with independently-verified coefficients,
+  or the exact multi-pulse Swerling integral), not a parameter bump.
 - Jamming / electronic countermeasures effects on detection.
 - The 2D map range-ring visualization and the 3D Coverage-overlay port
   (both separate, later specs consuming this same engine).
@@ -255,14 +302,19 @@ The corrected integration, given this:
 Following this project's established pattern (no committed test
 framework — real, throwaway verification scripts, assert + a pass
 marker):
-- `shnidman_required_snr` verified against published reference tables
-  (Shnidman's own paper, and M.A. Richards' textbook, both publish
-  worked example SNR-vs-Pd-vs-Pfa tables for each Swerling case) —
-  computed values should match published ones within the tables' own
-  stated precision.
-- The bisection-based SNR→Pd inversion verified by round-tripping: for a
-  range of Pd values, compute required SNR via `shnidman_required_snr`,
-  then confirm the inversion recovers the same Pd from that SNR.
+- `detection_probability_from_snr`/`required_snr_for_pd` verified by
+  round-tripping (they're exact algebraic inverses of each other, so for
+  a range of Pd values, computing required SNR then feeding it back
+  through the probability formula must recover the same Pd, to within
+  floating-point precision) and against hand-computed reference values
+  at a few round Pd/Pfa numbers (e.g. Pfa=1e-6, Pd=0.5 → SNR ≈ 18.93
+  linear, ≈ 12.77 dB — computed independently during spec-writing and
+  checked against physical intuition: this is a realistic real-world
+  required-SNR figure for a fluctuating aircraft-sized target).
+- Both formulas verified monotonic (Pd strictly increases with SNR;
+  required SNR strictly increases with target Pd) across a swept range —
+  a real correctness property of the underlying physics, not just a
+  coding convention.
 - The radar-equation constant derivation verified by round-tripping: a
   preset's own reference range/RCS should compute back to ~50% detection
   probability at that exact range/RCS pair.
