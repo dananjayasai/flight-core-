@@ -48,6 +48,13 @@ class AccessReading:
     azimuth_deg: float
     slant_range_km: float
     blocking_point: tuple[float, float] | None = None  # (lat, lon)
+    # Detection-probability layer (fgcore.los.detection) - None means no
+    # detection configuration exists on one or both sides (this module
+    # itself never sets this; it stays purely geometric - see
+    # docs/superpowers/specs/2026-09-28-radar-detection-engine-design.md).
+    # A real 0.0-1.0 value, including 0.0 for an occluded reading, means
+    # a configuration DOES exist and a real result was computed.
+    detection_probability: float | None = None
 
 
 def curvature_drop_m(range_m: float) -> float:
