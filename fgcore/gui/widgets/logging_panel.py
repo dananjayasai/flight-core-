@@ -18,6 +18,7 @@ class LoggingPanel(QGroupBox):
     stop_logging = Signal()
     refresh_sessions_requested = Signal()
     export_requested = Signal(int, str, str)  # session_id, format ("csv"/"excel"/"text"), out_path
+    manage_sessions_requested = Signal()
 
     def __init__(self, parent=None):
         # No title here - the enclosing CollapsibleSection header already
@@ -42,11 +43,14 @@ class LoggingPanel(QGroupBox):
         self._session_combo = QComboBox()
         self._refresh_button = QPushButton("Refresh")
         self._refresh_button.clicked.connect(self.refresh_sessions_requested)
+        self._manage_sessions_button = QPushButton("Manage Sessions...")
+        self._manage_sessions_button.clicked.connect(self.manage_sessions_requested)
 
         export_select_row = QHBoxLayout()
         export_select_row.addWidget(QLabel("Session:"))
         export_select_row.addWidget(self._session_combo, stretch=1)
         export_select_row.addWidget(self._refresh_button)
+        export_select_row.addWidget(self._manage_sessions_button)
 
         self._export_csv_button = QPushButton("Export CSV")
         self._export_excel_button = QPushButton("Export Excel")

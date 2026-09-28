@@ -1167,6 +1167,14 @@ telemetry sample (plus a periodic snapshot of every placed emitter) to
 past sessions; pick one and **Export CSV / Export Excel / Export Text**
 to save it out.
 
+**Session 75**: **Manage Sessions...** opens a dialog to permanently
+delete old sessions so the picker doesn't get cluttered over time - check
+the ones you want gone and **Delete Selected**, or set a number and
+**Delete All Except Last N** to keep only the most recent sessions.
+Deleting a session removes its telemetry/emitter/pattern-event rows too,
+not just the session entry - this cannot be undone, and there's a
+confirmation prompt before anything is deleted.
+
 **Session 37**: every export now also covers emitter snapshots and a
 dedicated turn-analysis breakdown (user ask: "can we seperately log the
 turn radius... when the flight starts to turn we should be able to

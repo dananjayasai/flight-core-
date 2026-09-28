@@ -68,6 +68,7 @@ from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
+from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.model_assignment_dialog import ModelAssignmentDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.patterns_panel import (
@@ -894,6 +895,7 @@ class MainWindow(QMainWindow):
         self._logging_panel.stop_logging.connect(lambda: self._logger.end_session())
         self._logging_panel.refresh_sessions_requested.connect(self._refresh_sessions)
         self._logging_panel.export_requested.connect(self._on_export_requested)
+        self._logging_panel.manage_sessions_requested.connect(self._on_manage_sessions_requested)
 
         self._replay_panel.refresh_sessions_requested.connect(self._refresh_sessions)
         self._replay_panel.session_load_requested.connect(self._on_replay_session_load_requested)
@@ -1520,6 +1522,57 @@ class MainWindow(QMainWindow):
         # both rather than each panel re-fetching the same rows
         # independently.
         self._replay_panel.set_sessions(labeled)
+
+    def _on_manage_sessions_requested(self) -> None:
+        dialog = self._build_manage_sessions_dialog()
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _build_manage_sessions_dialog(self) -> ManageSessionsDialog:
+        """Builds and fully wires (but does not show) the Manage Sessions
+        dialog - same split from .exec() as _build_model_assignment_dialog,
+        so tests can drive the dialog's own logic (checked_session_ids,
+        the delete_*_requested signals) without ever calling the real
+        .exec()/QMessageBox.question path, which hangs under offscreen
+        testing (see progress/NOTES.md's "Modal QMessageBox/QDialog Hangs
+        Under Offscreen Testing" entry)."""
+        if not DB_PATH.exists():
+            sessions_rows = []
+        else:
+            conn = database.connect(DB_PATH)
+            try:
+                sessions_rows = database.list_sessions(conn)
+            finally:
+                conn.close()
+        items = [
+            (
+                row["id"],
+                f"#{row['id']}  {row['name']}",
+                datetime.fromtimestamp(row["started_at"]).strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            for row in sessions_rows
+        ]
+        dialog = ManageSessionsDialog(items, self)
+        dialog.delete_selected_requested.connect(self._on_delete_sessions_selected)
+        dialog.delete_except_latest_requested.connect(self._on_delete_sessions_except_latest)
+        return dialog
+
+    def _on_delete_sessions_selected(self, session_ids: list[int]) -> None:
+        conn = database.connect(DB_PATH)
+        try:
+            for session_id in session_ids:
+                database.delete_session(conn, session_id)
+        finally:
+            conn.close()
+        self._refresh_sessions()
+
+    def _on_delete_sessions_except_latest(self, keep_count: int) -> None:
+        conn = database.connect(DB_PATH)
+        try:
+            database.delete_sessions_except_latest(conn, keep_count)
+        finally:
+            conn.close()
+        self._refresh_sessions()
 
     def _on_export_requested(self, session_id: int, fmt: str, out_path: str) -> None:
         try:

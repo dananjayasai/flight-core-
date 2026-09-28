@@ -7,6 +7,70 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-28 (session 76) - Manage Sessions (delete old flight-log sessions), STK research, radar detection engine spec
+
+User asked for a way to clear old logs, plus research into STK for more
+features to borrow (beyond the 2026-09-24 pass already in
+architecture.md) - separately confirmed Blender model import (Stage 1c,
+`.glb`/glTF) and a dedicated 3D tab with LOS (Stage 1d/2) already exist,
+so neither needed new work.
+
+**Manage Sessions built and verified end-to-end.** `flightgear_logs.sqlite3`'s
+`sessions` table has no `ON DELETE CASCADE` to `telemetry_samples`/
+`emitter_samples`/`pattern_events`, so `database.delete_session` explicitly
+clears all four tables in one call; `delete_sessions_except_latest(n)`
+keeps only the N most recently started sessions. New `ManageSessionsDialog`
+(`fgcore/gui/widgets/manage_sessions_dialog.py`) - opened via a new
+"Manage Sessions..." button on the Data Logging panel - lists every
+session with checkboxes for "Delete Selected", plus a "Delete All Except
+Last N" shortcut; both require confirmation first (destructive, no undo).
+Follows the same `_build_*_dialog()` / `.exec()` split as
+`ModelAssignmentDialog` so the wiring is testable offscreen without
+tripping the known QDialog.exec()/QMessageBox hang. Verified against a
+real temporary SQLite DB through the actual `MainWindow` methods (not
+just the dialog in isolation) - all three sessions/delete-selected/
+delete-except-latest cases pass for real.
+
+**STK research (fresh, beyond architecture.md's existing pass) surfaced
+three real feature gaps**, not yet built:
+1. STK's Coverage tool tracks per-grid-cell history (Revisit Time,
+   Response Time, Time-Average Gap) over a session - Stage 2's overlay is
+   instantaneous-only, no history.
+2. STK Chains - multi-hop relay/access analysis (can A reach Z through a
+   path of intermediates) - FlightCore has no equivalent; every LOS check
+   today is strictly pairwise.
+3. STK's actual Radar/Sensor modeling uses the real radar equation (RCS,
+   antenna gain falloff, free-space range equation) for detection, not
+   pure geometric visibility - confirmed as the user's own top priority
+   of the three.
+
+**Radar detection engine - design spec written and committed**
+(`docs/superpowers/specs/2026-09-28-radar-detection-engine-design.md`),
+sub-project 1 of 3 (core engine + a Detection % column in the existing
+LOS tables; a 2D map range-ring rework and a 3D Coverage-overlay port are
+separate, later specs). Key decisions, all explicitly confirmed with the
+user rather than assumed: continuous detection probability (not binary),
+aspect-angle-dependent RCS (built-in presets + custom override) for the
+SUT, radar presets specified spec-sheet style ("detects 1m2 at 400km",
+not raw transmit-power/gain/frequency) with built-in presets + custom
+override, applies to all 4 emitter kinds. **Formula choice verified by
+research, not assumed**: Shnidman's equation (1976) for
+detection-probability-from-SNR, specifically because it's the published
+tool for *fluctuating* (Swerling) targets - Albersheim's equation, the
+other well-known closed-form alternative, is explicitly for
+non-fluctuating targets only and doesn't apply once RCS varies with
+aspect. Not yet implemented - next step is an implementation plan via
+`writing-plans`.
+
+Also scoped (approved, not yet built): a side-by-side 2D+3D map split
+view (merging the Flight tab's separate Map/3D Map toggle pages into one
+`QSplitter` page - accepted tradeoff: Cesium renders continuously
+whenever that page is visible, not just when 3D is explicitly selected)
+and, flagged for its own future brainstorm (not yet scoped), direct
+click-to-place object editing in the 3D view itself.
+
+---
+
 ## 2026-09-28 (session 75) - Stage 2 complete: live, combined multi-emitter visibility-coverage overlay in the 3D view
 
 Closes Stage 2. The 3D map's Coverage toggle (top-left, off by default)

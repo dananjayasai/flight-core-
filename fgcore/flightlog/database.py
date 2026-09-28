@@ -228,6 +228,35 @@ def list_sessions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def delete_session(conn: sqlite3.Connection, session_id: int) -> None:
+    """Removes a session and every row that references it (telemetry_
+    samples/emitter_samples/pattern_events) - there is no ON DELETE
+    CASCADE on these tables' session_id foreign keys, so each must be
+    cleared explicitly or they'd be left as permanent orphans. A
+    nonexistent session_id is a safe no-op (each DELETE simply matches
+    zero rows), matching delete_marker's own style below."""
+    conn.execute("DELETE FROM telemetry_samples WHERE session_id = ?", (session_id,))
+    conn.execute("DELETE FROM emitter_samples WHERE session_id = ?", (session_id,))
+    conn.execute("DELETE FROM pattern_events WHERE session_id = ?", (session_id,))
+    conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+    conn.commit()
+
+
+def delete_sessions_except_latest(conn: sqlite3.Connection, keep_count: int) -> None:
+    """Deletes every session except the keep_count most recently started
+    ones - the "Delete all except the last N" shortcut. Reuses
+    delete_session per row (not a bulk DELETE) so the same explicit
+    related-table cleanup happens for each one; session counts here are
+    small enough (dozens, not millions) that the per-row overhead is
+    irrelevant."""
+    rows = conn.execute(
+        "SELECT id FROM sessions ORDER BY started_at DESC LIMIT -1 OFFSET ?",
+        (keep_count,),
+    ).fetchall()
+    for row in rows:
+        delete_session(conn, row[0])
+
+
 def fetch_session_samples(conn: sqlite3.Connection, session_id: int) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
