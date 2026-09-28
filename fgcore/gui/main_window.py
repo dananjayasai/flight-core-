@@ -86,8 +86,11 @@ from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
+from fgcore.los.detection import compute_detection_probability, radar_equation_constant
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
+from fgcore.los.radar_presets import RADAR_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -761,6 +764,8 @@ class MainWindow(QMainWindow):
         # emitters never move, not recomputed every LOS check the way a
         # straight-line check against a moving airborne emitter has to be.
         self._az_el_masks: dict[int, AzElMask] = {}
+        self._sut_detection_by_marker_id: dict[int, float | None] = {}
+        self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
         # reloaded from MarkerStore - see _refresh_markers()'s call site
@@ -1336,6 +1341,7 @@ class MainWindow(QMainWindow):
         self._last_aircraft_agl_ft = None
         self._last_aircraft_altitude_ft = None
         self._last_aircraft_airspeed_kt = None
+        self._last_aircraft_heading_deg = None
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -1367,6 +1373,7 @@ class MainWindow(QMainWindow):
         self._last_aircraft_agl_ft = sample.altitude_agl_ft
         self._last_aircraft_altitude_ft = sample.altitude_ft
         self._last_aircraft_airspeed_kt = sample.airspeed_kt
+        self._last_aircraft_heading_deg = sample.heading_deg
         # Real time between consecutive UDP packets actually arriving
         # (sample.received_at is stamped by UdpTelemetryWorker at the
         # moment recvfrom() returns - see models/telemetry.py), not an
@@ -2422,6 +2429,43 @@ class MainWindow(QMainWindow):
         )
         return marker.lat, marker.lon, ground_height_m + mast_height_m
 
+    def _radar_constant_for_preset(self, preset_name: str) -> float:
+        """Cached per-preset radar-equation constant (fgcore.los.detection.
+        radar_equation_constant) - derived once per distinct preset name,
+        not recomputed on every detection check, matching this class's
+        existing self._az_el_masks caching discipline for the same
+        "expensive once, cheap forever after" reasoning."""
+        if preset_name not in self._radar_constant_cache:
+            preset = RADAR_PRESETS[preset_name]
+            self._radar_constant_cache[preset_name] = radar_equation_constant(
+                preset.reference_range_km, preset.reference_rcs_m2, preset.pfa
+            )
+        return self._radar_constant_cache[preset_name]
+
+    def _compute_sut_detection_probability(
+        self, marker: MapMarker, reading: "AccessReading", sut_lat: float, sut_lon: float, emitter_lat: float, emitter_lon: float,
+    ) -> float | None:
+        """Detection probability for one SUT-vs-emitter reading - None if
+        either side lacks a detection configuration (the emitter has no
+        radar_preset_id, matching MapMarker's own "None = geometric-LOS-
+        only" convention). An occluded (visible=False) reading is a real
+        computed 0.0, not None - see AccessReading.detection_probability's
+        own docstring for why (this is fgcore/los/engine.py:39-50's newest
+        field)."""
+        if marker.radar_preset_id is None:
+            return None
+        if not reading.visible:
+            return 0.0
+        rcs_preset_id = self._settings_store.get_sut_rcs_preset_id()
+        rcs_preset = RCS_PRESETS[rcs_preset_id]
+        bearing_sut_to_emitter = initial_bearing_deg(sut_lat, sut_lon, emitter_lat, emitter_lon)
+        heading = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else bearing_sut_to_emitter
+        aspect_deg = abs(angle_diff_deg(heading, bearing_sut_to_emitter))
+        rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
+        radar_k = self._radar_constant_for_preset(marker.radar_preset_id)
+        radar_preset = RADAR_PRESETS[marker.radar_preset_id]
+        return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
+
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to
         _LOS_CHECK_INTERVAL_SEC (called from _on_airborne_emitter_tick,
@@ -2456,6 +2500,11 @@ class MainWindow(QMainWindow):
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
                     reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+                detection_prob = self._compute_sut_detection_probability(
+                    marker, reading, sut_lat, sut_lon, lat, lon
+                )
+                reading.detection_probability = detection_prob
+                self._sut_detection_by_marker_id[marker.id] = detection_prob
                 self._scene3d_panel.bridge.access_updated.emit(
                     "sut", f"emitter_{marker.id}", reading.visible, reading.elevation_deg,
                     reading.azimuth_deg, reading.slant_range_km,
