@@ -172,30 +172,64 @@ same pattern as `MarkerKind`'s enum-based fixed set) — starting set:
 
 ## Integration points (this sub-project only)
 
-- `fgcore/los/engine.py`: `AccessReading` gains the new field; the
-  functions that build one (`check_access_straight_line`,
-  the Az-El mask access-check path) call into `detection.py` after
-  computing `visible`, given the two sides' preset configuration (passed
-  in by the caller — `engine.py` itself stays free of any
-  emitter/marker-model knowledge, matching its existing pure-function
-  style).
-- `fgcore/gui/main_window.py`: wherever an `AccessReading` is currently
-  requested/displayed, pass through the SUT's RCS config and the
-  emitter's radar preset config alongside the existing lat/lon/height
-  arguments.
-- `fgcore/gui/widgets/emitters_panel.py`: both existing tables (SUT-to-
-  emitter, emitter-to-emitter) gain a "Detection %" column next to the
-  existing range/azimuth/elevation columns, formatted as e.g. `"87%"` or
-  `"—"` when `None`.
+**Correction from an earlier draft of this section, caught during
+implementation planning (verified directly against the code, not
+assumed):** the existing Emitters-tab tables do NOT currently show any
+terrain-based line-of-sight result at all. `EmitterReading`/
+`CrossReading` (`fgcore/mapping/emitters.py`) are pure geometry (range/
+bearing/AOA) computed fresh on every telemetry sample (10Hz) — no
+`AccessReading`, no terrain, no `fgcore/los/engine.py` involvement
+whatsoever. The only place `AccessReading` (real terrain occlusion)
+exists today is a separate, already-throttled path,
+`MainWindow._update_los_readings` (1Hz, same throttle as the Cross-
+Reference table's own refresh, called from the same tick handler for
+the documented reason: real terrain sampling per emitter has no benefit
+running faster than a human can read a number) — which feeds only the
+3D view's colored LOS lines via `Scene3DBridge.access_updated`, not any
+2D table.
+
+The corrected integration, given this:
+
+- `fgcore/los/engine.py`: `AccessReading` gains the new
+  `detection_probability` field (data-carrying only — `engine.py` stays
+  purely geometric, matching its existing module docstring; nothing in
+  this file calls into `detection.py` itself).
+- `fgcore/gui/main_window.py`'s `_update_los_readings` (the existing 1Hz
+  throttled path) is extended to also call `detection.py` after each
+  `AccessReading` it already computes, and cache the resulting
+  `detection_probability` values by marker id (SUT-vs-emitter) — keyed
+  the same way `self._az_el_masks` already is. Emitter-vs-emitter pairs
+  always get `None`: only the SUT has an RCS configuration in this
+  sub-project (an emitter has a radar preset, i.e. it can detect, but no
+  RCS, i.e. nothing models an emitter itself being detected by another
+  emitter — a deliberate scope line, not an oversight; extending this
+  later just means giving emitters their own optional RCS preset field
+  too, no architecture change).
+- `fgcore/gui/widgets/emitters_panel.py`: the SUT-to-emitter table
+  (`_TABLE_COLUMNS`) gains a "Detection %" column appended at the end
+  (preserving every existing column's fixed index, matching how "Turn
+  Radius (ft)" was added previously) — `refresh()` gains a new
+  `detection_by_marker_id: dict[int, float | None]` parameter, looked up
+  per row by `marker.id`. The Cross-Reference table
+  (`_CROSS_READING_COLUMNS`) also gains an appended "Detection %" column
+  for interface consistency, always rendered `"—"` in this sub-project
+  (per the scope line above) rather than omitted, so a future sub-
+  project that adds emitter RCS doesn't need a column-layout change.
 - `fgcore/gui/widgets/add_emitter_dialog.py`: a radar-preset picker
-  (combo box) added alongside the existing range/mast-height fields,
-  defaulting to "no detection modeling" (`None`) so existing workflows
-  that don't care about this feature are unaffected.
-- A new, small settings surface for the SUT's own RCS preset — exact
-  location (a new field on an existing panel vs. a new small dialog) is
-  an implementation-plan-level detail, not a design-level one; the
-  Fuel & Weather tab or the Aircraft (SUT) tab are the two natural
-  homes, matching this app's existing per-concern tab organization.
+  (combo box: "None" + the built-in preset names) added alongside the
+  existing range/mast-height fields, defaulting to "None" so existing
+  workflows that don't care about this feature are unaffected. Editing
+  a custom override's individual numeric fields is out of scope for
+  this sub-project's UI (the data model field `radar_preset_overrides`
+  exists and is wired through end to end, just not editable from the
+  dialog yet) — YAGNI until a real need for it shows up; presets alone
+  cover the initial use case.
+- SUT RCS preset: a new combo box on `FlightGearLauncherPanel`, right
+  next to the existing aircraft picker (`_aircraft_combo`) — the same
+  panel that already answers "which airframe," now also answers "what
+  does it look like to a radar." Persisted via two new
+  `AppSettingsStore` keys (`sut_rcs_preset_id`, `sut_rcs_overrides`),
+  mirroring `aircraft_id`'s existing get/set/persist pattern exactly.
 
 ## Explicitly out of scope (this sub-project)
 
