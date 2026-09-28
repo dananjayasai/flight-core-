@@ -5,6 +5,7 @@ logger.py (which wraps it in a background QThread writer) so the schema
 and queries can be reasoned about/tested on their own.
 """
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -185,6 +186,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
     marker_columns = {row[1] for row in conn.execute("PRAGMA table_info(map_markers)")}
     if "mast_height_agl_m" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN mast_height_agl_m REAL")
+    # radar_preset_id/radar_preset_overrides: an emitter's detection-
+    # engine configuration (fgcore.los.radar_presets) - None means no
+    # detection modeling, same backward-compatible default as
+    # mast_height_agl_m above. radar_preset_overrides is stored as a
+    # JSON text blob (NULL when there are no overrides) rather than
+    # separate columns per possible override field, since the override
+    # set is open-ended and this avoids a schema migration every time a
+    # new overridable field is added to RadarPreset.
+    if "radar_preset_id" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN radar_preset_id TEXT")
+    if "radar_preset_overrides" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN radar_preset_overrides TEXT")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -335,10 +348,14 @@ def insert_marker(
     lon: float,
     range_km: float | None,
     mast_height_agl_m: float | None = None,
+    radar_preset_id: str | None = None,
+    radar_preset_overrides: dict | None = None,
 ) -> int:
+    overrides_json = json.dumps(radar_preset_overrides) if radar_preset_overrides is not None else None
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m) VALUES (?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, "
+        "radar_preset_id, radar_preset_overrides) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json),
     )
     conn.commit()
     return cur.lastrowid
@@ -399,7 +416,8 @@ def delete_all_markers(conn: sqlite3.Connection) -> None:
 def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
-        "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m FROM map_markers ORDER BY id"
+        "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
+        "radar_preset_id, radar_preset_overrides FROM map_markers ORDER BY id"
     ).fetchall()
 
 

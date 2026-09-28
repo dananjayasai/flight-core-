@@ -52,4 +52,14 @@ class MapMarker:
     # placed before this field existed) means "unknown" - LOS falls back
     # to the flat-earth simple mode for that emitter rather than guessing.
     mast_height_agl_m: float | None = None
+    radar_preset_id: str | None = None
+    """Which fgcore.los.radar_presets.RADAR_PRESETS entry this emitter
+    uses as a detector - None means no detection modeling (geometric LOS
+    only), the default for backward compatibility with markers placed
+    before this field existed."""
+    radar_preset_overrides: dict | None = None
+    """Optional per-field overrides on top of the named preset - stored
+    but not yet editable from any dialog (see this plan's Task 9 - a
+    custom-parameter editing UI is deferred, YAGNI until a real need
+    shows up)."""
     id: int | None = None

@@ -20,6 +20,7 @@ deliberately: it would raise loudly if this were ever called from another
 thread, instead of silently corrupting shared state.
 """
 
+import json
 from pathlib import Path
 
 from fgcore.flightlog import database
@@ -42,6 +43,8 @@ class MarkerStore:
                 lon=row["lon"],
                 range_km=row["range_km"],
                 mast_height_agl_m=row["mast_height_agl_m"],
+                radar_preset_id=row["radar_preset_id"],
+                radar_preset_overrides=json.loads(row["radar_preset_overrides"]) if row["radar_preset_overrides"] else None,
             )
             for row in rows
         ]
@@ -50,6 +53,7 @@ class MarkerStore:
         marker_id = database.insert_marker(
             self._conn, marker.kind.value, marker.name, marker.lat, marker.lon,
             marker.range_km, marker.mast_height_agl_m,
+            marker.radar_preset_id, marker.radar_preset_overrides,
         )
         marker.id = marker_id
         return marker
