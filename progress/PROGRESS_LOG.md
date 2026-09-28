@@ -7,6 +7,85 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 76 cont.) - Radar detection engine, sub-project 1 of 3: real detection probability shipped (SUT-vs-emitter)
+
+Closes sub-project 1 of the STK-inspired radar detection engine scoped
+earlier this session (design spec:
+`docs/superpowers/specs/2026-09-28-radar-detection-engine-design.md`).
+Real, physically-grounded detection probability - not pure geometric
+line-of-sight - now drives a new **Detection %** column in the Emitters
+tab's SUT-to-emitter table, built via 9 implementation tasks plus this
+docs task (10).
+
+**Formula corrected during implementation planning, before any code was
+written.** The design spec named Shnidman's equation (1976) for
+detection-probability-from-SNR, chosen because it's the published tool
+for *fluctuating* (Swerling) targets rather than Albersheim's equation
+(non-fluctuating only). Its exact coefficients couldn't actually be
+independently verified against an authoritative source once implementation
+planning tried to pin them down - every source found was either paywalled
+or a non-extractable scanned PDF, not something to build a physics engine
+on faith in. The exact alternative used instead - the closed-form
+single-pulse Swerling Case 1/2 result, `Pd = Pfa ** (1/(1+SNR))` - is not
+an approximation and not a downgrade; it's the exact result for the
+single-pulse case this plan already committed to (no multi-pulse
+integration in scope), just sourced from a verifiable derivation instead
+of an unverifiable one.
+
+**Second real correction, found by auditing the actual codebase rather
+than assuming.** The original task breakdown assumed the Emitters tab's
+SUT-to-emitter table was already LOS-aware and this work would "just add
+a column." Auditing the real code before implementation found the table
+had zero LOS awareness of any kind before this - pure geometric range/
+bearing/AOA only, no terrain occlusion anywhere in that path. Detection
+probability was instead built by extending the existing 1Hz-throttled
+`MainWindow._update_los_readings` path - previously feeding only the 3D
+view's colored SUT-vs-emitter/emitter-vs-emitter LOS lines - so the new
+column reuses the same real terrain-occlusion check those lines already
+compute, rather than a second, divergent implementation.
+
+**Built-in presets, spec-sheet style** (no raw transmit-power/antenna-
+gain/frequency numbers - those would need obscure RF grounding nobody
+asked for):
+- **Radar presets** (emitter side, `fgcore/los/radar_presets.py`, picked
+  via a new "Radar type" combo in the Add Emitter dialog, default "None"
+  which leaves existing pure-geometric behavior completely unchanged):
+  Long-range search radar (detects 1 m² at 400 km), Fire-control radar
+  (1 m² at 150 km), Short-range acquisition radar (1 m² at 50 km).
+- **RCS presets** (SUT side, `fgcore/los/rcs_presets.py`, picked via a
+  new "Radar profile" combo next to Aircraft selection on the FlightGear
+  launcher panel): Small fighter, Large aircraft (the default), Low-
+  observable - each an aspect-dependent curve (0° nose-on to 180°
+  tail-on, symmetric left/right) rather than one flat number, since a
+  real aircraft's RCS varies hugely with which way it's pointed at the
+  radar (a broadside "bump" well above both nose-on and tail-on is real,
+  not invented).
+
+**Explicitly out of scope for this sub-project** (per the design spec,
+not oversights): emitter-vs-emitter detection probability (only the SUT
+has an RCS configuration in this plan - the Emitter Cross-Reference
+table's own new Detection % column always shows "--"); multi-pulse
+integration (the formula used is specifically the single-pulse case);
+antenna beamwidth/scan-pattern modeling; jamming/ECM; a UI to edit
+`radar_preset_overrides`/`sut_rcs_overrides`'s individual numeric fields
+(the data model carries them end to end, only the preset-name pickers
+exist here). The 2D map range-ring rework and the 3D Coverage-overlay
+port are separate, later sub-projects (2 and 3) that will consume this
+same engine unchanged, not built yet.
+
+**What was verified, and what wasn't**: every task was checked with a
+real, throwaway Python test script against the actual implementation
+(not a hand-derivation only) - including one case where a very close-
+range test scenario correctly produced ~100% detection probability,
+double-checked by the controller rather than waved through as
+suspiciously round. Nothing has been visually confirmed in a real
+running app yet - no live FlightGear session has watched the Detection %
+column actually change as the SUT flies and turns near an emitter. Now a
+manual verification item in `progress/HOW_TO_USE.md`'s Emitters tab
+section.
+
+---
+
 ## 2026-09-28 (session 76) - Manage Sessions (delete old flight-log sessions), STK research, radar detection engine spec
 
 User asked for a way to clear old logs, plus research into STK for more
