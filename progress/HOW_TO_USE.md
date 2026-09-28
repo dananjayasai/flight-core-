@@ -112,23 +112,33 @@ which of the three toggle buttons is currently selected - you can switch
 back to **Map** or **FlightGear View** while a replay is loaded or playing
 and it keeps running underneath.
 
-### Map / FlightGear View / Replay / 3D Map toggle
+### Map + 3D / FlightGear View / Replay toggle
 
-Below the FlightGear launch controls, four buttons - **Map**,
-**FlightGear View**, **Replay** (moved here from the System tab in
-session 28), and **3D Map** (session 67, Stage 1a) - switch the same
-screen area between the 2D map, FlightGear's own live 3D view embedded
-directly inside FlightCore's window (not a separate window), the Replay
-setup panel (session picker, Load, Drive-FlightGear toggle, readout -
-see "Replay" below), and FlightCore's own new 3D battlespace view (see
-"3D Map" below). Only one shows at a time - Qt itself doesn't allow
-drawing anything on top of an embedded window, so this is a toggle
-rather than a side-by-side split. Once FlightGear finishes loading after
-**Launch FlightGear**, the toggle switches to **FlightGear View**
-automatically. If FlightGear stops or crashes, that pane shows a
-placeholder ("FlightGear is not running...") instead of a dead/black
-area - switch back to **Map** any time, launching/stopping doesn't
-affect it.
+Below the FlightGear launch controls, three buttons - **Map + 3D**,
+**FlightGear View**, and **Replay** (moved here from the System tab in
+session 28) - switch the same screen area between a side-by-side 2D map
++ 3D battlespace view (see "3D Map" below), FlightGear's own live 3D
+view embedded directly inside FlightCore's window (not a separate
+window), and the Replay setup panel (session picker, Load, Drive-
+FlightGear toggle, readout - see "Replay" below). **FlightGear View**
+still can't be shown alongside anything else - Qt itself doesn't allow
+drawing anything on top of an embedded foreign window (a genuinely
+different, more restrictive mechanism than the 3D Map's own Cesium
+view, which is why 2D map and 3D Map *can* sit side by side while
+FlightGear View still can't join them). Once FlightGear finishes
+loading after **Launch FlightGear**, the toggle switches to
+**FlightGear View** automatically. If FlightGear stops or crashes, that
+pane shows a placeholder ("FlightGear is not running...") instead of a
+dead/black area - switch back to **Map + 3D** any time, launching/
+stopping doesn't affect it.
+
+**Session 76: Map and 3D Map merged into one side-by-side split**
+(previously two separate toggle buttons/pages). Drag the divider between
+them to resize either side. **Not yet visually confirmed live** - the
+3D view (a `QWebEngineView`) has always been expected to coexist fine
+with regular sibling widgets in a layout, unlike the FlightGear
+embedding case above, but this specific side-by-side arrangement hasn't
+actually been watched render on a real window yet.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
@@ -145,7 +155,7 @@ FlightCore's own Qt UI):
   cursor and could leave it stuck invisible even after moving back out
   into the rest of FlightCore's UI, until enough mouse movement
   eventually broke it loose on its own. Switching away from **FlightGear
-  View** to either **Map** or **Replay** (or FlightGear stopping/
+  View** to either **Map + 3D** or **Replay** (or FlightGear stopping/
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
 
@@ -156,7 +166,7 @@ view above - see `PRD.md`/`architecture.md` at the project root for the
 full plan (line-of-sight analysis, custom aircraft models, terrain
 elevation data), and `EXPLAINER.md` for a plain-English walkthrough of
 Cesium/DTED/STK if you need to explain any of this to someone else.
-Select **3D Map** to see a rotatable/zoomable 3D Earth (mouse-drag to
+The right-hand side of **Map + 3D** shows a rotatable/zoomable 3D Earth (mouse-drag to
 orbit, scroll to zoom - scroll speed increased in session 68, right-drag
 to pan, or use the **+ / -** zoom buttons in the bottom-right corner)
 with satellite imagery, opening on a tilted (not straight-down) view so
@@ -254,8 +264,8 @@ in the 3D view itself, the reason is logged in the **Console** tab.
 tested automatically, the 3D view only really renders in the running
 app):**
 1. Launch the app, place one static emitter and one airborne emitter
-   (with a pattern that includes a turn and a climb), and switch to the
-   **3D Map** view.
+   (with a pattern that includes a turn and a climb), and switch to
+   **Map + 3D**.
 2. Confirm the SUT and both emitters each show a real 3D aircraft model,
    not a dot.
 3. Confirm each model's **nose points the direction it's actually

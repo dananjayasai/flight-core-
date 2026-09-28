@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QTabWidget,
     QVBoxLayout,
@@ -1099,53 +1100,60 @@ class MainWindow(QMainWindow):
     def _build_flight_tab(self) -> QWidget:
         # Map and the embedded FlightGear view can't both be visible at
         # once - Qt's createWindowContainer docs are explicit that nothing
-        # can be drawn on top of an embedded foreign window, so this is a
-        # toggle between full-size views rather than a split.
-        self._map_view_button = QPushButton("Map")
+        # can be drawn on top of an embedded foreign window (a raw foreign
+        # HWND wrapped via QWindow.fromWinId(), see
+        # window_embed.py/NOTES.md's "Why FlightGear embedding was wrongly
+        # 'ruled out'" entry), so this is a toggle between full-size views
+        # rather than a split.
+        self._map_view_button = QPushButton("Map + 3D")
         self._map_view_button.setObjectName("screenSwitchButton")
         self._map_view_button.setCheckable(True)
         self._map_view_button.setChecked(True)
         self._flightgear_view_button = QPushButton("FlightGear View")
         self._flightgear_view_button.setObjectName("screenSwitchButton")
         self._flightgear_view_button.setCheckable(True)
-        # Third peer of Map/FlightGear View - keeping the session
+        # Third peer of Map+3D/FlightGear View - keeping the session
         # picker/Load/Drive-FlightGear setup next to the map and FlightGear
         # view puts it where it's actually used, rather than tucked away
         # in the System tab. Selecting this swaps the same content area to
         # ReplayPanel; the transport bar below stays visible no matter
-        # which of the three is selected, so switching back to "Map" after
-        # loading a session is the only extra step needed to actually
-        # watch it play.
+        # which of the three is selected, so switching back to "Map + 3D"
+        # after loading a session is the only extra step needed to
+        # actually watch it play.
         self._replay_view_button = QPushButton("Replay")
         self._replay_view_button.setObjectName("screenSwitchButton")
         self._replay_view_button.setCheckable(True)
-        # Fourth peer view (PRD.md/architecture.md's 3D battlespace view) -
-        # same toggle pattern as the three above, not a split, for the same
-        # reason: QWebEngineView is its own native window under the hood,
-        # so nothing else can overlap it either.
-        self._scene3d_view_button = QPushButton("3D Map")
-        self._scene3d_view_button.setObjectName("screenSwitchButton")
-        self._scene3d_view_button.setCheckable(True)
         view_button_group = QButtonGroup(self)
         view_button_group.setExclusive(True)
         view_button_group.addButton(self._map_view_button)
         view_button_group.addButton(self._flightgear_view_button)
         view_button_group.addButton(self._replay_view_button)
-        view_button_group.addButton(self._scene3d_view_button)
         view_button_group.buttonToggled.connect(self._on_view_toggle_changed)
 
         toggle_row = QHBoxLayout()
         toggle_row.addWidget(self._map_view_button)
         toggle_row.addWidget(self._flightgear_view_button)
         toggle_row.addWidget(self._replay_view_button)
-        toggle_row.addWidget(self._scene3d_view_button)
         toggle_row.addStretch(1)
 
+        # Session 76: Map and the 3D Map used to be separate toggle pages
+        # (a QWebEngineView is a genuinely different native-window
+        # mechanism than the FlightGear HWND embed above - it's a regular
+        # Qt-composited widget that coexists fine with sibling widgets in
+        # a layout, unlike the foreign-HWND case this method's own top
+        # comment describes). Side by side in a resizable QSplitter
+        # instead, so 2D and 3D are visible together rather than a choice.
+        # **Not yet visually confirmed live** - same "needs eyes on a real
+        # window, not just an offscreen construction test" caveat every
+        # other 3D Map feature in this app has had.
+        self._map_and_3d_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._map_and_3d_splitter.addWidget(self._map_panel)
+        self._map_and_3d_splitter.addWidget(self._scene3d_panel)
+
         self._flight_view_stack = QStackedWidget()
-        self._flight_view_stack.addWidget(self._map_panel)
+        self._flight_view_stack.addWidget(self._map_and_3d_splitter)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
         self._flight_view_stack.addWidget(self._replay_panel)
-        self._flight_view_stack.addWidget(self._scene3d_panel)
 
         # A compact Launch/Stop bar pinned under the Map/FlightGear View
         # stack, so switching to the FlightGear View (or just flying)
@@ -4201,14 +4209,12 @@ class MainWindow(QMainWindow):
         if button is not self._flightgear_view_button:
             self._flightgear_view_container.deactivate()
         if button is self._map_view_button:
-            self._flight_view_stack.setCurrentWidget(self._map_panel)
+            self._flight_view_stack.setCurrentWidget(self._map_and_3d_splitter)
         elif button is self._flightgear_view_button:
             self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
             self._flightgear_view_container.activate()
         elif button is self._replay_view_button:
             self._flight_view_stack.setCurrentWidget(self._replay_panel)
-        elif button is self._scene3d_view_button:
-            self._flight_view_stack.setCurrentWidget(self._scene3d_panel)
 
     def _set_active_target(
         self,
