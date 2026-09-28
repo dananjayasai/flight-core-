@@ -9,7 +9,9 @@ three at once, the same "ask right when it's needed" pattern
 MapPatternParamsDialog/WaypointTargetDialog already use elsewhere.
 """
 
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit, QVBoxLayout
+
+from fgcore.los.radar_presets import RADAR_PRESETS
 
 DEFAULT_EMITTER_RANGE_KM = 50.0
 DEFAULT_EMITTER_MAST_HEIGHT_M = 10.0
@@ -36,11 +38,20 @@ class AddEmitterDialog(QDialog):
         self.mast_height_spin.setToolTip(
             "Antenna/mast height above ground - used for real line-of-sight calculations."
         )
+        self.radar_preset_combo = QComboBox()
+        self.radar_preset_combo.addItem("None (geometric LOS only)", None)
+        for preset_name in RADAR_PRESETS:
+            self.radar_preset_combo.addItem(preset_name, preset_name)
+        self.radar_preset_combo.setToolTip(
+            "Which radar-type preset this emitter uses for detection-probability modeling. "
+            "'None' keeps the existing purely-geometric line-of-sight check only."
+        )
 
         form = QFormLayout()
         form.addRow("Name:", self.name_edit)
         form.addRow("Detection range (km):", self.range_spin)
         form.addRow("Mast/antenna height (m AGL):", self.mast_height_spin)
+        form.addRow("Radar type:", self.radar_preset_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -59,3 +70,6 @@ class AddEmitterDialog(QDialog):
 
     def mast_height_agl_m(self) -> float:
         return self.mast_height_spin.value()
+
+    def radar_preset_id(self) -> str | None:
+        return self.radar_preset_combo.currentData()
