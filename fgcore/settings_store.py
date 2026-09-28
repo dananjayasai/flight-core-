@@ -5,6 +5,7 @@ FlightGear launcher, fgcore/launcher/flightgear_launcher.py) to the same
 SQLite database everything else already uses - same pattern throughout,
 one key/value pair per setting in the generic app_settings table."""
 
+import json
 import os
 from pathlib import Path
 
@@ -32,11 +33,19 @@ _EMITTER_MODEL_PATH_KEY = "emitter_model_path"
 _EMITTER_CHASE_VIEW_ENABLED_KEY = "emitter_chase_view_enabled"
 _EMITTER_FEED_ENABLED_KEY = "emitter_feed_enabled"
 _AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
+_SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
+_SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
 # what "Install Emitter Control Script" would write if never touched.
 DEFAULT_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml"
+# fgcore.los.rcs_presets.RCS_PRESETS' own "typical aircraft, nothing
+# stealthy or unusually small" middle-ground preset - a reasonable
+# out-of-the-box default that doesn't silently make every SUT look
+# artificially hard or easy to detect before the user has picked
+# anything.
+DEFAULT_SUT_RCS_PRESET_ID = "Large aircraft"
 
 
 class AppSettingsStore:
@@ -137,6 +146,28 @@ class AppSettingsStore:
 
     def set_auto_start_engine_enabled(self, enabled: bool) -> None:
         self._set(_AUTO_START_ENGINE_ENABLED_KEY, "1" if enabled else "0")
+
+    def get_sut_rcs_preset_id(self) -> str:
+        """Which fgcore.los.rcs_presets.RCS_PRESETS entry represents the
+        SUT/aircraft's own radar cross-section, for the detection-
+        probability engine (fgcore.los.detection) - set alongside
+        aircraft selection on FlightGearLauncherPanel, since both answer
+        "what airframe is this" from two different angles (which one to
+        launch, vs. what it looks like to a radar)."""
+        return self._get(_SUT_RCS_PRESET_ID_KEY) or DEFAULT_SUT_RCS_PRESET_ID
+
+    def set_sut_rcs_preset_id(self, preset_id: str) -> None:
+        self._set(_SUT_RCS_PRESET_ID_KEY, preset_id)
+
+    def get_sut_rcs_overrides(self) -> dict | None:
+        """Optional per-field overrides on top of the named RCS preset -
+        stored but not yet editable from any dialog (same deferred-UI
+        scope line as MapMarker.radar_preset_overrides)."""
+        raw = self._get(_SUT_RCS_OVERRIDES_KEY)
+        return json.loads(raw) if raw else None
+
+    def set_sut_rcs_overrides(self, overrides: dict | None) -> None:
+        self._set(_SUT_RCS_OVERRIDES_KEY, json.dumps(overrides) if overrides is not None else "")
 
     # -- generic key/value plumbing --------------------------------------------
 
