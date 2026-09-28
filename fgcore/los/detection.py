@@ -47,3 +47,37 @@ def required_snr_for_pd(pd: float, pfa: float) -> float:
     Pd = Pfa**(1/(1+SNR)):  ln(Pd) = ln(Pfa)/(1+SNR)  =>  SNR = ln(Pfa)/ln(Pd) - 1.
     A closed-form expression - no bisection or numerical root-finding."""
     return math.log(pfa) / math.log(pd) - 1.0
+
+
+def radar_equation_constant(reference_range_km: float, reference_rcs_m2: float, pfa: float) -> float:
+    """Derives the radar system's own physical constant K (folding in
+    transmit power, antenna gain, wavelength, and losses - see this
+    module's own docstring / the spec's "Radar presets" section for why
+    this is inverted from a spec-sheet-style reference range/RCS instead
+    of asking for those raw RF parameters directly) from a "detects
+    reference_rcs_m2 at reference_range_km" spec, assumed to describe
+    50% detection probability at the given pfa - a standard convention
+    for how such specs are quoted.
+
+    Free-space radar equation: SNR = K * RCS / range_m**4. At the
+    reference point, SNR must equal exactly the SNR required for 50% Pd
+    at this pfa (required_snr_for_pd), so:
+        required_snr_for_pd(0.5, pfa) = K * reference_rcs_m2 / reference_range_m**4
+        K = required_snr_for_pd(0.5, pfa) * reference_range_m**4 / reference_rcs_m2
+    """
+    reference_range_m = reference_range_km * 1000.0
+    snr_ref_required = required_snr_for_pd(0.5, pfa)
+    return snr_ref_required * (reference_range_m ** 4) / reference_rcs_m2
+
+
+def compute_detection_probability(range_km: float, rcs_m2: float, radar_k: float, pfa: float) -> float:
+    """The actual per-check detection probability: applies the free-
+    space radar equation (SNR = K * RCS / range_m**4) using the given
+    radar's own derived constant, then converts that SNR to a detection
+    probability via detection_probability_from_snr. range_km == 0 would
+    divide by zero (physically meaningless - a target can't be exactly
+    co-located with the radar) and is not expected to occur given real
+    slant ranges; callers pass an actual computed AccessReading range."""
+    range_m = range_km * 1000.0
+    snr = radar_k * rcs_m2 / (range_m ** 4)
+    return detection_probability_from_snr(snr, pfa)
