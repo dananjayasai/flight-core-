@@ -75,11 +75,23 @@ _TABLE_COLUMNS = (
     # index (used throughout this file's row-population code) stays
     # unchanged.
     "Turn Radius (ft)",
+    # Session 76: probability (fgcore.los.detection) that the SUT would
+    # actually be detected by this emitter's radar right now, given real
+    # terrain occlusion, slant range, and the SUT's own aspect-dependent
+    # RCS - "--" when either side has no detection configuration (see
+    # MainWindow._compute_sut_detection_probability). Appended at the
+    # end for the same fixed-index reason as "Turn Radius (ft)" above.
+    "Detection %",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
 _CROSS_READING_COLUMNS = (
     "A", "B", "Range (km)", "Bearing A->B (deg)", "Bearing B->A (deg)", "AOA from A (deg)", "AOA from B (deg)",
+    # Always "--" in this plan - emitter-vs-emitter detection probability
+    # is a deliberate, documented scope line (only the SUT has an RCS
+    # configuration), not an oversight. Column kept so a future
+    # enhancement that adds emitter RCS doesn't need a layout change.
+    "Detection %",
 )
 
 
@@ -672,7 +684,10 @@ class EmittersPanel(QWidget):
         panel would otherwise compute independently from map_view.py."""
         self._identity_registry = registry
 
-    def refresh(self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None) -> None:
+    def refresh(
+        self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None,
+        detection_by_marker_id: dict[int, float | None] | None = None,
+    ) -> None:
         """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
         source for those three fields, since MapMarker only ever persists
@@ -682,6 +697,14 @@ class EmittersPanel(QWidget):
         control dialog pre-filled with the real last-known values instead
         of placeholder defaults.
 
+        detection_by_marker_id maps marker id -> the probability (0-1) that
+        the SUT would be detected by that emitter's radar right now, or
+        None if either side has no detection configuration (see
+        MainWindow._sut_detection_by_marker_id /
+        MainWindow._compute_sut_detection_probability). A marker missing
+        from the dict entirely (detection never computed for it) renders
+        the same as None - "--".
+
         Called from MainWindow._on_sample, i.e. once per telemetry packet
         (10Hz default). Rebuilding every QTableWidgetItem for every cell on
         every call would scale badly with emitter count, so each cell is
@@ -689,6 +712,7 @@ class EmittersPanel(QWidget):
         actually changed), and the table is only resized when the row count
         itself changed rather than unconditionally on every call."""
         airborne_state = airborne_state or {}
+        detection_by_marker_id = detection_by_marker_id or {}
         self._airborne_state = airborne_state
         self._readings = readings
         if self._table.rowCount() != len(readings):
@@ -755,6 +779,11 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 15, pattern_text)
             turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt) if bank_deg is not None else None
             set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
+            detection_prob = detection_by_marker_id.get(marker.id) if marker.id is not None else None
+            set_cell(
+                self._table, row, len(_TABLE_COLUMNS) - 1,
+                f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
+            )
 
     def clear(self) -> None:
         self._readings = []
@@ -866,6 +895,7 @@ class EmittersPanel(QWidget):
             aoa_b = reading.aoa_from_b_deg
             set_cell(self._cross_table, row, 5, f"{aoa_a:+.1f}" if aoa_a is not None else "--")
             set_cell(self._cross_table, row, 6, f"{aoa_b:+.1f}" if aoa_b is not None else "--")
+            set_cell(self._cross_table, row, len(_CROSS_READING_COLUMNS) - 1, "--")
 
     def airborne_emitter_names(self) -> dict[int, str]:
         """marker_id -> name for every currently-placed airborne emitter,

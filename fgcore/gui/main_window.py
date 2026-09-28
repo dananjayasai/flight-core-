@@ -1402,6 +1402,7 @@ class MainWindow(QMainWindow):
                     sample.latitude_deg, sample.longitude_deg, sample.heading_deg, self._emitter_markers
                 ),
                 self._airborne_emitter_state,
+                self._sut_detection_by_marker_id,
             )
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
