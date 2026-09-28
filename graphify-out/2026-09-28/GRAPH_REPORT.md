@@ -1,0 +1,691 @@
+# Graph Report - Flight Core V2  (2026-09-25)
+
+## Corpus Check
+- 91 files · ~233,707 words
+- Verdict: corpus is large enough that graph structure adds value.
+- Unclassified: 23 file(s) not represented in the graph (top: .terrain 13, .xml 3, (none) 2)
+
+## Summary
+- 1902 nodes · 3292 edges · 152 communities (112 shown, 40 thin omitted)
+- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 158 edges (avg confidence: 0.88)
+- Token cost: 0 input · 0 output
+
+## Graph Freshness
+- Built from commit: `0f8d60fd`
+- Run `git rev-parse HEAD` and compare to check if the graph is stale.
+- Run `graphify update .` after code changes (no API cost).
+
+## Community Hubs (Navigation)
+- database.py
+- Session 28: Replay Promoted to Flight-Tab Toggle; Every Emitter Now Replays
+- EmittersPanel
+- Telnet Command Queue Serialization Bug (3-4s Latency Root Cause)
+- EmitterIdentityRegistry
+- pyside6_qtcore
+- engine.py
+- MainWindow
+- set_cell
+- PRD.md
+- emitters.py
+- MapView
+- AppSettingsStore
+- QPainter
+- FlightGearLauncherPanel
+- _CustomWaypointsCard
+- AutopilotPanel
+- TelnetPropertyClient
+- ._submit
+- ._apply_replay_position
+- ._invalidate_static
+- scene.js
+- console_panel.py
+- MapPanel
+- Traceability Matrix
+- sample_flight_path
+- controller.py
+- telnet_client.py
+- main_window.py
+- Session 61 - Zoom-Out Floor Removed & Whole-Codebase Bug Sweep
+- Session 43: Heading Bug Ground Spin + Windows-Embedding Glitches
+- Session 26: Code-review pass over session 25 Replay diff
+- ._on_airborne_emitter_tick
+- RouteManagerPanel
+- emitters_panel.py
+- window_embed.py
+- MapBackground
+- Session 28: Review of Sessions 25-28 Replay Fixes
+- _on_pattern_fly_with_sut_requested (main_window.py)
+- flightgear_launcher.py
+- build_airport_list.py
+- initial_bearing_deg
+- map_view.py
+- action
+- PropertyTreePanel
+- fetch_map_tiles.py
+- FlightLogger
+- Session 38: Pure-Pursuit Corner-Cutting Root Cause Found via Closed-Loop Simulation
+- FlightGearViewContainer
+- ._paint_tiles
+- Pattern-Entry Lookahead Hunting/Oscillation Bug (~80deg Swept Arc)
+- ._build_central_widget
+- LoggingPanel
+- build_quantized_mesh.py
+- FlightGearLauncher
+- Cesium (CesiumJS)
+- UdpTelemetryReceiver
+- panel.py
+- Stage 1c: Real 3D Models (glTF, per-kind + custom import)
+- Connecting Workflow & Five-Tab Layout
+- Session 33: SUT Pursuit/Lookahead Guidance Replaces Polygon Fly-To; Bank Angle; Custom Model
+- README.md
+- simulate_fg.py
+- PatternsPanel
+- Weight-on-Wheels Too Noisy for Safe-to-Bank Decision - Real Crash
+- AddEmitterDialog
+- ReplayTransportBar
+- Session 60 - Pattern Color, Zoom Buttons, Pattern Start/Stop Logging
+- patterns_panel.py
+- Session 11: DO-178C Level C foundation + repo placed under git
+- logger.py
+- UdpEmitterFeedSender
+- ReplayPanel
+- 3D Map Battlespace View (Cesium)
+- ls Reply Format & Two Real Telnet Client Bugs (Session 13)
+- Session 4: aircraft icon + Fly To autopilot conflict fix
+- TelemetrySample
+- .engage_kap140_altitude
+- _update_sut_pattern_guidance (main_window.py)
+- EnvironmentPanel
+- .__init__
+- flightcore_emitters.nas
+- Patterns Tab (Circle/Racetrack/Figure-8, Pursuit Guidance)
+- Session 9: India-scoped map, live navigation readout, trail/layout fixes, offline map background
+- Bug: Sequential Blocking Telnet Round-Trips Exceed Nasal Interpolation Budget
+- recover_cursor_from_embedded_window
+- ._refresh_markers
+- Open Items and Assumptions Register (Section 7)
+- ._paint_pattern_previews
+- Map / FlightGear View / Replay / 3D Map Toggle
+- Session 54 Milestone 1 - Emitter Identity & Performance Fixes
+- MainWindow._update_los_readings
+- _PatternCard
+- FlightCore Exit Never Actually Stopped FlightGear Bug
+- .set_airborne_emitter_position
+- interpolate_recorded_trajectory
+- MapPatternParamsDialog
+- Bug: embedded FlightGear view looked squeezed on resize
+- ._on_autopilot_property_result
+- CollapsibleSection
+- .fly_ils_approach
+- NavigationPanel
+- WaypointTargetDialog
+- .view_airborne_emitter
+- position_at_elapsed_time closed-form evaluator
+- One-way Dependency Boundary Rule
+- Session 13 (cont.): multi-waypoint nav bug, coordinate precision, Active Routes
+- .__init__
+- Python Environment Setup (venv + requirements.txt)
+- Emitter (placed threat/target object)
+- .set_cloud_layers
+- Scene3DBridge.entity_updated signal
+- Memory
+- Graphify Knowledge Graph
+- AutopilotController
+- ._marker_at
+- interpolate_recorded_trajectory
+- scene.js cameraViewCenter
+- Python 3.12/3.14 PATH conflict (recurring environment issue)
+- India Satellite Base Map
+- MainWindow._on_marker_remove_requested
+- MainWindow._on_replay_stop_requested
+- los/__init__.py
+- Telemetry Protocol File Setup (telemetry.xml)
+- 3D Stack Summary (Cesium/QWebEngineView/SRTM/glTF/LOS)
+- Bounded Complexity Rule (~40 Lines)
+- Explicit Control Flow Rule (Exceptions for I/O Failure Only)
+- PSAC Out-of-Scope Components (Section 1.2)
+- PSAC Scope and Applicability
+- AutopilotController (fgcore/autopilot/)
+- Checkbox Check Icon
+- FlightCore App Logo
+- Scene3DBridge.entity_removed signal
+- Scene3DBridge.model_assignment_changed signal
+- Scene3DBridge.request_los_check (stub)
+- Optional One-Time Setup (Airport List & India Map Image)
+- Install Prerequisites (FlightGear 2024.1+, Python 3.13+)
+- Standalone .exe Build (PyInstaller, Not Yet Tested)
+- Asset Generation Tools (Pillow, numpy for logo)
+- Other Standard-Library Modules (queue, threading, csv, gzip, logging, math, time, itertools, urllib)
+- sqlite3 for Flight Log/Map Storage
+- Modal QMessageBox/QDialog Hangs Under Offscreen Testing
+- Telnet Is Just a Plain TCP Socket
+- Windows-only Constraint (window-embedding APIs)
+
+## God Nodes (most connected - your core abstractions)
+1. `MainWindow` - 135 edges
+2. `MapView` - 86 edges
+3. `AutopilotController` - 38 edges
+4. `MapPanel` - 34 edges
+5. `MapMarker` - 30 edges
+6. `EmittersPanel` - 29 edges
+7. `AppSettingsStore` - 29 edges
+8. `TelnetPropertyClient` - 27 edges
+9. `FlightGearLauncherPanel` - 26 edges
+10. `initial_bearing_deg()` - 21 edges
+
+## Surprising Connections (you probably didn't know these)
+- `Nasal turn-anticipation FMS script (user reference)` --semantically_similar_to--> `waypoints_to_segments()`  [INFERRED] [semantically similar]
+  progress/PROGRESS_LOG.md → fgcore/mapping/emitters.py
+- `Storage` --references--> `_migrate()`  [INFERRED]
+  docs/superpowers/specs/2026-09-25-stage-1c-custom-3d-models-design.md → fgcore/flightlog/database.py
+- `Testing approach` --references--> `_migrate()`  [INFERRED]
+  docs/superpowers/specs/2026-09-25-stage-1c-custom-3d-models-design.md → fgcore/flightlog/database.py
+- `Data model` --references--> `MainWindow`  [INFERRED]
+  docs/superpowers/specs/2026-09-25-stage-1c-custom-3d-models-design.md → fgcore/gui/main_window.py
+- `Python↔JS bridge changes` --references--> `MainWindow`  [INFERRED]
+  docs/superpowers/specs/2026-09-25-stage-1c-custom-3d-models-design.md → fgcore/gui/main_window.py
+
+## Import Cycles
+- None detected.
+
+## Hyperedges (group relationships)
+- **Airborne emitter dead-reckon-to-Nasal-to-telnet control pipeline** — fgcore_mapping_geo_destination_point_deg, fgcore_mapping_emitters_advance_airborne_position, fgcore_protocol_flightcore_emitters, fgcore_autopilot_controller_set_airborne_emitter_position [EXTRACTED 1.00]
+- **DO-178C Level C certification foundation (session 11)** — progress_progress_log_session_11, certification_psac, certification_baseline_requirements, certification_traceability, certification_coding_standard [EXTRACTED 1.00]
+- **Multi-Session Emitter Latency Reduction Effort** — progress_progress_log_session55_latency_readouts_feature, progress_progress_log_session56_telnet_serialization_bug, progress_progress_log_session57_udp_fast_feed_feature [EXTRACTED 1.00]
+- **Emitter Realism Fork Decision and Cost Accounting** — architecture_emitter_realism_fork_decision, emitter_realism_design_doc, system_requirements_ai_aircraft_resource_cost [EXTRACTED 1.00]
+- **SUT Pursuit-Guidance Evolution: Polygon to Curve to Cross-Track Correction** — progress_progress_log_bug_sut_polygon_flyto_broken, progress_progress_log_bug_pattern_wallclock_assumption, progress_progress_log_bug_pursuit_cutting_corner, fgcore_mapping_emitters_project_onto_path_km [EXTRACTED 1.00]
+- **Pattern Start/Stop Event Logging System** — fgcore_flightlog_database_pattern_events_table, fgcore_flightlog_logger_log_pattern_event, progress_progress_log_session61_pattern_running_flag [EXTRACTED 1.00]
+- **** — certification_requirements_baseline_requirements_emitter_range_aoa_requirements, certification_coding_standard_traceability_tag_rule, certification_traceability_matrix [EXTRACTED 1.00]
+- **Physical-Regime-Assumption Bugs: Heading Bug and Fly-To Misbehave Outside Assumed Flight Regime** — progress_progress_log_bug_heading_bug_ground_spin, progress_progress_log_bug_heading_bug_frozen_target_ground_spin, progress_progress_log_bug_flyto_never_disengages_after_arrival, progress_progress_log_bug_speed_hold_unconditional_stall [INFERRED 0.80]
+- **Terrain pipeline debugging chain (session 68)** — fgcore_scene3d_terrain_prep_fetch_srtm, fgcore_scene3d_terrain_prep_build_quantized_mesh, concept_cesium_layer_json_y_flip, fgcore_scene3d_panel_scene3dpanel [INFERRED 0.80]
+- **Telnet/Nasal performance and freeze incident chain** — progress_progress_log_bug_telnet_queue_backlog, progress_progress_log_bug_per_frame_property_lookup_by_name, progress_progress_log_bug_non_atomic_telnet_writes_heading_freeze [INFERRED 0.80]
+- **Session Replay ghost push pipeline** — fgcore_gui_widgets_replay_panel, fgcore_autopilot_controller, fgcore_gui_main_window [INFERRED 0.80]
+- **FlightGear window embedding investigation, ruled out then corrected** — progress_progress_log_session_12_increment_1, progress_progress_log_session_13_fg_embedded_view, fgcore_launcher_window_embed [INFERRED 0.85]
+- **Recurring 'Autopilot Axis Never Commanded' Bug Across Speed/Altitude/Heading** — progress_progress_log_bug_sut_speed_hold_never_engaged, progress_progress_log_bug_sut_altitude_never_engaged, progress_progress_log_bug_speed_hold_unconditional_stall, progress_progress_log_concept_axis_engagement_gap_pattern [INFERRED 0.85]
+- **Realistic emitter motion ramp system** — fgcore_mapping_emitters_step_bank_deg_toward, fgcore_mapping_emitters_step_altitude_ft_toward, fgcore_mapping_emitters_compute_pitch_deg, fgcore_gui_main_window_on_airborne_emitter_tick [INFERRED 0.85]
+- **Line-of-sight computation pipeline** — fgcore_los_engine_azelmask, fgcore_los_engine_check_access_straight_line, fgcore_los_elevation_grid_elevationgrid, fgcore_gui_main_window_update_los_readings, fgcore_scene3d_bridge_access_updated [INFERRED 0.85]
+- **Closed-Loop-Simulation-Verified Pursuit Guidance Smoothness Fixes** — progress_progress_log_session46_lookahead_hunting_bug, progress_progress_log_session47_tangent_capture_feature, progress_progress_log_session51_figure8_lock_bug [INFERRED 0.85]
+- **3D Module Scaffolding and Boundary Rule** — architecture_scene3d_module_layout, architecture_essentials_scene3d_module, architecture_dependency_boundary_rule [INFERRED 0.85]
+- **Exact closed-form flight path rewrite across Python and Nasal** — fgcore_mapping_emitters, flightcore_emitters, fgcore_gui_main_window [INFERRED 0.85]
+- **STK as Cross-Document Design Benchmark** — architecture_stk_access_model, explainer_stk, prd_stk_comparison [INFERRED 0.85]
+
+## Communities (152 total, 40 thin omitted)
+
+### Community 0 - "database.py"
+Cohesion: 0.05
+Nodes (69): Connection, clear_map_background(), connect(), delete_all_markers(), delete_marker(), end_session(), fetch_session_emitter_samples(), fetch_session_pattern_events() (+61 more)
+
+### Community 1 - "Session 28: Replay Promoted to Flight-Tab Toggle; Every Emitter Now Replays"
+Cohesion: 0.15
+Nodes (15): FlightLogger, FlightLogger.log_emitter_snapshot, MapView._paint_aircraft_icon (merged from _paint_aircraft + _paint_replay_position), MapView.set_replay_emitters / _paint_replay_emitters, Bug: Emitter Logging Throttle Only Logged 2 Points Bracketing an Idle Span, 8-Angle Code Review of Uncommitted Sessions 25-28 Diff, emitter_samples SQLite Table (fgcore/flightlog/database.py), _EMITTER_SNAPSHOT_KEEPALIVE_SEC = 2.0 (periodic keepalive) (+7 more)
+
+### Community 2 - "EmittersPanel"
+Cohesion: 0.06
+Nodes (16): AirborneEmitterControlDialog, EmittersPanel, _PatternGeneratorDialog, QDialog, QWidget, Prompts for altitude/speed at the moment a waypoint is added via the map's…, Manual position/heading/speed control plus a waypoint-route mode and a live…, Appends one row to the route table - the shared tail end of both the manual… (+8 more)
+
+### Community 3 - "Telnet Command Queue Serialization Bug (3-4s Latency Root Cause)"
+Cohesion: 0.07
+Nodes (31): AutopilotController.command_timed Signal, AutopilotController._run, AutopilotController._submit, AutopilotController._last_sent_emitter_state, AutopilotController.set_airborne_emitter_position, _on_command_timed (fgcore/gui/main_window.py), TelnetPropertyClient.batch() context manager, TCP_NODELAY on telnet socket (connect()) (+23 more)
+
+### Community 4 - "EmitterIdentityRegistry"
+Cohesion: 0.14
+Nodes (11): Called once by MainWindow right after constructing both this panel and its…, _color_for_index(), EmitterIdentity, EmitterIdentityRegistry, Stable per-airborne-emitter visual identity. Each airborne emitter gets a…, Idempotent: calling this again for a marker_id that already has an identity…, Called when an emitter is removed - purely a memory-bound cleanup (an all-…, Called on disconnect/relaunch - matches every OTHER piece of per-session… (+3 more)
+
+### Community 5 - "pyside6_qtcore"
+Cohesion: 0.16
+Nodes (13): fgcore/gui/style.qss, AddEmitterDialog - the map's right-click "Add Emitter" submenu used to ask only…, A collapsible container: a clickable header that shows/hides an arbitrary body…, Session replay setup - pick a previously logged flight (fgcore/flightlog, the…, Compact media-player-style transport bar for session Replay, docked directly…, Bug: duplicate GUI section titles, Bug: Refresh in one panel reset other panel's selection, Night Glass Cockpit Theme (+5 more)
+
+### Community 6 - "engine.py"
+Cohesion: 0.09
+Nodes (22): Lazily loaded (not eagerly in __init__, since most sessions may never place a…, One mask per marker_id, built once and cached forever - ground/ marine/ship…, (lat, lon, absolute height in meters) for an emitter marker - shared by both…, Line-of-sight (fgcore.los.engine), throttled to _LOS_CHECK_INTERVAL_SEC (called…, ElevationGrid, Path, True if (lat, lon) falls inside this grid's real source data - callers must…, Nearest-neighbor ground height in meters. Silently clamps to the grid's own… (+14 more)
+
+### Community 7 - "MainWindow"
+Cohesion: 0.06
+Nodes (6): MainWindow, Real per-command telnet round-trip time (AutopilotController. command_timed -…, Route table Apply, from the control dialog's "Start Route" button (which always…, View This Emitter (3rd Person)" - experimental, see…, Records every currently-placed emitter's position/heading/speed that's actually…, QMainWindow
+
+### Community 8 - "set_cell"
+Cohesion: 0.12
+Nodes (13): Populates a live, at-a-glance list of every airborne emitter currently flying a…, Populates the Emitter Cross-Reference table - rebuilt by MainWindow every…, active_patterns is a list of {"marker_id", "name", "kind_label", "center_lat",…, QColor, Shared in-place QTableWidgetItem update helper. Several live tables in this app…, Black or white, whichever contrasts better against rgb - standard relative-…, Updates one cell in place instead of replacing its QTableWidgetItem every call…, readable_text_color() (+5 more)
+
+### Community 9 - "PRD.md"
+Cohesion: 0.07
+Nodes (29): AccessReading data model, One-way Dependency Direction (3D depends on core, not vice versa), Emitter Realism Fork — Decided (FGAIAircraft over per-emitter JSBSim), Known Open Fork: SUT-equivalent Emitter Telemetry, ModelAssignment dataclass, fgcore/scene3d + models3d Module Layout, Scene3DBridge (QObject), Staged Build Plan (1a-2, full) (+21 more)
+
+### Community 10 - "emitters.py"
+Cohesion: 0.07
+Nodes (51): bisect, Straight-line distance from the emitter's current position to the end of its…, _segment_remaining_distance_km(), _update_sut_pattern_guidance (fgcore/gui/main_window.py), _arc_center_km(), _arc_position(), _closest_point_on_arc_km(), _closest_point_on_segment_km() (+43 more)
+
+### Community 11 - "MapView"
+Cohesion: 0.07
+Nodes (7): MapView, QWidget, Appends to marker_id's own trail, creating it on first use - called every…, Drops marker_id's trail entirely - called when that emitter's marker is…, Hides every replay-related layer (route, position, replayed emitters) at once…, The full recorded path for the currently-loaded replay session - set once when…, entries: marker_id -> (lat, lon, heading_deg, kind_value, name) for every…
+
+### Community 12 - "AppSettingsStore"
+Cohesion: 0.11
+Nodes (6): AppSettingsStore, Path, Whether to pass --config=flightcore_emitter_view.xml when launching FlightGear…, Whether to add --generic=socket,in,...,flightcore_emitter_feed when launching…, Whether to add --prop:/sim/presets/running=true when launching FlightGear via…, The FlightGear model (relative to FG_ROOT, or an add-on aircraft's own…
+
+### Community 13 - "QPainter"
+Cohesion: 0.13
+Nodes (10): One independent trail per airborne emitter - same fading-line technique as the…, Shared fading-line renderer behind _paint_trail/ _paint_emitter_trails -…, Shared "rotated airplane glyph + halo + upright label" renderer behind…, The whole loaded session's path, drawn once at a uniform (non-fading) alpha -…, The non-SUT emitters that were present during the recorded session, not just…, Dynamic map legend listing each airborne emitter's identity, the main aircraft,…, _star_polygon(), QPainter (+2 more)
+
+### Community 14 - "FlightGearLauncherPanel"
+Cohesion: 0.06
+Nodes (16): AutopilotController.set_time_of_day, compute_gmt_time_string (removed, controller.py), compute_time_warp_seconds (controller.py), environment_panel.py (Fuel & Weather tab), AppSettingsStore.get/set_auto_start_engine_enabled, _browse_row(), FlightGearLauncherPanel, QGroupBox (+8 more)
+
+### Community 16 - "AutopilotPanel"
+Cohesion: 0.08
+Nodes (11): AutopilotPanel, _AxisModeRow, QGroupBox, QWidget, Loads a path (e.g. from PropertyTreePanel double-click) into the Custom…, Routes one polled telnet property value to the row that displays it., Routes an out-of-band mode engagement (Fly To / a SUT pattern, via lock_path -…, Reflects a heading-bug value set out-of-band (Fly To) in the Heading row's… (+3 more)
+
+### Community 17 - "TelnetPropertyClient"
+Cohesion: 0.14
+Nodes (8): Suppresses set()'s per-call drain for the duration of the block, replacing it…, Lists path's direct children (FlightGear's `ls` command) - unlike get()/set(),…, Reads and discards whatever's waiting - used to eat FlightGear's welcome banner…, Like _drain_pending, but returns the decoded lines instead of discarding them -…, Remove/answer IAC negotiation sequences. Returns (clean_text_bytes,…, TelnetError, TelnetPropertyClient, RuntimeError
+
+### Community 18 - "._submit"
+Cohesion: 0.15
+Nodes (4): Drives FlightGear's Route Manager via its documented property command interface…, Result arrives asynchronously via property_result(label, value)., Lists path's direct children (PropertyTreePanel's lazy-expand). Result arrives…, Queues fn to run on the worker thread under label - coalesced with any earlier…
+
+### Community 19 - "._apply_replay_position"
+Cohesion: 0.11
+Nodes (9): Fetches session_id's telemetry AND emitter snapshots (read-only - never writes…, Updates the map/panel/transport-bar to show the main aircraft AND every…, True once a session is loaded with something to replay - either an aircraft…, The one place that actually moves the replay playhead - updates the display…, Pushes one replay ghost's position to FlightGear - key is either…, Tells FlightGear to park every currently-active replay ghost (the main…, Stop, unlike Pause, means "get out of replay mode entirely" - previously this…, Step back/forward a fixed increment (the transport bar's -10s/ +10s buttons) -… (+1 more)
+
+### Community 20 - "._invalidate_static"
+Cohesion: 0.08
+Nodes (7): Loads a user-supplied raster image as the map background. bounds must have…, Enables (or disables, if None) rendering from a world tile cache fetched by…, Enables (or disables, if None) drawing the place-names/borders overlay…, Always-present, non-removable markers (e.g. bulk-loaded major airports) - see…, Called once by MainWindow right after constructing both this view and its…, Independent toggle for the dashed planned-pattern outlines (SUT's and every…, Zooms toward the widget's current center - shared by the +/- buttons;…
+
+### Community 21 - "scene.js"
+Cohesion: 0.13
+Nodes (22): axisTriad, cameraViewCenter(), colorForEntityId(), createAxisTriad(), currentEntityPosition(), entities, evalAnimatedPosition(), headingEndpoint() (+14 more)
+
+### Community 22 - "console_panel.py"
+Cohesion: 0.11
+Nodes (12): _LogRelay, QObject, _QtLogHandler, In-app console: shows Python logging output, uncaught exceptions, and anything…, Qt signal bridge: logging calls and stdout/stderr writes can happen on any…, Mirrors writes to the real stream (so a terminal, if any, still sees them) and…, Redirects stdout/stderr and the root logger here, and catches uncaught…, _StreamTee (+4 more)
+
+### Community 23 - "MapPanel"
+Cohesion: 0.07
+Nodes (6): _MapBoundsDialog, MapPanel, QDialog, QWidget, Asks for the geographic coordinates of a loaded image's edges., Applies a previously-saved background. Returns False (and leaves the map…
+
+### Community 24 - "Traceability Matrix"
+Cohesion: 0.14
+Nodes (22): Declared External Interface Paths Rule, Coding Standard Scope (In-Scope Algorithmic Modules), Traceability Tag Rule (Satisfies: REQ-ID), PSAC In-Scope Components (Section 1.1), Software Life Cycle & Verification Strategy (Section 5), Airborne Emitter Live Control Requirements (REQ-EM-100..130), Autopilot Command Logic Requirements (REQ-AP-*), Emitter Range/AOA & Dead-Reckoning Requirements (REQ-EM-010..090) (+14 more)
+
+### Community 25 - "sample_flight_path"
+Cohesion: 0.08
+Nodes (24): _pattern_feasibility_note(), _pattern_flight_path(), A pattern (or custom route) started from the Patterns tab -…, The main-aircraft equivalent of _on_pattern_start_requested above - pre-made…, The map's right-click "Fly Pattern Here" (MapView. contextMenuEvent) - "right-…, The smallest arc radius among segments' own turns, or None if the path has no…, The airborne-emitter equivalent of _pattern_waypoints - turns a PatternsPanel…, Returns a human-readable note (or "" if the pattern's fine) when segments'… (+16 more)
+
+### Community 26 - "controller.py"
+Cohesion: 0.17
+Nodes (12): Static Analyzability & Determinism Rules, datetime, _Command, compute_time_warp_seconds(), Autopilot control over FlightGear's telnet property-tree interface. Property…, Pure function of its inputs (mirrors build_launch_args's own "pure, so directly…, fgcore/gui/widgets/performance_panel.py (removed session 12), fgcore/perf/process_metrics.py (+4 more)
+
+### Community 27 - "telnet_client.py"
+Cohesion: 0.15
+Nodes (12): contextlib, list_property_children(), list_children(), Minimal client for FlightGear's telnet property-tree interface. We deliberately…, Fast, fire-and-forget UDP position feed for airborne emitters. EXPERIMENTAL -…, Bug: _drain_pending fixed quiet-window race, Session 14: Telnet reply-desync race fixed for real, main() (+4 more)
+
+### Community 28 - "main_window.py"
+Cohesion: 0.08
+Nodes (26): dataclasses, Enum, Route Manager: drives FlightGear's own built-in route manager via its…, ElevationGrid - loads a plain numpy elevation grid (.npz) exported offline by…, load_major_airports(), Loads the bundled major-airports list for use as preloaded map markers when…, Persists the user's custom map background image (path + geographic bounds of…, compute_emitter_readings() (+18 more)
+
+### Community 29 - "Session 61 - Zoom-Out Floor Removed & Whole-Codebase Bug Sweep"
+Cohesion: 0.11
+Nodes (20): set_airborne_emitter_position (fgcore/autopilot/), _MIN_ZOOM constant (map_view.py), angle_diff_deg (fgcore/mapping/emitters.py), cross_track_and_along_track_km (fgcore/mapping/emitters.py), _read_line() (fgcore/network/telnet_client.py), UdpTelemetryWorker.run() (fgcore/network/), Antimeridian Longitude Interpolation Bug, cross_track_and_along_track_km Unguarded Division Fix (+12 more)
+
+### Community 30 - "Session 43: Heading Bug Ground Spin + Windows-Embedding Glitches"
+Cohesion: 0.20
+Nodes (11): EmittersPanel.add_route_waypoint, Bug: Fly-To Kept Re-Commanding Bearing After Arrival, Causing Sustained Orbit, Bug: Frozen Heading Bug Target Still Commanding Bank on Ground, Bug: Heading Bug Steers by Banking, Meaningless on Ground (Runaway Turn), Bug: Vanishing Cursor After Embedded-Window Look-Around Drag, Session 30: Waypoints for Any Airborne Emitter; Fly-To Never-Disengages Orbit Bug, Session 43: Heading Bug Ground Spin + Windows-Embedding Glitches, test_flyto_disengage_on_arrival.py (+3 more)
+
+### Community 31 - "Session 26: Code-review pass over session 25 Replay diff"
+Cohesion: 0.29
+Nodes (7): Bug: replay ghost never cleared on disconnect, Bug: ghost state lost on disconnect, never resynced, Bug: re-enabling ghost toggle didn't show immediately, Bug: replay extrapolated before first real sample, Bug: replay route re-decimated on every repaint, Cleanup: removed redundant _replay_times parallel list, Session 26: Code-review pass over session 25 Replay diff
+
+### Community 32 - "._on_airborne_emitter_tick"
+Cohesion: 0.19
+Nodes (12): MainWindow._on_airborne_emitter_edited, MainWindow._on_airborne_route_stop, A route/pattern-following emitter (state["segments"] set) evaluates its exact…, compute_bank_deg(), compute_pitch_deg(), Coordinated-turn bank angle a real aircraft would need to hold to fly segment's…, Moves current_bank_deg toward target_bank_deg by at most…, Moves current_altitude_ft toward target_altitude_ft at a bounded, realistic… (+4 more)
+
+### Community 33 - "RouteManagerPanel"
+Cohesion: 0.12
+Nodes (5): QWidget, Called by MainWindow when the approach engages/disengages, including the…, Called by MainWindow when the route is auto-activated (e.g. right-click "Add…, Returns True if this path belonged to the route manager (so MainWindow knows…, RouteManagerPanel
+
+### Community 34 - "emitters_panel.py"
+Cohesion: 0.11
+Nodes (25): certification/requirements/BASELINE_REQUIREMENTS.md, _pattern_waypoints(), Turns a PatternsPanel params dict into (waypoints, center_lat, center_lon,…, AirborneEmitterControlDialog, Live table of every emitter (static/airborne/marine/ship) added via the map's…, Only meaningful after exec() returns QDialog.Accepted., advance_airborne_position(), advance_along_route() (+17 more)
+
+### Community 35 - "window_embed.py"
+Cohesion: 0.12
+Nodes (18): ctypes, DaVinci Resolve-in-PyQt5 embedding prior art, _enumerate_top_level_windows(), find_flightgear_render_window(), _get_window_class_name(), _get_window_process_id(), Windows-only Win32 interop for embedding FlightGear's own render window inside…, Finds FlightGear's actual 3D render window among the (possibly several, e.g. a… (+10 more)
+
+### Community 36 - "MapBackground"
+Cohesion: 0.15
+Nodes (7): _dir_has_content(), Path, Cheap "has this been fetched at all" check shared by every…, Picks whatever real map source is actually available, in priority order, with…, MapBackground, MapBackgroundStore, Path
+
+### Community 37 - "Session 28: Review of Sessions 25-28 Replay Fixes"
+Cohesion: 0.10
+Nodes (21): HOW_TO_USE.md, Bug: ghost bookkeeping key discarded without real clear, Bug: emitter-only session discarded from replay, Bug: FlightLogger.flush() ignored emitter buffer size, Bug: no message that only 7 emitters get FlightGear ghosts, Bug: unguarded MarkerKind conversion in replay paint, Regression: Stop Logging no longer selects finished session, Cleanup: removed unused undecimated replay route list (+13 more)
+
+### Community 38 - "_on_pattern_fly_with_sut_requested (main_window.py)"
+Cohesion: 0.14
+Nodes (17): engage_kap140_altitude, _engage_fly_to_heading (main_window.py), _on_altitude_apply (main_window.py), _on_pattern_fly_with_sut_requested (main_window.py), _AxisModeRow.set_mode_selection, AutopilotPanel.set_mode_selection, Bug: Unconditional Speed Hold Stalls a Fast Already-Flying Aircraft, Bug: altitude_ft Stored/Displayed but Never Commanded to Autopilot (+9 more)
+
+### Community 39 - "flightgear_launcher.py"
+Cohesion: 0.16
+Nodes (11): ConnectionSettings, Central configuration for the FlightGear <-> Python link. These values must…, MainWindow._on_autopilot_connected, MainWindow._on_flightgear_launch_requested, Embeds FlightGear's own render window inside FlightCore, once…, build_launch_args(), discover_aircraft(), Launches FlightGear as a subprocess with FlightCore's connection flags already… (+3 more)
+
+### Community 40 - "build_airport_list.py"
+Cohesion: 0.28
+Nodes (8): csv, gzip, math, _haversine_m(), main(), parse_airports(), Path, One-time offline tool: parse FlightGear's apt.dat(.gz) airport database and…
+
+### Community 41 - "initial_bearing_deg"
+Cohesion: 0.12
+Nodes (17): Nasal turn-anticipation FMS script (user reference), Called from _on_sample every telemetry sample while self._sut_pattern is active…, The dedicated "Stop SUT Pattern" button - also called on natural pattern…, Builds the actual flight path (see fgcore/mapping/emitters.py's…, Sets the target the Navigation panel tracks progress toward - and actually the…, Heading Bug mode is what actually makes a generic-autopilot aircraft turn - see…, format_cycle_duration(), pattern_cycle_status() (+9 more)
+
+### Community 42 - "map_view.py"
+Cohesion: 0.11
+Nodes (17): collections, AirborneEmitterControlDialog, contextMenuEvent() right-click menu, MarkerKind enum (emitter kinds), Custom-painted 2D map widget - either a real high-resolution world tile cache…, zoom_by()/set_locked()/fullscreen toggle, itertools, Chase-view-of-emitter investigation (shelved) (+9 more)
+
+### Community 43 - "action"
+Cohesion: 0.13
+Nodes (5): action(), Engages one autopilot axis mode, or disengages that axis if mode_value is "".…, Switches back to the default view (0 - the aircraft's own main/ cockpit view,…, Tops off every fuel tank the aircraft actually has, to its own capacity - a…, Disables FlightGear's own weather interpolation/live-fetch when enabled, so the…
+
+### Community 44 - "PropertyTreePanel"
+Cohesion: 0.19
+Nodes (8): _child_path(), PropertyTreePanel, QWidget, Lazy-loading browser for FlightGear's live property tree (telnet `ls`), for…, (Re)builds just the root "/" node, collapsed with one placeholder child so it's…, PropertyNode, One line of an `ls` reply - a child of the path that was listed., QTreeWidgetItem
+
+### Community 45 - "fetch_map_tiles.py"
+Cohesion: 0.05
+Nodes (44): main(), _apply_default_map_background() (main_window.py), MainWindow._refresh_markers(), _load_cached_pixmap (unified imagery/label tile loader), MapView._marker_at, MapView.set_reference_markers() / self._reference_markers, lonlat_to_tile(), lonlat_to_world_px() (+36 more)
+
+### Community 46 - "FlightLogger"
+Cohesion: 0.15
+Nodes (4): FlightLogger, QObject, entries: list of {"marker_id", "kind", "name", "lat", "lon", "altitude_ft",…, A pattern starting or stopping, for the SUT (marker_id=None) or a specific…
+
+### Community 47 - "Session 38: Pure-Pursuit Corner-Cutting Root Cause Found via Closed-Loop Simulation"
+Cohesion: 0.16
+Nodes (14): main_window.py _DEFAULT_PATTERN_PARAMS (removed, stale copy), WaypointAltitudeSpeedDialog (emitters_panel.py), DEFAULT_PATTERN_DIMENSIONS / DEFAULT_PATTERN_ALTITUDE_FT / DEFAULT_PATTERN_SPEED_KT (patterns_panel.py), MapPatternParamsDialog (patterns_panel.py), Bug: Two Copies of Default Pattern Dimensions Silently Drifted Apart, Bug: Pattern Progress Tied to Wall-Clock Time, Assumes Configured Speed, Bug: Pursuit Controller Cuts the Corner (Raw Odometry, No Path Feedback), Closed-Loop Turn-Rate-Limited Simulation (Standard-Rate 3 deg/s) (+6 more)
+
+### Community 48 - "FlightGearViewContainer"
+Cohesion: 0.18
+Nodes (6): FlightGearViewContainer, QWidget, Keeps the embedded foreign window's actual size in sync with this container's -…, Wraps FlightGear's real render window (found by…, Forwards keyboard focus to the embedded window - Qt's own focus system can't…, Called whenever this pane STOPS being the visible one (main_window.py's…
+
+### Community 49 - "._paint_tiles"
+Cohesion: 0.19
+Nodes (4): Adjusts _center_lat/_center_lon so that anchor_lat/anchor_lon keeps projecting…, Draws whatever world tile imagery is cached on disk (fgcore/data/tile_cache/,…, Shared by _load_tile_pixmap/_load_label_tile_pixmap - imagery and label overlay…, QPixmap
+
+### Community 50 - "Pattern-Entry Lookahead Hunting/Oscillation Bug (~80deg Swept Arc)"
+Cohesion: 0.20
+Nodes (10): _SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG = 25deg (fgcore/gui/main_window.py), _SUT_PATTERN_LOOKAHEAD_SEC (session 41, speed-scaled lookahead), Pattern-Entry Lookahead Hunting/Oscillation Bug (~80deg Swept Arc), Pattern Speed Defaults to Aircraft's Current Groundspeed, Racetrack Locks-at-One-Turn Investigation (Unreproduced), Session 46 - Pattern-Entry Hunting/Oscillation Fix, Session 51 - Figure-8 Loop Tracking Fix, Session 52 - Pattern Speed Default & Racetrack Lock Investigation (+2 more)
+
+### Community 51 - "._build_central_widget"
+Cohesion: 0.27
+Nodes (6): QWidget, Shared "collapsible sections in a vertical scroll area" layout - used by the…, Launch controls plus everything that shows/drives the main aircraft's own…, Everything about the simulated targets, separate from the main aircraft's own…, A single section since EnvironmentPanel is already one cohesive form, just…, Diagnostic/lower-level tools, reached for occasionally rather than while…
+
+### Community 52 - "LoggingPanel"
+Cohesion: 0.19
+Nodes (4): LoggingPanel, QGroupBox, Rebuilds the session combo's contents. MainWindow's _refresh_sessions feeds…, Explicitly selects session_id in the combo, if it's present - used right after…
+
+### Community 53 - "build_quantized_mesh.py"
+Cohesion: 0.06
+Nodes (41): argparse, Az-El Mask technique, CesiumTerrainProvider layer.json Y-axis flip bug, FGAIAircraft direct per-frame position control mechanism, Self-hosted quantized-mesh terrain pipeline, STK Access model, architecture.md, EMITTER_REALISM_DESIGN.md (+33 more)
+
+### Community 54 - "FlightGearLauncher"
+Cohesion: 0.15
+Nodes (5): FlightGearLauncher, QObject, Thin QProcess wrapper - launch()/stop() plus a status_changed signal the GUI…, Called from MainWindow.closeEvent so that closing FlightCore's own window also…, ProcessError
+
+### Community 55 - "Cesium (CesiumJS)"
+Cohesion: 0.17
+Nodes (12): CesiumJS Chosen for 3D Rendering, Self-hosted Quantized-Mesh Terrain Pipeline, QWebEngineView + QWebChannel Embedding, SRTM/DTED Terrain Elevation Choice, Cesium (CesiumJS), DTED (Digital Terrain Elevation Data), Quantized Mesh (tile format), SRTM (Shuttle Radar Topography Mission) (+4 more)
+
+### Community 56 - "UdpTelemetryReceiver"
+Cohesion: 0.19
+Nodes (6): QObject, UDP receiver for FlightGear's Generic Protocol telemetry stream. Runs as a…, Owns the worker + QThread lifecycle; this is what the GUI talks to., UdpTelemetryReceiver, UdpTelemetryWorker, time
+
+### Community 57 - "panel.py"
+Cohesion: 0.11
+Nodes (18): Python↔JS bridge changes, QObject, Scene3DBridge - the ONLY Python<->JS contact surface for the 3D view (see…, Scene3DBridge, _LoggingWebEnginePage, QWidget, Scene3DPanel - the 3D battlespace view (see PRD.md/architecture.md), a peer of…, Routes the embedded page's own JavaScript console output (errors included) into… (+10 more)
+
+### Community 58 - "Stage 1c: Real 3D Models (glTF, per-kind + custom import)"
+Cohesion: 0.18
+Nodes (10): Data model, Default models, Explicitly out of scope for this spec, `fgcore/models3d/model_manager.py` (new), Goal, Module layout (additions to the existing `scene3d`/`models3d` split), Stage 1c: Real 3D Models (glTF, per-kind + custom import), Storage (+2 more)
+
+### Community 59 - "Connecting Workflow & Five-Tab Layout"
+Cohesion: 0.18
+Nodes (12): Connecting Workflow & Five-Tab Layout, Fuel & Weather Tab, Night Glass Cockpit Theme, System Tab (Property Tree, Data Logging, Console), Telemetry Panel & Latency Readouts, Running FlightCore (python main.py), Running FlightGear/FlightCore Across Two Machines, Verifying the Install (simulate_fg.py) (+4 more)
+
+### Community 60 - "Session 33: SUT Pursuit/Lookahead Guidance Replaces Polygon Fly-To; Bank Angle; Custom Model"
+Cohesion: 0.21
+Nodes (12): AutopilotController.view_airborne_emitter(slot), build_launch_args, flightcore_emitters.nas (Nasal companion script), Experimental Airborne-Emitter Chase View (type="lookat" View 101), Bug: Emitter Shows on Map but Never in FlightGear (Missing/Stale Nasal Install), Bug: Raised Slot Count Not Picked Up Without Script Reinstall + Restart, Bug: 16-Sided Polygon Waypoints Too Short for 1.5km Arrival Threshold, Emitter Model Path Setting (custom aircraft model for airborne emitters) (+4 more)
+
+### Community 61 - "README.md"
+Cohesion: 0.22
+Nodes (8): _airborne_emitter_state, AutopilotController.set_airborne_emitter_position, Direct Control Mode (external position writes), Live 2D Map (Web Mercator, offline tiles), fgcore/ Project Layout, SQLite Flight Logging & Export, Telemetry via FlightGear Generic Protocol over UDP, Telnet Property-Tree Autopilot Control
+
+### Community 62 - "simulate_fg.py"
+Cohesion: 0.32
+Nodes (7): Event, Dev-only stand-in for a running FlightGear instance. Sends fake Generic…, Drops IAC negotiation-reply bytes a well-behaved client sends back after our…, run_fake_telnet_server(), run_udp_sender(), _strip_incoming_iac(), threading
+
+### Community 63 - "PatternsPanel"
+Cohesion: 0.20
+Nodes (5): PatternsPanel, QWidget, Three pattern cards (Circle/Racetrack/Figure-8) plus a live table of every…, provider is a zero-arg callable returning (lat, lon) or None - wired by…, Called once by MainWindow right after constructing both this panel and its…
+
+### Community 64 - "Weight-on-Wheels Too Noisy for Safe-to-Bank Decision - Real Crash"
+Cohesion: 0.20
+Nodes (11): _SUT_PATTERN_SAFE_AGL_FT = 100ft (fgcore/gui/main_window.py), MainWindow._set_active_target, MainWindow._waypoint_queue, Weight-on-Wheels Too Noisy for Safe-to-Bank Decision - Real Crash, Fly-To Never Engaged Speed Hold/Altitude Hold Bug, Session 43 - Original Ground-Spin Fix, Session 44 - Ground-Spin Fix Correction (Heading Bug Must Actively Disengage), Session 48 - Weight-on-Wheels Noisy Signal Crash (+3 more)
+
+### Community 65 - "AddEmitterDialog"
+Cohesion: 0.12
+Nodes (13): STK GettingStarted UAV/ship/radar/satellite scenario, MainWindow._on_emitter_added, AddEmitterDialog, QDialog, QDoubleSpinBox, _spin(), MapMarker (mast_height_agl_m, range_km), Scene3DBridge.emitter_style_updated signal (+5 more)
+
+### Community 66 - "ReplayTransportBar"
+Cohesion: 0.22
+Nodes (5): _format_hms(), QWidget, Enables/disables every control - nothing to play until a session's samples have…, Called every replay tick while playing (or after a seek/pause/ stop) to keep…, ReplayTransportBar
+
+### Community 67 - "Session 60 - Pattern Color, Zoom Buttons, Pattern Start/Stop Logging"
+Cohesion: 0.22
+Nodes (9): pattern_events table (fgcore/flightlog/database.py), FlightLogger.log_pattern_event() (fgcore/flightlog/logger.py), _pattern_preview_color() (map_view.py), Pattern Preview Same Color As Own Trail Bug, Emitters-Tab Pattern Column (Live Status), Pattern Start/Stop Durable Log Feature, Per-Emitter Excel/CSV/Text Export Split, Session 60 - Pattern Color, Zoom Buttons, Pattern Start/Stop Logging (+1 more)
+
+### Community 68 - "patterns_panel.py"
+Cohesion: 0.29
+Nodes (7): Dedicated "Patterns" section for authoring the three preset airborne-emitter…, 4-tab GUI reorganization (Flight/Aircraft/Emitters/System), Bug: main aircraft (SUT) never actually flew to a waypoint, Custom Waypoints card (_CustomWaypointsCard), Emitter-to-emitter cross-reference table, Right-click 'Fly Pattern Here' map context menu, Session 16: SUT Fly-To fix, patterns, GUI reorg, emitter visibility
+
+### Community 69 - "Session 11: DO-178C Level C foundation + repo placed under git"
+Cohesion: 0.15
+Nodes (13): certification/CODING_STANDARD.md, BASELINE_REQUIREMENTS.md, TRACEABILITY.md, FlightGear Aircraft/Generic/generic-autopilot.xml, FlightGear Aircraft/Jaguar/Systems/jaguar-base.xml, FlightGear Nasal/route_manager.nas, Airborne emitter visibility closed with real screenshot, DO-178C Level C ground-tooling scope decision (+5 more)
+
+### Community 70 - "logger.py"
+Cohesion: 0.22
+Nodes (9): WAL Journal Mode (fgcore/flightlog/database.py connect()), Background SQLite writer for telemetry samples. Samples arrive at up to…, MarkerStore Per-Call SQLite Connection Bug, Double start_session Silent-Abandon Bug, logger.stop() Thread-Wait Return Value Discarded Bug, Flight Logger Writer Thread Unhandled-Exception Bug, Session 56 - Telnet Batching & MarkerStore Connection Fix, test_telnet_batching_latency.py / test_telnet_batch_correctness.py (+1 more)
+
+### Community 71 - "UdpEmitterFeedSender"
+Cohesion: 0.20
+Nodes (3): One UDP socket, opened once and reused for this sender's whole lifetime -…, slots maps slot index -> (lat_deg, lon_deg, alt_ft, heading_deg, roll_deg,…, UdpEmitterFeedSender
+
+### Community 72 - "ReplayPanel"
+Cohesion: 0.24
+Nodes (3): QGroupBox, Restores the previously-selected session (if it's still in the new list) after…, ReplayPanel
+
+### Community 73 - "3D Map Battlespace View (Cesium)"
+Cohesion: 0.20
+Nodes (10): CesiumTerrainProvider Zoom-Pyramid Gotcha (--min-zoom must be 0), Terrain Tile Generation Pipeline, 3D Map Axis View-Snap Controls (X/Y/Z), CESIUM_BASE_URL Manual Override, CesiumJS Loaded from jsDelivr CDN, QWebChannel Integration (qrc qwebchannel.js), 3D Map Zoom Controls (+/-), 3D Map Battlespace View (Cesium) (+2 more)
+
+### Community 74 - "ls Reply Format & Two Real Telnet Client Bugs (Session 13)"
+Cohesion: 0.22
+Nodes (10): Self-Hosting CesiumJS (Deferred Follow-up), Explicitly Avoided Dependencies (web framework, ORM, telnetlib, psutil, online tiles), psutil Removed (Session 12, Performance Tab Deleted), Standard-Library Networking (socket for Telnet/UDP), Background Test Scripts Exit Code 127 After Success (Session 13), FlightGear Install Paths Reference (This Machine), ls Reply Format & Two Real Telnet Client Bugs (Session 13), _drain_pending Never Discarded Text Buffer (Stray Reply Bug) (+2 more)
+
+### Community 75 - "Session 4: aircraft icon + Fly To autopilot conflict fix"
+Cohesion: 0.33
+Nodes (6): engage_kap140_heading()/engage_kap140_altitude(), FlightGear kap140-dlg.xml, FlightGear kap140-proprules.xml, Bendix/King KAP 140 autopilot integration, Session 3: real FlightGear connectivity root-caused and fixed, Session 4: aircraft icon + Fly To autopilot conflict fix
+
+### Community 76 - "TelemetrySample"
+Cohesion: 0.17
+Nodes (8): Named Constants With Cited Source Rule, QGroupBox, TelemetryPanel, Telemetry sample model. FIELD_ORDER must match, in order, the <chunk> list in…, Standard coordinated-turn radius: R = V^2 / (g * tan(bank))., TelemetrySample, _turn_radius_ft(), Session 2: GUI overhaul, performance, turn radius, Fly To v1
+
+### Community 77 - ".engage_kap140_altitude"
+Cohesion: 0.22
+Nodes (5): action(), action(), Sets the heading bug and engages the KAP 140's HDG mode, if the connected…, Sets the altitude target and engages the KAP 140's ALT mode, if the connected…, Gets the KAP 140 panel from STBY (state 5) to ACTIVE (state 6) - every mode…
+
+### Community 78 - "_update_sut_pattern_guidance (main_window.py)"
+Cohesion: 0.25
+Nodes (9): AutopilotController.set_axis_mode, _on_clear_target() (main_window.py), _on_sample (main_window.py), _update_sut_pattern_guidance (main_window.py), _pattern_flight_path (Segment-based exact closed-form curve, session 22), Rationale: 'Stop Re-Commanding' vs 'Turn Off' Are Different Fixes, Session 44: Heading Bug Actively Disengaged While Grounded, test_autopilot_panel_sync.py (+1 more)
+
+### Community 79 - "EnvironmentPanel"
+Cohesion: 0.08
+Nodes (20): _CloudLayerRow, EnvironmentPanel, QDoubleSpinBox, QHBoxLayout, QWidget, Fuel & Weather tab. Fuel: a plain on/off toggle (/sim/freeze/fuel, one of…, One row of the Clouds card - coverage + base altitude + thickness for a single…, _spin() (+12 more)
+
+### Community 80 - ".__init__"
+Cohesion: 0.46
+Nodes (4): _dimension_fields_for(), QDoubleSpinBox, Builds (key, label, spinbox) triples for kind from DIMENSION_FIELD_ SPECS, pre-…, _spin()
+
+### Community 81 - "flightcore_emitters.nas"
+Cohesion: 0.17
+Nodes (13): flightcore_emitters.nas, Airborne emitter cap raised from 8 to 32, Bug: clear_airborne_emitter never hid the model, Bug: disconnect mid-playback jumped replay position, Bug: non-atomic telnet writes froze heading interpolation, Bug: per-frame property lookup by name caused freeze, Bug: unbounded telnet worker-queue backlog, flightcore_environment memory note (+5 more)
+
+### Community 82 - "Patterns Tab (Circle/Racetrack/Figure-8, Pursuit Guidance)"
+Cohesion: 0.28
+Nodes (9): Autopilot Panel (Heading/Altitude/Speed), Emitters Tab (Setup, Table, Control Dialog, Fast Feed, Chase View), Navigation Panel & Fly-To Tracking, Patterns Tab (Circle/Racetrack/Figure-8, Pursuit Guidance), Airborne Emitter Control Script Install (Step 7), Fly-To Never Issued an Autopilot Command (Session 16), KAP 140 vs Generic Autopilot Lock Conflict, KAP 140 Showed FAIL (Cold-and-Dark Start) (+1 more)
+
+### Community 83 - "Session 9: India-scoped map, live navigation readout, trail/layout fixes, offline map background"
+Cohesion: 0.13
+Nodes (18): certification/PSAC.md, _read_multiline(), FlightGear Launch/Stop Controls, progress/HOW_TO_USE.md, progress/INSTALL.md, progress/NOTES.md, Eventual C++/Qt port decision (Python-first prototyping), India-scoped map/airport data decision (+10 more)
+
+### Community 84 - "Bug: Sequential Blocking Telnet Round-Trips Exceed Nasal Interpolation Budget"
+Cohesion: 0.33
+Nodes (6): AutopilotController.set_airborne_emitter_position, clear_airborne_emitter (invalidates per-slot memo), Bug: Sequential Blocking Telnet Round-Trips Exceed Nasal Interpolation Budget, _last_sent_emitter_state (per-slot memoization of last sent fields), orientation/roll-deg property (per-emitter, telnet-pushed), Session 34: Emitter 'Start Stop Start Stop' Stutter Root-Caused and Fixed
+
+### Community 85 - "recover_cursor_from_embedded_window"
+Cohesion: 0.29
+Nodes (7): _get_window_thread_id(), Forwards keyboard focus to the embedded foreign window - Qt's own focus system…, Click-and-drag "look around" inside FlightGear's own 3D view is a standard…, recover_cursor_from_embedded_window(), set_window_focus(), Bug: Launch-Time Input Lockout (SetFocus Cross-Thread Restriction), Rationale: Win32 AttachThreadInput Needed for Cross-Thread Focus/Cursor Ops
+
+### Community 86 - "._refresh_markers"
+Cohesion: 0.17
+Nodes (4): Small shared lookup for pattern-event logging (database.py's…, Right-click a marker on the map, choose "Remove" - see…, A static/airborne/marine/ship emitter placed via the map's right-click "Add…, Clear All Emitter Patterns" button - stops every currently-pattern-following…
+
+### Community 87 - "Open Items and Assumptions Register (Section 7)"
+Cohesion: 0.33
+Nodes (6): Configuration Management Baseline (Section 6, 'Rev 0'), Open Items and Assumptions Register (Section 7), Relationship to the Certified Target (Section 2), Software Level (Working Assumption: Level C), Traceability Coverage Notes, Bulk 'Not Yet Verified' Status
+
+### Community 88 - "._paint_pattern_previews"
+Cohesion: 0.32
+Nodes (4): QColor, Draws each active pattern's TRUE shape (a dense polyline from…, The color an airborne emitter's marker glyph/trail/pattern preview should paint…, Color for an emitter's dashed planned-pattern outline. Using the exact same RGB…
+
+### Community 89 - "Map / FlightGear View / Replay / 3D Map Toggle"
+Cohesion: 0.29
+Nodes (8): Known Limitations, 2D Map Features (Imagery, Labels, Right-Click Menu), Map / FlightGear View / Replay / 3D Map Toggle, Session Replay Feature, Route Manager Panel, Embedded FlightGear View Squeezed on Resize (Session 16), FlightGear Window Embedding Wrongly Ruled Out, Then Confirmed (Session 13), Map Projection Switch: Plate-Carrée to Web Mercator (Session 13)
+
+### Community 90 - "Session 54 Milestone 1 - Emitter Identity & Performance Fixes"
+Cohesion: 0.33
+Nodes (6): EXPORT_COLUMNS Trim (Removed wall_time/fuel/on_ground), _chased_emitter_marker_id (fgcore/gui/main_window.py), Chase-View Camera Lifecycle Bug (Removed-Emitter Slot), Emitters-Tab QTableWidgetItem-Per-Cell Performance Bug, Session 54 Milestone 1 - Emitter Identity & Performance Fixes, test_emitter_identity_and_chase_reset.py
+
+### Community 91 - "MainWindow._update_los_readings"
+Cohesion: 0.33
+Nodes (6): _emitter_lat_lon_height_m helper, MainWindow._update_los_readings, Scene3DBridge.access_updated signal, LOS Slice B scope: SUT-vs-emitter first, emitter-vs-emitter later, test_los_emitter_vs_emitter.py, test_los_wiring_python.py
+
+### Community 92 - "_PatternCard"
+Cohesion: 0.33
+Nodes (3): _PatternCard, QGroupBox, One pattern kind's always-visible dimension form. dimension_fields is an…
+
+### Community 93 - "FlightCore Exit Never Actually Stopped FlightGear Bug"
+Cohesion: 0.33
+Nodes (7): AutopilotController.stop() terminate() Fallback Hardening, MainWindow.closeEvent, FlightGearLauncher.force_stop() (kill() directly), FlightCore Exit Never Actually Stopped FlightGear Bug, Session 24 Orphan fgfs.exe Incident (Cited), Session 45 - FlightCore Exit Never Stopped FlightGear, test_exit_fixes.py
+
+### Community 94 - ".set_airborne_emitter_position"
+Cohesion: 0.29
+Nodes (4): _airborne_emitter_path(), action(), Moves airborne emitter slot (0..AIRBORNE_EMITTER_SLOT_COUNT-1) to the given…, Parks a slot back at 0,0 (mid-ocean - the model's own range animation hides…
+
+### Community 95 - "interpolate_recorded_trajectory"
+Cohesion: 0.33
+Nodes (6): interpolate_recorded_trajectory(), One logged snapshot - either the main aircraft's own telemetry, or one…, (lat, lon, altitude_ft, heading_deg, speed_kt) at position_sec into a recorded…, RecordedSample, Bug: interpolate_recorded_trajectory Extrapolated Backward for Mid-Session Emitters, RecordedSample (fgcore/mapping/emitters.py)
+
+### Community 96 - "MapPatternParamsDialog"
+Cohesion: 0.40
+Nodes (4): MapPatternParamsDialog, QDialog, Lets "Fly Pattern Here" (map right-click) set pattern size without a trip to…, Just the size/shape fields (params still needs center_lat/lon merged in by the…
+
+### Community 97 - "Bug: embedded FlightGear view looked squeezed on resize"
+Cohesion: 0.50
+Nodes (4): Bug: embedded FlightGear view looked squeezed on resize, Bug: map's initial auto-fit zoom could lock wrong, Data Logging 'delay' investigated - by design, not a bug, Session 13 (cont.): Real live GUI review against simulator
+
+### Community 98 - "._on_autopilot_property_result"
+Cohesion: 0.29
+Nodes (3): See _EMITTER_SCRIPT_CHECK_PATH's own comment and _on_autopilot_connected's call…, See _ENGINE_RUNNING_CHECK_PATH's own comment - fires once,…, See _EMITTER_SCRIPT_SLOT_COUNT_PATH's own comment - warns when an OLDER copy of…
+
+### Community 101 - "NavigationPanel"
+Cohesion: 0.29
+Nodes (3): NavigationPanel, QGroupBox, Shows live progress toward whatever the aircraft is currently supposed to be…
+
+### Community 102 - "WaypointTargetDialog"
+Cohesion: 0.22
+Nodes (7): UI/UX flow, action(), QDialog, QDoubleSpinBox, WaypointTargetDialog - asks for the altitude/speed the SUT should fly to reach…, _spin(), WaypointTargetDialog
+
+### Community 104 - "position_at_elapsed_time closed-form evaluator"
+Cohesion: 0.33
+Nodes (6): Old advance_along_route tick-based drift bug, Bug: emitter models had no motion interpolation in FlightGear view, Rationale: closed-form evaluation avoids tick-accumulated drift, position_at_elapsed_time closed-form evaluator, Segment class (straight/arc flight leg), Session 23: Exact closed-form flight paths + Nasal smoothing
+
+### Community 105 - "One-way Dependency Boundary Rule"
+Cohesion: 0.40
+Nodes (5): One-way Dependency Boundary Rule, fgcore/models3d/ module, fgcore/scene3d/ module, Scene3DBridge (essentials summary), Staged Build Plan (1a-2, essentials)
+
+### Community 106 - "Session 13 (cont.): multi-waypoint nav bug, coordinate precision, Active Routes"
+Cohesion: 0.67
+Nodes (3): Active Routes overview table, Fix: map hover coordinate precision inconsistency, Session 13 (cont.): multi-waypoint nav bug, coordinate precision, Active Routes
+
+### Community 107 - ".__init__"
+Cohesion: 0.18
+Nodes (5): _ConnectionBar, Re-scans FG_ROOT/the custom aircraft folder for *-set.xml files and repopulates…, ConsolePanel, QWidget, Direct append, for callers that don't want to go through logging.
+
+### Community 109 - "Python Environment Setup (venv + requirements.txt)"
+Cohesion: 0.40
+Nodes (5): Python Environment Setup (venv + requirements.txt), openpyxl (Excel Export), PySide6 (GUI Framework), Excel Export Dependency (openpyxl), Qt/GUI Dependencies (PySide6, PySide6-Addons)
+
+### Community 110 - "Emitter (placed threat/target object)"
+Cohesion: 0.50
+Nodes (4): Emitter (placed threat/target object), FGAIAircraft (glossary entry), glTF (3D model format), SUT (System Under Test)
+
+### Community 112 - "Scene3DBridge.entity_updated signal"
+Cohesion: 0.50
+Nodes (4): Scene3DBridge.entity_updated signal, scene.js entity smoothing (manual lerp, ENTITY_SMOOTH_DURATION_MS), scene.js updateAxisTriadPosition, Manual wall-clock lerp chosen over Cesium SampledPositionProperty/viewer.clock
+
+### Community 113 - "Memory"
+Cohesion: 0.50
+Nodes (3): npx, Memory, @modelcontextprotocol/server-memory
+
+### Community 114 - "Graphify Knowledge Graph"
+Cohesion: 0.67
+Nodes (3): GRAPH_REPORT.md, Graphify Knowledge Graph, graphify-out/wiki/index.md
+
+### Community 115 - "AutopilotController"
+Cohesion: 0.18
+Nodes (5): AutopilotController, QObject, Sets only the heading bug, without touching the lock property. Aircraft with…, time_of_day is one of TIME_OF_DAY_LOCAL_HOURS's keys ("morning"/…, Runs one already-dequeued command and emits property_result - factored out of…
+
+### Community 119 - "interpolate_recorded_trajectory"
+Cohesion: 0.67
+Nodes (3): angle_diff_deg, interpolate_recorded_trajectory, flightcore_emitters.nas
+
+### Community 120 - "scene.js cameraViewCenter"
+Cohesion: 0.67
+Nodes (3): scene.js cameraViewCenter, scene.js currentTriadOrigin (replaced), scene.js snapCameraToAxis
+
+## Ambiguous Edges - Review These
+- `Python 3.12/3.14 PATH conflict (recurring environment issue)` → `zoomOutButton copy-paste bug (both buttons zoomed in)`  [AMBIGUOUS]
+  progress/PROGRESS_LOG.md · relation: conceptually_related_to
+- `Session 6 - Original Performance Tab (Removed Session 12, Cited)` → `Live Latency Readouts Feature (SUT + Per-Emitter)`  [AMBIGUOUS]
+  progress/PROGRESS_LOG.md · relation: cites
+- `test_session61_bugsweep.py / test_session61_bugsweep2.py` → `Session 54 Milestone 3 - Planned Patterns & Replay Map Toggles`  [AMBIGUOUS]
+  progress/PROGRESS_LOG.md · relation: conceptually_related_to
+
+## Knowledge Gaps
+- **210 isolated node(s):** `npx`, `@modelcontextprotocol/server-memory`, `imageryProvider`, `viewer`, `INDIA_BOUNDS` (+205 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 810 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **40 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+
+## Suggested Questions
+_Questions this graph is uniquely positioned to answer:_
+
+- **What is the exact relationship between `Python 3.12/3.14 PATH conflict (recurring environment issue)` and `zoomOutButton copy-paste bug (both buttons zoomed in)`?**
+  _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
+- **What is the exact relationship between `Session 6 - Original Performance Tab (Removed Session 12, Cited)` and `Live Latency Readouts Feature (SUT + Per-Emitter)`?**
+  _Edge tagged AMBIGUOUS (relation: cites) - confidence is low._
+- **What is the exact relationship between `test_session61_bugsweep.py / test_session61_bugsweep2.py` and `Session 54 Milestone 3 - Planned Patterns & Replay Map Toggles`?**
+  _Edge tagged AMBIGUOUS (relation: conceptually_related_to) - confidence is low._
+- **Why does `MainWindow` connect `MainWindow` to `EmittersPanel`, `EmitterIdentityRegistry`, `engine.py`, `AppSettingsStore`, `FlightGearLauncherPanel`, `AutopilotPanel`, `._apply_replay_position`, `MapPanel`, `sample_flight_path`, `main_window.py`, `._on_airborne_emitter_tick`, `RouteManagerPanel`, `MapBackground`, `initial_bearing_deg`, `PropertyTreePanel`, `fetch_map_tiles.py`, `FlightLogger`, `FlightGearViewContainer`, `._build_central_widget`, `LoggingPanel`, `FlightGearLauncher`, `UdpTelemetryReceiver`, `panel.py`, `Stage 1c: Real 3D Models (glTF, per-kind + custom import)`, `PatternsPanel`, `ReplayTransportBar`, `UdpEmitterFeedSender`, `ReplayPanel`, `TelemetrySample`, `EnvironmentPanel`, `._refresh_markers`, `interpolate_recorded_trajectory`, `MapPatternParamsDialog`, `._on_autopilot_property_result`, `CollapsibleSection`, `NavigationPanel`, `WaypointTargetDialog`, `.__init__`, `AutopilotController`?**
+  _High betweenness centrality (0.163) - this node is a cross-community bridge._
+- **Why does `MapView` connect `MapView` to `EmitterIdentityRegistry`, `pyside6_qtcore`, `map_view.py`, `QPainter`, `._paint_tiles`, `._invalidate_static`, `._marker_at`, `MapPanel`, `._paint_pattern_previews`, `main_window.py`?**
+  _High betweenness centrality (0.086) - this node is a cross-community bridge._
+- **Why does `AutopilotController` connect `AutopilotController` to `.fly_ils_approach`, `.view_airborne_emitter`, `MainWindow`, `UdpEmitterFeedSender`, `action`, `.engage_kap140_altitude`, `.set_cloud_layers`, `TelnetPropertyClient`, `._submit`, `controller.py`, `main_window.py`, `.set_airborne_emitter_position`?**
+  _High betweenness centrality (0.082) - this node is a cross-community bridge._
+- **Are the 39 inferred relationships involving `MainWindow` (e.g. with `Data model` and `Python↔JS bridge changes`) actually correct?**
+  _`MainWindow` has 39 INFERRED edges - model-reasoned connections that need verification._

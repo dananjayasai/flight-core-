@@ -36,10 +36,10 @@
     "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
   },
   "fgcore/flightlog/database.py": {
-    "mtime": 1790239499.4504983,
-    "seen": 1790277195.4008338,
-    "ast_hash": "732226fd1678f57b6a04d5df032f88a3",
-    "semantic_hash": "732226fd1678f57b6a04d5df032f88a3"
+    "mtime": 1790618765.2052383,
+    "seen": 1790619565.5556142,
+    "ast_hash": "d76bc3f82e92adfa6fcb45aadf7ebefd",
+    "semantic_hash": ""
   },
   "fgcore/flightlog/exporters.py": {
     "mtime": 1790241804.591859,
@@ -66,10 +66,10 @@
     "semantic_hash": "a93b6e83fb4b069959504c7dd66ab33f"
   },
   "fgcore/gui/main_window.py": {
-    "mtime": 1790242628.7856393,
-    "seen": 1790277195.4008338,
-    "ast_hash": "0b2d51a84368cc379501f00734c4a227",
-    "semantic_hash": "0b2d51a84368cc379501f00734c4a227"
+    "mtime": 1790619221.1177988,
+    "seen": 1790619565.5556142,
+    "ast_hash": "e8d3cbfdfbe85fbe8c2bd920385c97ac",
+    "semantic_hash": ""
   },
   "fgcore/gui/widgets/__init__.py": {
     "mtime": 1784650223.1245236,
@@ -126,10 +126,10 @@
     "semantic_hash": "7f224d53d48d781a1a3a75701a628707"
   },
   "fgcore/gui/widgets/logging_panel.py": {
-    "mtime": 1789416441.9085047,
-    "seen": 1790277195.4008338,
-    "ast_hash": "0989661ba12c602471a37f3786c881e3",
-    "semantic_hash": "0989661ba12c602471a37f3786c881e3"
+    "mtime": 1790618875.8084595,
+    "seen": 1790619565.5556142,
+    "ast_hash": "4042c13d548c6655e3168c86a8216cc3",
+    "semantic_hash": ""
   },
   "fgcore/gui/widgets/map_panel.py": {
     "mtime": 1790239602.6737206,
@@ -330,16 +330,16 @@
     "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
   },
   "fgcore/scene3d/bridge.py": {
-    "mtime": 1790240374.6600113,
-    "seen": 1790277195.4008338,
-    "ast_hash": "ef7197b3f9d55d3b7ef9d74a82cd6efc",
-    "semantic_hash": "ef7197b3f9d55d3b7ef9d74a82cd6efc"
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "db6a27056ccf643dfeda679ecc9b94bd",
+    "semantic_hash": ""
   },
   "fgcore/scene3d/panel.py": {
-    "mtime": 1790231185.6183083,
-    "seen": 1790277195.4008338,
-    "ast_hash": "dfe52120b580f187d2d7681883b35fd3",
-    "semantic_hash": "dfe52120b580f187d2d7681883b35fd3"
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "97d46c4b7d8288fa6e75d1c5edf07cb2",
+    "semantic_hash": ""
   },
   "fgcore/scene3d/terrain_prep/__init__.py": {
     "mtime": 1789928689.4282665,
@@ -372,10 +372,10 @@
     "semantic_hash": "df8935da073d9fdd503f9ee49f203353"
   },
   "fgcore/scene3d/web/scene.js": {
-    "mtime": 1790240600.4422395,
-    "seen": 1790277195.4008338,
-    "ast_hash": "bec594895142e0aaeda81f2d27e3fc82",
-    "semantic_hash": "bec594895142e0aaeda81f2d27e3fc82"
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "bd747be0b55ff4c48ec0d2580d67ee05",
+    "semantic_hash": ""
   },
   "fgcore/scene3d/web/terrain/layer.json": {
     "mtime": 1789931968.203454,
@@ -510,16 +510,16 @@
     "semantic_hash": "dc0a95e76a116c2fd552b9baaf776aef"
   },
   "fgcore/scene3d/web/index.html": {
-    "mtime": 1790237122.2133706,
-    "seen": 1790277195.4008338,
-    "ast_hash": "030bb3714cbd337c4fa2e0d8c5e9af25",
-    "semantic_hash": "030bb3714cbd337c4fa2e0d8c5e9af25"
+    "mtime": 1790556332.2517993,
+    "seen": 1790619565.5556142,
+    "ast_hash": "f0e2b3ad40153744f2003088e3efa2a4",
+    "semantic_hash": ""
   },
   "progress/HOW_TO_USE.md": {
-    "mtime": 1790250990.1215768,
-    "seen": 1790277195.4008338,
-    "ast_hash": "2c3ab113a1f543ffece4528f0d2cb156",
-    "semantic_hash": "2c3ab113a1f543ffece4528f0d2cb156"
+    "mtime": 1790619437.3563478,
+    "seen": 1790619565.5556142,
+    "ast_hash": "c1a7a078e4d67ac05aa950882a34a0ce",
+    "semantic_hash": ""
   },
   "progress/INSTALL.md": {
     "mtime": 1788371121.9091337,
@@ -540,10 +540,10 @@
     "semantic_hash": "3736177dcc6436d8485a34800b6a4f95"
   },
   "progress/PROGRESS_LOG.md": {
-    "mtime": 1790250968.8580503,
-    "seen": 1790277195.4008338,
-    "ast_hash": "3cc60b95100573a9a0249f901037b0b9",
-    "semantic_hash": "3cc60b95100573a9a0249f901037b0b9"
+    "mtime": 1790619058.1691241,
+    "seen": 1790619565.5556142,
+    "ast_hash": "5ff530d16b3b8a70f726f1f1c461d991",
+    "semantic_hash": ""
   },
   "requirements.txt": {
     "mtime": 1790240063.8938167,
@@ -573,6 +573,72 @@
     "mtime": 1790328413.2514617,
     "seen": 1790328552.1266294,
     "ast_hash": "d01748f4c6d7787d289ca7f4e5c76f2a",
+    "semantic_hash": ""
+  },
+  "fgcore/gui/widgets/manage_sessions_dialog.py": {
+    "mtime": 1790618858.5691416,
+    "seen": 1790619565.5556142,
+    "ast_hash": "8bdbcdf236787e42bf70c0826ac71a3d",
+    "semantic_hash": ""
+  },
+  "fgcore/gui/widgets/model_assignment_dialog.py": {
+    "mtime": 1790399451.6768017,
+    "seen": 1790619565.5556142,
+    "ast_hash": "0e9038931fd5f66d4b7174c800e4f340",
+    "semantic_hash": ""
+  },
+  "fgcore/models3d/__init__.py": {
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "fgcore/models3d/model_assignment.py": {
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "25f1c96e4a3a4a774953ce802e373d3e",
+    "semantic_hash": ""
+  },
+  "fgcore/models3d/model_manager.py": {
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "36d4c4aa13bc10d3795fdb64dddb3596",
+    "semantic_hash": ""
+  },
+  "fgcore/scene3d/web/viewshed.js": {
+    "mtime": 1790556332.252447,
+    "seen": 1790619565.5556142,
+    "ast_hash": "f386b20064efda7a16aafda1de8d04aa",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-09-25-stage-1c-custom-3d-models.md": {
+    "mtime": 1790331588.8086157,
+    "seen": 1790619565.5556142,
+    "ast_hash": "c315f97cf1f4b0eda00951d480bf12f5",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-09-27-stage-2-combined-visibility-surface.md": {
+    "mtime": 1790518162.0048318,
+    "seen": 1790619565.5556142,
+    "ast_hash": "4f0c5c8b6dd0de8d03aa09f7320b0fe0",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-09-26-stage-2-gpu-viewshed-design.md": {
+    "mtime": 1790516994.2917247,
+    "seen": 1790619565.5556142,
+    "ast_hash": "f05903839a50c602f774aa1cc037d28b",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-09-28-radar-detection-engine-design.md": {
+    "mtime": 1790618208.320752,
+    "seen": 1790619565.5556142,
+    "ast_hash": "76d77137920706844c635d846f11435f",
+    "semantic_hash": ""
+  },
+  "fgcore/models3d/defaults/THIRD_PARTY_LICENSES.md": {
+    "mtime": 1790399451.68946,
+    "seen": 1790619565.5556142,
+    "ast_hash": "7818c4eed82f2ea11b783cf64935657c",
     "semantic_hash": ""
   }
 }
