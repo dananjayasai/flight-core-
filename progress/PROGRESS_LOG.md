@@ -7,6 +7,55 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 78 cont.) - QDockWidget attempt reverted live; shipped a plain-window + manual Dock/Pop Out button instead
+
+Immediately after committing session 78's `QDockWidget`-based fix (below),
+the user actually launched the app and reported it was worse than
+before: the floating window filled the **whole screen** with no
+minimize, maximize, restore, or close controls at all, and they
+reiterated the dockable requirement ("if I want I can reattach back to
+the app").
+
+**Root cause of the QDockWidget attempt's failure**: `QDockWidget`
+manages its own window flags internally whenever it transitions to a
+floating top-level window (its usual "tool window" chrome), and this
+happens around the same `topLevelChanged` transition the previous fix
+was hooking to force full `Qt.Window` flags back on. The forced flags
+lost that race live on Windows - confirmed by the actual reported
+symptom (fullscreen, no frame controls at all), not just inferred.
+Offscreen testing could not have caught this: `QT_QPA_PLATFORM=offscreen`
+never renders real OS window chrome, so all 11 of the previous commit's
+checks passed while the live behavior was completely broken. Logged as
+a standing gap - anything that depends on actual window-manager/OS frame
+rendering needs a real desktop, not just an offscreen construction test.
+
+**Redesigned without QDockWidget.** `fgcore/gui/main_window.py`:
+- `_FloatingPanelWindow` is back (bare top-level `QWidget`, no dock
+  machinery at all to fight) - minimize/maximize/restore/close now work
+  simply because nothing overrides them.
+- New `_DockablePanel(QWidget)`: wraps one panel (Map or 3D View) with a
+  single header button that reads **"Dock to Main Window"** or **"Pop
+  Out"** depending on state, calling back into
+  `MainWindow._on_panel_toggle`.
+- `_on_panel_toggle` reparents the `_DockablePanel` between its
+  `_FloatingPanelWindow`'s layout and `self._docked_splitter` (a
+  `QSplitter` living on the "Map + 3D" stack page) - Qt automatically
+  detaches a widget from whichever layout held it before, so docking and
+  popping out are each just one `addWidget` call plus a show/hide of the
+  floating window. The two panels dock/float completely independently.
+- This trades away `QDockWidget`'s drag-and-drop docking gesture for a
+  single reliable button - the honest cost of the fix, called out in
+  `HOW_TO_USE.md`.
+- Verified offscreen (10 checks): floating windows have the full
+  min/max/close/title flag set (the plain-`QWidget`-with-`Qt.Window`
+  default, unforced); docking reparents into the splitter and hides the
+  floating window; popping back out reverses it; close-then-reopen,
+  the **Map + 3D** toggle, and shutdown with a mixed docked/floating
+  state all still work. **Still genuinely unconfirmed live** - this is
+  the second attempt in one session, and the first one's offscreen tests
+  all passed too, so nothing here should be treated as done until it's
+  actually been watched running on a real desktop.
+
 ## 2026-09-29 (session 78) - Map/3D windows: real minimize/maximize/close, plus dockable
 
 Two live-observed follow-ups to session 77's floating Map/3D windows,

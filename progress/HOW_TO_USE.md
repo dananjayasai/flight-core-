@@ -149,24 +149,31 @@ hides it, it doesn't destroy the map/3D state underneath, so nothing is
 lost by closing and reopening. If you close FlightCore's main window,
 both Map/3D windows close with it.
 
-**Session 78: Map and 3D View are now also dockable, and floating
-windows get real minimize/maximize/close buttons.** Two fixes to
-session 77's windows: first, the floating windows were plain Qt widgets
-that didn't reliably get a full title bar on Windows (no
-minimize/maximize) - each is now built on `QDockWidget`, which is
-explicitly given full window-frame flags the moment it floats, so both
-show proper minimize/maximize/close. Second, since a `QDockWidget` can
-also be docked, dragging either window's title strip onto FlightCore's
-main window (or clicking its own small dock icon) now docks it back
-into the main window instead of floating separately - drag it back out,
-or click the float icon again, to undock. Expect a **double title bar**
-while floating: the normal OS one on top (with minimize/maximize/close),
-and a second, thinner strip directly below it that's `QDockWidget`'s own
-(with small dock/float/close icons) - that inner strip is what you drag
-to dock it, so it's intentional, not a rendering glitch. **Not yet
+**Session 78 (first attempt, reverted): `QDockWidget`-based docking.**
+Tried making the floating windows `QDockWidget`s so dragging would dock
+them, forcing full window-frame flags the moment one floats. Confirmed
+broken the moment it was actually launched: the floating window filled
+the whole screen with no minimize, maximize, restore, or close controls
+at all - a `QDockWidget`'s floating state manages its own window flags
+internally and was overriding the forced ones. Reverted.
+
+**Session 78 (shipped): plain floating windows + a manual Dock/Pop Out
+button.** Each of the **Map** and **3D View** windows is an ordinary
+top-level window again (like session 77, so minimize/maximize/
+restore/close all just work - nothing is fighting them this time), with
+a small header bar above the map/3D content itself holding one button:
+**"Dock to Main Window"**. Click it and that panel moves into a
+side-by-side area inside FlightCore's own window (switching to **Map +
+3D** if you weren't already there) and its floating window closes; the
+button now reads **"Pop Out"** - click it again to send the panel back
+to its own independent, maximizable window. The two panels dock/pop out
+completely independently - map docked while 3D floats, or any other
+combination, is fine. This trades away drag-and-drop docking (which a
+real `QDockWidget` would give for free, but which is exactly what broke
+the window chrome above) for a single reliable button. **Not yet
 visually confirmed live** - the 3D view (a `QWebEngineView`) has always
 been expected to behave normally as an independent top-level window, but
-neither the multi-window arrangement nor the new dock/float toggling has
+neither the multi-window arrangement nor the dock/pop-out toggle has
 actually been watched render on a real desktop yet.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
