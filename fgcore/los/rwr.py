@@ -24,7 +24,6 @@ from fgcore.los.antenna_array import antenna_coverage
 from fgcore.los.elevation_grid import ElevationGrid
 from fgcore.los.engine import check_access_straight_line
 from fgcore.los.radar_presets import RadarPreset
-from fgcore.mapping.geo import haversine_distance_km
 
 
 @dataclass(frozen=True)
@@ -73,7 +72,7 @@ def check_rwr_detection(
         receiver_lat, receiver_lon, receiver_height_m, receiver_heading_deg,
         transmitter_lat, transmitter_lon, transmitter_height_m,
     )
-    slant_range_km = haversine_distance_km(receiver_lat, receiver_lon, transmitter_lat, transmitter_lon)
+    slant_range_km = terrain_reading.slant_range_km
     detected = (
         terrain_reading.visible
         and coverage.has_line_of_sight

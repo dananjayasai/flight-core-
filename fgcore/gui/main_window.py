@@ -2663,6 +2663,8 @@ class MainWindow(QMainWindow):
         if self._last_aircraft_position is not None and self._last_aircraft_altitude_ft is not None:
             sut_lat, sut_lon = self._last_aircraft_position
             sut_height_m = self._last_aircraft_altitude_ft * 0.3048
+            sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
+            sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
             for marker in self._emitter_markers:
                 if marker.id is None:
                     continue
@@ -2682,8 +2684,6 @@ class MainWindow(QMainWindow):
                             lat, lon, height_m, emitter_radar_preset, elevation_grid,
                         )
                         self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
-                    sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
-                    sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
                     if sut_radar_preset is not None:
                         emitter_rwr_result = check_rwr_detection(
                             lat, lon, height_m, emitter_heading_deg,

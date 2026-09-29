@@ -738,6 +738,12 @@ class EmittersPanel(QWidget):
         self._readings = readings
         if self._table.rowCount() != len(readings):
             self._table.setRowCount(len(readings))
+
+        def rwr_cell_text(rwr_dict: dict[int, bool]) -> str:
+            if marker.id is None or marker.id not in rwr_dict:
+                return "--"
+            return "Yes" if rwr_dict[marker.id] else "No"
+
         for row, reading in enumerate(readings):
             marker = reading.marker
             state = airborne_state.get(marker.id) if marker.id is not None else None
@@ -805,11 +811,6 @@ class EmittersPanel(QWidget):
                 self._table, row, len(_TABLE_COLUMNS) - 3,
                 f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
             )
-
-            def rwr_cell_text(rwr_dict: dict[int, bool]) -> str:
-                if marker.id is None or marker.id not in rwr_dict:
-                    return "--"
-                return "Yes" if rwr_dict[marker.id] else "No"
 
             set_cell(self._table, row, len(_TABLE_COLUMNS) - 2, rwr_cell_text(sut_rwr_by_marker_id))
             set_cell(self._table, row, len(_TABLE_COLUMNS) - 1, rwr_cell_text(emitter_rwr_by_marker_id))

@@ -166,9 +166,16 @@ def check_access_straight_line(
     a real radio horizon everywhere, not just inside real terrain
     coverage - fixing a real, previously-shipped gap where a target outside
     the Delhi patch had no distance limit enforced at all. AzElMask's own
-    no-terrain fallback already gets this right today (comparing
-    curvature-corrected elevation against a flat 0 degree threshold), so
-    it is not touched here."""
+    no-terrain fallback is NOT touched here - it has a separate, different,
+    pre-existing behavior (comparing curvature-corrected elevation against
+    a flat 0 degree threshold effectively requires the target to be at or
+    above the observer's own height, not just above ground level, which is
+    a different and in some cases incorrect criterion from the flat-earth
+    radio horizon this fix implements). That is a genuine pre-existing
+    limitation of AzElMask, out of scope for this fix, and does not affect
+    this branch's new RWR feature (which never calls
+    check_access_from_mask - RWR only checks airborne-vs-airborne pairs via
+    this straight-line function)."""
     range_km = haversine_distance_km(lat1, lon1, lat2, lon2)
     azimuth = initial_bearing_deg(lat1, lon1, lat2, lon2)
     range_m = range_km * 1000.0

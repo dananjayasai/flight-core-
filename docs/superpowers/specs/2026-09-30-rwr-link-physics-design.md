@@ -184,6 +184,22 @@ loop (which uses `break`, not `continue`, on missing coverage while
 constructing the mask) was already doing the right thing for the same
 underlying reason and is left exactly as-is.
 
+> **Correction (added during final whole-branch review):** the claim
+> above - that `AzElMask`'s no-terrain fallback "already gets this right
+> today" and that its comparison "IS the standard curvature-corrected
+> horizon check" - was later found to be inaccurate. Comparing against a
+> flat `0.0` threshold effectively requires the target to be at or above
+> the *observer's own height*, not just above ground level; this wrongly
+> reports `visible=False` for a target below observer height even at
+> near-zero range on flat/no-terrain ground, which is not equivalent to a
+> real flat-earth radio horizon check. This is a genuine, pre-existing
+> `AzElMask` limitation, left out of scope for this branch (RWR detection
+> never calls `check_access_from_mask` - it only checks airborne-vs-
+> airborne pairs via `check_access_straight_line`), so it does not affect
+> the RWR feature this spec describes. The text above is left as-written
+> for historical accuracy; see `check_access_straight_line`'s docstring in
+> `fgcore/los/engine.py` for the corrected statement.
+
 ## New preset field: `intercept_range_km`
 
 ```python
