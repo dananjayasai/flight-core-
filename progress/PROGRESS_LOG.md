@@ -7,6 +7,57 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 78) - Map/3D windows: real minimize/maximize/close, plus dockable
+
+Two live-observed follow-ups to session 77's floating Map/3D windows,
+both reported directly after that session's user actually launched the
+app: the 3D View window had no minimize/maximize/close controls, and
+separately the user asked for both windows to be dockable.
+
+- **Root cause of the missing controls**: `_FloatingPanelWindow` was a
+  bare `QWidget()` with no parent - a legal way to make a top-level
+  window in Qt, but its default window flags on Windows don't reliably
+  include the full minimize/maximize/close button set the way a
+  `QMainWindow` gets automatically.
+- **Fix, and the dockable ask, solved together**: replaced
+  `_FloatingPanelWindow` with `_DockablePanelWindow(QDockWidget)` in
+  `fgcore/gui/main_window.py`. Both `self._map_dock` and
+  `self._scene3d_dock` are registered with `self.addDockWidget(...)`
+  (real `QMainWindow` dock areas) then immediately floated via
+  `setFloating(True)`, so the default behavior stays "own window, side
+  by side" exactly like session 77 - but now dragging either one's title
+  strip onto the main window (or its own dock icon) docks it back in.
+- A `topLevelChanged` handler re-applies
+  `Qt.Window | WindowTitleHint | WindowSystemMenuHint |
+  WindowMinMaxButtonsHint | WindowCloseButtonHint` every time a panel
+  becomes floating (including the first time and every re-float after
+  docking) - `setWindowFlags` hides the widget as a side effect, so the
+  handler re-`show()`s it immediately after.
+- Floating now shows two stacked title bars (expected, not a bug): the
+  OS one with the new minimize/maximize/close, and `QDockWidget`'s own
+  thinner strip underneath with its dock/float/close icons - the inner
+  one is the drag handle that docks it back into the main window.
+- Closing a dock panel (from either title bar) still just hides it, same
+  as session 77's floating windows - a bare `QWidget`'s default
+  `closeEvent` already does this without any override, so the old
+  `force_close()`/`_force_closing` plumbing was removed entirely;
+  `MainWindow.closeEvent` now just calls `.hide()` on both before its
+  existing cleanup (a floating-but-hidden dock widget still counts as a
+  "remaining top-level window" to Qt's quit-on-last-window-closed check
+  otherwise, which would leave the process running after the main window
+  closes).
+- Verified offscreen (`QT_QPA_PLATFORM=offscreen`, 11 checks): both
+  panels are real `QDockWidget`s with floatable/movable/closable
+  features; both start floating and visible; floating window flags
+  include minimize/maximize/close/title; `setFloating(False)` docks a
+  panel into the main window and `setFloating(True)` re-floats it with
+  the flags correctly reapplied; close-then-reopen and the **Map + 3D**
+  toggle both still work; closing `MainWindow` hides both. **Not yet
+  visually confirmed live** - offscreen mode cannot render real OS
+  window chrome or exercise an actual drag-to-dock gesture, so the
+  title-bar buttons and the dock/undock interaction both still need eyes
+  on a real desktop.
+
 ## 2026-09-29 (session 77) - Map and 3D View moved into their own standalone windows (maximizable independently)
 
 Bounded follow-up to session 76's Map+3D `QSplitter` merge: the user

@@ -147,11 +147,27 @@ always-visible default) and reopen automatically the moment you click
 **Map + 3D** if you closed one by hand - closing a Map/3D window just
 hides it, it doesn't destroy the map/3D state underneath, so nothing is
 lost by closing and reopening. If you close FlightCore's main window,
-both Map/3D windows close with it. **Not yet visually confirmed live** -
-the 3D view (a `QWebEngineView`) has always been expected to behave
-normally as an independent top-level window, but this specific
-multi-window arrangement hasn't actually been watched render on a real
-desktop yet.
+both Map/3D windows close with it.
+
+**Session 78: Map and 3D View are now also dockable, and floating
+windows get real minimize/maximize/close buttons.** Two fixes to
+session 77's windows: first, the floating windows were plain Qt widgets
+that didn't reliably get a full title bar on Windows (no
+minimize/maximize) - each is now built on `QDockWidget`, which is
+explicitly given full window-frame flags the moment it floats, so both
+show proper minimize/maximize/close. Second, since a `QDockWidget` can
+also be docked, dragging either window's title strip onto FlightCore's
+main window (or clicking its own small dock icon) now docks it back
+into the main window instead of floating separately - drag it back out,
+or click the float icon again, to undock. Expect a **double title bar**
+while floating: the normal OS one on top (with minimize/maximize/close),
+and a second, thinner strip directly below it that's `QDockWidget`'s own
+(with small dock/float/close icons) - that inner strip is what you drag
+to dock it, so it's intentional, not a rendering glitch. **Not yet
+visually confirmed live** - the 3D view (a `QWebEngineView`) has always
+been expected to behave normally as an independent top-level window, but
+neither the multi-window arrangement nor the new dock/float toggling has
+actually been watched render on a real desktop yet.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not

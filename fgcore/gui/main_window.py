@@ -10,6 +10,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
+    QDockWidget,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -567,25 +568,55 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
-class _FloatingPanelWindow(QWidget):
-    """A standalone top-level window wrapping one flight-view panel (Map or
-    3D View), so each can be moved to its own monitor or maximized
-    independently instead of sharing a fixed split. Closing it just hides
-    it rather than destroying it - the wrapped panel holds live state (map
-    tiles, loaded 3D models/entities) that must survive being closed and
-    reopened via the "Map + 3D" toggle button. force_close bypasses that for
-    real application shutdown (see MainWindow.closeEvent)."""
+class _DockablePanelWindow(QDockWidget):
+    """Wraps one flight-view panel (Map or 3D View) as a QDockWidget so it
+    can either float as its own top-level window (moved to a second
+    monitor, minimized/maximized/closed like any normal window - session
+    77) or be dragged back and docked into the main FlightCore window
+    (session 78) - both are the same widget, just toggled via the small
+    dock/float icon QDockWidget draws in its own title strip, or by
+    dragging it onto a dock area.
 
-    def closeEvent(self, event) -> None:
-        if getattr(self, "_force_closing", False):
-            super().closeEvent(event)
+    A bare QDockWidget's floating state on Windows only gets a minimal
+    "tool window" frame (close button only, no minimize/maximize) - the
+    topLevelChanged handler below upgrades it to a full normal window
+    frame the moment it floats. This means a floating panel shows two
+    title bars stacked (the OS one, with minimize/maximize/close; and
+    QDockWidget's own thin strip above the content, with its dock/float/
+    close icons) - a known, expected cosmetic double-bar, not a bug: the
+    inner strip is what makes drag-to-redock still possible while
+    floating.
+
+    The close button in either title bar just hides the panel (QWidget's
+    default closeEvent, unhidden via the "Map + 3D" toggle) rather than
+    destroying it - the wrapped panel holds live state (map tiles, loaded
+    3D models/entities) that must survive being closed and reopened."""
+
+    def __init__(self, title: str, panel: QWidget, parent: QWidget | None = None):
+        super().__init__(title, parent)
+        self.setObjectName(title.replace(" ", "_"))
+        self.setWidget(panel)
+        self.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+        self.topLevelChanged.connect(self._on_top_level_changed)
+
+    def _on_top_level_changed(self, floating: bool) -> None:
+        if not floating:
             return
-        event.ignore()
-        self.hide()
-
-    def force_close(self) -> None:
-        self._force_closing = True
-        self.close()
+        # Changing window flags hides the widget as a side effect (Qt
+        # docs) - re-shown immediately after, or the float toggle would
+        # silently vanish the panel instead of popping it out.
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.show()
 
 
 class MainWindow(QMainWindow):
@@ -1177,38 +1208,37 @@ class MainWindow(QMainWindow):
         # HWND embed above - it's a regular Qt-composited widget that
         # coexists fine with sibling widgets in a layout, unlike the
         # foreign-HWND case this method's own top comment describes).
-        # Session 77: a fixed split couldn't be maximized independently, so
-        # each now lives in its own standalone top-level window
-        # (_FloatingPanelWindow) instead - "Map + 3D" shows/raises both
-        # rather than swapping a stack page. **Not yet visually confirmed
-        # live** - same "needs eyes on a real window, not just an offscreen
-        # construction test" caveat every other 3D Map feature has had.
-        self._map_window = _FloatingPanelWindow()
-        self._map_window.setWindowTitle("FlightCore - Map")
-        map_window_layout = QVBoxLayout(self._map_window)
-        map_window_layout.setContentsMargins(0, 0, 0, 0)
-        map_window_layout.addWidget(self._map_panel)
-
-        self._scene3d_window = _FloatingPanelWindow()
-        self._scene3d_window.setWindowTitle("FlightCore - 3D View")
-        scene3d_window_layout = QVBoxLayout(self._scene3d_window)
-        scene3d_window_layout.setContentsMargins(0, 0, 0, 0)
-        scene3d_window_layout.addWidget(self._scene3d_panel)
+        # Session 77/78: a fixed split couldn't be maximized independently,
+        # so each now lives in its own QDockWidget (_DockablePanelWindow)
+        # instead - floating by default (own top-level window, full
+        # minimize/maximize/close), but also draggable back into the main
+        # window if you want it docked. "Map + 3D" shows/raises both rather
+        # than swapping a stack page. **Not yet visually confirmed live** -
+        # same "needs eyes on a real window, not just an offscreen
+        # construction test" caveat every other 3D Map feature has had -
+        # doubly so here, since dock-vs-float chrome can't be exercised
+        # offscreen at all.
+        self._map_dock = _DockablePanelWindow("FlightCore - Map", self._map_panel, self)
+        self._scene3d_dock = _DockablePanelWindow("FlightCore - 3D View", self._scene3d_panel, self)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._map_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._scene3d_dock)
+        self._map_dock.setFloating(True)
+        self._scene3d_dock.setFloating(True)
 
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
             half_width = available.width() // 2
-            self._map_window.setGeometry(
+            self._map_dock.setGeometry(
                 available.x(), available.y(), half_width, available.height()
             )
-            self._scene3d_window.setGeometry(
+            self._scene3d_dock.setGeometry(
                 available.x() + half_width, available.y(),
                 available.width() - half_width, available.height(),
             )
         else:
-            self._map_window.resize(900, 700)
-            self._scene3d_window.resize(900, 700)
+            self._map_dock.resize(900, 700)
+            self._scene3d_dock.resize(900, 700)
 
         # Reopening after a manual close (or the initial "Map + 3D" state
         # on launch) - see _on_view_toggle_changed for the toggle-button path.
@@ -1217,7 +1247,8 @@ class MainWindow(QMainWindow):
         placeholder_layout.addStretch(1)
         placeholder_label = QLabel(
             "Map and 3D View are open in their own windows so each can be "
-            "moved or maximized independently.\n\n"
+            "moved, maximized, or docked back into this window "
+            "independently.\n\n"
             "Closed one by accident? Reopen it below."
         )
         placeholder_label.setAlignment(Qt.AlignCenter)
@@ -4375,14 +4406,14 @@ class MainWindow(QMainWindow):
             self._flight_view_stack.setCurrentWidget(self._replay_panel)
 
     def _show_map_window(self) -> None:
-        self._map_window.show()
-        self._map_window.raise_()
-        self._map_window.activateWindow()
+        self._map_dock.show()
+        self._map_dock.raise_()
+        self._map_dock.activateWindow()
 
     def _show_scene3d_window(self) -> None:
-        self._scene3d_window.show()
-        self._scene3d_window.raise_()
-        self._scene3d_window.activateWindow()
+        self._scene3d_dock.show()
+        self._scene3d_dock.raise_()
+        self._scene3d_dock.activateWindow()
 
     def _show_map_and_3d_windows(self) -> None:
         self._show_map_window()
@@ -4629,12 +4660,14 @@ class MainWindow(QMainWindow):
     # -- shutdown --------------------------------------------------------------
 
     def closeEvent(self, event) -> None:
-        # The Map/3D windows override closeEvent to hide-not-close (so the
-        # "Map + 3D" toggle can reopen them) - force_close bypasses that
-        # here, otherwise they'd stay open and QApplication (which quits
-        # when no top-level windows remain visible) would never exit.
-        self._map_window.force_close()
-        self._scene3d_window.force_close()
+        # QDockWidget's own close button already just hides (not destroys)
+        # when floating, same as a plain QWidget's default closeEvent - but
+        # a hidden floating dock widget is still a distinct top-level
+        # window as far as QApplication's "quit when no top-level windows
+        # remain visible" check is concerned, so it's hidden explicitly
+        # here too, or the app would never exit after this window closes.
+        self._map_dock.hide()
+        self._scene3d_dock.hide()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
