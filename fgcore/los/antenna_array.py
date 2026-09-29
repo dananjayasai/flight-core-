@@ -112,7 +112,24 @@ def antenna_coverage(
     """
     target_bearing_deg = initial_bearing_deg(aircraft_lat, aircraft_lon, target_lat, target_lon)
     range_km = haversine_distance_km(aircraft_lat, aircraft_lon, target_lat, target_lon)
-    elevation_deg = elevation_angle_deg(aircraft_height_m, target_height_m, range_km * 1000.0)
+    range_m = range_km * 1000.0
+    # elevation_angle_deg has its own range_m<=0 shortcut that returns a
+    # flat 90.0 ("trivially visible") - that's the right call for its
+    # other caller, a fixed-distance-zero LOS check, but wrong here: a
+    # target directly overhead vs. directly underneath the aircraft both
+    # have range_m == 0 (same lat/lon), yet must resolve to opposite
+    # elevations (+90 vs -90) for the dorsal/ventral blind-cone check to
+    # mean anything. Bypass that shortcut ourselves for this one caller
+    # and derive elevation directly from the height difference's sign.
+    if range_m <= 0:
+        if target_height_m > aircraft_height_m:
+            elevation_deg = 90.0
+        elif target_height_m < aircraft_height_m:
+            elevation_deg = -90.0
+        else:
+            elevation_deg = 0.0
+    else:
+        elevation_deg = elevation_angle_deg(aircraft_height_m, target_height_m, range_m)
 
     octant_index = resolve_octant(aircraft_heading_deg, target_bearing_deg)
     is_dorsal = octant_is_dorsal(octant_index)
