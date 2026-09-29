@@ -7,6 +7,56 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 78 cont. 2) - 3D View window still missing min/max/close (2D map is fine) - candidate fix: pin ANGLE backend
+
+After the plain-window redesign above, the user reported the 2D Map
+window now has proper minimize/maximize/restore/close, but the **3D
+View** window still doesn't - alongside repeated "Compositor returned
+null texture" in the terminal.
+
+**Ruled out a code asymmetry first**: `_map_float_window` and
+`_scene3d_float_window` (`fgcore/gui/main_window.py`) are built through
+identical `_FloatingPanelWindow`/`_DockablePanel` code, so this isn't a
+bug in how one was wired up differently from the other. The one real
+difference between the two panels is their content:
+`fgcore/gui/widgets/map_view.py`'s `MapView` is a plain `QPainter`-on-
+`QWidget` (confirmed by reading it - no native compositor surface at
+all), while `fgcore/scene3d/panel.py`'s `Scene3DPanel` wraps a real
+`QWebEngineView` (Chromium, for the Cesium globe) - the only one of the
+two panels with its own separate GPU compositor process.
+
+**Candidate fix, not yet confirmed**: "Compositor returned null
+texture" is a known Windows QtWebEngine/Chromium message tied to ANGLE
+graphics-backend auto-detection misbehaving, sometimes with exactly this
+symptom (the compositor's surface not staying correctly attached to the
+Qt window that's supposed to own it). `main.py` now pins the ANGLE
+backend explicitly:
+
+```python
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--use-angle=d3d11")
+```
+
+placed at the very top of `main.py`, before `from fgcore.gui.app import
+main` - it has to run before `PySide6.QtWebEngineWidgets` is imported
+anywhere (that import happens transitively via
+`fgcore.gui.main_window` -> `fgcore.scene3d.panel` at module load time),
+since Qt only reads this env var once, at Chromium's own
+initialization. `--use-angle=d3d11` pins a specific backend rather than
+disabling GPU acceleration outright, so Cesium's WebGL rendering
+shouldn't slow down if this is the right fix.
+
+**Explicitly not verified** - this is a reasonable, low-risk first thing
+to try based on a real, documented Chromium/Windows symptom, not a
+diagnosed root cause (no way to attach a debugger to the user's live GPU
+process from here). If the 3D View window still lacks controls after
+this, the next things to check are: whether the issue only appears after
+clicking "Pop Out"/"Dock to Main Window" on the 3D panel specifically
+(QtWebEngine has a documented limitation around reparenting a
+`QWebEngineView` after it's already been shown, which the dock/pop-out
+toggle now does deliberately), and the fuller terminal output around the
+"Compositor returned null texture" lines for any GPU/ANGLE-process
+errors this summary didn't have visibility into.
+
 ## 2026-09-29 (session 78 cont.) - QDockWidget attempt reverted live; shipped a plain-window + manual Dock/Pop Out button instead
 
 Immediately after committing session 78's `QDockWidget`-based fix (below),
