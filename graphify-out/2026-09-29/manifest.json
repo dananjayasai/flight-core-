@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/main_window.py": {
-    "mtime": 1790623799.9778106,
-    "seen": 1790623958.1315522,
-    "ast_hash": "8e5fe7bfde90c4f9a7975d76a0d070ec",
+    "mtime": 1790624809.7227345,
+    "seen": 1790624960.116608,
+    "ast_hash": "14f0cbedd4844a523f6737adc75c7fa2",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/__init__.py": {
@@ -78,9 +78,9 @@
     "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
   },
   "fgcore/gui/widgets/add_emitter_dialog.py": {
-    "mtime": 1790621891.5735064,
-    "seen": 1790623958.1315522,
-    "ast_hash": "40fb3d39b269130c82c087807211954a",
+    "mtime": 1790624751.420864,
+    "seen": 1790624960.116608,
+    "ast_hash": "14ca4c53ea78452c08c6d24adddca430",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/autopilot_panel.py": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/emitters_panel.py": {
-    "mtime": 1790621891.5824292,
-    "seen": 1790623958.1315522,
-    "ast_hash": "3629c882ac27242983e53d1291569cf9",
+    "mtime": 1790624334.2065134,
+    "seen": 1790624960.116608,
+    "ast_hash": "086d0c48d6e650069475b57a31389fb7",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/environment_panel.py": {
@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/flightgear_launcher_panel.py": {
-    "mtime": 1790621891.587512,
-    "seen": 1790623958.1315522,
-    "ast_hash": "21add056610d00f4ae024451987bf43d",
+    "mtime": 1790624800.6098228,
+    "seen": 1790624960.116608,
+    "ast_hash": "154394263991fa2d81e4f0fda3b915f6",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/flightgear_view_container.py": {
@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/map_panel.py": {
-    "mtime": 1790621891.5961382,
-    "seen": 1790623958.1315522,
-    "ast_hash": "dbad5b6ed027f1447575a1290fc94d9a",
+    "mtime": 1790624760.0966482,
+    "seen": 1790624960.116608,
+    "ast_hash": "fc960a416495725eb947e01bc803ba48",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/map_view.py": {
