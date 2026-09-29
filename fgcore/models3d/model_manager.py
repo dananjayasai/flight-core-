@@ -21,12 +21,18 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULTS_DIR = Path(__file__).resolve().parent / "defaults"
 _CUSTOM_DIR = Path(__file__).resolve().parent / "custom"
 
-# One bundled default for every kind for now (Cesium's own official
-# Cesium_Air.glb sample model - see defaults/THIRD_PARTY_LICENSES.md for
-# its license). Kind-appropriate shapes (ship/radar/buoy) are a
-# straightforward follow-up: the exact same import_custom_model() this
-# file provides is how they'd be swapped in later, with zero code changes.
-_DEFAULT_MODEL_PATH = str(_DEFAULTS_DIR / "Cesium_Air.glb")
+# Session 78: kind-appropriate default shapes, replacing the single
+# Cesium_Air.glb every kind used to share (see defaults/
+# THIRD_PARTY_LICENSES.md for each file's source/license) - the exact
+# same import_custom_model() this file already provided is still how a
+# user swaps any of these for their own model, with zero code changes.
+_DEFAULT_MODEL_PATHS: dict[Scene3DActorKind, str] = {
+    Scene3DActorKind.SUT: str(_DEFAULTS_DIR / "Cesium_Air.glb"),
+    Scene3DActorKind.EMITTER_STATIC: str(_DEFAULTS_DIR / "Wood_Tower.glb"),
+    Scene3DActorKind.EMITTER_AIRBORNE: str(_DEFAULTS_DIR / "CesiumDrone.glb"),
+    Scene3DActorKind.EMITTER_MARINE: str(_DEFAULTS_DIR / "ocean_buoy.glb"),
+    Scene3DActorKind.EMITTER_SHIP: str(_DEFAULTS_DIR / "dutch_ship_medium.glb"),
+}
 
 _GLTF_MAGIC = b"glTF"
 _JSON_CHUNK_TYPE = 0x4E4F534A  # "JSON" as a little-endian uint32
@@ -83,15 +89,16 @@ def _to_stored_path(absolute_path: Path) -> str:
 
 def _resolve_row_path(row) -> str:
     """A model_assignments row -> the absolute path to hand Cesium. A
-    default row always resolves to _DEFAULT_MODEL_PATH directly - its
-    stored model_path is informational only and never trusted, so the
-    default-vs-custom distinction rests solely on the is_default flag,
-    not on string equality against an absolute path. A custom row's
-    stored path is repo-relative; an absolute one (written by an early
-    Stage 1c dev build, before paths were made relative) is still
-    honoured as-is rather than silently dropped."""
+    default row always resolves to that row's own kind's entry in
+    _DEFAULT_MODEL_PATHS directly - its stored model_path is
+    informational only and never trusted, so the default-vs-custom
+    distinction rests solely on the is_default flag, not on string
+    equality against an absolute path. A custom row's stored path is
+    repo-relative; an absolute one (written by an early Stage 1c dev
+    build, before paths were made relative) is still honoured as-is
+    rather than silently dropped."""
     if row["is_default"]:
-        return _DEFAULT_MODEL_PATH
+        return _DEFAULT_MODEL_PATHS[Scene3DActorKind(row["kind"])]
     stored = Path(row["model_path"])
     return str(stored if stored.is_absolute() else _REPO_ROOT / stored)
 
@@ -112,7 +119,7 @@ class ModelManager:
         resolved here, at the point of use, never stored."""
         row = self._row_for(kind)
         if row is None:
-            return _DEFAULT_MODEL_PATH, 1.0
+            return _DEFAULT_MODEL_PATHS[kind], 1.0
         return _resolve_row_path(row), row["scale"]
 
     def list_assignments(self) -> list[ModelAssignment]:
@@ -121,7 +128,7 @@ class ModelManager:
         for actor_kind in Scene3DActorKind:
             row = rows_by_kind.get(actor_kind.value)
             if row is None:
-                result.append(ModelAssignment(kind=actor_kind, model_path=_DEFAULT_MODEL_PATH, scale=1.0, is_default=True))
+                result.append(ModelAssignment(kind=actor_kind, model_path=_DEFAULT_MODEL_PATHS[actor_kind], scale=1.0, is_default=True))
             else:
                 result.append(
                     ModelAssignment(
@@ -161,8 +168,9 @@ class ModelManager:
     def set_scale(self, kind: Scene3DActorKind, scale: float) -> ModelAssignment:
         row = self._row_for(kind)
         if row is None or row["is_default"]:
-            database.upsert_model_assignment(self._conn, kind.value, _to_stored_path(Path(_DEFAULT_MODEL_PATH)), scale, True)
-            return ModelAssignment(kind=kind, model_path=_DEFAULT_MODEL_PATH, scale=scale, is_default=True)
+            default_path = _DEFAULT_MODEL_PATHS[kind]
+            database.upsert_model_assignment(self._conn, kind.value, _to_stored_path(Path(default_path)), scale, True)
+            return ModelAssignment(kind=kind, model_path=default_path, scale=scale, is_default=True)
         # Custom row: keep its stored (repo-relative) path exactly as-is.
         database.upsert_model_assignment(self._conn, kind.value, row["model_path"], scale, False)
         return ModelAssignment(kind=kind, model_path=_resolve_row_path(row), scale=scale, is_default=False)
@@ -170,4 +178,4 @@ class ModelManager:
     def reset_to_default(self, kind: Scene3DActorKind) -> ModelAssignment:
         self._delete_custom_file(self._row_for(kind))
         database.delete_model_assignment(self._conn, kind.value)
-        return ModelAssignment(kind=kind, model_path=_DEFAULT_MODEL_PATH, scale=1.0, is_default=True)
+        return ModelAssignment(kind=kind, model_path=_DEFAULT_MODEL_PATHS[kind], scale=1.0, is_default=True)

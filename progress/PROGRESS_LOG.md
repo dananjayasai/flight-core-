@@ -7,6 +7,78 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 78 cont. 3) - Kind-appropriate default 3D models (static/airborne/marine/ship), replacing the shared biplane
+
+User asked for decent test models for the static and other emitter
+kinds, and whether Blender models could be used. Blender import already
+works (Stage 1c, session 74's `.glb` import via **Models...**) - the
+real gap, flagged by `model_manager.py`'s own code comment since it was
+written, was that every kind (SUT, static/airborne/marine/ship emitter)
+shared one bundled default (`Cesium_Air.glb`, a small biplane), so a
+"static emitter" rendered as an aircraft until you manually imported
+something better.
+
+**Sourced four new kind-appropriate defaults**, all from sources
+already vetted for redistribution (see `fgcore/models3d/defaults/
+THIRD_PARTY_LICENSES.md` for full attribution):
+- `Wood_Tower.glb` (CesiumGS/cesium sample data, Apache 2.0) -> Static
+  Emitter - a ground tower instead of an aircraft.
+- `CesiumDrone.glb` (CesiumGS/cesium sample data, Apache 2.0) ->
+  Airborne Emitter - visually distinct from the SUT's own Cesium_Air.
+- `ocean_buoy.glb` (Poly Haven, CC0) -> Marine Emitter.
+- `dutch_ship_medium.glb` (Poly Haven, CC0) -> Ship Emitter.
+
+**Poly Haven's two models needed conversion**: Poly Haven's API only
+offers models as a multi-file glTF bundle (`.gltf` + a separate `.bin`
+buffer + separate JPG textures), but `model_manager.py`'s
+`_validate_glb` (and every consumer downstream) requires one
+self-contained binary `.glb`. Installed `pygltflib` into a scratch
+directory (not a project dependency - purely a one-off local conversion
+step, nothing to add to `requirements.txt`) and converted both with
+`gltf.convert_images(ImageFormat.DATAURI)` +
+`gltf.convert_buffers(BufferFormat.BINARYBLOB)`. Note:
+`ImageFormat.BUFFERVIEW` (pygltflib's documented "proper" embed target)
+is a silent no-op in the installed version (1.16.5) - it warns
+"currently unable to add image data to buffers" and leaves the original
+external `textures/*.jpg` file references in the output, which would
+have shipped textures that quietly failed to load the moment the file
+left its source folder. Caught before shipping by grepping the
+converted binary for lingering `textures/` path strings - `DATAURI`
+(base64-embedding each image into the JSON chunk) is the actually-working
+embed path in this pygltflib version.
+
+**Code change**: `fgcore/models3d/model_manager.py`'s single
+`_DEFAULT_MODEL_PATH` constant became `_DEFAULT_MODEL_PATHS: dict[
+Scene3DActorKind, str]`, and every function that used the old constant
+(`_resolve_row_path`, `resolve_model_path`, `list_assignments`,
+`set_scale`, `reset_to_default`) now looks up that specific kind's entry
+instead - `_resolve_row_path` derives the kind straight from the row's
+own `"kind"` column (`Scene3DActorKind(row["kind"])`) rather than taking
+an extra parameter, keeping every call site's signature unchanged.
+`import_custom_model`'s behavior (and every other user-facing feature
+of the Models dialog) is completely unchanged - swapping any kind's
+model, including these new defaults, for your own still works exactly
+as before.
+
+**Repo size note**: `fgcore/models3d/defaults/` grew from ~587KB (one
+file) to ~17MB (five files) - `dutch_ship_medium.glb` alone is ~10.8MB
+even at Poly Haven's lowest (1k) texture resolution, since it has three
+separate material sets (hull/sails/rigging) each with diffuse/normal/
+ARM maps. Worth knowing if repo size ever becomes a concern; not
+addressed here since the user asked for decent test models, not
+minimal-footprint ones.
+
+Verified offline (6 checks, real `ModelManager` against a temp sqlite
+db, no GUI needed): all 5 default files exist, are valid glTF binaries,
+and are genuinely distinct files; a fresh `ModelManager` with no
+assignments yet resolves every kind to its own new default (not the old
+shared biplane); `list_assignments()` agrees; `set_scale()` and
+`reset_to_default()` on a still-default kind correctly keep/return to
+that kind's own default rather than some other kind's. **Not yet
+visually confirmed live** - same standing caveat as every other 3D Map
+feature; these five models have not yet actually been watched rendering
+in the running 3D view.
+
 ## 2026-09-29 (session 78 cont. 2) - 3D View window still missing min/max/close (2D map is fine) - candidate fix: pin ANGLE backend
 
 After the plain-window redesign above, the user reported the 2D Map

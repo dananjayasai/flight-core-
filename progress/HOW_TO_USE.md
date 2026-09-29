@@ -280,22 +280,41 @@ emitter now correctly clears its lines against every other emitter it
 was paired with, not only its line to the SUT.
 
 **Session 74 (Stage 1c): real 3D models instead of dots.** The SUT and
-every emitter now show as an actual 3D aircraft model (a bundled default
-model, `fgcore/models3d/defaults/Cesium_Air.glb`, until you assign your
-own) that points the way it's flying and banks/pitches with it - the
-colored dot and heading line disappear once the model has loaded (the
-text label stays, so same-kind entities can still be told apart). Until
-a model finishes loading (a moment after the view opens), the old dot/
-line still shows as a fallback. The **Models...** button above the 3D
-view opens a dialog to import your own `.glb` model per entity kind
-(SUT, static/airborne/marine/ship emitter) and adjust its scale -
-changes apply live, no restart needed. Only binary glTF (`.glb`) files
-are supported: from Blender, use File > Export > glTF 2.0 and set
-Format to **glTF Binary (.glb)** - not the "glTF Separate" or "glTF
-Embedded" (`.gltf`) options, which will be rejected. A file that
-isn't a valid model is rejected with an error message rather than
-silently doing nothing. If a model imports fine but then fails to load
-in the 3D view itself, the reason is logged in the **Console** tab.
+every emitter now show as an actual 3D model that points the way it's
+flying and banks/pitches with it - the colored dot and heading line
+disappear once the model has loaded (the text label stays, so same-kind
+entities can still be told apart). Until a model finishes loading (a
+moment after the view opens), the old dot/line still shows as a
+fallback. The **Models...** button above the 3D view opens a dialog to
+import your own `.glb` model per entity kind (SUT, static/airborne/
+marine/ship emitter) and adjust its scale - changes apply live, no
+restart needed. Only binary glTF (`.glb`) files are supported: from
+Blender, use File > Export > glTF 2.0 and set Format to **glTF Binary
+(.glb)** - not the "glTF Separate" or "glTF Embedded" (`.gltf`) options,
+which will be rejected. A file that isn't a valid model is rejected with
+an error message rather than silently doing nothing. If a model imports
+fine but then fails to load in the 3D view itself, the reason is logged
+in the **Console** tab.
+
+**Session 78: kind-appropriate bundled defaults**, replacing the single
+Cesium_Air.glb biplane every kind used to share before you imported your
+own. Each kind now defaults to something that actually looks the part
+until you replace it, all in `fgcore/models3d/defaults/` (sources/
+licenses in that folder's `THIRD_PARTY_LICENSES.md`):
+- **SUT**: `Cesium_Air.glb` (unchanged - a small biplane, Apache 2.0)
+- **Static Emitter**: `Wood_Tower.glb` - a ground tower (Apache 2.0)
+- **Airborne Emitter**: `CesiumDrone.glb` - a drone, visually distinct
+  from the SUT's own biplane (Apache 2.0)
+- **Marine Emitter**: `ocean_buoy.glb` - an ocean buoy (CC0/Poly Haven)
+- **Ship Emitter**: `dutch_ship_medium.glb` - a sailing ship (CC0/Poly
+  Haven)
+
+These are still just test placeholders, not a claim of tactical
+accuracy - swap any of them for your own model via **Models...** at any
+time, same as before. **Not yet visually confirmed live** - same as
+every other 3D Map feature, these have been validated as well-formed
+`.glb` files and correctly wired to their kind, but not yet watched
+actually rendering in the running app.
 
 **Needs live confirmation - please check this once (this part can't be
 tested automatically, the 3D view only really renders in the running
