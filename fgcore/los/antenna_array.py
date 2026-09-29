@@ -74,3 +74,50 @@ def resolve_octant(aircraft_heading_deg: float, target_bearing_deg: float) -> in
     """
     relative_bearing_deg = angle_diff_deg(aircraft_heading_deg, target_bearing_deg) % 360.0
     return round(relative_bearing_deg / OCTANT_WIDTH_DEG) % NUM_OCTANTS
+
+
+def _has_line_of_sight(is_dorsal: bool, elevation_deg: float) -> bool:
+    """Whether this octant's dorsal/ventral elevation limit currently
+    blocks elevation_deg. Both boundaries are inclusive (>=/<=, not a
+    strict >/<), matching fgcore/los/engine.py's own existing convention
+    for its equivalent boundary (visible = actual_elevation >=
+    required_elevation)."""
+    if is_dorsal:
+        return elevation_deg >= -ELEVATION_BLIND_CUTOFF_DEG
+    return elevation_deg <= ELEVATION_BLIND_CUTOFF_DEG
+
+
+def antenna_coverage(
+    aircraft_lat: float,
+    aircraft_lon: float,
+    aircraft_height_m: float,
+    aircraft_heading_deg: float,
+    target_lat: float,
+    target_lon: float,
+    target_height_m: float,
+) -> AntennaCoverageResult:
+    """Resolves which octant covers the bearing to (target_lat,
+    target_lon) from the aircraft's position and heading, and whether
+    that octant's dorsal/ventral elevation limit currently blocks the
+    target's actual elevation angle.
+
+    Bearing and elevation are computed fresh here from lat/lon/height,
+    never from an existing AccessReading - see the design spec's
+    "Bearing/elevation convention" section for why: AccessReading's own
+    azimuth_deg points in different directions depending on which of
+    fgcore.los.engine's two check functions produced it, an
+    inconsistency the radar detection engine's aspect-angle calculation
+    already had to work around once (see
+    docs/superpowers/specs/2026-09-28-radar-detection-engine-design.md).
+    """
+    target_bearing_deg = initial_bearing_deg(aircraft_lat, aircraft_lon, target_lat, target_lon)
+    range_km = haversine_distance_km(aircraft_lat, aircraft_lon, target_lat, target_lon)
+    elevation_deg = elevation_angle_deg(aircraft_height_m, target_height_m, range_km * 1000.0)
+
+    octant_index = resolve_octant(aircraft_heading_deg, target_bearing_deg)
+    is_dorsal = octant_is_dorsal(octant_index)
+    return AntennaCoverageResult(
+        octant_index=octant_index,
+        is_dorsal=is_dorsal,
+        has_line_of_sight=_has_line_of_sight(is_dorsal, elevation_deg),
+    )
