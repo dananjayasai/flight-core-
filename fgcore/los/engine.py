@@ -159,15 +159,21 @@ def check_access_straight_line(
     is a fixed facility a mask could be precomputed for (airborne-to-
     airborne, or the SUT vs. an airborne emitter) - samples terrain along
     the direct path and checks whether any sample rises above the
-    curvature-corrected line connecting the two endpoints."""
+    curvature-corrected line connecting the two endpoints. Any sample with
+    no real terrain data (true almost everywhere outside the one small
+    Delhi validation patch today) is treated as sea-level (0m) rather than
+    skipped, so the curvature-corrected comparison below naturally produces
+    a real radio horizon everywhere, not just inside real terrain
+    coverage - fixing a real, previously-shipped gap where a target outside
+    the Delhi patch had no distance limit enforced at all. AzElMask's own
+    no-terrain fallback already gets this right today (comparing
+    curvature-corrected elevation against a flat 0 degree threshold), so
+    it is not touched here."""
     range_km = haversine_distance_km(lat1, lon1, lat2, lon2)
     azimuth = initial_bearing_deg(lat1, lon1, lat2, lon2)
     range_m = range_km * 1000.0
     elevation = elevation_angle_deg(height1_m, height2_m, range_m)
-    if range_m <= 0 or not elevation_grid.has_coverage(lat1, lon1):
-        # No real terrain to check against at all - can't find a real
-        # obstruction, so this is "visible" by the same flat-earth
-        # fallback the mask above uses, not a fabricated occlusion.
+    if range_m <= 0:
         return AccessReading(visible=True, elevation_deg=elevation, azimuth_deg=azimuth, slant_range_km=range_km)
 
     # Standard "flattened profile" technique: subtracting curvature_drop_m
@@ -180,15 +186,16 @@ def check_access_straight_line(
         t = i / steps
         sample_lat = lat1 + (lat2 - lat1) * t
         sample_lon = lon1 + (lon2 - lon1) * t
-        if not elevation_grid.has_coverage(sample_lat, sample_lon):
-            continue  # off real data for this one sample - skip it rather than fabricate a blockage
         d_m = range_m * t
-        terrain_height_m = elevation_grid.height_m(sample_lat, sample_lon)
+        if elevation_grid.has_coverage(sample_lat, sample_lon):
+            terrain_height_m = elevation_grid.height_m(sample_lat, sample_lon)
+        else:
+            terrain_height_m = 0.0
         flattened_terrain_m = terrain_height_m - curvature_drop_m(d_m)
         line_height_m = height1_m + (flattened_height2 - height1_m) * t
         if flattened_terrain_m > line_height_m:
             return AccessReading(
-                visible=False, elevation_deg=elevation, azimuth_deg=azimuth, slant_range_km=range_km,
-                blocking_point=(sample_lat, sample_lon),
+                visible=False, elevation_deg=elevation, azimuth_deg=azimuth,
+                slant_range_km=range_km, blocking_point=(sample_lat, sample_lon),
             )
     return AccessReading(visible=True, elevation_deg=elevation, azimuth_deg=azimuth, slant_range_km=range_km)
