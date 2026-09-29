@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/main_window.py": {
-    "mtime": 1790647366.0981596,
-    "seen": 1790647640.5458953,
-    "ast_hash": "b5387934e133fe201763972220afbfa2",
+    "mtime": 1790686155.3760421,
+    "seen": 1790686958.759154,
+    "ast_hash": "e639719c6e046eb1723c15c108ae6a62",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/__init__.py": {
@@ -390,9 +390,9 @@
     "semantic_hash": ""
   },
   "main.py": {
-    "mtime": 1786824636.506396,
-    "seen": 1790647640.5458953,
-    "ast_hash": "0caf6253760d44f3681f50d4f6dfa3ac",
+    "mtime": 1790686800.426217,
+    "seen": 1790686958.759154,
+    "ast_hash": "f350b049816b9e30129a10df6656c9bd",
     "semantic_hash": ""
   },
   "scripts/Launch-FlightGear-India.ps1": {
@@ -516,9 +516,9 @@
     "semantic_hash": ""
   },
   "progress/HOW_TO_USE.md": {
-    "mtime": 1790647366.1620033,
-    "seen": 1790647640.5458953,
-    "ast_hash": "159fd5765f80f9074b9812e4ae1c16ff",
+    "mtime": 1790686207.95183,
+    "seen": 1790686958.759154,
+    "ast_hash": "5474955c0c5e37637235153a202ca6ba",
     "semantic_hash": ""
   },
   "progress/INSTALL.md": {
@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   "progress/PROGRESS_LOG.md": {
-    "mtime": 1790647366.1630216,
-    "seen": 1790647640.5458953,
-    "ast_hash": "92f7e21e17cad2955e5d18cf552a337d",
+    "mtime": 1790686839.821903,
+    "seen": 1790686958.759154,
+    "ast_hash": "da5471aa5ca1af2b2efaa5eccdaaea4f",
     "semantic_hash": ""
   },
   "requirements.txt": {
