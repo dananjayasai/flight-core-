@@ -7,6 +7,44 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 77) - Map and 3D View moved into their own standalone windows (maximizable independently)
+
+Bounded follow-up to session 76's Map+3D `QSplitter` merge: the user
+wanted the 2D map and 3D battlespace view each maximizable on their own,
+which a fixed in-window split can't do. Replaced the splitter with two
+standalone top-level windows (`_FloatingPanelWindow`, a small `QWidget`
+subclass in `fgcore/gui/main_window.py` whose `closeEvent` hides instead
+of destroying, since each wraps live state - map tiles / loaded 3D
+scene - that must survive being closed and reopened).
+
+- Both windows are created in `_build_flight_tab`, positioned side by
+  side across the primary screen's available geometry by default
+  (`QGuiApplication.primaryScreen().availableGeometry()`), then
+  free-floating after that - the OS/user controls size and position from
+  there, same as any other window.
+- The **Map + 3D** toggle button no longer swaps a stack page to show
+  the map/3D content - it now shows/raises both windows
+  (`_show_map_and_3d_windows`) and switches the main window's own pane to
+  a small placeholder explaining they're separate windows now, with
+  "Reopen Map Window" / "Reopen 3D Window" buttons for the case where one
+  was closed by hand.
+- Both windows open automatically on launch (`MainWindow.__init__` calls
+  `_show_map_and_3d_windows()` at the end, since the toggle button's
+  initial `setChecked(True)` happens before its `buttonToggled` signal is
+  connected and so never fires the handler that would otherwise do this).
+- `MainWindow.closeEvent` now force-closes both windows
+  (`force_close()`, which bypasses the hide-on-close override) before
+  its existing cleanup - otherwise they'd stay open after the main window
+  closes and Qt's "quit when no top-level windows remain visible"
+  behavior would leave the process running with nothing left to close it.
+- Verified offscreen (`QT_QPA_PLATFORM=offscreen`): both windows visible
+  on construction, closing one only hides it, the toggle button reopens
+  both, and closing `MainWindow` force-closes both. **Not yet visually
+  confirmed live** - same standing caveat every Map/3D-view change in
+  this app has had; this is the first version of this feature that a real
+  window manager (drag to a second monitor, actual maximize button) needs
+  to confirm, more than most.
+
 ## 2026-09-29 (session 76 cont.) - Radar detection engine, sub-project 1 of 3: real detection probability shipped (SUT-vs-emitter)
 
 Closes sub-project 1 of the STK-inspired radar detection engine scoped

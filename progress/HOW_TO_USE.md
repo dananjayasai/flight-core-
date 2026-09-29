@@ -116,29 +116,42 @@ and it keeps running underneath.
 
 Below the FlightGear launch controls, three buttons - **Map + 3D**,
 **FlightGear View**, and **Replay** (moved here from the System tab in
-session 28) - switch the same screen area between a side-by-side 2D map
-+ 3D battlespace view (see "3D Map" below), FlightGear's own live 3D
-view embedded directly inside FlightCore's window (not a separate
-window), and the Replay setup panel (session picker, Load, Drive-
-FlightGear toggle, readout - see "Replay" below). **FlightGear View**
-still can't be shown alongside anything else - Qt itself doesn't allow
-drawing anything on top of an embedded foreign window (a genuinely
-different, more restrictive mechanism than the 3D Map's own Cesium
-view, which is why 2D map and 3D Map *can* sit side by side while
-FlightGear View still can't join them). Once FlightGear finishes
-loading after **Launch FlightGear**, the toggle switches to
-**FlightGear View** automatically. If FlightGear stops or crashes, that
-pane shows a placeholder ("FlightGear is not running...") instead of a
-dead/black area - switch back to **Map + 3D** any time, launching/
-stopping doesn't affect it.
+session 28) - control the same screen area's FlightGear-view/Replay
+pane, plus (for **Map + 3D**) two independent, standalone windows for
+the 2D map and the 3D battlespace view (see "3D Map" below). **Map + 3D**
+switches to a placeholder page in the main window explaining this, and
+opens/raises both windows if either was closed. **FlightGear View** is
+FlightGear's own live 3D view, embedded directly inside FlightCore's
+window (not a separate window) - it still can't be shown alongside
+anything else in that same pane, since Qt itself doesn't allow drawing
+anything on top of an embedded foreign window, a genuinely different,
+more restrictive mechanism than the 3D Map's own Cesium view. **Replay**
+is the Replay setup panel (session picker, Load, Drive-FlightGear
+toggle, readout - see "Replay" below). Once FlightGear finishes loading
+after **Launch FlightGear**, the toggle switches to **FlightGear View**
+automatically. If FlightGear stops or crashes, that pane shows a
+placeholder ("FlightGear is not running...") instead of a dead/black
+area - switch back to **Map + 3D** any time, launching/stopping doesn't
+affect it.
 
 **Session 76: Map and 3D Map merged into one side-by-side split**
-(previously two separate toggle buttons/pages). Drag the divider between
-them to resize either side. **Not yet visually confirmed live** - the
-3D view (a `QWebEngineView`) has always been expected to coexist fine
-with regular sibling widgets in a layout, unlike the FlightGear
-embedding case above, but this specific side-by-side arrangement hasn't
-actually been watched render on a real window yet.
+(previously two separate toggle buttons/pages), briefly a fixed
+`QSplitter` inside the main window.
+
+**Session 77: Map and 3D Map each moved into their own standalone,
+top-level window** instead of sharing a fixed split - so either can be
+dragged to a second monitor, resized, or maximized on its own without
+affecting the other or the main FlightCore window. Both open
+automatically when FlightCore launches (matching the previous
+always-visible default) and reopen automatically the moment you click
+**Map + 3D** if you closed one by hand - closing a Map/3D window just
+hides it, it doesn't destroy the map/3D state underneath, so nothing is
+lost by closing and reopening. If you close FlightCore's main window,
+both Map/3D windows close with it. **Not yet visually confirmed live** -
+the 3D view (a `QWebEngineView`) has always been expected to behave
+normally as an independent top-level window, but this specific
+multi-window arrangement hasn't actually been watched render on a real
+desktop yet.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
@@ -166,7 +179,8 @@ view above - see `PRD.md`/`architecture.md` at the project root for the
 full plan (line-of-sight analysis, custom aircraft models, terrain
 elevation data), and `EXPLAINER.md` for a plain-English walkthrough of
 Cesium/DTED/STK if you need to explain any of this to someone else.
-The right-hand side of **Map + 3D** shows a rotatable/zoomable 3D Earth (mouse-drag to
+The **3D View** window (opened via **Map + 3D**, see above) shows a
+rotatable/zoomable 3D Earth (mouse-drag to
 orbit, scroll to zoom - scroll speed increased in session 68, right-drag
 to pan, or use the **+ / -** zoom buttons in the bottom-right corner)
 with satellite imagery, opening on a tilted (not straight-down) view so

@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -19,7 +20,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
-    QSplitter,
     QStackedWidget,
     QTabWidget,
     QVBoxLayout,
@@ -567,6 +567,27 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
+class _FloatingPanelWindow(QWidget):
+    """A standalone top-level window wrapping one flight-view panel (Map or
+    3D View), so each can be moved to its own monitor or maximized
+    independently instead of sharing a fixed split. Closing it just hides
+    it rather than destroying it - the wrapped panel holds live state (map
+    tiles, loaded 3D models/entities) that must survive being closed and
+    reopened via the "Map + 3D" toggle button. force_close bypasses that for
+    real application shutdown (see MainWindow.closeEvent)."""
+
+    def closeEvent(self, event) -> None:
+        if getattr(self, "_force_closing", False):
+            super().closeEvent(event)
+            return
+        event.ignore()
+        self.hide()
+
+    def force_close(self) -> None:
+        self._force_closing = True
+        self.close()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1073,6 +1094,13 @@ class MainWindow(QMainWindow):
         self._refresh_markers()
         self._load_persisted_background()
 
+        # "Map + 3D" starts checked (see _build_flight_tab), but that
+        # setChecked(True) happens before buttonToggled is connected, so it
+        # never fires _on_view_toggle_changed - shown explicitly here so
+        # both windows appear on launch, matching the previous
+        # always-visible-when-selected behavior.
+        self._show_map_and_3d_windows()
+
     # -- top-level layout ---------------------------------------------------
 
     def _build_central_widget(self) -> QWidget:
@@ -1143,22 +1171,72 @@ class MainWindow(QMainWindow):
         toggle_row.addWidget(self._replay_view_button)
         toggle_row.addStretch(1)
 
-        # Session 76: Map and the 3D Map used to be separate toggle pages
-        # (a QWebEngineView is a genuinely different native-window
-        # mechanism than the FlightGear HWND embed above - it's a regular
-        # Qt-composited widget that coexists fine with sibling widgets in
-        # a layout, unlike the foreign-HWND case this method's own top
-        # comment describes). Side by side in a resizable QSplitter
-        # instead, so 2D and 3D are visible together rather than a choice.
-        # **Not yet visually confirmed live** - same "needs eyes on a real
-        # window, not just an offscreen construction test" caveat every
-        # other 3D Map feature in this app has had.
-        self._map_and_3d_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self._map_and_3d_splitter.addWidget(self._map_panel)
-        self._map_and_3d_splitter.addWidget(self._scene3d_panel)
+        # Session 76: Map and the 3D Map used to be separate toggle pages,
+        # then briefly a side-by-side QSplitter (a QWebEngineView is a
+        # genuinely different native-window mechanism than the FlightGear
+        # HWND embed above - it's a regular Qt-composited widget that
+        # coexists fine with sibling widgets in a layout, unlike the
+        # foreign-HWND case this method's own top comment describes).
+        # Session 77: a fixed split couldn't be maximized independently, so
+        # each now lives in its own standalone top-level window
+        # (_FloatingPanelWindow) instead - "Map + 3D" shows/raises both
+        # rather than swapping a stack page. **Not yet visually confirmed
+        # live** - same "needs eyes on a real window, not just an offscreen
+        # construction test" caveat every other 3D Map feature has had.
+        self._map_window = _FloatingPanelWindow()
+        self._map_window.setWindowTitle("FlightCore - Map")
+        map_window_layout = QVBoxLayout(self._map_window)
+        map_window_layout.setContentsMargins(0, 0, 0, 0)
+        map_window_layout.addWidget(self._map_panel)
+
+        self._scene3d_window = _FloatingPanelWindow()
+        self._scene3d_window.setWindowTitle("FlightCore - 3D View")
+        scene3d_window_layout = QVBoxLayout(self._scene3d_window)
+        scene3d_window_layout.setContentsMargins(0, 0, 0, 0)
+        scene3d_window_layout.addWidget(self._scene3d_panel)
+
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            half_width = available.width() // 2
+            self._map_window.setGeometry(
+                available.x(), available.y(), half_width, available.height()
+            )
+            self._scene3d_window.setGeometry(
+                available.x() + half_width, available.y(),
+                available.width() - half_width, available.height(),
+            )
+        else:
+            self._map_window.resize(900, 700)
+            self._scene3d_window.resize(900, 700)
+
+        # Reopening after a manual close (or the initial "Map + 3D" state
+        # on launch) - see _on_view_toggle_changed for the toggle-button path.
+        map_and_3d_placeholder = QWidget()
+        placeholder_layout = QVBoxLayout(map_and_3d_placeholder)
+        placeholder_layout.addStretch(1)
+        placeholder_label = QLabel(
+            "Map and 3D View are open in their own windows so each can be "
+            "moved or maximized independently.\n\n"
+            "Closed one by accident? Reopen it below."
+        )
+        placeholder_label.setAlignment(Qt.AlignCenter)
+        placeholder_layout.addWidget(placeholder_label)
+        reopen_row = QHBoxLayout()
+        reopen_row.addStretch(1)
+        reopen_map_button = QPushButton("Reopen Map Window")
+        reopen_map_button.clicked.connect(self._show_map_window)
+        reopen_row.addWidget(reopen_map_button)
+        reopen_3d_button = QPushButton("Reopen 3D Window")
+        reopen_3d_button.clicked.connect(self._show_scene3d_window)
+        reopen_row.addWidget(reopen_3d_button)
+        reopen_row.addStretch(1)
+        placeholder_layout.addLayout(reopen_row)
+        placeholder_layout.addStretch(1)
+        self._map_and_3d_placeholder = map_and_3d_placeholder
 
         self._flight_view_stack = QStackedWidget()
-        self._flight_view_stack.addWidget(self._map_and_3d_splitter)
+        self._flight_view_stack.addWidget(self._map_and_3d_placeholder)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
         self._flight_view_stack.addWidget(self._replay_panel)
 
@@ -4288,12 +4366,27 @@ class MainWindow(QMainWindow):
         if button is not self._flightgear_view_button:
             self._flightgear_view_container.deactivate()
         if button is self._map_view_button:
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_splitter)
+            self._flight_view_stack.setCurrentWidget(self._map_and_3d_placeholder)
+            self._show_map_and_3d_windows()
         elif button is self._flightgear_view_button:
             self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
             self._flightgear_view_container.activate()
         elif button is self._replay_view_button:
             self._flight_view_stack.setCurrentWidget(self._replay_panel)
+
+    def _show_map_window(self) -> None:
+        self._map_window.show()
+        self._map_window.raise_()
+        self._map_window.activateWindow()
+
+    def _show_scene3d_window(self) -> None:
+        self._scene3d_window.show()
+        self._scene3d_window.raise_()
+        self._scene3d_window.activateWindow()
+
+    def _show_map_and_3d_windows(self) -> None:
+        self._show_map_window()
+        self._show_scene3d_window()
 
     def _set_active_target(
         self,
@@ -4536,6 +4629,12 @@ class MainWindow(QMainWindow):
     # -- shutdown --------------------------------------------------------------
 
     def closeEvent(self, event) -> None:
+        # The Map/3D windows override closeEvent to hide-not-close (so the
+        # "Map + 3D" toggle can reopen them) - force_close bypasses that
+        # here, otherwise they'd stay open and QApplication (which quits
+        # when no top-level windows remain visible) would never exit.
+        self._map_window.force_close()
+        self._scene3d_window.force_close()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
