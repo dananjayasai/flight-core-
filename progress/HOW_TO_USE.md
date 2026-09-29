@@ -302,12 +302,34 @@ own. Each kind now defaults to something that actually looks the part
 until you replace it, all in `fgcore/models3d/defaults/` (sources/
 licenses in that folder's `THIRD_PARTY_LICENSES.md`):
 - **SUT**: `Cesium_Air.glb` (unchanged - a small biplane, Apache 2.0)
-- **Static Emitter**: `Wood_Tower.glb` - a ground tower (Apache 2.0)
-- **Airborne Emitter**: `CesiumDrone.glb` - a drone, visually distinct
-  from the SUT's own biplane (Apache 2.0)
+- **Static Emitter**: `military_tank.glb` - a CC0 tank (OpenGameArt)
+- **Airborne Emitter**: `military_fighterjet.glb` - a CC-BY-SA fighter
+  jet (OpenGameArt), visually distinct from the SUT's own biplane
 - **Marine Emitter**: `ocean_buoy.glb` - an ocean buoy (CC0/Poly Haven)
 - **Ship Emitter**: `dutch_ship_medium.glb` - a sailing ship (CC0/Poly
   Haven)
+
+**Immediately swapped Static/Airborne to actual military-styled models**
+after a follow-up ask - the first pass above (tower, drone) shipped
+before a proper search happened. A free, redistributable, genuinely
+military-looking model turned out to be much harder to source than a
+generic one: most of what's out there for radar sites/warships/fighter
+jets on free catalogs (found several good CC0 candidates - an actual
+F-15, a Dutch patrol boat, a French aircraft carrier) is only available
+as Blender's own `.blend` source format, which needs Blender itself
+installed to convert to `.glb` - not available in this environment. Only
+Static (a tank, COLLADA source) and Airborne (a fighter jet, OBJ source)
+turned up in an already-exported format convertible without Blender.
+Marine and Ship stay as their civilian shapes (buoy, sailing ship) for
+now - genuinely military options exist but only in `.blend`, so they're
+a real future win if this project ever gets Blender available to convert
+with (or if you export one yourself and hand over the `.glb` - the same
+"Models..." import always accepts your own file regardless).
+
+The fighter jet model is untextured (its source `.obj` referenced a
+texture file that wasn't actually included in the download, and had too
+few real UV coordinates to texture it properly anyway) - it'll render as
+flat-shaded gray geometry, which still clearly reads as a jet silhouette.
 
 These are still just test placeholders, not a claim of tactical
 accuracy - swap any of them for your own model via **Models...** at any

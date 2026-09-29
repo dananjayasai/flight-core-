@@ -26,10 +26,22 @@ _CUSTOM_DIR = Path(__file__).resolve().parent / "custom"
 # THIRD_PARTY_LICENSES.md for each file's source/license) - the exact
 # same import_custom_model() this file already provided is still how a
 # user swaps any of these for their own model, with zero code changes.
+#
+# EMITTER_STATIC/EMITTER_AIRBORNE use actual military-styled models
+# (a tank, a fighter jet) - the first two kinds a free/redistributable
+# source (OpenGameArt) actually had in an already-exported format
+# (COLLADA/.dae, OBJ) rather than Blender-source-only (.blend), which
+# would have needed a local Blender install to convert and wasn't
+# available in this environment. EMITTER_MARINE/EMITTER_SHIP still use
+# their civilian-shaped session-78 defaults (buoy, sailing ship) -
+# genuine military ship/submarine models were found (also CC0) but only
+# as .blend, so they're not usable here yet; swap them via "Models..."
+# the same way as any other kind if/when a converted one becomes
+# available.
 _DEFAULT_MODEL_PATHS: dict[Scene3DActorKind, str] = {
     Scene3DActorKind.SUT: str(_DEFAULTS_DIR / "Cesium_Air.glb"),
-    Scene3DActorKind.EMITTER_STATIC: str(_DEFAULTS_DIR / "Wood_Tower.glb"),
-    Scene3DActorKind.EMITTER_AIRBORNE: str(_DEFAULTS_DIR / "CesiumDrone.glb"),
+    Scene3DActorKind.EMITTER_STATIC: str(_DEFAULTS_DIR / "military_tank.glb"),
+    Scene3DActorKind.EMITTER_AIRBORNE: str(_DEFAULTS_DIR / "military_fighterjet.glb"),
     Scene3DActorKind.EMITTER_MARINE: str(_DEFAULTS_DIR / "ocean_buoy.glb"),
     Scene3DActorKind.EMITTER_SHIP: str(_DEFAULTS_DIR / "dutch_ship_medium.glb"),
 }

@@ -14,33 +14,59 @@ Bundled default for `Scene3DActorKind.SUT` (see
 fgcore/models3d/model_manager.py's `_DEFAULT_MODEL_PATHS`) until a user
 imports a custom model via the "Models..." dialog.
 
-## Wood_Tower.glb
+## military_tank.glb
 
-Source: CesiumGS/cesium repository (`Apps/SampleData/models/WoodTower/Wood_Tower.glb`),
-https://github.com/CesiumGS/cesium
-
-Downloaded from:
-https://raw.githubusercontent.com/CesiumGS/cesium/main/Apps/SampleData/models/WoodTower/Wood_Tower.glb
-
-License: Apache License 2.0 (same as the CesiumJS project itself).
-
-Bundled default for `Scene3DActorKind.EMITTER_STATIC` (session 78) - a
-ground-based tower stands in for a static radar/antenna installation far
-better than the aircraft model every kind previously shared.
-
-## CesiumDrone.glb
-
-Source: CesiumGS/cesium repository (`Apps/SampleData/models/CesiumDrone/CesiumDrone.glb`),
-https://github.com/CesiumGS/cesium
+Source: OpenGameArt.org, "Low Poly Tank Assets" by pixelmannen,
+https://opengameart.org/content/low-poly-tank-assets
 
 Downloaded from:
-https://raw.githubusercontent.com/CesiumGS/cesium/main/Apps/SampleData/models/CesiumDrone/CesiumDrone.glb
+https://opengameart.org/sites/default/files/TankAndProps_0.zip
+(`Tanks/Body.dae` + `Tanks/Gun.dae` from the zip - `Bullet.dae` and the
+`Props/` cone/sandbags meshes are unused)
 
-License: Apache License 2.0 (same as the CesiumJS project itself).
+License: CC0 1.0 Universal (Public Domain).
 
-Bundled default for `Scene3DActorKind.EMITTER_AIRBORNE` (session 78) -
-visually distinct from the SUT's own Cesium_Air biplane, so the two
-don't look identical in the 3D view.
+Converted from COLLADA (`.dae`) to a single self-contained `.glb` using
+`trimesh` (loads each part as a scene, merges into one combined
+`trimesh.Scene`, exports as glb) - `pygltflib` (used for the Poly Haven
+conversions above) only reads/writes glTF, not COLLADA.
+
+Bundled default for `Scene3DActorKind.EMITTER_STATIC` (session 78,
+replacing session 78's earlier `Wood_Tower.glb` choice once a genuinely
+military-styled, freely-redistributable model in an already-exported
+format was found) - a plain generic tower doesn't read as military the
+way an armored vehicle does. Untextured (flat-shaded geometry only, no
+material/color data in the source `.dae` files).
+
+## military_fighterjet.glb
+
+Source: OpenGameArt.org, "Future Fighterjet" by Julius Krischan Makowka,
+https://opengameart.org/content/future-fighterjet
+
+Downloaded from:
+https://opengameart.org/sites/default/files/future_figherjet.zip
+(`future_figherjet.obj`)
+
+License: dual-licensed by the author, GPL v2 (or later) OR Creative
+Commons Attribution-ShareAlike 3.0 (CC-BY-SA) - used here under the
+CC-BY-SA 3.0 option, consistent with this file's attribution convention
+for every other asset. Attribution: "Future Fighterjet" by Julius
+Krischan Makowka (jkmakowka@yahoo.de), 2010, CC-BY-SA 3.0. Any further
+redistribution of this specific file (not the FlightCore app as a
+whole) should carry the same attribution and share-alike terms.
+
+Converted from Wavefront OBJ to a single self-contained `.glb` using
+`trimesh`. The zip's own `.obj` referenced a `.mtl`/texture file
+(`figher_update3.mtl`) that wasn't actually included in the download,
+and the mesh's few real UV coordinates (7, for an 887-vertex mesh)
+couldn't have textured it meaningfully even if it had been - the
+converted model is untextured (flat-shaded default material), same
+practical result the source file would have rendered as regardless.
+
+Bundled default for `Scene3DActorKind.EMITTER_AIRBORNE` (session 78,
+replacing session 78's earlier `CesiumDrone.glb` choice) - an actual
+fighter jet silhouette reads as more clearly military than a drone, and
+stays visually distinct from the SUT's own Cesium_Air biplane.
 
 ## ocean_buoy.glb
 

@@ -7,6 +7,68 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-29 (session 78 cont. 4) - Swapped Static/Airborne defaults to actual military-styled models
+
+Immediate follow-up to the previous entry: user asked specifically for
+military-styled models ("can't we use military emitter") rather than the
+generic tower/drone that had just shipped, and whether any were
+available for all four emitter kinds.
+
+**Real constraint found while searching**: the three sources trusted
+enough to download from directly (Poly Haven, CesiumGS sample data,
+Khronos glTF samples) simply don't carry military content - they're
+deliberately generic/civilian. Sketchfab has excellent, correctly
+CC0/CC-BY-licensed military models (a real S-400/96L6E radar, F-15s,
+warships), but its download API requires an authenticated user token
+regardless of a model's license, which isn't something to ask the user
+to hand over for this. Asked the user how to proceed
+(AskUserQuestion); their answer redirected to "find some free ones" -
+continued searching OpenGameArt.org, a legitimately free, no-login,
+license-tagged catalog.
+
+**Found real military content, but hit a second, harder constraint**:
+OpenGameArt has multiple genuinely CC0 military models - an actual F-15
+(CC0), a Dutch patrol boat (CC0), a French aircraft carrier "Béarn"
+(CC0), an armored tank pack (CC0), a "Future Fighterjet" (dual GPLv2/
+CC-BY-SA 3.0) - but almost all of them are only distributed as Blender's
+own `.blend` source format. `.blend` is a complex proprietary binary
+format with no lightweight parser equivalent to `pygltflib` (used for
+the Poly Haven conversions in the previous entry) - actually opening one
+requires Blender itself, and this environment doesn't have Blender
+installed (checked `where blender` and common Windows install
+directories - not found).
+
+Of everything found, only two were available in an already-exported,
+non-`.blend` format usable without Blender:
+- **"Low Poly Tank Assets"** (pixelmannen, CC0) - COLLADA (`.dae`),
+  `Body.dae` + `Gun.dae` combined into one model via `trimesh` (which
+  reads COLLADA where `pygltflib` can't) -> `military_tank.glb`, new
+  default for `EMITTER_STATIC` (replacing the just-shipped
+  `Wood_Tower.glb`).
+- **"Future Fighterjet"** (Julius Krischan Makowka, dual-licensed GPLv2/
+  CC-BY-SA 3.0 - used under CC-BY-SA per this project's attribution
+  convention) - Wavefront OBJ, converted via `trimesh` ->
+  `military_fighterjet.glb`, new default for `EMITTER_AIRBORNE`
+  (replacing `CesiumDrone.glb`). Its own zip referenced a `.mtl`/texture
+  that wasn't actually included, and its OBJ has only 7 real UV
+  coordinates for 887 vertices (not enough to texture meaningfully
+  regardless) - ships untextured/flat-shaded, which still reads clearly
+  as a jet silhouette.
+
+`EMITTER_MARINE`/`EMITTER_SHIP` are unchanged (buoy, sailing ship) -
+real military options exist (the patrol boat, the aircraft carrier) but
+only as `.blend`, so converting them is blocked the same way until
+Blender is available in this environment or the user exports one
+themselves via their own Blender and hands over the `.glb`.
+
+Removed the now-unused `Wood_Tower.glb`/`CesiumDrone.glb` from
+`fgcore/models3d/defaults/` rather than leaving them as orphaned dead
+weight - `fgcore/models3d/model_manager.py`'s `_DEFAULT_MODEL_PATHS`
+mapping (introduced in the previous entry) made this a one-line swap per
+kind, exactly as designed. Re-ran the same 6-check offline verification
+against the updated mapping - all pass. **Not yet visually confirmed
+live** - same standing caveat as the rest of the 3D view.
+
 ## 2026-09-29 (session 78 cont. 3) - Kind-appropriate default 3D models (static/airborne/marine/ship), replacing the shared biplane
 
 User asked for decent test models for the static and other emitter
