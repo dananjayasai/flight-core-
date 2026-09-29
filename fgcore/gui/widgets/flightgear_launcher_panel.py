@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.los.radar_presets import RADAR_PRESETS
 
 _logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ class FlightGearLauncherPanel(QGroupBox):
     airport_changed = Signal(str)
     aircraft_changed = Signal(str)
     sut_rcs_preset_changed = Signal(str)
+    sut_radar_preset_changed = Signal(str)
     custom_aircraft_dir_changed = Signal(str)
     refresh_aircraft_requested = Signal()
     launch_requested = Signal()
@@ -119,6 +121,16 @@ class FlightGearLauncherPanel(QGroupBox):
             "Detection % column to model how detectable this aircraft is."
         )
         self._sut_rcs_combo.currentTextChanged.connect(self.sut_rcs_preset_changed)
+        self._sut_radar_combo = QComboBox()
+        for preset_name in RADAR_PRESETS:
+            self._sut_radar_combo.addItem(preset_name)
+        self._sut_radar_combo.setToolTip(
+            "The SUT's own transmit radar preset, used by the Emitters tab's "
+            "Emitter RWR column to model how far an emitter's own antenna array "
+            "can passively detect this aircraft's transmission - distinct from "
+            "the reflective Radar profile picker above."
+        )
+        self._sut_radar_combo.currentTextChanged.connect(self.sut_radar_preset_changed)
         refresh_aircraft_btn = QPushButton("Refresh")
         refresh_aircraft_btn.setToolTip("Re-scan FG_ROOT and the custom aircraft folder for installed aircraft.")
         refresh_aircraft_btn.clicked.connect(self.refresh_aircraft_requested)
@@ -154,6 +166,8 @@ class FlightGearLauncherPanel(QGroupBox):
         action_row.addWidget(refresh_aircraft_btn)
         action_row.addWidget(QLabel("Radar profile:"))
         action_row.addWidget(self._sut_rcs_combo)
+        action_row.addWidget(QLabel("Transmit profile:"))
+        action_row.addWidget(self._sut_radar_combo)
         action_row.addWidget(self._auto_start_engine_checkbox)
         action_row.addWidget(self._launch_button)
         action_row.addWidget(self._stop_button)
@@ -241,6 +255,18 @@ class FlightGearLauncherPanel(QGroupBox):
             )
             if self._sut_rcs_combo.count() > 0:
                 self._sut_rcs_combo.setCurrentIndex(0)
+
+    def set_sut_radar_preset(self, preset_id: str) -> None:
+        index = self._sut_radar_combo.findText(preset_id)
+        if index >= 0:
+            self._sut_radar_combo.setCurrentIndex(index)
+        else:
+            _logger.warning(
+                "Unknown SUT radar preset id %r - falling back to the first preset in the list.",
+                preset_id,
+            )
+            if self._sut_radar_combo.count() > 0:
+                self._sut_radar_combo.setCurrentIndex(0)
 
     def auto_start_engine_enabled(self) -> bool:
         return self._auto_start_engine_checkbox.isChecked()

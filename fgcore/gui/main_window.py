@@ -1104,6 +1104,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
         self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
         self._flightgear_launcher_panel.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
+        self._flightgear_launcher_panel.sut_radar_preset_changed.connect(self._settings_store.set_sut_radar_preset_id)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
         self._flightgear_launcher_panel.refresh_aircraft_requested.connect(self._refresh_available_aircraft)
@@ -4381,6 +4382,7 @@ class MainWindow(QMainWindow):
         selected = self._flightgear_launcher_panel.aircraft() or self._settings_store.get_aircraft_id()
         self._flightgear_launcher_panel.set_available_aircraft(aircraft_ids, selected)
         self._flightgear_launcher_panel.set_sut_rcs_preset(self._settings_store.get_sut_rcs_preset_id())
+        self._flightgear_launcher_panel.set_sut_radar_preset(self._settings_store.get_sut_radar_preset_id())
 
     def _on_flightgear_launch_requested(self) -> None:
         fgfs_path = self._flightgear_launcher_panel.fgfs_path()
