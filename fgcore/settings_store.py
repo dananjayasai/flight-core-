@@ -34,6 +34,7 @@ _EMITTER_CHASE_VIEW_ENABLED_KEY = "emitter_chase_view_enabled"
 _EMITTER_FEED_ENABLED_KEY = "emitter_feed_enabled"
 _AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
 _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
+_SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
@@ -46,6 +47,14 @@ DEFAULT_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml"
 # artificially hard or easy to detect before the user has picked
 # anything.
 DEFAULT_SUT_RCS_PRESET_ID = "Large aircraft"
+
+# fgcore.los.radar_presets.RADAR_PRESETS' own middle-ground preset - the
+# SUT's own transmit profile for the "emitter detects SUT" RWR direction,
+# a reasonable out-of-the-box default distinct from DEFAULT_SUT_RCS_PRESET_ID
+# (that one is the SUT's *reflective* profile for the existing monostatic
+# detection engine - a different physical property, see
+# 2026-09-30-rwr-link-physics-design.md).
+DEFAULT_SUT_RADAR_PRESET_ID = "Fire-control radar"
 
 
 class AppSettingsStore:
@@ -158,6 +167,17 @@ class AppSettingsStore:
 
     def set_sut_rcs_preset_id(self, preset_id: str) -> None:
         self._set(_SUT_RCS_PRESET_ID_KEY, preset_id)
+
+    def get_sut_radar_preset_id(self) -> str:
+        """Which fgcore.los.radar_presets.RADAR_PRESETS entry represents
+        the SUT's own transmit profile, for the "emitter detects SUT" RWR
+        direction (fgcore.los.rwr.check_rwr_detection) - distinct from
+        get_sut_rcs_preset_id, which is the SUT's reflective profile for
+        the existing monostatic detection engine."""
+        return self._get(_SUT_RADAR_PRESET_ID_KEY) or DEFAULT_SUT_RADAR_PRESET_ID
+
+    def set_sut_radar_preset_id(self, preset_id: str) -> None:
+        self._set(_SUT_RADAR_PRESET_ID_KEY, preset_id)
 
     def get_sut_rcs_overrides(self) -> dict | None:
         """Optional per-field overrides on top of the named RCS preset -
