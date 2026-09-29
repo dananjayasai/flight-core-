@@ -92,6 +92,7 @@ from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
+from fgcore.los.rwr import check_rwr_detection
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -839,6 +840,8 @@ class MainWindow(QMainWindow):
         # straight-line check against a moving airborne emitter has to be.
         self._az_el_masks: dict[int, AzElMask] = {}
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
+        self._sut_rwr_by_marker_id: dict[int, bool] = {}
+        self._emitter_rwr_by_marker_id: dict[int, bool] = {}
         self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
@@ -1491,6 +1494,8 @@ class MainWindow(QMainWindow):
         # showing stale numbers until enough fresh 1Hz ticks after a
         # reconnect happened to overwrite every marker id.
         self._sut_detection_by_marker_id.clear()
+        self._sut_rwr_by_marker_id.clear()
+        self._emitter_rwr_by_marker_id.clear()
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -1552,6 +1557,8 @@ class MainWindow(QMainWindow):
                 ),
                 self._airborne_emitter_state,
                 self._sut_detection_by_marker_id,
+                self._sut_rwr_by_marker_id,
+                self._emitter_rwr_by_marker_id,
             )
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
@@ -2664,6 +2671,24 @@ class MainWindow(QMainWindow):
                 lat, lon, height_m = pos
                 if marker.kind is MarkerKind.EMITTER_AIRBORNE:
                     reading = check_access_straight_line(sut_lat, sut_lon, sut_height_m, lat, lon, height_m, elevation_grid)
+                    emitter_state = self._airborne_emitter_state.get(marker.id)
+                    emitter_heading_deg = emitter_state["heading_deg"] if emitter_state else 0.0
+                    sut_heading_deg = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else 0.0
+                    emitter_radar_preset = RADAR_PRESETS.get(marker.radar_preset_id) if marker.radar_preset_id else None
+                    if emitter_radar_preset is not None:
+                        sut_rwr_result = check_rwr_detection(
+                            sut_lat, sut_lon, sut_height_m, sut_heading_deg,
+                            lat, lon, height_m, emitter_radar_preset, elevation_grid,
+                        )
+                        self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
+                    sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
+                    sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
+                    if sut_radar_preset is not None:
+                        emitter_rwr_result = check_rwr_detection(
+                            lat, lon, height_m, emitter_heading_deg,
+                            sut_lat, sut_lon, sut_height_m, sut_radar_preset, elevation_grid,
+                        )
+                        self._emitter_rwr_by_marker_id[marker.id] = emitter_rwr_result.detected
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
                     reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)

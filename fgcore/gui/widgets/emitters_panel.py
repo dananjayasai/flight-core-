@@ -82,6 +82,16 @@ _TABLE_COLUMNS = (
     # MainWindow._compute_sut_detection_probability). Appended at the
     # end for the same fixed-index reason as "Turn Radius (ft)" above.
     "Detection %",
+    # One-way RWR passive-detection result (fgcore.los.rwr), a genuinely
+    # different physical mechanism from Detection % above (which is
+    # monostatic/reflection-based) - see
+    # docs/superpowers/specs/2026-09-30-rwr-link-physics-design.md.
+    # Binary "Yes"/"No"/"--" rather than a percentage, deliberately
+    # visually distinct from Detection % so the two mechanisms aren't
+    # confused for the same number. "--" for a static/marine/ship row
+    # (no antenna array) or any row RWR hasn't been computed for yet.
+    "SUT RWR",       # does the SUT's own antenna array passively detect this emitter
+    "Emitter RWR",   # does this emitter's own antenna array passively detect the SUT
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -687,6 +697,8 @@ class EmittersPanel(QWidget):
     def refresh(
         self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None,
         detection_by_marker_id: dict[int, float | None] | None = None,
+        sut_rwr_by_marker_id: dict[int, bool] | None = None,
+        emitter_rwr_by_marker_id: dict[int, bool] | None = None,
     ) -> None:
         """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
@@ -705,6 +717,13 @@ class EmittersPanel(QWidget):
         from the dict entirely (detection never computed for it) renders
         the same as None - "--".
 
+        sut_rwr_by_marker_id/emitter_rwr_by_marker_id map marker id ->
+        whether that direction's one-way RWR link
+        (fgcore.los.rwr.check_rwr_detection) is currently detected; a
+        marker missing from either dict - e.g. a static/marine/ship
+        emitter, which has no antenna array - renders "--" the same as
+        detection_by_marker_id's missing-key case.
+
         Called from MainWindow._on_sample, i.e. once per telemetry packet
         (10Hz default). Rebuilding every QTableWidgetItem for every cell on
         every call would scale badly with emitter count, so each cell is
@@ -713,6 +732,8 @@ class EmittersPanel(QWidget):
         itself changed rather than unconditionally on every call."""
         airborne_state = airborne_state or {}
         detection_by_marker_id = detection_by_marker_id or {}
+        sut_rwr_by_marker_id = sut_rwr_by_marker_id or {}
+        emitter_rwr_by_marker_id = emitter_rwr_by_marker_id or {}
         self._airborne_state = airborne_state
         self._readings = readings
         if self._table.rowCount() != len(readings):
@@ -781,9 +802,17 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
             detection_prob = detection_by_marker_id.get(marker.id) if marker.id is not None else None
             set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 1,
+                self._table, row, len(_TABLE_COLUMNS) - 3,
                 f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
             )
+
+            def rwr_cell_text(rwr_dict: dict[int, bool]) -> str:
+                if marker.id is None or marker.id not in rwr_dict:
+                    return "--"
+                return "Yes" if rwr_dict[marker.id] else "No"
+
+            set_cell(self._table, row, len(_TABLE_COLUMNS) - 2, rwr_cell_text(sut_rwr_by_marker_id))
+            set_cell(self._table, row, len(_TABLE_COLUMNS) - 1, rwr_cell_text(emitter_rwr_by_marker_id))
 
     def clear(self) -> None:
         self._readings = []
