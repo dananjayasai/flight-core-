@@ -296,6 +296,18 @@ an error message rather than silently doing nothing. If a model imports
 fine but then fails to load in the 3D view itself, the reason is logged
 in the **Console** tab.
 
+**Using your own real aircraft model for the SUT**: yes, this is exactly
+what the **SUT (Main Aircraft)** row in **Models...** is for - if you
+have a Blender model of the actual aircraft (e.g. from your office),
+export it as **glTF Binary (.glb)** (File > Export > glTF 2.0, Format =
+**glTF Binary (.glb)**), then **Models...** > **SUT (Main Aircraft)**
+row > **Import Custom...** > pick the file. Check **"Embed textures"** (or
+your Blender version's equivalent export option) before exporting so
+textures travel inside the one `.glb` file - otherwise it may load
+untextured. The **Scale** field on the same row is there if it comes in
+too big or too small, and **Reset to Default** puts the bundled
+`Cesium_Air.glb` biplane back if you ever want to revert.
+
 **Session 78: kind-appropriate bundled defaults**, replacing the single
 Cesium_Air.glb biplane every kind used to share before you imported your
 own. Each kind now defaults to something that actually looks the part
