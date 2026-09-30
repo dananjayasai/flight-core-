@@ -842,6 +842,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
+        self._sut_rwr_octant_by_marker_id: dict[int, int] = {}
         self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
@@ -1497,6 +1498,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id.clear()
         self._sut_rwr_by_marker_id.clear()
         self._emitter_rwr_by_marker_id.clear()
+        self._sut_rwr_octant_by_marker_id.clear()
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -2684,6 +2686,8 @@ class MainWindow(QMainWindow):
                             lat, lon, height_m, emitter_radar_preset, elevation_grid,
                         )
                         self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
+                        if sut_rwr_result.detected:
+                            self._sut_rwr_octant_by_marker_id[marker.id] = sut_rwr_result.octant_index
                     if sut_radar_preset is not None:
                         emitter_rwr_result = check_rwr_detection(
                             lat, lon, height_m, emitter_heading_deg,
