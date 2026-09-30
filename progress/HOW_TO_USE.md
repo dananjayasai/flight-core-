@@ -178,15 +178,25 @@ actually been watched render on a real desktop yet.
 
 **Session 78: a third window joined this pattern - RWR Scope** (see the
 **SUT RWR / Emitter RWR** entry below for what it shows). Same
-"Dock to Main Window"/"Pop Out" button, opens floating by default
-alongside Map and 3D View, and has its own **Reopen RWR Scope Window**
-button next to the existing Map/3D reopen buttons if you close it. Fixing
-this properly required a small but real bug fix: the button's handler
-used to hardcode "if this panel isn't Map, it must be 3D View" to find
-which floating window to show/hide, which only worked for exactly two
-panels - adding this third one without fixing that would have made its
-button silently toggle the 3D View's window instead of its own. Now uses
-a proper lookup that works for any number of panels.
+"Dock to Main Window"/"Pop Out" button, and has its own **Reopen RWR
+Scope Window** button next to the existing Map/3D reopen buttons if you
+pop it out and then close it. Fixing this properly required a small but
+real bug fix: the button's handler used to hardcode "if this panel isn't
+Map, it must be 3D View" to find which floating window to show/hide,
+which only worked for exactly two panels - adding this third one without
+fixing that would have made its button silently toggle the 3D View's
+window instead of its own. Now uses a proper lookup that works for any
+number of panels.
+
+**2026-10-01: all three (Map, 3D View, RWR Scope) now start DOCKED into
+the main FlightCore window by default**, not as separate floating
+windows - one single window on launch instead of three, with each
+panel's own **"Pop Out"** button still available any time you want to
+drag one to its own window/second monitor (click it again to bring it
+back). Also fixed a small gap found while making this change: closing
+FlightCore used to properly shut down the Map and 3D View floating
+windows but never the RWR Scope one (missed when it was added) - it's
+now included in that same shutdown cleanup.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not

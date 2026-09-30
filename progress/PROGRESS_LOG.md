@@ -7,6 +7,55 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-01 (session 78 cont. 8) - Real 3D slant-range bug fixed, Map/3D View/RWR Scope now dock by default at startup
+
+Two follow-ups from a post-merge code review of the B1-B3 RWR work.
+
+**Real bug fixed: `AccessReading.slant_range_km` was pure horizontal
+distance, not true 3D range.** Despite its name and its own docstring
+claiming to mirror STK's Azimuth-Elevation-**Range** (AER) convention
+(where Range means true 3D distance), `slant_range_km` was set directly
+from `haversine_distance_km` - the horizontal great-circle distance only,
+with height difference never factored in. Two points stacked vertically
+5000m apart, at the same lat/lon, previously reported `slant_range_km=0.0`.
+This predates this session's RWR work (from the original radar-detection-
+engine sub-project) but B2's one-way RWR check newly made it meaningfully
+wrong: its hard `intercept_range_km` cutoff compared against this
+horizontal-only value, so a pair nearly directly overhead/underneath
+(small horizontal separation, large altitude separation) could report
+RWR-detected even when the true 3D distance was actually beyond the
+preset's real range. Slightly affects the existing monostatic "Detection
+%" radar-equation number too, though less severely since that's a
+continuous probability rather than a hard cutoff. Fixed with a new
+`_true_slant_range_km` helper (Pythagorean combination of horizontal
+range and height difference) applied at all 4 places
+`fgcore/los/engine.py` sets this field - the internal elevation-angle/
+curvature/terrain-obstruction math is untouched, since that already
+correctly used horizontal range for its own separate geometry; only the
+reported range value itself was wrong. Verified with a new script
+(directly-overhead, 3-4-5-triangle, pure-horizontal-unchanged, AzElMask
+path, and a real RWR-detection-flip case) plus every existing LOS/RWR
+regression script from this session re-run unchanged.
+
+**Map, 3D View, and RWR Scope now start docked into the main window by
+default**, instead of each opening as its own separate floating window -
+one window on launch instead of three, with each panel's "Pop Out"
+button still available to send it to its own window/second monitor
+whenever wanted. Found and fixed a small related gap while making this
+change: `closeEvent` force-closed the Map and 3D View floating windows
+on real app shutdown but never the RWR Scope one - simply missed when
+that window was added in the previous session. Verified with a new
+script (all three start docked and reparented into the splitter, no
+floating window visible at startup, still poppable back out and
+re-dockable, and shutdown now force-closes all three) plus a full
+re-run of the RWR wiring test (one hardcoded "starts undocked"
+assumption in that test needed updating to match the new default - the
+code itself had no other regressions).
+
+Both changes committed directly to master (`c0fbdc77`, `2c850aed`) -
+small, well-scoped fixes to already-shipped code, not run through the
+full SDD pipeline the three RWR sub-projects themselves used.
+
 ## 2026-09-30 (session 78 cont. 7) - RWR scope widget (B3): circular 8-octant threat display, closing the last piece of the three-part RWR decomposition
 
 Sub-project B3, the final piece (B1 antenna geometry and B2 link physics,
