@@ -57,6 +57,21 @@ class AccessReading:
     detection_probability: float | None = None
 
 
+def _true_slant_range_km(horizontal_range_km: float, height1_m: float, height2_m: float) -> float:
+    """True 3D (slant) distance between two points, given their horizontal
+    great-circle separation and absolute heights - the Pythagorean
+    combination of the horizontal and vertical legs. AccessReading.
+    slant_range_km is documented to mirror STK's own Azimuth-Elevation-
+    RANGE (AER) convention, where Range means the true 3D distance - the
+    horizontal projection alone understates it whenever the two points
+    have a real height difference, most severely when nearly directly
+    overhead/underneath (small horizontal separation, large height
+    difference), which is exactly the geometry this project's own
+    detection/RWR range cutoffs need to get right."""
+    vertical_km = (height2_m - height1_m) / 1000.0
+    return math.hypot(horizontal_range_km, vertical_km)
+
+
 def curvature_drop_m(range_m: float) -> float:
     """How far a point at this range drops below a perfectly flat plane
     tangent to the observer, once the Earth's curvature (adjusted for
@@ -136,7 +151,7 @@ def check_access_from_mask(mask: AzElMask, target_lat: float, target_lon: float,
         visible=visible,
         elevation_deg=actual_elevation,
         azimuth_deg=azimuth,
-        slant_range_km=range_km,
+        slant_range_km=_true_slant_range_km(range_km, mask.height_m, target_height_m),
         # The mask only ever tells us THAT terrain blocks somewhere along
         # this azimuth, not exactly where (that would need re-walking the
         # ray) - the target's own position is a reasonable, cheap stand-in
@@ -181,7 +196,10 @@ def check_access_straight_line(
     range_m = range_km * 1000.0
     elevation = elevation_angle_deg(height1_m, height2_m, range_m)
     if range_m <= 0:
-        return AccessReading(visible=True, elevation_deg=elevation, azimuth_deg=azimuth, slant_range_km=range_km)
+        return AccessReading(
+            visible=True, elevation_deg=elevation, azimuth_deg=azimuth,
+            slant_range_km=_true_slant_range_km(range_km, height1_m, height2_m),
+        )
 
     # Standard "flattened profile" technique: subtracting curvature_drop_m
     # (evaluated at each point's own distance from point 1) from every
@@ -203,6 +221,10 @@ def check_access_straight_line(
         if flattened_terrain_m > line_height_m:
             return AccessReading(
                 visible=False, elevation_deg=elevation, azimuth_deg=azimuth,
-                slant_range_km=range_km, blocking_point=(sample_lat, sample_lon),
+                slant_range_km=_true_slant_range_km(range_km, height1_m, height2_m),
+                blocking_point=(sample_lat, sample_lon),
             )
-    return AccessReading(visible=True, elevation_deg=elevation, azimuth_deg=azimuth, slant_range_km=range_km)
+    return AccessReading(
+        visible=True, elevation_deg=elevation, azimuth_deg=azimuth,
+        slant_range_km=_true_slant_range_km(range_km, height1_m, height2_m),
+    )
