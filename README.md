@@ -180,6 +180,40 @@ fetched once, offline, by a separate script:
   on an existing marker to **Remove** it. Points persist in
   `flightgear_logs.sqlite3` (table `map_markers`) across restarts.
 
+## Emitters, radar detection, and RWR scope
+
+Beyond the live map's plain waypoints, FlightCore can place **emitters**
+(static/airborne/marine/ship radar sources) and models real line-of-sight
+and radar-detection physics between them and the SUT (your aircraft),
+via the **Emitters** tab:
+
+- **Detection %**: a real, physically-grounded probability (not just
+  geometric visibility) that a radar-equipped emitter would detect the
+  SUT by reflection right now - real terrain occlusion, slant range, and
+  the SUT's own aspect-dependent radar cross-section all factor in
+  (single-pulse Swerling closed-form detection probability).
+- **SUT RWR / Emitter RWR**: a second, genuinely different detection
+  mechanism - a **Radar Warning Receiver** (RWR) is what a real aircraft
+  carries to passively detect *another* radar's transmission arriving
+  directly, rather than detecting a reflection of its own signal. It's
+  "hear them before they can see you": a receiver just needs the signal
+  to cross a sensitivity threshold, so unlike Detection %'s continuous
+  probability, RWR detection is a plain yes/no. The SUT and every
+  airborne emitter each have a virtual 8-antenna array around the
+  airframe (alternating top-mounted/belly-mounted coverage, each with its
+  own blind cone) - **SUT RWR** is whether the SUT's own array currently
+  hears a given emitter; **Emitter RWR** is the reverse.
+- **RWR Scope window**: a small circular display, opening alongside the
+  Map and 3D View windows, that visualizes **SUT RWR** the way a real
+  cockpit RWR instrument does - 8 wedges around a center aircraft glyph,
+  nose always up, each wedge shaded by whether that direction is a top-
+  or belly-mounted antenna, lighting up when a threat is currently
+  detected from that direction. Hover a lit wedge to see which emitter(s)
+  it is.
+
+See `PROGRESS_LOG.md` and `HOW_TO_USE.md` for the full build history and
+detailed usage notes on all three.
+
 ## Testing without FlightGear
 
 `scripts/simulate_fg.py` is a dev-only stand-in for a running FlightGear
