@@ -176,6 +176,18 @@ been expected to behave normally as an independent top-level window, but
 neither the multi-window arrangement nor the dock/pop-out toggle has
 actually been watched render on a real desktop yet.
 
+**Session 78: a third window joined this pattern - RWR Scope** (see the
+**SUT RWR / Emitter RWR** entry below for what it shows). Same
+"Dock to Main Window"/"Pop Out" button, opens floating by default
+alongside Map and 3D View, and has its own **Reopen RWR Scope Window**
+button next to the existing Map/3D reopen buttons if you close it. Fixing
+this properly required a small but real bug fix: the button's handler
+used to hardcode "if this panel isn't Map, it must be 3D View" to find
+which floating window to show/hide, which only worked for exactly two
+panels - adding this third one without fixing that would have made its
+button silently toggle the 3D View's window instead of its own. Now uses
+a proper lookup that works for any number of panels.
+
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
 FlightCore's own Qt UI):
@@ -992,6 +1004,26 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     directly overhead/underneath), and confirm both new columns show
     **Yes** at close range and flip to **No** once you fly far enough
     away or the antenna geometry puts it in a blind octant.
+  **RWR Scope window** (session 78 - sub-project B3, the last piece of
+  the three-part RWR decomposition): a small circular display, like a
+  cockpit Radar Warning Receiver indicator, opens as its own window
+  alongside Map and 3D View (see the dock/float window notes above). 8
+  wedges around a center aircraft dot, nose always pointing up (it's
+  heading-relative, so it turns with you automatically). Each wedge's
+  shading shows whether that direction is covered by a top-mounted or
+  belly-mounted antenna; a wedge lights up bright red only while **SUT
+  RWR** (above) is currently **Yes** for an emitter in that direction -
+  hover a lit wedge to see which emitter(s) ("E1", "E2", ...) are there.
+  Shows only the **SUT RWR** direction (your own aircraft's instrument) -
+  **Emitter RWR** has no scope of its own, since that's a different
+  aircraft's own receiver for every different emitter; it stays a table
+  column. **Not yet visually confirmed live** - same caveat as SUT
+  RWR/Emitter RWR above. **Please check once:** with an airborne emitter
+  detected (per the check above), confirm a wedge actually lights up on
+  the scope in roughly the right direction, and confirm it turns back off
+  once the emitter flies out of range or out of view - a wedge that stays
+  lit after the emitter is gone was a real bug found and fixed this
+  session, worth specifically watching for.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

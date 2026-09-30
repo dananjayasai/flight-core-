@@ -7,6 +7,75 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-30 (session 78 cont. 7) - RWR scope widget (B3): circular 8-octant threat display, closing the last piece of the three-part RWR decomposition
+
+Sub-project B3, the final piece (B1 antenna geometry and B2 link physics,
+both previous entries, both shipped). New `fgcore/gui/widgets/rwr_scope_panel.py`
+- a small, always-glanceable circular display, like a cockpit Radar
+Warning Receiver indicator: 8 pie-slice wedges around a center aircraft
+glyph, nose-up (heading-relative - it never needs to know the SUT's
+actual compass heading, since B1's own octant numbering is already
+heading-relative). Each wedge's background shade shows whether that
+antenna is dorsal (top-mounted) or ventral (belly-mounted), per B1's own
+alternating pattern; a wedge lights up bright red only while B2's SUT-RWR
+check currently reports a detection there. Hovering a lit wedge shows
+which emitter(s) (by their existing "E1"/"E2" labels) are active there.
+Lives in the same dock/float window pattern already used for Map and 3D
+View - its own "RWR Scope" window, floating by default, with a "Reopen
+RWR Scope Window" button and a manual "Dock to Main Window" toggle.
+
+Shows only the **SUT RWR** direction (the SUT's own instrument) -
+**Emitter RWR** (whether a given emitter detects the SUT) stays a
+per-row Yes/No column on the Emitters tab, since it's a different
+aircraft's own receiver for every different emitter - overlaying many
+unrelated aircraft's octant frames on one dial wouldn't make sense the
+way a single pilot's own cockpit scope does.
+
+**A real gap found and fixed before the widget could be built**: B2's
+1Hz detection loop already computed which octant each detection came
+from (`sut_rwr_result.octant_index`), but threw it away immediately,
+keeping only the true/false result. Added a new
+`self._sut_rwr_octant_by_marker_id` dict to retain it.
+
+**A real, confirmed bug found by the final whole-branch review, not any
+single task's own review**: the fix above only ever ADDED an octant
+entry when a detection was `True` - it never removed one when detection
+later lapsed to `False` for an emitter still on the map (e.g. it flew
+out of range or out of the antenna's cone on a later tick). The result:
+a wedge on the scope could stay permanently "lit" for a threat that was
+no longer actually there, defeating the entire point of the display. No
+per-task test caught it because each one only checked static, non-
+transitioning emitters, never the same emitter moving from detected to
+not-detected across ticks. Fixed with a two-line `else: ...pop(...)`
+mirroring how the existing boolean dict already updates correctly every
+tick - verified with a new test that failed before the fix and passed
+after (the reviewer even reverted the fix locally to independently
+confirm the test genuinely catches the regression, then restored it).
+
+**A second, real pre-existing bug caught while wiring this in, and
+fixed as a bonus**: `MainWindow._on_panel_toggle` (the "Dock to Main
+Window"/"Pop Out" button's handler, shared by Map and 3D View) resolved
+which floating window belongs to a panel via a hardcoded two-way
+`if/else` check. Adding this widget as a third dockable panel without
+fixing that would have silently sent its dock/float toggle to the 3D
+View's own window instead of its own. Replaced with a proper dict
+lookup (`self._dockable_float_windows`) that scales to any number of
+panels - verified all three (Map, 3D View, RWR Scope) toggle correctly,
+not just the new one.
+
+Built via `superpowers:subagent-driven-development` (3 tasks, each with
+a clean per-task review) + a final whole-branch review that found the
+stuck-wedge bug above (fixed) and one lower-severity, explicitly parked
+issue (a fully-removed emitter's dict entry isn't pruned - matches this
+project's existing accepted behavior for three other sibling dicts, not
+a new regression). Merged to master (`7e2366f4`). Real, throwaway-script
+verification only (no automated suite in this project) - **not yet
+visually confirmed live**: next session should place an airborne
+emitter, watch a wedge light up as it comes into range/cone, and confirm
+it correctly turns back off once the emitter moves away or out of the
+antenna's coverage - exactly the scenario the final review's fix now
+covers by test, but nobody has watched it happen on a real screen yet.
+
 ## 2026-09-30 (session 78 cont. 6) - One-way RWR link physics (B2): SUT<->emitter passive detection, radio-horizon bugfix, two new Emitters-tab columns
 
 Sub-project B2 of the three-part RWR decomposition (B1: antenna array
