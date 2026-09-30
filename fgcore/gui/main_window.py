@@ -1155,10 +1155,16 @@ class MainWindow(QMainWindow):
 
         # "Map + 3D" starts checked (see _build_flight_tab), but that
         # setChecked(True) happens before buttonToggled is connected, so it
-        # never fires _on_view_toggle_changed - shown explicitly here so
-        # both windows appear on launch, matching the previous
-        # always-visible-when-selected behavior.
-        self._show_map_and_3d_windows()
+        # never fires _on_view_toggle_changed - handled explicitly here.
+        # All three panels (Map, 3D View, RWR Scope) start DOCKED into the
+        # main window's own splitter rather than as separate floating
+        # windows - each starts undocked (_DockablePanel.__init__), so
+        # _on_panel_toggle's "not docked yet" branch docks it; the last
+        # call also leaves _flight_view_stack on the Map+3D page and the
+        # Map view button checked, matching the previous default view.
+        self._on_panel_toggle(self._map_dockable)
+        self._on_panel_toggle(self._scene3d_dockable)
+        self._on_panel_toggle(self._rwr_scope_dockable)
 
     # -- top-level layout ---------------------------------------------------
 
@@ -4806,6 +4812,7 @@ class MainWindow(QMainWindow):
         # reparented into the docked splitter) or already hidden.
         self._map_float_window.force_close()
         self._scene3d_float_window.force_close()
+        self._rwr_scope_float_window.force_close()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
