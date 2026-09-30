@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/main_window.py": {
-    "mtime": 1790782729.5784633,
-    "seen": 1790783080.2872553,
-    "ast_hash": "658e727efbbccfaa738bf3f5817347e6",
+    "mtime": 1790792431.4187548,
+    "seen": 1790792696.997391,
+    "ast_hash": "9e03376eabeef0050d37a9c12baef9e1",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/__init__.py": {
@@ -516,9 +516,9 @@
     "semantic_hash": ""
   },
   "progress/HOW_TO_USE.md": {
-    "mtime": 1790782960.211006,
-    "seen": 1790783080.2872553,
-    "ast_hash": "d8d50dcd635ca6ce35c8c6c50f8c1762",
+    "mtime": 1790792577.1548069,
+    "seen": 1790792696.997391,
+    "ast_hash": "0c4cf019d69c0227ec5f5f563120cdf4",
     "semantic_hash": ""
   },
   "progress/INSTALL.md": {
@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   "progress/PROGRESS_LOG.md": {
-    "mtime": 1790782917.102132,
-    "seen": 1790783080.2872553,
-    "ast_hash": "dac3df39a43d03fa08312ae1b53565d7",
+    "mtime": 1790792528.5427566,
+    "seen": 1790792696.997391,
+    "ast_hash": "c73e8cc53120052a5f7ecb64b52db4c4",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -699,6 +699,24 @@
     "mtime": 1790782729.572695,
     "seen": 1790783080.2872553,
     "ast_hash": "65e321c1be47f69a3995efdba4479d8f",
+    "semantic_hash": ""
+  },
+  "fgcore/gui/widgets/rwr_scope_panel.py": {
+    "mtime": 1790792431.419766,
+    "seen": 1790792696.997391,
+    "ast_hash": "4c8d1b2d6b8407c5ee128d788d54f307",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-09-30-rwr-scope-widget.md": {
+    "mtime": 1790788745.694041,
+    "seen": 1790792696.997391,
+    "ast_hash": "508ecbf125136b3194acb6523e14c847",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-09-30-rwr-scope-widget-design.md": {
+    "mtime": 1790784453.6896567,
+    "seen": 1790792696.997391,
+    "ast_hash": "2c9b2e4dd5e5746e29eba7f401584680",
     "semantic_hash": ""
   }
 }
