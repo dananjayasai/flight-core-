@@ -84,6 +84,7 @@ from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
+from fgcore.gui.widgets.rwr_scope_panel import RwrScopePanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
@@ -1250,6 +1251,8 @@ class MainWindow(QMainWindow):
         # test" caveat every other 3D Map feature has had.
         self._map_dockable = _DockablePanel("Map", self._map_panel, self._on_panel_toggle)
         self._scene3d_dockable = _DockablePanel("3D View", self._scene3d_panel, self._on_panel_toggle)
+        self._rwr_scope_panel = RwrScopePanel()
+        self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
 
         self._map_float_window = _FloatingPanelWindow()
         self._map_float_window.setWindowTitle("FlightCore - Map")
@@ -1262,6 +1265,19 @@ class MainWindow(QMainWindow):
         scene3d_float_layout = QVBoxLayout(self._scene3d_float_window)
         scene3d_float_layout.setContentsMargins(0, 0, 0, 0)
         scene3d_float_layout.addWidget(self._scene3d_dockable)
+
+        self._rwr_scope_float_window = _FloatingPanelWindow()
+        self._rwr_scope_float_window.setWindowTitle("FlightCore - RWR Scope")
+        rwr_scope_float_layout = QVBoxLayout(self._rwr_scope_float_window)
+        rwr_scope_float_layout.setContentsMargins(0, 0, 0, 0)
+        rwr_scope_float_layout.addWidget(self._rwr_scope_dockable)
+        self._rwr_scope_float_window.resize(260, 260)
+
+        self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
+            self._map_dockable: self._map_float_window,
+            self._scene3d_dockable: self._scene3d_float_window,
+            self._rwr_scope_dockable: self._rwr_scope_float_window,
+        }
 
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
@@ -1301,6 +1317,9 @@ class MainWindow(QMainWindow):
         reopen_3d_button = QPushButton("Reopen 3D Window")
         reopen_3d_button.clicked.connect(self._show_scene3d_panel)
         info_row.addWidget(reopen_3d_button)
+        reopen_rwr_scope_button = QPushButton("Reopen RWR Scope Window")
+        reopen_rwr_scope_button.clicked.connect(self._show_rwr_scope_panel)
+        info_row.addWidget(reopen_rwr_scope_button)
         page_layout.addLayout(info_row)
         self._map_and_3d_page = map_and_3d_page
 
@@ -1563,6 +1582,7 @@ class MainWindow(QMainWindow):
                 self._sut_rwr_by_marker_id,
                 self._emitter_rwr_by_marker_id,
             )
+        self._rwr_scope_panel.set_active_octants(self._build_rwr_octant_labels())
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
@@ -2642,6 +2662,21 @@ class MainWindow(QMainWindow):
         aspect_deg = abs(angle_diff_deg(heading, bearing_sut_to_emitter))
         rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
         return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
+
+    def _build_rwr_octant_labels(self) -> dict[int, list[str]]:
+        """Groups self._sut_rwr_octant_by_marker_id (Task 1) by octant,
+        resolving each marker id to its EmitterIdentityRegistry label -
+        exactly what RwrScopePanel.set_active_octants expects. A marker
+        with no assigned identity yet (shouldn't happen for anything with
+        a real RWR detection, since identity is assigned on creation, but
+        handled defensively) is skipped rather than crashing."""
+        octant_labels: dict[int, list[str]] = {}
+        for marker_id, octant_index in self._sut_rwr_octant_by_marker_id.items():
+            identity = self._emitter_identity_registry.get(marker_id)
+            if identity is None:
+                continue
+            octant_labels.setdefault(octant_index, []).append(identity.label)
+        return octant_labels
 
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to
@@ -4471,12 +4506,12 @@ class MainWindow(QMainWindow):
 
     def _on_panel_toggle(self, dockable: "_DockablePanel") -> None:
         """The "Dock to Main Window" / "Pop Out" button on a _DockablePanel
-        - reparents it between its _FloatingPanelWindow and
+        - reparents it between its own _FloatingPanelWindow (looked up in
+        self._dockable_float_windows, so this scales to any number of
+        dockables rather than a hardcoded chain of comparisons) and
         self._docked_splitter (Qt auto-detaches a widget from whatever
         layout held it before, so this is just two addWidget calls)."""
-        float_window = (
-            self._map_float_window if dockable is self._map_dockable else self._scene3d_float_window
-        )
+        float_window = self._dockable_float_windows[dockable]
         if dockable.is_docked():
             float_window.layout().addWidget(dockable)
             dockable.set_docked(False)
@@ -4506,9 +4541,18 @@ class MainWindow(QMainWindow):
         self._scene3d_float_window.raise_()
         self._scene3d_float_window.activateWindow()
 
+    def _show_rwr_scope_panel(self) -> None:
+        if self._rwr_scope_dockable.is_docked():
+            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
+            return
+        self._rwr_scope_float_window.show()
+        self._rwr_scope_float_window.raise_()
+        self._rwr_scope_float_window.activateWindow()
+
     def _show_map_and_3d_windows(self) -> None:
         self._show_map_panel()
         self._show_scene3d_panel()
+        self._show_rwr_scope_panel()
 
     def _set_active_target(
         self,
