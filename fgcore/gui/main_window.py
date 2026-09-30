@@ -2723,6 +2723,8 @@ class MainWindow(QMainWindow):
                         self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
                         if sut_rwr_result.detected:
                             self._sut_rwr_octant_by_marker_id[marker.id] = sut_rwr_result.octant_index
+                        else:
+                            self._sut_rwr_octant_by_marker_id.pop(marker.id, None)
                     if sut_radar_preset is not None:
                         emitter_rwr_result = check_rwr_detection(
                             lat, lon, height_m, emitter_heading_deg,
