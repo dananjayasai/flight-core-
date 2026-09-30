@@ -22,7 +22,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
-from fgcore.los.antenna_array import NUM_OCTANTS, octant_is_dorsal
+from fgcore.los.antenna_array import NUM_OCTANTS, octant_is_dorsal, resolve_octant
 
 _OCTANT_WIDTH_DEG = 360.0 / NUM_OCTANTS
 
@@ -39,7 +39,6 @@ class RwrScopePanel(QWidget):
         self.setMouseTracking(True)
         self.setMinimumSize(160, 160)
         self._octant_labels: dict[int, list[str]] = {}
-        self._last_radius = 0.0
 
     def set_active_octants(self, octant_labels: dict[int, list[str]]) -> None:
         """octant_labels maps octant_index (0-7) -> the emitter label(s)
@@ -69,8 +68,11 @@ class RwrScopePanel(QWidget):
         """Which octant (if any) contains pos, in this widget's own
         coordinates. Compass-style: 0 degrees is straight up (the nose),
         increasing clockwise - matching antenna_coverage()'s own
-        convention exactly, so this is the same round-to-nearest-45-degree
-        binning fgcore.los.antenna_array.resolve_octant() uses."""
+        convention exactly. Delegates the actual binning to
+        fgcore.los.antenna_array.resolve_octant (heading=0, since this
+        widget's own frame IS the nose-relative frame) instead of
+        reimplementing the same round-to-nearest-octant formula, so the
+        two can never silently drift apart."""
         center, radius = self._geometry()
         dx = pos.x() - center.x()
         dy = pos.y() - center.y()
@@ -78,13 +80,12 @@ class RwrScopePanel(QWidget):
         if distance > radius:
             return None
         compass_angle_deg = math.degrees(math.atan2(dx, -dy)) % 360.0
-        return round(compass_angle_deg / _OCTANT_WIDTH_DEG) % NUM_OCTANTS
+        return resolve_octant(0.0, compass_angle_deg)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         center, radius = self._geometry()
-        self._last_radius = radius
         rect = QPointF(center.x() - radius, center.y() - radius)
         pen = QPen(self._BORDER_COLOR)
         pen.setWidth(1)
