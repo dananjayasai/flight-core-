@@ -7,6 +7,104 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-09-30 (session 78 cont. 6) - One-way RWR link physics (B2): SUT<->emitter passive detection, radio-horizon bugfix, two new Emitters-tab columns
+
+Sub-project B2 of the three-part RWR decomposition (B1: antenna array
+geometry, previous entry; B3: circular RWR-scope widget, still unscoped).
+Full spec/plan/SDD-execution cycle, merged to master (`d9dd82fc`).
+
+**New `fgcore/los/rwr.py` module** - `check_rwr_detection()` combines
+B1's `antenna_coverage()` geometry with the existing terrain-LOS check
+and a new `intercept_range_km` field on `RadarPreset` into one binary
+one-way detection result. This is a genuinely different physical
+mechanism from the existing "Detection %" column (monostatic/reflection-
+based, `1/R^4`, a continuous probability) - RWR is one-way (`1/R^2`),
+which under this project's existing fixed-power/fixed-sensitivity
+simplification collapses to a flat max range with no probability curve,
+just threshold-crossed or not. Wired into the existing 1Hz LOS loop for
+both directions (SUT detects emitter, emitter detects SUT - the SUT
+needed a new `sut_radar_preset_id` transmit-profile setting, since it
+previously only had an RCS/*reflective* profile) and surfaced as two new
+"SUT RWR"/"Emitter RWR" columns on the Emitters tab, alongside the
+unchanged "Detection %" column. Also added a matching transmit-preset
+picker to the Launcher panel.
+
+**A real, pre-existing bug found and fixed along the way**: outside the
+one small Delhi terrain-data patch, `fgcore.los.engine.check_access_
+straight_line` enforced NO distance limit at all when terrain data was
+missing (true almost everywhere) - it short-circuited to `visible=True`
+unconditionally. Fixed by treating any uncovered sample as sea-level
+(0m) instead of skipping/short-circuiting, so the function's own
+existing curvature-corrected comparison produces a correct radio horizon
+everywhere. This also retroactively fixes the same gap in the existing
+"Detection %" column for any pair with a point outside Delhi, not just
+the new RWR feature.
+
+**A second real bug found by the final whole-branch review, verified
+independently, NOT fixed (deliberately out of scope)**: the fix above's
+own docstring initially claimed `AzElMask`'s separate no-terrain
+fallback (used by ground/marine/ship emitters, not touched by this fix)
+"already gets this right" - numerically proven false (a 100m mast, a
+50m target 500m away, flat terrain: the mask fallback reports
+`visible=False`, wrongly occluding a target merely below the mast's own
+height, while the newly-fixed straight-line check correctly reports
+`visible=True` for the identical geometry). The false claim was
+corrected in the code comments and the design spec; the actual
+`AzElMask` bug itself was left alone - it predates this branch, doesn't
+affect the new RWR feature (RWR only ever calls the straight-line check,
+never `AzElMask`), and fixing it needs its own dedicated design pass (a
+correct no-terrain fallback formula isn't obvious and wasn't specced).
+Flagging here so it isn't lost: **ground/marine/ship emitters outside
+Delhi may show false "no detection" for a target below the emitter's
+own height at close range** - a real, known limitation, not yet fixed.
+
+Built via `superpowers:subagent-driven-development` (5 tasks, each with
+a clean per-task review, no fix loops needed) + a final whole-branch
+review that found 5 issues: the docstring bug above (fixed), three safe
+redundant-computation cleanups (fixed - a duplicate haversine call
+inside `rwr.py`, a per-emitter settings-store read hoisted out of the
+LOS loop, a per-row closure hoisted out of the Emitters-tab refresh
+loop), and one real-but-minor redundant `check_access_straight_line`
+call (parked - fixing it cleanly needs a signature change to `rwr.py`'s
+already-reviewed interface, and this session's own earlier real
+benchmark already showed no current performance bottleneck at this
+scale). Verification throughout was real throwaway Python scripts
+(`assert` + pass marker) - no automated test suite exists in this
+project. **Not yet visually confirmed live** - no GUI testing was done
+this session; next session should place an airborne emitter, watch the
+two new columns update, and sanity-check the `intercept_range_km`
+values (currently illustrative first-pass numbers, same caveat as B1's
+60 degree elevation cutoff) against how detection actually reads on
+screen.
+
+## 2026-09-29 (session 78 cont. 5) - Aircraft antenna array geometry (B1): 8-octant dorsal/ventral RWR model
+
+Sub-project B1 of a three-part RWR-style detection decomposition (B2:
+one-way link physics, next entry; B3: RWR-scope widget, unscoped). New
+`fgcore/los/antenna_array.py` - pure geometry, no Qt, no wiring yet:
+which of an aircraft's 8 antennas (45 degree octants, nose-centered)
+covers a given bearing, and whether that antenna's dorsal (top-mounted,
+blind below -60 degrees)/ventral (belly-mounted, blind above +60
+degrees) elevation limit blocks it. Octants alternate dorsal/ventral
+starting dorsal at the nose - a deliberately asymmetric blind-zone
+pattern, confirmed with the user, not an accident. Applies to both the
+SUT and every airborne emitter (reused, not SUT-only).
+
+**A real bug the final review caught**: `antenna_coverage()` inherited
+`elevation_angle_deg`'s own `range_m<=0` shortcut (correct for that
+function's other caller, wrong here) - a target directly above OR below
+the aircraft (same lat/lon) reported elevation +90 degrees either way,
+making a dorsal (blind-below) octant wrongly say a target 5000m
+*beneath* the aircraft was visible. Fixed by special-casing zero range
+inside `antenna_coverage()` itself, without touching the shared
+`engine.py` function other callers rely on.
+
+Built via `superpowers:subagent-driven-development`, merged to master
+(`c5336567`). Real, throwaway-script verification only (no automated
+suite in this project) - **not yet visually confirmed live**, this
+module has no GUI and isn't wired into anything yet (that's B2's job,
+see the following entry).
+
 ## 2026-09-29 (session 78 cont. 4) - Swapped Static/Airborne defaults to actual military-styled models
 
 Immediate follow-up to the previous entry: user asked specifically for

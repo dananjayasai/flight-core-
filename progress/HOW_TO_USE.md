@@ -951,6 +951,35 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
        confirm the first emitter's Detection % changes for the same
        position - **Low-observable** should read noticeably lower than
        **Large aircraft** at the same range/aspect.
+  **SUT RWR / Emitter RWR** (session 78 - sub-project B2 of the 3-part
+  RWR-style detection decomposition, see `PROGRESS_LOG.md`): two new
+  columns right after **Detection %**, for **airborne emitters only**
+  (always "--" for Static/Marine/Ship - they have no antenna array).
+  This is a *different physical mechanism* from **Detection %**: it
+  models a Radar Warning Receiver passively picking up a transmission
+  directly, not a radar detecting a reflection - so it's a plain
+  **Yes/No**, not a percentage, and it depends on the 8-antenna array
+  geometry from the earlier antenna-array-geometry work (which side of
+  the aircraft the signal comes from, and whether that side's antenna
+  is blind at that elevation) as well as each side's own preset range.
+  - **SUT RWR**: does the SUT's own antenna array detect this emitter's
+    transmission (uses the emitter's own **Radar type** preset).
+  - **Emitter RWR**: does this emitter's own antenna array detect the
+    SUT's transmission (uses the SUT's new **Transmit profile** preset,
+    below) - i.e. can the emitter "hear" the SUT coming.
+  - **Transmit profile** (Aircraft (SUT) tab, FlightGear launcher panel,
+    next to the existing **Radar profile** combo): which preset
+    describes what the SUT itself transmits, for the **Emitter RWR**
+    column above. Distinct from **Radar profile** (the SUT's
+    *reflective* RCS, used by **Detection %**) - this one is the SUT's
+    own *transmit* strength. Defaults to **Fire-control radar**.
+  - **Not yet visually confirmed live** - same caveat as Detection %
+    above; verified only with throwaway Python scripts this session.
+    **Please check once:** add an airborne emitter within a few hundred
+    km, fly the SUT so it's roughly ahead of/behind the emitter (not
+    directly overhead/underneath), and confirm both new columns show
+    **Yes** at close range and flip to **No** once you fly far enough
+    away or the antenna geometry puts it in a blind octant.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
