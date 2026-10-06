@@ -1072,6 +1072,15 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     unbanked heading snap, a real zero-radius-turn bug. A corner too
     sharp for its own short adjacent legs still turns, just at a tighter
     radius than ideal, rather than overshooting past the waypoints.
+    **Session 79**: fixed a second, separate bug in the same area - a
+    short or sharp corner (small turn angle) could end before the bank
+    angle had time to ramp up to what that turn radius actually needs,
+    so the model visibly under-banked (and the live Turn Radius reading
+    briefly showed a larger, wrong number) through quick direction
+    changes specifically. The bank now starts rolling in slightly before
+    reaching a sharp corner, not only once already inside it - the
+    actual flown path was always correct either way, only the visible
+    bank/displayed number lagged.
   - **Live**: position/heading/speed and, while a route is active, which
     waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
     those fly an exact continuous arc now, not a polygon of waypoints) it's

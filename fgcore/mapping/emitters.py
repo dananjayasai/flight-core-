@@ -646,6 +646,51 @@ def position_at_elapsed_time(
     return start_lat, start_lon, start_heading_deg, 0, False
 
 
+def time_remaining_in_current_segment_sec(
+    segments: list["Segment"], speed_kt: float, elapsed_sec: float, repeat: bool
+) -> float:
+    """How many seconds remain in whichever segment position_at_elapsed_time
+    would currently report, given the exact same (segments, speed_kt,
+    elapsed_sec, repeat) inputs - same index-resolution logic as that
+    function, intentionally duplicated here rather than changing its own
+    return signature (which several existing callers rely on as a plain
+    5-tuple). Used to decide how early a roll-in toward an UPCOMING turn
+    should start while still on the preceding straight leg - see
+    roll_lead_time_sec below and _on_airborne_emitter_tick's own comment
+    for why this matters: a short/sharp arc can end before a reactive
+    (only-once-already-inside-it) roll-in would ever reach the bank that
+    arc's own turn radius needs.
+
+    +inf once a non-repeating path has finished its last segment (nothing
+    left to anticipate) or speed_kt <= 0 (a stopped emitter isn't flying
+    anything)."""
+    if not segments or speed_kt <= 0:
+        return float("inf")
+    durations = [segment_duration_sec(s, speed_kt) for s in segments]
+    total_duration = sum(durations)
+    if repeat:
+        elapsed_sec = elapsed_sec % total_duration if total_duration > 0 else 0.0
+    elif elapsed_sec >= total_duration:
+        return float("inf")
+    remaining = elapsed_sec
+    for duration in durations:
+        if remaining < duration:
+            return duration - remaining
+        remaining -= duration
+    return float("inf")
+
+
+def roll_lead_time_sec(current_bank_deg: float, target_bank_deg: float) -> float:
+    """Seconds step_bank_deg_toward would need to go from current_bank_deg
+    to target_bank_deg at _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC - how early a
+    roll toward an upcoming turn needs to START (while still on the
+    preceding straight leg) for bank to reach that turn's own target the
+    moment the turn itself begins, instead of only starting once already
+    inside it. See time_remaining_in_current_segment_sec's own docstring
+    for the real, reproduced discrepancy this addresses."""
+    return abs(target_bank_deg - current_bank_deg) / _EMITTER_MAX_ROLL_RATE_DEG_PER_SEC
+
+
 def _arc_center_km(lat0: float, lon0: float, segment: Segment) -> tuple[float, float, float]:
     """(center_lat, center_lon, sign) of the constant-radius turn segment
     starts at (lat0, lon0) - the same center-point/sign geometry

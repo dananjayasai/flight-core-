@@ -7,6 +7,77 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-06 (session 79) - Real root cause, finally: airborne emitters under-banked through short/sharp turns (3rd time this exact complaint was raised - this time found and fixed for real)
+
+**User report**: "airborne emitters turn radius isnt fixed yet" - the same
+complaint raised in session 56 and session 59, both of which re-verified
+the coordinated-turn math itself was exact and found different real
+causes (backend latency; a Nasal easing-window/update-interval mismatch).
+Checked both those fixes first - neither had regressed (the Nasal
+constant is still correctly tuned, `0.03s`, well under the current
+update interval). This time the real cause was somewhere neither prior
+investigation had looked.
+
+**Root cause, confirmed by direct simulation through the real
+`MainWindow` tick loop, not guessed**: `step_bank_deg_toward` rate-limits
+how fast an emitter's displayed/logged/FlightGear-pushed bank angle can
+move toward `compute_bank_deg`'s target (`_EMITTER_MAX_ROLL_RATE_DEG_PER_SEC
+= 10 deg/sec`) - reasonable for a gentle, long turn, but for a SHORT or
+SHARP arc (a tight custom-route corner with a small turn angle - exactly
+what session 72's corner-fillet fix produces for a sharp direction
+change between two reasonably long legs), the arc itself can be flown
+through faster than the bank can ramp up. Measured directly: a
+0.35km-radius, 20-degree corner at 150kt takes ~1.6 seconds to fly, but
+reaching the 60-degree bank that radius actually requires takes ~6
+seconds at the roll rate above - so bank only reached 15.5 degrees by the
+time the corner ended, and the Emitters tab's live Turn Radius column
+(and the angle pushed to FlightGear for the model's actual visual roll)
+showed ~2.2km instead of the true 0.35km. The emitter's actual FLOWN
+POSITION stayed exactly correct the whole time (`position_at_elapsed_time`
+samples the real geometric arc regardless of the cosmetic bank value) -
+only the displayed bank/turn-radius and the 3D model's visual roll
+understated it. This never showed up in sessions 56/59's own closed-loop
+verification because both used a gentle, large-radius circle (5km at
+200kt - a long, slow turn where 10 deg/sec comfortably keeps up) and
+sampled well after the roll-in had already settled.
+
+**Fix**: since the whole route/pattern is known in advance (the same
+insight session 72's fillet fix already used), the bank ramp now starts
+rolling in toward an UPCOMING arc's target *while still on the preceding
+straight leg*, timed so it finishes right as the arc begins - the way a
+real pilot rolls in slightly ahead of the turn point rather than only
+reacting once already inside it. New `fgcore/mapping/emitters.py`
+functions `time_remaining_in_current_segment_sec`/`roll_lead_time_sec`
+compute exactly how much lead time is needed and whether the remaining
+straight leg has reached that point; `main_window.py`'s tick handler
+applies this only when entering an arc from a straight leg (never when
+exiting one - rolling level early would cut the turn short - and not for
+a rare arc-to-arc transition like an S-turn with no straight segment
+between, a narrower case left as a known gap). If the preceding straight
+leg is itself too short to fit the full lead-in, it just starts rolling
+immediately at the leg's own start and gets as far as it can - the same
+"cap gracefully, don't silently fail" convention session 72 already
+established for over-tight corners.
+
+**Verified**: reproduced the exact discrepancy through the real
+`MainWindow._on_airborne_emitter_tick` loop (not a standalone function
+test) before fixing, confirmed it's gone after (bank reaches 59.5 of the
+true 60-degree target, displayed radius 0.358km vs. true 0.351km), then
+checked three cases that were already correct don't regress: the
+original gentle 5km/200kt circle still tracks exactly (no spurious
+lead-in on a route with no straight legs at all), a straight-only route
+never triggers a spurious roll-in, and a non-repeating route's final
+leg (nothing to look ahead to) doesn't crash.
+
+**Still needs a live check** - the same standing caveat as always: the
+underlying math and the full tick-loop path are now verified exact, but
+nobody has watched this actual improvement render in a real running
+FlightGear session yet. Please specifically retest a route with a sharp,
+short-leg corner and confirm the model now visibly banks appropriately
+through it instead of looking nearly level.
+
+---
+
 ## 2026-10-01 (session 78 cont. 8) - Real 3D slant-range bug fixed, Map/3D View/RWR Scope now dock by default at startup
 
 Two follow-ups from a post-merge code review of the B1-B3 RWR work.

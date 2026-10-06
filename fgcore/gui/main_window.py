@@ -117,11 +117,13 @@ from fgcore.mapping.emitters import (
     position_at_elapsed_time,
     project_onto_path_tracked_km,
     racetrack_flight_path,
+    roll_lead_time_sec,
     sample_flight_path,
     segment_duration_sec,
     segment_length_km,
     step_altitude_ft_toward,
     step_bank_deg_toward,
+    time_remaining_in_current_segment_sec,
     waypoints_to_segments,
 )
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
@@ -4010,6 +4012,40 @@ class MainWindow(QMainWindow):
                 # see step_bank_deg_toward's own docstring for why an
                 # instant snap to target would look wrong.
                 target_bank_deg = compute_bank_deg(segments[new_index], state["speed_kt"])
+                # Anticipate an UPCOMING arc while still on a straight leg,
+                # the same way a real pilot rolls in slightly before the
+                # turn point rather than only starting once already inside
+                # it. Without this, a short/sharp arc (e.g. a tight
+                # custom-route corner with a small turn angle) can end
+                # before step_bank_deg_toward's bounded roll rate ever
+                # reaches the bank that arc's own turn radius actually
+                # needs - confirmed by direct simulation: a 0.35km-radius,
+                # 20-degree corner at 150kt lasts ~1.6s, but reaching its
+                # 60-degree target bank at the roll rate below takes ~6s,
+                # so bank only reached 15.5 degrees by the corner's end
+                # (displayed Turn Radius ~2.2km instead of the true
+                # 0.35km) - the model's actual FLOWN POSITION stayed
+                # exactly correct throughout (position_at_elapsed_time
+                # above samples the real geometric arc regardless), only
+                # the displayed/logged/visually-rendered bank understated
+                # it. Only applies entering an arc from a straight leg -
+                # not arc-to-arc transitions (e.g. an S-turn with no
+                # straight segment between, a narrower, rarer case left
+                # as a known gap) - and never applies rolling OUT of an
+                # arc, which still happens only once the arc actually
+                # ends (rolling level early would cut the turn short).
+                if abs(target_bank_deg) < 1e-9:
+                    next_index = new_index + 1
+                    if state["route_repeat"] and next_index >= len(segments):
+                        next_index = 0
+                    if next_index < len(segments):
+                        next_target_bank_deg = compute_bank_deg(segments[next_index], state["speed_kt"])
+                        remaining_sec = time_remaining_in_current_segment_sec(
+                            segments, state["speed_kt"], elapsed_sec, state["route_repeat"]
+                        )
+                        lead_time_sec = roll_lead_time_sec(state.get("bank_deg", 0.0), next_target_bank_deg)
+                        if remaining_sec <= lead_time_sec:
+                            target_bank_deg = next_target_bank_deg
             else:
                 new_lat, new_lon = advance_airborne_position(
                     state["lat"], state["lon"], state["heading_deg"], state["speed_kt"], manual_tick_elapsed_sec,
