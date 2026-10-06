@@ -2933,6 +2933,7 @@ class MainWindow(QMainWindow):
         range_km: float | None,
         mast_height_agl_m: float,
         radar_preset_id: str | None,
+        eoir_sensor_preset_id: str | None,
     ) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
         right-click "Add Emitter" submenu (MapPanel.emitter_added_requested,
@@ -2952,6 +2953,7 @@ class MainWindow(QMainWindow):
             MapMarker(
                 kind=kind, name=name, lat=lat, lon=lon, range_km=range_km,
                 mast_height_agl_m=mast_height_agl_m, radar_preset_id=radar_preset_id,
+                eoir_sensor_preset_id=eoir_sensor_preset_id,
             )
         )
         self._refresh_markers()

@@ -78,9 +78,9 @@ class MapPanel(QWidget):
     point_added_requested = Signal(float, float, str)  # lat, lon, name
     # An emitter was placed via the map's right-click "Add Emitter" submenu
     # - see MainWindow._on_emitter_added.
-    emitter_added_requested = Signal(float, float, object, str, object, float, object)
+    emitter_added_requested = Signal(float, float, object, str, object, float, object, object)
     # lat, lon, MarkerKind, name, range_km (float or None), mast_height_agl_m,
-    # radar_preset_id (str or None)
+    # radar_preset_id (str or None), eoir_sensor_preset_id (str or None)
     background_changed = Signal(object)  # MapBackground, or None when cleared
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
@@ -259,7 +259,8 @@ class MapPanel(QWidget):
             return
         name = dialog.name() or kind.display_name
         self.emitter_added_requested.emit(
-            lat, lon, kind, name, dialog.range_km(), dialog.mast_height_agl_m(), dialog.radar_preset_id()
+            lat, lon, kind, name, dialog.range_km(), dialog.mast_height_agl_m(),
+            dialog.radar_preset_id(), dialog.eoir_sensor_preset_id(),
         )
 
     def _on_fullscreen_toggled(self, checked: bool) -> None:
