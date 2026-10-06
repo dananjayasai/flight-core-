@@ -198,6 +198,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE map_markers ADD COLUMN radar_preset_id TEXT")
     if "radar_preset_overrides" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN radar_preset_overrides TEXT")
+    # eoir_sensor_preset_id: an emitter's EOIR (electro-optical/
+    # infrared) sensor configuration (fgcore.los.eoir_presets) -
+    # independent of radar_preset_id (a genuinely different detection
+    # mechanism), same backward-compatible None default as the fields
+    # above.
+    if "eoir_sensor_preset_id" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN eoir_sensor_preset_id TEXT")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -350,12 +357,13 @@ def insert_marker(
     mast_height_agl_m: float | None = None,
     radar_preset_id: str | None = None,
     radar_preset_overrides: dict | None = None,
+    eoir_sensor_preset_id: str | None = None,
 ) -> int:
     overrides_json = json.dumps(radar_preset_overrides) if radar_preset_overrides is not None else None
     cur = conn.execute(
         "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json),
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json, eoir_sensor_preset_id),
     )
     conn.commit()
     return cur.lastrowid
@@ -417,7 +425,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides FROM map_markers ORDER BY id"
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id FROM map_markers ORDER BY id"
     ).fetchall()
 
 

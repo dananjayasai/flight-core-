@@ -62,4 +62,11 @@ class MapMarker:
     but not yet editable from any dialog (see this plan's Task 9 - a
     custom-parameter editing UI is deferred, YAGNI until a real need
     shows up)."""
+    eoir_sensor_preset_id: str | None = None
+    """Which fgcore.los.eoir_presets.EOIR_SENSOR_PRESETS entry this
+    emitter uses as an EOIR sensor - None means no EOIR detection
+    modeling (the default, for backward compatibility with markers
+    placed before this field existed). Independent of radar_preset_id -
+    an emitter can have a radar preset, an EOIR sensor preset, both, or
+    neither."""
     id: int | None = None

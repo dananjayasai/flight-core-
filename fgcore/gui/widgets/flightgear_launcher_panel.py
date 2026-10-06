@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.los.rcs_presets import RCS_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
+from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
 
 _logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class FlightGearLauncherPanel(QGroupBox):
     aircraft_changed = Signal(str)
     sut_rcs_preset_changed = Signal(str)
     sut_radar_preset_changed = Signal(str)
+    sut_eoir_signature_changed = Signal(str)
     custom_aircraft_dir_changed = Signal(str)
     refresh_aircraft_requested = Signal()
     launch_requested = Signal()
@@ -131,6 +133,15 @@ class FlightGearLauncherPanel(QGroupBox):
             "the reflective Radar profile picker above."
         )
         self._sut_radar_combo.currentTextChanged.connect(self.sut_radar_preset_changed)
+        self._sut_eoir_combo = QComboBox()
+        for preset_name in EOIR_SIGNATURE_PRESETS:
+            self._sut_eoir_combo.addItem(preset_name)
+        self._sut_eoir_combo.setToolTip(
+            "The SUT's own IR/visual signature preset, used by the Emitters tab's "
+            "EOIR % column to model how detectable this aircraft is to an EOIR sensor - "
+            "a genuinely different property from Radar profile/Transmit profile."
+        )
+        self._sut_eoir_combo.currentTextChanged.connect(self.sut_eoir_signature_changed)
         refresh_aircraft_btn = QPushButton("Refresh")
         refresh_aircraft_btn.setToolTip("Re-scan FG_ROOT and the custom aircraft folder for installed aircraft.")
         refresh_aircraft_btn.clicked.connect(self.refresh_aircraft_requested)
@@ -168,6 +179,8 @@ class FlightGearLauncherPanel(QGroupBox):
         action_row.addWidget(self._sut_rcs_combo)
         action_row.addWidget(QLabel("Transmit profile:"))
         action_row.addWidget(self._sut_radar_combo)
+        action_row.addWidget(QLabel("IR/Visual signature:"))
+        action_row.addWidget(self._sut_eoir_combo)
         action_row.addWidget(self._auto_start_engine_checkbox)
         action_row.addWidget(self._launch_button)
         action_row.addWidget(self._stop_button)
@@ -267,6 +280,18 @@ class FlightGearLauncherPanel(QGroupBox):
             )
             if self._sut_radar_combo.count() > 0:
                 self._sut_radar_combo.setCurrentIndex(0)
+
+    def set_sut_eoir_signature(self, preset_id: str) -> None:
+        index = self._sut_eoir_combo.findText(preset_id)
+        if index >= 0:
+            self._sut_eoir_combo.setCurrentIndex(index)
+        else:
+            _logger.warning(
+                "Unknown SUT EOIR signature preset id %r - falling back to the first preset in the list.",
+                preset_id,
+            )
+            if self._sut_eoir_combo.count() > 0:
+                self._sut_eoir_combo.setCurrentIndex(0)
 
     def auto_start_engine_enabled(self) -> bool:
         return self._auto_start_engine_checkbox.isChecked()

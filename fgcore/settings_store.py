@@ -35,6 +35,7 @@ _EMITTER_FEED_ENABLED_KEY = "emitter_feed_enabled"
 _AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
 _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
 _SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
+_SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
@@ -55,6 +56,14 @@ DEFAULT_SUT_RCS_PRESET_ID = "Large aircraft"
 # detection engine - a different physical property, see
 # 2026-09-30-rwr-link-physics-design.md).
 DEFAULT_SUT_RADAR_PRESET_ID = "Fire-control radar"
+
+# fgcore.los.eoir_presets.EOIR_SIGNATURE_PRESETS' own middle-ground
+# preset - the SUT's own IR/visual signature for EOIR detection
+# (fgcore.los.eoir), distinct from DEFAULT_SUT_RADAR_PRESET_ID (transmit
+# strength, for RWR) and DEFAULT_SUT_RCS_PRESET_ID (reflective radar
+# cross-section) - three different physical properties, three different
+# settings.
+DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID = "Large aircraft"
 
 
 class AppSettingsStore:
@@ -178,6 +187,17 @@ class AppSettingsStore:
 
     def set_sut_radar_preset_id(self, preset_id: str) -> None:
         self._set(_SUT_RADAR_PRESET_ID_KEY, preset_id)
+
+    def get_sut_eoir_signature_preset_id(self) -> str:
+        """Which fgcore.los.eoir_presets.EOIR_SIGNATURE_PRESETS entry
+        represents the SUT's own IR/visual signature, for
+        fgcore.los.eoir.check_eoir_detection - distinct from
+        get_sut_radar_preset_id (RWR transmit profile) and
+        get_sut_rcs_preset_id (monostatic radar reflective profile)."""
+        return self._get(_SUT_EOIR_SIGNATURE_PRESET_ID_KEY) or DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID
+
+    def set_sut_eoir_signature_preset_id(self, preset_id: str) -> None:
+        self._set(_SUT_EOIR_SIGNATURE_PRESET_ID_KEY, preset_id)
 
     def get_sut_rcs_overrides(self) -> dict | None:
         """Optional per-field overrides on top of the named RCS preset -

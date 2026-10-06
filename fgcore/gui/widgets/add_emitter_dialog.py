@@ -11,6 +11,7 @@ MapPatternParamsDialog/WaypointTargetDialog already use elsewhere.
 
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit, QVBoxLayout
 
+from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 
 DEFAULT_EMITTER_RANGE_KM = 50.0
@@ -46,12 +47,23 @@ class AddEmitterDialog(QDialog):
             "Which radar-type preset this emitter uses for detection-probability modeling. "
             "'None' keeps the existing purely-geometric line-of-sight check only."
         )
+        self.eoir_sensor_combo = QComboBox()
+        self.eoir_sensor_combo.addItem("None (no EOIR sensor)", None)
+        for preset_name in EOIR_SENSOR_PRESETS:
+            self.eoir_sensor_combo.addItem(preset_name, preset_name)
+        self.eoir_sensor_combo.setToolTip(
+            "Which EOIR (electro-optical/infrared) sensor preset this emitter uses to "
+            "passively detect the SUT by its own visual/thermal signature - a genuinely "
+            "different mechanism from Radar type (no transmission involved at all). "
+            "'None' means no EOIR sensor on this emitter."
+        )
 
         form = QFormLayout()
         form.addRow("Name:", self.name_edit)
         form.addRow("Detection range (km):", self.range_spin)
         form.addRow("Mast/antenna height (m AGL):", self.mast_height_spin)
         form.addRow("Radar type:", self.radar_preset_combo)
+        form.addRow("EOIR sensor:", self.eoir_sensor_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -73,3 +85,6 @@ class AddEmitterDialog(QDialog):
 
     def radar_preset_id(self) -> str | None:
         return self.radar_preset_combo.currentData()
+
+    def eoir_sensor_preset_id(self) -> str | None:
+        return self.eoir_sensor_combo.currentData()
