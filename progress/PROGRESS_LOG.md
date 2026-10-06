@@ -7,6 +7,74 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-06 (session 80) - EOIR (electro-optical/infrared) detection: third detection modality, built via Subagent-Driven Development, caught and fixed a real formula bug in my own research before shipping
+
+**What this is**: a third, physically distinct detection mechanism
+alongside the existing monostatic radar (`fgcore/los/detection.py`) and
+one-way RWR (`fgcore/los/rwr.py`) systems - the first of three
+follow-on sub-projects approved together (EOIR, then Coverage Figures
+of Merit, then Chains/multi-hop access; only EOIR built so far). No
+transmission involved: a target's own physical visibility/thermal
+signature, gated by (1) resolvable size at range (Johnson criteria) AND
+(2) atmospheric attenuation vs. sensor noise floor (Bouguer's/
+Koschmieder's law). Explicitly NOT the proprietary/unverifiable NVESD
+TTP metric - two independently-verified real formulas combined via
+AND-gate, matching this project's established "use something exact
+instead of an unverifiable empirical fit" precedent. Emitter-detects-SUT
+direction only (mirrors the RWR sub-project's own precedent), approved
+by the user as explicit scope.
+
+**New**: `fgcore/los/eoir.py` (Johnson Pd + atmospheric transmission +
+the combined gate), `fgcore/los/eoir_presets.py` (2 sensor presets, 3
+signature presets), a `sut_eoir_signature_preset_id` setting, an EOIR
+sensor picker in the Add Emitter dialog, a persisted
+`MapMarker.eoir_sensor_preset_id`, a new "EOIR %" column in the
+Emitters tab, and wiring into the 1Hz LOS loop.
+
+**Built via Subagent-Driven Development** (fresh implementer per task +
+task review + final whole-branch review), in a worktree
+(`worktree-eoir-detection`), now merged to master. Two real incidents
+worth recording:
+
+1. **A broken formula, from my own research, caught by the final
+   review - not an implementer error.** The Johnson-criteria Pd formula
+   I sourced during brainstorming had mismatched exponents (numerator
+   `2.7+0.7x`, denominator `0.27+0.7x`). This slipped through my own
+   earlier verification because I only checked `Pd(n50)==0.5`, which
+   holds regardless of the mismatch (both sides reduce to `x^1` at
+   `x=1`) - a single defining-point check doesn't prove a formula is
+   bounded. The real whole-branch review caught it by just trying
+   `n=2*n50` and getting `Pd=4.1` (impossible), and found it overflows
+   outright for `n` large enough to occur at realistic close range.
+   Fixed with the standard logistic-style form (same exponent both
+   sides, `Pd = x^E/(1+x^E)`), computed piecewise to stay overflow-free
+   from `n=0` to `n=infinity`. **Lesson: when a formula comes from web
+   research, verify boundedness/overflow directly by computation across
+   a range of inputs, not just its one defining property.**
+2. **An implementer committed to master instead of the worktree**,
+   despite correct dispatch (no `isolation` flag, exactly as every
+   other task in this same plan was dispatched). Caught immediately by
+   the routine `git show --stat HEAD` sanity check after every subagent
+   report. Recovered by cherry-picking the stray commit onto the
+   correct branch, then resetting master back to its pre-incident state
+   (`bad0f7f0`) after explicit user confirmation - root cause of this
+   one anomaly never confirmed, likely a one-off harness quirk, but a
+   *new*, distinct gotcha from the already-known `isolation: worktree`
+   dispatch issue, since this happened despite doing that part right.
+
+Also fixed in the same review pass: a zero-range resolution-gate
+asymmetry (fell back to 0% resolved instead of "fully resolved,"
+inconsistent with the radiometric gate's own symmetric handling) and a
+cosmetic doubled-percent tooltip typo.
+
+**Not yet visually confirmed live** - same standing caveat as every
+other sub-project this session: the physics and wiring are verified
+exact through direct computation and code review, but nobody has
+watched an EOIR detection render in a real running FlightGear session
+yet.
+
+---
+
 ## 2026-10-06 (session 79) - Real root cause, finally: airborne emitters under-banked through short/sharp turns (3rd time this exact complaint was raised - this time found and fixed for real)
 
 **User report**: "airborne emitters turn radius isnt fixed yet" - the same

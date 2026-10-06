@@ -1034,6 +1034,32 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   once the emitter flies out of range or out of view - a wedge that stays
   lit after the emitter is gone was a real bug found and fixed this
   session, worth specifically watching for.
+  **EOIR %** (session 80 - first of three follow-on sub-projects, see
+  `PROGRESS_LOG.md`): a new column, for **airborne emitters only** (same
+  "--" rule as SUT RWR/Emitter RWR for Static/Marine/Ship). Yet another
+  *different* physical mechanism from both Detection % (radar
+  reflection) and SUT RWR/Emitter RWR (radio reception): this models an
+  electro-optical/infrared sensor seeing the SUT's own physical
+  visibility/thermal signature directly - no transmission involved at
+  all. It's a percentage like Detection %, gated by two independent
+  checks: can the sensor resolve the SUT's size at this range, AND is
+  the signal strong enough after atmospheric haze to clear the sensor's
+  noise floor - both have to pass.
+  - **EOIR sensor** (Add Emitter dialog, next to **Radar type**): which
+    preset describes this emitter's own EO/IR sensor - "IR search and
+    track" (50km-class) or "Optical tracking station" (100km-class).
+  - **EOIR signature** (Aircraft (SUT) tab, FlightGear launcher panel,
+    next to **Radar profile**/**Transmit profile**): which preset
+    describes the SUT's own physical size/brightness as seen by an
+    EO/IR sensor. Defaults to **Large aircraft**.
+  - **Not yet visually confirmed live** - same caveat as every other
+    detection column above; verified only with throwaway Python scripts
+    and whole-branch code review this session. **Please check once:**
+    add an airborne emitter with an EOIR sensor within its preset's
+    range, confirm EOIR % rises as the SUT gets closer and drops to 0 at
+    long range or through heavy haze, and that it reads near 0 for a
+    target too small/dim to resolve even at close range (try the
+    **Low-signature** signature preset for that last check).
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
