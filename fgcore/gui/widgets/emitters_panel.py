@@ -92,6 +92,13 @@ _TABLE_COLUMNS = (
     # (no antenna array) or any row RWR hasn't been computed for yet.
     "SUT RWR",       # does the SUT's own antenna array passively detect this emitter
     "Emitter RWR",   # does this emitter's own antenna array passively detect the SUT
+    # One-way-signature EOIR detection (fgcore.los.eoir) - a third,
+    # physically distinct detection mechanism (resolution + radiometric/
+    # atmospheric, no transmission involved at all) from both Detection %
+    # (monostatic radar) and SUT RWR/Emitter RWR (one-way RF). Airborne-
+    # only, "--" for Static/Marine/Ship. See
+    # docs/superpowers/specs/2026-10-06-eoir-detection-design.md.
+    "EOIR %",
 )
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
@@ -699,6 +706,7 @@ class EmittersPanel(QWidget):
         detection_by_marker_id: dict[int, float | None] | None = None,
         sut_rwr_by_marker_id: dict[int, bool] | None = None,
         emitter_rwr_by_marker_id: dict[int, bool] | None = None,
+        eoir_by_marker_id: dict[int, float | None] | None = None,
     ) -> None:
         """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
@@ -724,6 +732,10 @@ class EmittersPanel(QWidget):
         emitter, which has no antenna array - renders "--" the same as
         detection_by_marker_id's missing-key case.
 
+        eoir_by_marker_id maps marker id -> the EOIR detection probability
+        (0-1) from fgcore.los.eoir.check_eoir_detection, or None/missing for
+        "--" - same missing-key convention as detection_by_marker_id.
+
         Called from MainWindow._on_sample, i.e. once per telemetry packet
         (10Hz default). Rebuilding every QTableWidgetItem for every cell on
         every call would scale badly with emitter count, so each cell is
@@ -734,6 +746,7 @@ class EmittersPanel(QWidget):
         detection_by_marker_id = detection_by_marker_id or {}
         sut_rwr_by_marker_id = sut_rwr_by_marker_id or {}
         emitter_rwr_by_marker_id = emitter_rwr_by_marker_id or {}
+        eoir_by_marker_id = eoir_by_marker_id or {}
         self._airborne_state = airborne_state
         self._readings = readings
         if self._table.rowCount() != len(readings):
@@ -808,12 +821,18 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
             detection_prob = detection_by_marker_id.get(marker.id) if marker.id is not None else None
             set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 3,
+                self._table, row, len(_TABLE_COLUMNS) - 4,
                 f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
             )
 
-            set_cell(self._table, row, len(_TABLE_COLUMNS) - 2, rwr_cell_text(sut_rwr_by_marker_id))
-            set_cell(self._table, row, len(_TABLE_COLUMNS) - 1, rwr_cell_text(emitter_rwr_by_marker_id))
+            set_cell(self._table, row, len(_TABLE_COLUMNS) - 3, rwr_cell_text(sut_rwr_by_marker_id))
+            set_cell(self._table, row, len(_TABLE_COLUMNS) - 2, rwr_cell_text(emitter_rwr_by_marker_id))
+
+            eoir_prob = eoir_by_marker_id.get(marker.id) if marker.id is not None else None
+            set_cell(
+                self._table, row, len(_TABLE_COLUMNS) - 1,
+                f"{eoir_prob * 100:.0f}%" if eoir_prob is not None else "--",
+            )
 
     def clear(self) -> None:
         self._readings = []

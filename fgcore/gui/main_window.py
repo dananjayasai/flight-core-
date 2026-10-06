@@ -89,6 +89,8 @@ from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.los.detection import compute_detection_probability, radar_equation_constant
+from fgcore.los.eoir import check_eoir_detection
+from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -845,6 +847,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
+        self._eoir_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_octant_by_marker_id: dict[int, int] = {}
         self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
@@ -1109,6 +1112,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
         self._flightgear_launcher_panel.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
         self._flightgear_launcher_panel.sut_radar_preset_changed.connect(self._settings_store.set_sut_radar_preset_id)
+        self._flightgear_launcher_panel.sut_eoir_signature_changed.connect(self._settings_store.set_sut_eoir_signature_preset_id)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
         self._flightgear_launcher_panel.refresh_aircraft_requested.connect(self._refresh_available_aircraft)
@@ -1525,6 +1529,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id.clear()
         self._sut_rwr_by_marker_id.clear()
         self._emitter_rwr_by_marker_id.clear()
+        self._eoir_by_marker_id.clear()
         self._sut_rwr_octant_by_marker_id.clear()
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
@@ -1589,6 +1594,7 @@ class MainWindow(QMainWindow):
                 self._sut_detection_by_marker_id,
                 self._sut_rwr_by_marker_id,
                 self._emitter_rwr_by_marker_id,
+                self._eoir_by_marker_id,
             )
         self._rwr_scope_panel.set_active_octants(self._build_rwr_octant_labels())
         if self._active_target is not None:
@@ -2739,6 +2745,16 @@ class MainWindow(QMainWindow):
                             sut_lat, sut_lon, sut_height_m, sut_radar_preset, elevation_grid,
                         )
                         self._emitter_rwr_by_marker_id[marker.id] = emitter_rwr_result.detected
+                    eoir_sensor_preset = EOIR_SENSOR_PRESETS.get(marker.eoir_sensor_preset_id) if marker.eoir_sensor_preset_id else None
+                    if eoir_sensor_preset is not None:
+                        sut_eoir_signature_id = self._settings_store.get_sut_eoir_signature_preset_id()
+                        sut_eoir_signature = EOIR_SIGNATURE_PRESETS.get(sut_eoir_signature_id)
+                        if sut_eoir_signature is not None:
+                            eoir_result = check_eoir_detection(
+                                lat, lon, height_m, sut_lat, sut_lon, sut_height_m,
+                                eoir_sensor_preset, sut_eoir_signature, elevation_grid,
+                            )
+                            self._eoir_by_marker_id[marker.id] = eoir_result.detection_probability
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
                     reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
@@ -4468,6 +4484,7 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.set_available_aircraft(aircraft_ids, selected)
         self._flightgear_launcher_panel.set_sut_rcs_preset(self._settings_store.get_sut_rcs_preset_id())
         self._flightgear_launcher_panel.set_sut_radar_preset(self._settings_store.get_sut_radar_preset_id())
+        self._flightgear_launcher_panel.set_sut_eoir_signature(self._settings_store.get_sut_eoir_signature_preset_id())
 
     def _on_flightgear_launch_requested(self) -> None:
         fgfs_path = self._flightgear_launcher_panel.fgfs_path()
