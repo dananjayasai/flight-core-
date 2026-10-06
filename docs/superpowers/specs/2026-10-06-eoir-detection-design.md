@@ -140,6 +140,19 @@ Pd(n) = (n/n50)^(2.7 + 0.7*(n/n50)) / (1 + (n/n50)^(0.27 + 0.7*(n/n50)))
 n50 = 1.0  # see "Why these specific formulas" above for the documented alternative (0.75)
 ```
 
+> **Correction (added during final whole-branch review):** the formula
+> above - copied verbatim from the original web research during
+> brainstorming - has mismatched exponents (numerator `2.7+0.7x`,
+> denominator `0.27+0.7x`), which was never caught because `Pd(n50)==0.5`
+> holds regardless of this mismatch (both sides reduce to `x^1=x` at
+> `x=1`). Verified directly: this makes `Pd` exceed 1.0 for any `n>n50`
+> and overflow for `n` large enough (a realistic close-range geometry
+> reaches it). The implementation uses the SAME exponent on both sides
+> instead (the standard logistic-style curve, `Pd = x^E / (1+x^E)`,
+> `E = 2.7+0.7x`), computed piecewise to stay overflow-free up to
+> `n=infinity`. Kept here for history; see `fgcore/los/eoir.py`'s
+> `johnson_pd` for the actual shipped formula.
+
 **Atmospheric transmission (Bouguer's law), with the extinction
 coefficient derived from a fixed assumed visibility via Koschmieder's
 law (a real, standard, independently-verified atmospheric-optics

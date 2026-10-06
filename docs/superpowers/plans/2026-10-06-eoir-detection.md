@@ -241,29 +241,34 @@ assert abs(tau_10km - expected_tau_10km) < 1e-9, f"expected {expected_tau_10km},
 assert 0.0 < tau_10km < 1.0
 print(f"Case 3: atmospheric_transmission(0)=1.0, matches hand-computed Bouguer/Koschmieder value at 10km ({tau_10km:.6f}): OK")
 
-# Case 4: preset derivation round-trips - at a sensor's OWN reference
-# range, with the SUT's OWN reference-matching signature, resolution
-# exactly reaches n50 and the radiometric signal exactly reaches the NEI
-# threshold (in clear air).
+# Case 4: preset derivation round-trips, tested in ISOLATION from
+# atmosphere (the spec's own design: derivation assumes clear air, but
+# a live detection always applies real atmosphere - two different
+# things, not a round-trip through the full pipeline). The original
+# version of this test called check_eoir_detection() at the sensor's
+# 50km reference range with DEFAULT_VISIBILITY_M=23000.0, where real
+# atmospheric transmission is tau~=0.0002 - catastrophically attenuating
+# the signal and making a Pd~=0.5 assertion fail for reasons unrelated
+# to the derivation math being tested. Fixed during implementation
+# (Task 2) by testing the two derivation helpers directly instead.
 sensor = EOIR_SENSOR_PRESETS["IR search and track"]
-matching_target_lat, matching_target_lon = destination_point_deg(0.0, 0.0, 0.0, sensor.reference_range_km)
-# A signature preset built to exactly match this sensor's own reference point:
-from fgcore.los.eoir_presets import EoirSignaturePreset
-reference_matching_signature = EoirSignaturePreset(
-    name="reference-matching", characteristic_size_m=sensor.reference_characteristic_size_m,
-    radiant_intensity_w_per_sr=sensor.reference_radiant_intensity_w_per_sr,
+from fgcore.los.eoir import _derive_ifov_rad, _derive_nei_threshold
+ifov_rad = _derive_ifov_rad(sensor)
+reference_range_m = sensor.reference_range_km * 1000.0
+gsd_m = reference_range_m * ifov_rad
+n_at_reference = sensor.reference_characteristic_size_m / (2.0 * gsd_m)
+assert abs(n_at_reference - 1.0) < 1e-9, (
+    f"expected n~=n50 (1.0) exactly at the sensor's own reference range/size, got {n_at_reference}"
 )
-result_at_reference = check_eoir_detection(
-    0.0, 0.0, 10000.0, matching_target_lat, matching_target_lon, 10000.0,
-    sensor, reference_matching_signature, grid,
+print("Case 4a: resolution gate derivation round-trips exactly at the sensor's own reference point: OK")
+
+nei_threshold = _derive_nei_threshold(sensor)
+signal_in_clear_air_at_reference = sensor.reference_radiant_intensity_w_per_sr / (reference_range_m ** 2)
+assert abs(signal_in_clear_air_at_reference - nei_threshold) < 1e-9, (
+    f"expected signal to exactly reach the NEI threshold in clear air at the reference point, "
+    f"got signal={signal_in_clear_air_at_reference}, threshold={nei_threshold}"
 )
-assert abs(result_at_reference.cycles_resolved - 1.0) < 0.01, (
-    f"expected n~=n50 (1.0) at the sensor's own reference range/size, got {result_at_reference.cycles_resolved}"
-)
-assert abs(result_at_reference.detection_probability - 0.5) < 0.02, (
-    f"expected Pd~=0.5 at the sensor's own reference point, got {result_at_reference.detection_probability}"
-)
-print(f"Case 4: at a sensor's own reference range/target, n~=n50 and Pd~=0.5 (round-trips to the defining point): OK")
+print("Case 4b: radiometric gate derivation round-trips exactly in clear air at the sensor's own reference point: OK")
 
 # Case 5: combined gate - a target resolvable (large characteristic
 # size) but radiometrically far too dim (tiny radiant intensity) must
@@ -361,13 +366,25 @@ def johnson_pd(n: float, n50: float = DETECTION_N50) -> float:
     resolution-based EO/IR detection curve. n is how many resolution
     cycles actually fall across the target; n50 is how many are needed
     for 50% detection probability. Pd(n50) == 0.5 exactly, by
-    construction of this formula."""
+    construction of this formula (x**E == 1 at x=1, for any E, so both
+    branches below agree there).
+
+    Computed piecewise rather than as a single x**E / (1 + x**E)
+    expression: for ratio > 1, x**E can be astronomically large well
+    before it should, overflowing a float - computing 1 / (1 + x**-E)
+    instead for that branch keeps every intermediate value in (0, 1],
+    mathematically identical but overflow-free all the way to
+    ratio=inf (which correctly evaluates to Pd=1.0, needed for the
+    point-blank-range case in check_eoir_detection below)."""
     if n <= 0:
         return 0.0
     ratio = n / n50
-    numerator = ratio ** (2.7 + 0.7 * ratio)
-    denominator = 1.0 + ratio ** (0.27 + 0.7 * ratio)
-    return numerator / denominator
+    exponent = 2.7 + 0.7 * ratio
+    if ratio <= 1.0:
+        x_e = ratio ** exponent
+        return x_e / (1.0 + x_e)
+    x_neg_e = ratio ** (-exponent)
+    return 1.0 / (1.0 + x_neg_e)
 
 
 def atmospheric_transmission(range_m: float, visibility_m: float = DEFAULT_VISIBILITY_M) -> float:
@@ -431,7 +448,12 @@ def check_eoir_detection(
 
     ifov_rad = _derive_ifov_rad(sensor_preset)
     gsd_m = slant_range_m * ifov_rad
-    n = target_preset.characteristic_size_m / (2.0 * gsd_m) if gsd_m > 0 else 0.0
+    # gsd_m==0 only at zero range, where the target is fully resolved -
+    # correction (added during final whole-branch review): the original
+    # fallback here was 0.0 (0% resolved), inconsistent with the
+    # radiometric gate's own symmetric zero-range handling below
+    # (signal falls back to float("inf"), not 0.0). Fixed to match.
+    n = target_preset.characteristic_size_m / (2.0 * gsd_m) if gsd_m > 0 else float("inf")
 
     nei_threshold = _derive_nei_threshold(sensor_preset)
     tau = atmospheric_transmission(slant_range_m)
@@ -871,7 +893,7 @@ Add the new combo right after the existing `_sut_radar_combo` block:
             self._sut_eoir_combo.addItem(preset_name)
         self._sut_eoir_combo.setToolTip(
             "The SUT's own IR/visual signature preset, used by the Emitters tab's "
-            "EOIR %% column to model how detectable this aircraft is to an EOIR sensor - "
+            "EOIR % column to model how detectable this aircraft is to an EOIR sensor - "
             "a genuinely different property from Radar profile/Transmit profile."
         )
         self._sut_eoir_combo.currentTextChanged.connect(self.sut_eoir_signature_changed)
