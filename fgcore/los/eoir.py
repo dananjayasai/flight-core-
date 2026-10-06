@@ -57,13 +57,25 @@ def johnson_pd(n: float, n50: float = DETECTION_N50) -> float:
     resolution-based EO/IR detection curve. n is how many resolution
     cycles actually fall across the target; n50 is how many are needed
     for 50% detection probability. Pd(n50) == 0.5 exactly, by
-    construction of this formula."""
+    construction of this formula (x**E == 1 at x=1, for any E, so both
+    branches below agree there).
+
+    Computed piecewise rather than as a single x**E / (1 + x**E)
+    expression: for ratio > 1, x**E can be astronomically large well
+    before it should, overflowing a float - computing 1 / (1 + x**-E)
+    instead for that branch keeps every intermediate value in (0, 1],
+    mathematically identical but overflow-free all the way to
+    ratio=inf (which correctly evaluates to Pd=1.0, needed for the
+    point-blank-range case in check_eoir_detection below)."""
     if n <= 0:
         return 0.0
     ratio = n / n50
-    numerator = ratio ** (2.7 + 0.7 * ratio)
-    denominator = 1.0 + ratio ** (0.27 + 0.7 * ratio)
-    return numerator / denominator
+    exponent = 2.7 + 0.7 * ratio
+    if ratio <= 1.0:
+        x_e = ratio ** exponent
+        return x_e / (1.0 + x_e)
+    x_neg_e = ratio ** (-exponent)
+    return 1.0 / (1.0 + x_neg_e)
 
 
 def atmospheric_transmission(range_m: float, visibility_m: float = DEFAULT_VISIBILITY_M) -> float:
@@ -127,7 +139,7 @@ def check_eoir_detection(
 
     ifov_rad = _derive_ifov_rad(sensor_preset)
     gsd_m = slant_range_m * ifov_rad
-    n = target_preset.characteristic_size_m / (2.0 * gsd_m) if gsd_m > 0 else 0.0
+    n = target_preset.characteristic_size_m / (2.0 * gsd_m) if gsd_m > 0 else float("inf")
 
     nei_threshold = _derive_nei_threshold(sensor_preset)
     tau = atmospheric_transmission(slant_range_m)

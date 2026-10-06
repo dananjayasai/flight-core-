@@ -138,7 +138,7 @@ class FlightGearLauncherPanel(QGroupBox):
             self._sut_eoir_combo.addItem(preset_name)
         self._sut_eoir_combo.setToolTip(
             "The SUT's own IR/visual signature preset, used by the Emitters tab's "
-            "EOIR %% column to model how detectable this aircraft is to an EOIR sensor - "
+            "EOIR % column to model how detectable this aircraft is to an EOIR sensor - "
             "a genuinely different property from Radar profile/Transmit profile."
         )
         self._sut_eoir_combo.currentTextChanged.connect(self.sut_eoir_signature_changed)
