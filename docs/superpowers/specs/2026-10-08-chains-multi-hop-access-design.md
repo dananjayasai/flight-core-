@@ -170,10 +170,17 @@ non-goal above. Nothing is added to `MapMarker`, no new
     `set_chain_log(events: list[ChainEvent], now: float)` method rebuilds
     this table's rows — same "MainWindow pushes, panel just renders"
     shape as every other table on this panel.
-  - An **Export Chain Log...** `QPushButton`, emitting a new
-    `chain_log_export_requested` Qt signal (no arguments — `MainWindow`
-    already holds the data; the panel doesn't need to pass anything
-    back).
+  - An **Export Chain Log...** `QPushButton`. Matches this project's
+    existing export convention exactly (`LoggingPanel._on_export`, in
+    `fgcore/gui/widgets/logging_panel.py`): the *panel* opens the
+    `QFileDialog.getSaveFileName` itself (one combined filter, `"Excel
+    files (*.xlsx);;CSV files (*.csv)"`, letting the save dialog's own
+    filter dropdown pick the format rather than two separate buttons —
+    there's no third "text" format here, unlike `LoggingPanel`'s three),
+    and only emits a new `chain_log_export_requested(out_path: str)`
+    signal with the already-resolved path if the user didn't cancel.
+    `MainWindow` — which already holds `ChainTracker`'s data, never the
+    panel — does the actual writing.
 - **`fgcore/gui/main_window.py`**:
   - `__init__`: construct `self._chain_tracker = ChainTracker()`
     alongside `self._coverage_tracker`.
@@ -188,13 +195,17 @@ non-goal above. Nothing is added to `MapMarker`, no new
     to also call `self._chain_tracker.pause(time.time())` /
     `self._chain_tracker.reset()` respectively, then refresh the new
     readout/log the same way they already refresh the coverage readout.
-  - A new `_on_chain_log_export_requested` handler: opens a
-    `QFileDialog` save dialog (`.xlsx`/`.csv` filter, matching the
-    existing export dialogs' own convention elsewhere in this app), and
-    writes `self._chain_tracker.all_events` directly via `openpyxl`
-    (`.xlsx`) or the stdlib `csv` module (`.csv`) depending on the
-    chosen extension — a small new function, **not** routed through
-    `fgcore/flightlog/exporters.py`'s session_id/database-backed
+  - `_disconnect`: extended to also call
+    `self._chain_tracker.pause(time.time())`, right alongside its
+    existing `self._coverage_last_tick_mono = None` reset — see
+    Semantics above for why this can't wait for a future tick.
+  - A new `_on_chain_log_export_requested(self, out_path: str) -> None`
+    handler (connected to the panel's `chain_log_export_requested`
+    signal, which already carries the resolved, user-chosen path — see
+    the panel bullet above): writes `self._chain_tracker.all_events`
+    directly via `openpyxl` if `out_path` ends in `.xlsx`, or the stdlib
+    `csv` module otherwise — a small new function, **not** routed
+    through `fgcore/flightlog/exporters.py`'s session_id/database-backed
     machinery (see the "No database persistence" non-goal).
 
 ## Known limitations (flagged now, not discovered live and patched later)
