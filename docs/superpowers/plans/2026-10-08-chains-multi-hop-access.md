@@ -94,8 +94,15 @@ t.record_tick({1}, label_for, 121.0)
 assert len(t.open_events) == 1
 fresh = t.open_events[0]
 assert fresh.marker_id == 1 and fresh.started_at == 121.0
+# marker 1 has now closed twice in this test's history: once when E2 took
+# over at 103.0 (Case 5), and once when coverage went empty at 115.0 (the
+# tick just before pause()) - confirming pause() genuinely closed THAT
+# interval too rather than there being any lingering open state, and this
+# new one (121.0) is a third, distinct, freshly-opened interval.
 closed_for_1 = [e for e in t.closed_events if e.marker_id == 1]
-assert len(closed_for_1) == 1 and closed_for_1[0].ended_at == 103.0
+assert len(closed_for_1) == 2, f"expected two prior closed intervals for marker 1, got {len(closed_for_1)}"
+assert (closed_for_1[0].started_at, closed_for_1[0].ended_at) == (100.0, 103.0)
+assert (closed_for_1[1].started_at, closed_for_1[1].ended_at) == (110.0, 115.0)
 print("Case 9: a tick right after pause() opens a genuinely fresh interval, not a continuation: OK")
 
 t.reset()
