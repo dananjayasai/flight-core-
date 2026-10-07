@@ -1,9 +1,12 @@
+import csv
 import logging
 import math
 import re
 import time
 from datetime import datetime
 from pathlib import Path
+
+from openpyxl import Workbook
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
@@ -672,6 +675,39 @@ def _format_mm_ss(total_sec: float) -> str:
     return f"{minutes}m {seconds:02d}s"
 
 
+def _chain_log_row(event: "ChainEvent", now: float) -> tuple[str, str, str, float]:
+    """Shared row-shape for both export formats - a still-open
+    interval's Ended cell is blank and its Duration is computed live
+    against now rather than left blank, matching EmittersPanel.
+    set_chain_log's own live-duration convention for the in-app table."""
+    started_text = time.strftime("%H:%M:%S", time.localtime(event.started_at))
+    ended_text = "" if event.ended_at is None else time.strftime("%H:%M:%S", time.localtime(event.ended_at))
+    duration_sec = round((now if event.ended_at is None else event.ended_at) - event.started_at, 1)
+    return (event.label, started_text, ended_text, duration_sec)
+
+
+def _write_chain_log_csv(events: list["ChainEvent"], out_path: str, now: float) -> None:
+    with open(out_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(("Emitter", "Started", "Ended", "Duration (sec)"))
+        for event in events:
+            label, started_text, ended_text, duration_sec = _chain_log_row(event, now)
+            writer.writerow((label, started_text, ended_text, f"{duration_sec:.1f}"))
+
+
+def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float) -> None:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Chain Log"
+    ws.append(("Emitter", "Started", "Ended", "Duration (sec)"))
+    for event in events:
+        ws.append(_chain_log_row(event, now))
+    for column_cells in ws.columns:
+        max_len = max(len(str(cell.value)) for cell in column_cells)
+        ws.column_dimensions[column_cells[0].column_letter].width = max(10, max_len + 2)
+    wb.save(str(out_path))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1095,6 +1131,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.coverage_start_requested.connect(self._on_coverage_start_requested)
         self._emitters_panel.coverage_stop_requested.connect(self._on_coverage_stop_requested)
         self._emitters_panel.coverage_reset_requested.connect(self._on_coverage_reset_requested)
+        self._emitters_panel.chain_log_export_requested.connect(self._on_chain_log_export_requested)
         self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
         self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
@@ -2822,6 +2859,19 @@ class MainWindow(QMainWindow):
             text = "-- (not started)"
         self._emitters_panel.set_chain_readout(text)
         self._emitters_panel.set_chain_log(self._chain_tracker.all_events, time.time())
+
+    def _on_chain_log_export_requested(self, out_path: str) -> None:
+        events = self._chain_tracker.all_events
+        try:
+            if out_path.lower().endswith(".csv"):
+                _write_chain_log_csv(events, out_path, time.time())
+            else:
+                _write_chain_log_excel(events, out_path, time.time())
+        except Exception as exc:  # noqa: BLE001 - surface any export failure to the user
+            logger.exception("Chain log export failed (%s)", out_path)
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        QMessageBox.information(self, "Export complete", f"Exported {len(events)} chain log entries to:\n{out_path}")
 
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to

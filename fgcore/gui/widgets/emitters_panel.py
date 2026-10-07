@@ -501,6 +501,10 @@ class EmittersPanel(QWidget):
     coverage_start_requested = Signal()
     coverage_stop_requested = Signal()
     coverage_reset_requested = Signal()
+    # Chains (multi-hop access) - carries the already-resolved save path
+    # (this panel opens the QFileDialog itself, matching LoggingPanel's
+    # own export convention) - MainWindow does the actual writing.
+    chain_log_export_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -710,10 +714,13 @@ class EmittersPanel(QWidget):
         chain_header.setSectionResizeMode(0, QHeaderView.Stretch)
         for col in range(1, len(_CHAIN_LOG_COLUMNS)):
             chain_header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        self._export_chain_log_btn = QPushButton("Export Chain Log...")
+        self._export_chain_log_btn.clicked.connect(self._on_export_chain_log_clicked)
         chain_log_group = QGroupBox("Chain Log (SUT Custody)")
         chain_log_layout = QVBoxLayout(chain_log_group)
         chain_log_layout.addWidget(self._chain_readout_label)
         chain_log_layout.addWidget(self._chain_log_table)
+        chain_log_layout.addWidget(self._export_chain_log_btn)
 
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
@@ -803,6 +810,16 @@ class EmittersPanel(QWidget):
             set_cell(self._chain_log_table, row, 1, started_text)
             set_cell(self._chain_log_table, row, 2, ended_text)
             set_cell(self._chain_log_table, row, 3, duration_text)
+
+    def _on_export_chain_log_clicked(self) -> None:
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Export Chain Log", "", "Excel files (*.xlsx);;CSV files (*.csv)"
+        )
+        if not out_path:
+            return
+        if not out_path.lower().endswith((".xlsx", ".csv")):
+            out_path += ".xlsx"
+        self.chain_log_export_requested.emit(out_path)
 
     def refresh(
         self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None,
