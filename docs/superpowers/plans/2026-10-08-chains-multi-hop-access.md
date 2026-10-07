@@ -1100,7 +1100,11 @@ ws = wb["Chain Log"]
 rows = list(ws.iter_rows(values_only=True))
 assert rows[0] == ("Emitter", "Started", "Ended", "Duration (sec)")
 assert rows[1][0] == "E1" and rows[1][3] == 10.0
-assert rows[2][0] == "E2" and rows[2][2] == "" and rows[2][3] == 5.0
+# openpyxl itself normalizes an empty-string cell value to None on
+# save/load (verified directly: writing "" and reloading reads back as
+# None, not "") - this is openpyxl's own round-trip behavior, not a bug
+# in _write_chain_log_excel, which correctly WRITES "" as designed.
+assert rows[2][0] == "E2" and rows[2][2] is None and rows[2][3] == 5.0
 print("Case 6: _write_chain_log_excel writes correct rows to a 'Chain Log' sheet, with a live duration for the still-open interval: OK")
 
 csv_path.unlink()
