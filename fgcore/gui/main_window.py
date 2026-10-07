@@ -88,6 +88,7 @@ from fgcore.gui.widgets.rwr_scope_panel import RwrScopePanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
+from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
 from fgcore.los.detection import compute_detection_probability, radar_equation_constant
 from fgcore.los.eoir import check_eoir_detection
@@ -885,6 +886,14 @@ class MainWindow(QMainWindow):
         # _on_coverage_start_requested's own comment for why this
         # matters specifically across a pause).
         self._coverage_last_tick_mono: float | None = None
+        # Chains (multi-hop access, see docs/superpowers/specs/
+        # 2026-10-08-chains-multi-hop-access-design.md) - shares
+        # CoverageTracker's own Start/Stop/Reset session above rather
+        # than having its own, and (unlike CoverageTracker) has no
+        # is_running concept of its own - see _update_los_readings's
+        # own comment on why MainWindow must gate its record_tick calls
+        # explicitly here.
+        self._chain_tracker = ChainTracker()
         self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
@@ -1563,6 +1572,14 @@ class MainWindow(QMainWindow):
         # tracker's own running/stopped state and accumulated totals are
         # untouched - only this timestamp.
         self._coverage_last_tick_mono = None
+        # Chains (multi-hop access): a Disconnect is also a kind of
+        # pause for this tracker, same as Stop - and it can't wait for
+        # _update_los_readings's own stale-telemetry branch to reach it,
+        # because that branch is skipped entirely once
+        # self._last_aircraft_position goes back to None (its own outer
+        # guard). Without this explicit call, an interval open at the
+        # moment of a Disconnect would sit open in memory forever.
+        self._chain_tracker.pause(time.time())
         self._last_aircraft_on_ground = None
         self._last_aircraft_agl_ft = None
         self._last_aircraft_altitude_ft = None
@@ -2738,6 +2755,21 @@ class MainWindow(QMainWindow):
             octant_labels.setdefault(octant_index, []).append(identity.label)
         return octant_labels
 
+    def _label_for_marker(self, marker_id: int) -> str:
+        """"E1"/"E2"/... for an airborne emitter (via the shared
+        EmitterIdentityRegistry), or the plain MapMarker.name for a
+        static/marine/ship one, which has no such identity but can
+        still cover the SUT via radar alone - see the Chains design
+        spec's own Semantics section. Falls back to a plain "#<id>" in
+        the defensive case the marker itself can no longer be found
+        (shouldn't happen: covered_marker_ids is always derived from
+        self._emitter_markers in the same tick that calls this)."""
+        identity = self._emitter_identity_registry.get(marker_id)
+        if identity is not None:
+            return identity.label
+        marker = next((m for m in self._emitter_markers if m.id == marker_id), None)
+        return marker.name if marker is not None else f"#{marker_id}"
+
     # -- Coverage Figures of Merit -------------------------------------------
 
     def _on_coverage_start_requested(self) -> None:
@@ -2748,15 +2780,24 @@ class MainWindow(QMainWindow):
         # next tick, wrongly counting however long the pause lasted.
         self._coverage_last_tick_mono = None
         self._refresh_coverage_readout()
+        self._refresh_chain_readout()
 
     def _on_coverage_stop_requested(self) -> None:
         self._coverage_tracker.stop()
+        # Chains (multi-hop access) shares this same Start/Stop/Reset
+        # session - Stop pauses it too, closing every open interval
+        # rather than silently leaving one open across the pause (see
+        # the design spec's own Semantics section for why).
+        self._chain_tracker.pause(time.time())
         self._refresh_coverage_readout()
+        self._refresh_chain_readout()
 
     def _on_coverage_reset_requested(self) -> None:
         self._coverage_tracker.reset()
         self._coverage_last_tick_mono = None
+        self._chain_tracker.reset()
         self._refresh_coverage_readout()
+        self._refresh_chain_readout()
 
     def _refresh_coverage_readout(self) -> None:
         tracker = self._coverage_tracker
@@ -2769,6 +2810,18 @@ class MainWindow(QMainWindow):
                 f"({_format_mm_ss(tracker.covered_sec)} / {_format_mm_ss(tracker.total_elapsed_sec)})"
             )
         self._emitters_panel.set_coverage_readout(text, tracker.is_running)
+
+    def _refresh_chain_readout(self) -> None:
+        open_events = self._chain_tracker.open_events
+        real_labels = sorted(e.label for e in open_events if e.marker_id is not None)
+        if real_labels:
+            text = f"Covered by: {', '.join(real_labels)}"
+        elif any(e.marker_id is None for e in open_events):
+            text = "GAP - no coverage"
+        else:
+            text = "-- (not started)"
+        self._emitters_panel.set_chain_readout(text)
+        self._emitters_panel.set_chain_log(self._chain_tracker.all_events, time.time())
 
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to
@@ -2872,19 +2925,36 @@ class MainWindow(QMainWindow):
                 # the next FRESH tick must contribute 0.0 elapsed, not a
                 # gap measured back through however long the stall lasted.
                 self._coverage_last_tick_mono = None
+                # Chains (multi-hop access): a stale tick pauses the SAME
+                # way Stop/Disconnect do - see that spec's own Semantics
+                # section for why pausing must close every open interval
+                # rather than silently leaving it open across the gap.
+                self._chain_tracker.pause(time.time())
             else:
-                sut_covered = any(
-                    (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
-                    or self._sut_rwr_by_marker_id.get(marker.id, False)
-                    or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                covered_marker_ids = {
+                    marker.id
                     for marker in self._emitter_markers
                     if marker.id is not None
-                )
+                    and (
+                        (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                        or self._sut_rwr_by_marker_id.get(marker.id, False)
+                        or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                    )
+                }
                 now = time.monotonic()
                 elapsed_sec = 0.0 if self._coverage_last_tick_mono is None else now - self._coverage_last_tick_mono
-                self._coverage_tracker.record_tick(sut_covered, elapsed_sec)
+                self._coverage_tracker.record_tick(bool(covered_marker_ids), elapsed_sec)
                 self._coverage_last_tick_mono = now
+                # ChainTracker has no is_running concept of its own,
+                # unlike CoverageTracker (whose record_tick already
+                # no-ops internally while stopped) - without this check
+                # it would start opening intervals the moment telemetry
+                # flows, even before the user ever presses Start. See
+                # the design spec's own Architecture section.
+                if self._coverage_tracker.is_running:
+                    self._chain_tracker.record_tick(covered_marker_ids, self._label_for_marker, time.time())
             self._refresh_coverage_readout()
+            self._refresh_chain_readout()
 
         for i, marker_a in enumerate(self._emitter_markers):
             if marker_a.id is None:
