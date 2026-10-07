@@ -88,6 +88,7 @@ from fgcore.gui.widgets.rwr_scope_panel import RwrScopePanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
+from fgcore.los.coverage import CoverageTracker
 from fgcore.los.detection import compute_detection_probability, radar_equation_constant
 from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
@@ -647,6 +648,19 @@ class _DockablePanel(QWidget):
         self._toggle_button.setText("Pop Out" if self._docked else "Dock to Main Window")
 
 
+def _format_mm_ss(total_sec: float) -> str:
+    """"4m 32s"-style formatting for the Coverage Figures of Merit
+    readout. Minutes can exceed 59 (e.g. "72m 03s") - there's no hour
+    rollover, since a single flight session running that long is
+    already an edge case better shown as a plain minute count than
+    hidden behind an hour digit most of this project's own sessions
+    will never reach."""
+    total_sec = max(0.0, total_sec)
+    minutes = int(total_sec // 60)
+    seconds = int(total_sec % 60)
+    return f"{minutes}m {seconds:02d}s"
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -849,6 +863,18 @@ class MainWindow(QMainWindow):
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
         self._eoir_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_octant_by_marker_id: dict[int, int] = {}
+        # Coverage Figures of Merit (see docs/superpowers/specs/
+        # 2026-10-07-coverage-figures-of-merit-design.md) - a live,
+        # manually start/stop/reset-controlled stat, not persisted.
+        self._coverage_tracker = CoverageTracker()
+        # The time.monotonic() of the last tick actually fed to
+        # self._coverage_tracker, or None right after construction/
+        # Start/Reset/disconnect - None means "the next tick should
+        # contribute 0.0 elapsed seconds" rather than measuring a gap
+        # back to a stale/meaningless timestamp (see
+        # _on_coverage_start_requested's own comment for why this
+        # matters specifically across a pause).
+        self._coverage_last_tick_mono: float | None = None
         self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
@@ -1047,6 +1073,9 @@ class MainWindow(QMainWindow):
         self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
         self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
         self._emitters_panel.airborne_route_stop.connect(self._on_airborne_route_stop)
+        self._emitters_panel.coverage_start_requested.connect(self._on_coverage_start_requested)
+        self._emitters_panel.coverage_stop_requested.connect(self._on_coverage_stop_requested)
+        self._emitters_panel.coverage_reset_requested.connect(self._on_coverage_reset_requested)
         self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
         self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
@@ -1517,6 +1546,13 @@ class MainWindow(QMainWindow):
         self._emitters_panel.clear()
         self._last_aircraft_position = None
         self._last_aircraft_groundspeed_kt = None
+        # Otherwise the first tick after a reconnect would measure the
+        # entire disconnected duration as elapsed time (covered or not) -
+        # same reasoning as _on_coverage_start_requested's own reset,
+        # applied here since a disconnect is also a kind of pause. The
+        # tracker's own running/stopped state and accumulated totals are
+        # untouched - only this timestamp.
+        self._coverage_last_tick_mono = None
         self._last_aircraft_on_ground = None
         self._last_aircraft_agl_ft = None
         self._last_aircraft_altitude_ft = None
@@ -2692,6 +2728,38 @@ class MainWindow(QMainWindow):
             octant_labels.setdefault(octant_index, []).append(identity.label)
         return octant_labels
 
+    # -- Coverage Figures of Merit -------------------------------------------
+
+    def _on_coverage_start_requested(self) -> None:
+        self._coverage_tracker.start()
+        # Always None on (re)start, whether this is the very first Start
+        # ever or a resume after Stop - a stale timestamp here would
+        # measure the paused wall-clock gap as elapsed time on the very
+        # next tick, wrongly counting however long the pause lasted.
+        self._coverage_last_tick_mono = None
+        self._refresh_coverage_readout()
+
+    def _on_coverage_stop_requested(self) -> None:
+        self._coverage_tracker.stop()
+        self._refresh_coverage_readout()
+
+    def _on_coverage_reset_requested(self) -> None:
+        self._coverage_tracker.reset()
+        self._coverage_last_tick_mono = None
+        self._refresh_coverage_readout()
+
+    def _refresh_coverage_readout(self) -> None:
+        tracker = self._coverage_tracker
+        if tracker.total_elapsed_sec == 0.0 and not tracker.is_running:
+            text = "Covered: -- (not started)"
+        else:
+            pct = round(tracker.coverage_fraction * 100.0)
+            text = (
+                f"Covered: {pct}% "
+                f"({_format_mm_ss(tracker.covered_sec)} / {_format_mm_ss(tracker.total_elapsed_sec)})"
+            )
+        self._emitters_panel.set_coverage_readout(text, tracker.is_running)
+
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to
         _LOS_CHECK_INTERVAL_SEC (called from _on_airborne_emitter_tick,
@@ -2767,6 +2835,27 @@ class MainWindow(QMainWindow):
                     "sut", f"emitter_{marker.id}", reading.visible, reading.elevation_deg,
                     reading.azimuth_deg, reading.slant_range_km,
                 )
+
+            # Coverage Figures of Merit: "covered" if ANY emitter marker
+            # currently reads as detected by ANY of the three mechanisms
+            # just computed above, in this same pass. Deliberately still
+            # inside the aircraft-position guard above (NOT after it) -
+            # that's what makes a FlightGear disconnect pause
+            # accumulation for free, since no tick reaches here at all
+            # once self._last_aircraft_position goes back to None (see
+            # _disconnect).
+            sut_covered = any(
+                (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                or self._sut_rwr_by_marker_id.get(marker.id, False)
+                or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                for marker in self._emitter_markers
+                if marker.id is not None
+            )
+            now = time.monotonic()
+            elapsed_sec = 0.0 if self._coverage_last_tick_mono is None else now - self._coverage_last_tick_mono
+            self._coverage_tracker.record_tick(sut_covered, elapsed_sec)
+            self._coverage_last_tick_mono = now
+            self._refresh_coverage_readout()
 
         for i, marker_a in enumerate(self._emitter_markers):
             if marker_a.id is None:
