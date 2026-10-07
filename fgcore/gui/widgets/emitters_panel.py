@@ -52,6 +52,7 @@ from fgcore.mapping.emitters import (
     generate_figure8_waypoints,
     generate_racetrack_waypoints,
 )
+from fgcore.los.chains import ChainEvent
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.models import MapMarker, MarkerKind
 
@@ -110,6 +111,7 @@ _CROSS_READING_COLUMNS = (
     # enhancement that adds emitter RCS doesn't need a layout change.
     "Detection %",
 )
+_CHAIN_LOG_COLUMNS = ("Emitter", "Started", "Ended", "Duration")
 
 
 class _PatternGeneratorDialog(QDialog):
@@ -694,12 +696,32 @@ class EmittersPanel(QWidget):
         coverage_row.addWidget(self._coverage_reset_btn)
         coverage_row.addWidget(self._coverage_readout_label, stretch=1)
 
+        # -- Chains (multi-hop access) - see docs/superpowers/specs/
+        # 2026-10-08-chains-multi-hop-access-design.md. Shares Coverage
+        # Figures of Merit's own Start/Stop/Reset session above - no
+        # separate controls here.
+        self._chain_readout_label = QLabel("-- (not started)")
+        self._chain_log_table = QTableWidget(0, len(_CHAIN_LOG_COLUMNS))
+        self._chain_log_table.setHorizontalHeaderLabels(_CHAIN_LOG_COLUMNS)
+        self._chain_log_table.verticalHeader().setVisible(False)
+        self._chain_log_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._chain_log_table.setSelectionMode(QTableWidget.NoSelection)
+        chain_header = self._chain_log_table.horizontalHeader()
+        chain_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in range(1, len(_CHAIN_LOG_COLUMNS)):
+            chain_header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        chain_log_group = QGroupBox("Chain Log (SUT Custody)")
+        chain_log_layout = QVBoxLayout(chain_log_group)
+        chain_log_layout.addWidget(self._chain_readout_label)
+        chain_log_layout.addWidget(self._chain_log_table)
+
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
         layout.addWidget(self._hint)
         layout.addLayout(coverage_row)
         layout.addWidget(self._table)
         layout.addWidget(active_routes_group)
+        layout.addWidget(chain_log_group)
         layout.addWidget(cross_group)
 
     # -- FlightGear setup ---------------------------------------------------
@@ -749,6 +771,38 @@ class EmittersPanel(QWidget):
         self._coverage_is_running = is_running
         self._coverage_readout_label.setText(text)
         self._coverage_toggle_btn.setText("Stop" if is_running else "Start")
+
+    # -- Chains (multi-hop access) -------------------------------------------
+
+    def set_chain_readout(self, text: str) -> None:
+        """MainWindow calls this immediately after Start/Stop/Reset and
+        once per LOS check thereafter, mirroring set_coverage_readout's
+        own timing - text is MainWindow's own already-formatted string,
+        e.g. "Covered by: E1, E3", "GAP - no coverage", or
+        "-- (not started)"."""
+        self._chain_readout_label.setText(text)
+
+    def set_chain_log(self, events: list[ChainEvent], now: float) -> None:
+        """events is MainWindow's ChainTracker.all_events (closed history
+        + whatever's still open, time-ordered). Rebuilt every call since
+        the row count itself changes tick to tick and this table is far
+        smaller than the main one, unlike refresh()'s own in-place cell
+        updates. Most recent first. A still-open interval's Duration is
+        computed live as now - started_at (not frozen at the moment the
+        row was first drawn) - this table already repaints every tick
+        alongside the readout, same as the Coverage Figures of Merit
+        readout's own elapsed time."""
+        self._chain_log_table.setRowCount(len(events))
+        for row, event in enumerate(reversed(events)):
+            started_text = time.strftime("%H:%M:%S", time.localtime(event.started_at))
+            ended_text = "" if event.ended_at is None else time.strftime("%H:%M:%S", time.localtime(event.ended_at))
+            duration_sec = (now if event.ended_at is None else event.ended_at) - event.started_at
+            minutes, seconds = divmod(int(duration_sec), 60)
+            duration_text = f"{minutes}m {seconds:02d}s"
+            set_cell(self._chain_log_table, row, 0, event.label)
+            set_cell(self._chain_log_table, row, 1, started_text)
+            set_cell(self._chain_log_table, row, 2, ended_text)
+            set_cell(self._chain_log_table, row, 3, duration_text)
 
     def refresh(
         self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None,
