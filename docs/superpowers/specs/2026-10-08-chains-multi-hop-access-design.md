@@ -58,10 +58,10 @@ other `fgcore/los/*.py` module), holds a `ChainTracker` class tracking
   emitter is covering.
 - `pause(now: float) -> None` — force-closes every currently-open
   interval (including an open `GAP`) at the given time, without opening
-  anything new. Called by `MainWindow` in exactly the two situations
-  where ticking itself pauses: the user pressing **Stop**, and a stale-
-  telemetry tick (see Semantics) — unifying both under one mechanism
-  rather than treating them as different cases.
+  anything new. Called by `MainWindow` in every situation where ticking
+  itself pauses: the user pressing **Stop**, a FlightGear **Disconnect**,
+  and a stale-telemetry tick (see Semantics) — unifying all three under
+  one mechanism rather than treating them as different cases.
 - `reset() -> None` — discards everything, open and closed, with no
   attempt to close anything first (there is nothing meaningful to record
   about an interval the user is explicitly asking to forget).
@@ -101,15 +101,24 @@ it already chooses whether to call `CoverageTracker.record_tick` at all.
   back negative — there's no meaningful distinction between "nobody is
   covering because none exist" and "nobody is covering despite emitters
   existing" for this feature's purpose.
-- **Stop/Reset/a stale-telemetry gap all pause ticking — but only Stop
-  and a stale gap close open intervals; Reset discards them instead.**
-  Concretely: `_on_coverage_stop_requested` (shared with Coverage
-  Figures of Merit) now also calls `chain_tracker.pause(now)`; the
-  stale-telemetry branch inside `_update_los_readings` now also calls
-  `chain_tracker.pause(now)` instead of simply skipping; `_on_coverage_
-  reset_requested` calls `chain_tracker.reset()`. `_on_coverage_start_
-  requested` does **not** need to call anything on `ChainTracker` —
-  there is nothing open to resume (the prior `pause()` already closed
+- **Stop, Disconnect, Reset, and a stale-telemetry gap all pause
+  ticking — but only Stop, Disconnect, and a stale gap close open
+  intervals; Reset discards them instead.** Concretely:
+  `_on_coverage_stop_requested` (shared with Coverage Figures of Merit)
+  now also calls `chain_tracker.pause(now)`; the stale-telemetry branch
+  inside `_update_los_readings` now also calls `chain_tracker.pause(now)`
+  instead of simply skipping; `_on_coverage_reset_requested` calls
+  `chain_tracker.reset()`. **`_disconnect` needs its own explicit
+  `chain_tracker.pause(now)` call too** — not just reachable through the
+  stale-telemetry branch — because `_update_los_readings`'s own outer
+  guard (`if self._last_aircraft_position is not None...`) means that
+  branch never runs at all once `_last_aircraft_position` is `None`;
+  without this, an interval open at the moment of a Disconnect would sit
+  open in memory forever rather than being closed, the same bug Coverage
+  Figures of Merit's own final review found and fixed for
+  `_coverage_last_tick_mono` specifically. `_on_coverage_start_requested`
+  does **not** need to call anything on `ChainTracker` — there is
+  nothing open to resume (the prior `pause()` already closed
   everything), so the very next `record_tick` after Start naturally
   opens fresh intervals for whatever is covering at that moment.
 - **Why pause closes intervals (a deliberate trade-off, not an
