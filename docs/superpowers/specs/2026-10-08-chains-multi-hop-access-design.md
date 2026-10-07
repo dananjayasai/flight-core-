@@ -74,10 +74,19 @@ other `fgcore/los/*.py` module), holds a `ChainTracker` class tracking
 `CoverageTracker`, constructed once in `__init__`. Both are ticked from
 the exact same spot inside `_update_los_readings` — the `else` branch of
 the existing stale-telemetry check Coverage Figures of Merit's own final
-review added. `ChainTracker` has no `is_running` concept of its own:
-`MainWindow` already tracks that via `CoverageTracker`, and simply
-chooses whether to call `record_tick` or `pause` each tick, the same way
-it already chooses whether to call `CoverageTracker.record_tick` at all.
+review added. `ChainTracker` has no `is_running` concept of its own —
+unlike `CoverageTracker`, whose `record_tick` is already a no-op
+internally while stopped (so `MainWindow` calls it unconditionally every
+fresh tick without needing to check anything first). Since `ChainTracker`
+has no equivalent internal gate, `MainWindow` must check
+`self._coverage_tracker.is_running` itself before calling `ChainTracker.
+record_tick` in that same fresh-telemetry branch — without this explicit
+check, `ChainTracker` would start opening intervals from the moment
+telemetry starts flowing, even before the user ever presses **Start**,
+which would defeat the whole point of sharing that session control. No
+equivalent check is needed before `ChainTracker.pause()` calls (Stop,
+Disconnect, a stale tick) — `pause()` on an already-empty tracker is a
+safe no-op by construction (nothing is open to close).
 
 ## Semantics
 
@@ -185,10 +194,13 @@ non-goal above. Nothing is added to `MapMarker`, no new
   - `__init__`: construct `self._chain_tracker = ChainTracker()`
     alongside `self._coverage_tracker`.
   - `_update_los_readings`: in the existing stale-telemetry `if`/`else`,
-    call `self._chain_tracker.pause(now)` in the stale branch and
-    `self._chain_tracker.record_tick(covered_marker_ids, self.
-    _label_for_marker, now)` in the fresh branch, right alongside the
-    existing `CoverageTracker` calls. A new small `_label_for_marker(self,
+    call `self._chain_tracker.pause(now)` in the stale branch; in the
+    fresh branch, call `self._chain_tracker.record_tick(covered_marker_ids,
+    self._label_for_marker, now)` **only if `self._coverage_tracker.
+    is_running`** (see Architecture above for why this check is
+    necessary here but not before `CoverageTracker`'s own call), right
+    alongside the existing `CoverageTracker` calls. A new small
+    `_label_for_marker(self,
     marker_id: int) -> str` helper resolves the identity-or-name fallback
     described in Semantics.
   - `_on_coverage_stop_requested`/`_on_coverage_reset_requested`: extended
