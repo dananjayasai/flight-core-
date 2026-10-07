@@ -1617,6 +1617,22 @@ class MainWindow(QMainWindow):
         # guard). Without this explicit call, an interval open at the
         # moment of a Disconnect would sit open in memory forever.
         self._chain_tracker.pause(time.time())
+        # Neither pause() above nor the _coverage_last_tick_mono reset a
+        # few lines up actually update what's ON SCREEN - the only other
+        # call site for both refresh functions lives inside
+        # _update_los_readings's own aircraft-position guard, which never
+        # runs again once self._last_aircraft_position just went back to
+        # None. Without these two calls, the live readout and log table
+        # would keep showing whatever was last true indefinitely after a
+        # disconnect, even though the trackers' own internal data is
+        # already correctly paused/closed. Found by the final
+        # whole-branch review for Chains - and, while verifying it, the
+        # identical gap turned up for Coverage Figures of Merit's own
+        # readout too (a pre-existing bug from that earlier sub-project,
+        # not introduced here), fixed in the same breath since it's the
+        # same root cause at the same call site.
+        self._refresh_coverage_readout()
+        self._refresh_chain_readout()
         self._last_aircraft_on_ground = None
         self._last_aircraft_agl_ft = None
         self._last_aircraft_altitude_ft = None
