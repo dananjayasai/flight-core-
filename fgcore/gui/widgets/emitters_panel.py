@@ -491,6 +491,14 @@ class EmittersPanel(QWidget):
     # view_requested/stop_viewing_requested fired.
     airborne_emitter_view_requested = Signal(int)
     airborne_emitter_view_stop_requested = Signal()
+    # Coverage Figures of Merit (see docs/superpowers/specs/
+    # 2026-10-07-coverage-figures-of-merit-design.md) - this panel never
+    # tracks CoverageTracker's real state itself, only which signal its
+    # own toggle button should emit next; MainWindow is the only source
+    # of truth, pushed back via set_coverage_readout below.
+    coverage_start_requested = Signal()
+    coverage_stop_requested = Signal()
+    coverage_reset_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -510,6 +518,11 @@ class EmittersPanel(QWidget):
         # after constructing both - every "#" cell just shows a plain row
         # number until then.
         self._identity_registry: EmitterIdentityRegistry | None = None
+        # Purely local UI state: which signal the toggle button should
+        # emit next. MainWindow's set_coverage_readout call below is the
+        # only thing that ever changes this - this panel does not own or
+        # guess CoverageTracker's real running state.
+        self._coverage_is_running = False
 
         # -- FlightGear setup (needed once, for the airborne emitter
         # script) --------------------------------------------------------
@@ -665,9 +678,26 @@ class EmittersPanel(QWidget):
         cross_layout.addWidget(cross_hint)
         cross_layout.addWidget(self._cross_table)
 
+        # -- Coverage Figures of Merit - see docs/superpowers/specs/
+        # 2026-10-07-coverage-figures-of-merit-design.md. A live,
+        # manually start/stop/reset-controlled stat: fraction of flown
+        # time the SUT was detected by ANY emitter via ANY of radar/RWR/
+        # EOIR. Sits directly above the main table, same as the hint
+        # label above it.
+        self._coverage_toggle_btn = QPushButton("Start")
+        self._coverage_toggle_btn.clicked.connect(self._on_coverage_toggle_clicked)
+        self._coverage_reset_btn = QPushButton("Reset")
+        self._coverage_reset_btn.clicked.connect(self.coverage_reset_requested)
+        self._coverage_readout_label = QLabel("Covered: -- (not started)")
+        coverage_row = QHBoxLayout()
+        coverage_row.addWidget(self._coverage_toggle_btn)
+        coverage_row.addWidget(self._coverage_reset_btn)
+        coverage_row.addWidget(self._coverage_readout_label, stretch=1)
+
         layout = QVBoxLayout(self)
         layout.addWidget(setup_group)
         layout.addWidget(self._hint)
+        layout.addLayout(coverage_row)
         layout.addWidget(self._table)
         layout.addWidget(active_routes_group)
         layout.addWidget(cross_group)
@@ -700,6 +730,25 @@ class EmittersPanel(QWidget):
         module docstring for why one shared instance, not a color this
         panel would otherwise compute independently from map_view.py."""
         self._identity_registry = registry
+
+    # -- Coverage Figures of Merit ------------------------------------------
+
+    def _on_coverage_toggle_clicked(self) -> None:
+        if self._coverage_is_running:
+            self.coverage_stop_requested.emit()
+        else:
+            self.coverage_start_requested.emit()
+
+    def set_coverage_readout(self, text: str, is_running: bool) -> None:
+        """MainWindow calls this immediately after Start/Stop/Reset (not
+        waiting for the next 1Hz tick, so the button/label feel instant)
+        and once per LOS check thereafter. text is MainWindow's own
+        already-formatted readout, e.g. "Covered: 38% (4m 32s / 11m 58s)"
+        or "Covered: -- (not started)" - this panel does no formatting of
+        its own."""
+        self._coverage_is_running = is_running
+        self._coverage_readout_label.setText(text)
+        self._coverage_toggle_btn.setText("Stop" if is_running else "Start")
 
     def refresh(
         self, readings: list[EmitterReading], airborne_state: dict[int, dict] | None = None,
