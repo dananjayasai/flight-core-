@@ -1060,6 +1060,38 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     long range or through heavy haze, and that it reads near 0 for a
     target too small/dim to resolve even at close range (try the
     **Low-signature** signature preset for that last check).
+  **Coverage Figures of Merit** (session 81 - second of the three
+  follow-on sub-projects, see `PROGRESS_LOG.md`): a new **Start**/
+  **Reset** button pair and a readout label directly above the main
+  Emitters table - e.g. "Covered: 38% (4m 32s / 11m 58s)", or
+  "Covered: -- (not started)" before the first Start. A live, manually
+  controlled stat answering "how much of this flight was I detected by
+  *anything*" - "covered" means at least one emitter currently shows
+  **Detection %** >= 50%, **SUT RWR** = Yes, or **EOIR %** >= 50% (any
+  one of the three columns above counts). Not persisted - it's
+  per-session, in-memory only.
+  - **Start/Reset button**: click **Start** to begin accumulating;
+    click it again (now reading **Stop**) to pause - pausing freezes
+    the numbers but does NOT zero them, so **Start** again resumes
+    adding to the same total. **Reset** is the only way to zero it,
+    and works whether running or stopped.
+  - A FlightGear **Disconnect** (clicking it in this app) pauses
+    accumulation automatically - no extra step needed. A **silent
+    stall** (FlightGear crashes, closes, or telemetry just stops
+    arriving without you clicking Disconnect) also pauses it
+    automatically, after up to a ~3 second delay - found and fixed
+    during this sub-project's own final review, so a long stall
+    doesn't quietly inflate the total.
+  - **Not yet visually confirmed live** - same caveat as every other
+    detection feature above; verified only with real tests against the
+    actual tick method, not a live FlightGear session. **Please check
+    once:** Start it, fly near a configured emitter and confirm the
+    percentage/time climb roughly once a second, Stop and confirm it
+    freezes, Start again and confirm it resumes (not resets), Reset
+    and confirm it zeroes, and - the main thing this session's review
+    added - close FlightGear (or pull its network cable) without
+    clicking Disconnect here and confirm the total stops growing
+    within a few seconds rather than continuing to climb.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as

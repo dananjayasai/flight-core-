@@ -7,6 +7,69 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-07 (session 81) - Coverage Figures of Merit: a live flight-exposure stat on the Emitters tab, built via Subagent-Driven Development, caught a real telemetry-stall gap in its own final review
+
+**What this is**: the second of three follow-on sub-projects approved
+together after EOIR (EOIR shipped session 80; Chains/multi-hop access
+still to come). Not the heavier STK-style area/grid coverage heatmap -
+a narrower, flight-centric live stat: a single running percentage on
+the Emitters tab answering "over this flight, how much of the time was
+I detected by anything at all?" Reuses the three existing detection
+mechanisms (radar Detection %, SUT RWR, EOIR %) rather than adding a
+fourth physical model - "covered" means at least one emitter currently
+reads radar Pd>=0.5, SUT RWR=Yes, or EOIR Pd>=0.5 (reusing EOIR's own
+existing 0.5 threshold convention, not a new number).
+
+**New**: `fgcore/los/coverage.py` (`CoverageTracker` - a pure, Qt-free
+accumulator: `start()`/`stop()`/`reset()`/`record_tick(covered,
+elapsed_sec)`), a Start/Stop/Reset row + readout label on the Emitters
+tab (`emitters_panel.py`), and wiring into the existing 1Hz LOS-check
+loop (`main_window.py`). Start/Stop is pause/resume (Start continues
+the same total; only Reset zeroes it) - a deliberate choice, not the
+more common stopwatch-reset pattern.
+
+**Built via Subagent-Driven Development** (3 tasks, each with its own
+implementer + task review, worktree `worktree-coverage-figures-of-
+merit`, now merged to master). A real gap caught by the final
+whole-branch review (Important, fixed before merge): the design spec
+promised coverage "only accumulates while telemetry is actually
+flowing live," and an explicit Disconnect genuinely does pause it for
+free (the coverage tick sits inside the same aircraft-position guard
+`_update_los_readings` already had) - but a SILENT stall (FlightGear
+crashes, closes, or UDP just stops arriving, without the user ever
+clicking Disconnect) leaves the aircraft position frozen rather than
+`None`, so the tick kept running against that stale position
+indefinitely. None of the three tasks' own tests caught this because
+they all set the aircraft position by hand rather than simulating a
+stall - a reminder that "the tests pass" and "the stated guarantee
+holds" are different claims when a test fixture bypasses the exact
+mechanism a feature depends on. Fixed by reusing the app's own existing
+"Data Age" telemetry-freshness signal (`_last_sut_sample_received_at`,
+already computed for an existing readout, just never gated anything
+before this) with a new `_COVERAGE_STALE_DATA_AGE_SEC = 3.0s` threshold
+- stale or missing telemetry now resets the elapsed-time timestamp and
+skips the tick entirely, the same reset pattern already used for
+Start/Reset/Disconnect. Caught and fixed before merge, not shipped and
+patched later.
+
+Also found during the same review and corrected: the spec's own text
+had two factual errors (claiming `_update_los_readings` "returns
+immediately" with no aircraft position - it doesn't, it just skips one
+block and keeps running - and an outdated `set_coverage_readout(text:
+str)` signature that gained an `is_running` parameter during
+implementation). Both corrected in the spec directly, matching the
+EOIR sub-project's own precedent for keeping these documents an
+accurate historical record rather than silently going stale.
+
+**Not yet visually confirmed live** - same standing caveat as every
+other sub-project this session: the accumulator logic, the UI wiring,
+and the stale-telemetry gate are all verified exact through direct
+code review and real tick-method tests, but nobody has watched the
+Start/Stop/Reset buttons and readout behave correctly against a real
+running (and then stalled) FlightGear session yet.
+
+---
+
 ## 2026-10-06 (session 80) - EOIR (electro-optical/infrared) detection: third detection modality, built via Subagent-Driven Development, caught and fixed a real formula bug in my own research before shipping
 
 **What this is**: a third, physically distinct detection mechanism
