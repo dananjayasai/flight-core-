@@ -86,13 +86,31 @@ other per-session dicts (`self._sut_detection_by_marker_id`, etc.).
   0.5`) rather than introducing a second threshold value — the first
   real modeling choice in this spec, flagged here rather than buried in
   code.
-- **Disconnects pause automatically, for free.** `_update_los_readings`
-  already returns immediately when there's no live aircraft
-  position/altitude. Since `record_tick` is only ever called from
-  inside that same per-marker loop, a FlightGear disconnect means no
-  tick fires at all — elapsed time simply stops advancing without any
-  extra guard code. This is a direct consequence of the architecture
-  above, not a separate feature to build.
+- **An explicit Disconnect pauses automatically, for free — but a silent
+  stall does not, and needs its own guard.** `_update_los_readings`
+  does **not** return immediately when there's no live aircraft
+  position/altitude (a correction to this spec's original wording,
+  made during the final whole-branch review) — it skips the SUT-vs-
+  emitter block that `record_tick` lives inside, but the method keeps
+  running past it (the emitter-vs-emitter loop still executes). Since
+  `self._last_aircraft_position` is only ever reset to `None` inside
+  `_disconnect()` (a user-initiated action), an explicit Disconnect
+  does make the SUT-vs-emitter block — and therefore the coverage
+  tick — stop firing entirely, with no extra code. **But** a stall
+  where FlightGear crashes, is closed, or UDP telemetry simply stops
+  arriving *without* the user clicking Disconnect leaves
+  `self._last_aircraft_position` frozen at its last real value
+  forever — the guard above stays satisfied, and coverage would keep
+  accumulating time against that stale, frozen position indefinitely.
+  This was caught by the final whole-branch review and fixed with an
+  explicit freshness check (`_COVERAGE_STALE_DATA_AGE_SEC = 3.0s`,
+  reusing the existing `_last_sut_sample_received_at` wall-clock
+  timestamp the app's own "Data Age" readout already computes): the
+  coverage tick now resets `self._coverage_last_tick_mono` to `None`
+  and skips `record_tick` whenever that timestamp is missing or more
+  than 3 seconds old, exactly mirroring the Start/Reset/Disconnect
+  reset pattern elsewhere in this spec. See `fgcore/gui/main_window.py`'s
+  `_update_los_readings` for the actual shipped guard.
 - **Start/Stop is pause/resume, not a stopwatch reset.** Stop freezes
   the displayed numbers (and `record_tick` becomes a no-op). Start
   resumes adding to the same total. A separate explicit Reset is the
@@ -121,11 +139,17 @@ cross-session identity to give it.
     mirrors this project's existing panel→`MainWindow` signal
     convention (e.g. `map_panel.py`'s `emitter_added_requested`).
   - A **Reset** `QPushButton`, emitting `coverage_reset_requested`.
-  - A `QLabel` readout, a new `set_coverage_readout(text: str)` method
-    on the panel (mirrors `RwrScopePanel.set_active_octants`'s own
-    "panel exposes a plain setter, MainWindow decides when to call it"
-    shape) — e.g. `"Covered: 38% (4m 32s / 11m 58s)"`, or
-    `"Covered: -- (not started)"` before the first Start.
+  - A `QLabel` readout, a new `set_coverage_readout(text: str, is_running:
+    bool) -> None` method on the panel (mirrors `RwrScopePanel.
+    set_active_octants`'s own "panel exposes a plain setter, MainWindow
+    decides when to call it" shape) — e.g. `"Covered: 38% (4m 32s /
+    11m 58s)"`, or `"Covered: -- (not started)"` before the first
+    Start. `is_running` was added during implementation (not in this
+    spec's original text): the panel never tracks `CoverageTracker`'s
+    real running state itself, only which signal its own toggle button
+    emits next, so it needs this to flip the button's own "Start"/
+    "Stop" label — `MainWindow` remains the only source of truth,
+    pushed down through this same call.
 - **`fgcore/gui/main_window.py`**:
   - `__init__`: construct `self._coverage_tracker = CoverageTracker()`
     and `self._coverage_last_tick_mono: float | None = None`; connect
