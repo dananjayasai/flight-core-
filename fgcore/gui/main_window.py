@@ -208,6 +208,16 @@ _CROSS_REFERENCE_REFRESH_INTERVAL_SEC = 1.0
 # human (or the 3D view's own colored lines) from updating faster than
 # once a second.
 _LOS_CHECK_INTERVAL_SEC = 1.0
+# How stale self._last_sut_sample_received_at (set in _on_sample, wall-
+# clock time.time()) can get before the Coverage Figures of Merit tick
+# in _update_los_readings treats telemetry as having stalled rather than
+# genuinely flowing - see that method's own comment for why this exists:
+# a FlightGear crash/close without the user clicking Disconnect leaves
+# self._last_aircraft_position frozen forever, and without this check
+# coverage would keep accumulating time against that frozen, increasingly
+# wrong position. 3.0s is comfortably above normal 10Hz-packet jitter
+# while still catching a real stall within a few LOS-check ticks.
+_COVERAGE_STALE_DATA_AGE_SEC = 3.0
 # Used as an emitter's absolute height (meters, MSL-ish) when it sits
 # outside real terrain coverage - matches architecture.md's own "STK
 # simple mode" (flat ground at the facility's own altitude): mast_height_
@@ -2843,18 +2853,37 @@ class MainWindow(QMainWindow):
             # that's what makes a FlightGear disconnect pause
             # accumulation for free, since no tick reaches here at all
             # once self._last_aircraft_position goes back to None (see
-            # _disconnect).
-            sut_covered = any(
-                (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
-                or self._sut_rwr_by_marker_id.get(marker.id, False)
-                or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
-                for marker in self._emitter_markers
-                if marker.id is not None
+            # _disconnect). That guard alone isn't enough, though: a
+            # stall WITHOUT an explicit Disconnect (FlightGear crashed/
+            # closed, UDP just stopped) leaves self._last_aircraft_position
+            # frozen rather than None, so this tick would otherwise keep
+            # running against a stale position forever. Reusing the same
+            # freshness signal the existing "Data Age" readout already
+            # computes (_refresh_sut_latency_display) - wall-clock
+            # time.time(), since received_at is itself wall-clock, not
+            # time.monotonic() like self._coverage_last_tick_mono is.
+            telemetry_is_stale = (
+                self._last_sut_sample_received_at is None
+                or time.time() - self._last_sut_sample_received_at > _COVERAGE_STALE_DATA_AGE_SEC
             )
-            now = time.monotonic()
-            elapsed_sec = 0.0 if self._coverage_last_tick_mono is None else now - self._coverage_last_tick_mono
-            self._coverage_tracker.record_tick(sut_covered, elapsed_sec)
-            self._coverage_last_tick_mono = now
+            if telemetry_is_stale:
+                # Same reasoning as _on_coverage_start_requested/
+                # _on_coverage_reset_requested/_disconnect's own resets:
+                # the next FRESH tick must contribute 0.0 elapsed, not a
+                # gap measured back through however long the stall lasted.
+                self._coverage_last_tick_mono = None
+            else:
+                sut_covered = any(
+                    (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                    or self._sut_rwr_by_marker_id.get(marker.id, False)
+                    or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                    for marker in self._emitter_markers
+                    if marker.id is not None
+                )
+                now = time.monotonic()
+                elapsed_sec = 0.0 if self._coverage_last_tick_mono is None else now - self._coverage_last_tick_mono
+                self._coverage_tracker.record_tick(sut_covered, elapsed_sec)
+                self._coverage_last_tick_mono = now
             self._refresh_coverage_readout()
 
         for i, marker_a in enumerate(self._emitter_markers):
