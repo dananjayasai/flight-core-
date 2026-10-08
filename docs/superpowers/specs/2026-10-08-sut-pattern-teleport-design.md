@@ -96,21 +96,43 @@ dict gains a `"teleport": bool` key.
 this through unchanged — `params["teleport"]` simply rides along with
 every other param already flowing to `_on_pattern_fly_with_sut_requested`.
 
-`_on_pattern_fly_with_sut_requested`: after building `self._sut_pattern`
-(unchanged), if `params.get("teleport")`:
-- Call `self._autopilot.reposition_aircraft(start_lat, start_lon,
-  params["altitude_ft"], start_heading_deg, params["speed_kt"])`.
-- Per the approved "exact match" design choice, the aircraft lands
-  exactly on the pattern's own start state — there is no gap for the
-  existing capture-phase logic to close, so nothing else in
-  `_update_sut_pattern_guidance` needs special-casing: the dict's own
-  `"last_lat"`/`"last_lon"` already default to the aircraft's current
-  position when known (see that dict's own existing comment) — with a
-  teleport, "current position" and "pattern start" become the same
-  point, so this falls out of the existing logic for free rather than
-  needing a new code path.
+`_on_pattern_fly_with_sut_requested`: **one real wrinkle, caught while
+working out the exact wiring** — the telnet write `reposition_aircraft`
+queues is asynchronous (runs on `AutopilotController`'s own worker
+thread); it has not reached FlightGear yet, let alone been reflected
+back in a telemetry sample, at the moment `self._sut_pattern` gets
+built. `self._last_aircraft_position` at that instant is still the
+**pre-teleport** position — so the dict's existing default
+(`(self._last_aircraft_position or (start_lat, start_lon))`) would
+seed `"last_lat"`/`"last_lon"` with stale, wrong-side-of-the-map data
+for a teleport specifically, not "fall out for free" as originally
+assumed here. The fix is a one-line override, not a new code path:
+when `params.get("teleport")` is true, seed `"last_lat"`/`"last_lon"`
+directly from `start_lat`/`start_lon` instead of consulting
+`self._last_aircraft_position` at all — since the aircraft is *about*
+to be placed exactly there, this is simply the correct value to assume
+up front, matching what the real position will shortly become anyway.
+Concretely:
+```python
+if params.get("teleport"):
+    last_lat, last_lon = start_lat, start_lon
+else:
+    last_lat, last_lon = self._last_aircraft_position or (start_lat, start_lon)
+```
+used for the dict's `"last_lat"`/`"last_lon"` entries in both cases
+(the non-teleport branch is exactly today's existing expression,
+unchanged in behavior — just refactored so both branches share one
+shape). Then, after the dict is built:
+- If `params.get("teleport")`: call `self._autopilot.reposition_aircraft
+  (start_lat, start_lon, params["altitude_ft"], start_heading_deg,
+  params["speed_kt"])`. With the `last_lat`/`last_lon` fix above, the
+  aircraft is already assumed to be exactly on the pattern's own start
+  state — there is no gap for the existing capture-phase logic to
+  close, and nothing else in `_update_sut_pattern_guidance` needs
+  special-casing beyond that one seed value.
 - Not called at all when the checkbox is unchecked — today's exact
-  fly-over-and-intercept behavior is completely unchanged in that case.
+  fly-over-and-intercept behavior, including its own existing
+  `last_lat`/`last_lon` seeding, is completely unchanged in that case.
 
 ### The pattern-start marker
 
