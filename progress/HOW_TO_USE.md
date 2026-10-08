@@ -604,15 +604,25 @@ selected** - a compact transport bar (only live once a session is loaded):
     Main Aircraft (SUT) branch only (session 83), this dialog also
     offers a **Teleport aircraft to start** checkbox - instead of
     flying/taxiing over to the pattern's own start point and letting
-    pursuit guidance capture it, the real aircraft is placed there
-    instantly (position, altitude, heading, and speed all set directly)
-    the moment the pattern starts. Unchecked by default; a brand-new
-    airborne emitter has no real flight dynamics to teleport, so it
-    never offers this option. Every SUT pattern, teleported or not,
-    also drops a small distinctive flag marker on the map at the
-    pattern's own start point - a fixed reference point, separate from
-    the aircraft's own live position marker, that stays until **Stop
-    SUT Pattern** is pressed.
+    pursuit guidance capture it, the real aircraft's position,
+    altitude, heading, and speed are all set directly the moment the
+    pattern starts. The status bar briefly reads "Teleporting to
+    *pattern* pattern start..." for up to a few seconds right
+    afterward (session 83's own final review found and fixed a real
+    bug here: telemetry keeps arriving faster than the teleport
+    reaches FlightGear, so pattern tracking deliberately ignores every
+    sample until the aircraft is actually confirmed at the start point
+    - or falls back to normal tracking from wherever it really is if
+    that confirmation never arrives within a few seconds). Unchecked
+    by default; a brand-new airborne emitter has no real flight
+    dynamics to teleport, so it never offers this option. Every SUT
+    pattern, teleported or not, also drops a small distinctive flag
+    marker on the map at the pattern's own start point - a fixed
+    reference point, separate from the aircraft's own live position
+    marker. It's cleared whenever the SUT pattern ends, by any path
+    (the explicit **Stop SUT Pattern** button, a non-repeating pattern
+    finishing its one pass naturally, or starting a plain Fly-To
+    waypoint target instead) - not only the explicit Stop button.
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to

@@ -196,10 +196,26 @@ button).
 
 No new persisted data model. `params["teleport"]` is an ordinary,
 transient dict key living only as long as the one `_on_pattern_context_
-requested` call that builds it — nothing is saved to settings, the
-database, or `self._sut_pattern`'s own dict (which has no need to
-remember whether a teleport happened; once the aircraft is on the
-path, it's on the path, same as if it got there by flying).
+requested` call that builds it — nothing is saved to settings or the
+database.
+
+**Correction (added during the final whole-branch review):** the
+original text above also claimed nothing needed to remember whether a
+teleport happened, "once the aircraft is on the path, it's on the path,
+same as if it got there by flying" — this turned out to be false. The
+telnet reposition write is asynchronous, so several telemetry samples
+still carrying the aircraft's PRE-teleport position reliably arrive
+before the real teleport lands, and `_update_sut_pattern_guidance` has
+no other way to tell those apart from genuine route-tracking data. The
+shipped code DOES remember this: `self._sut_pattern` carries a
+`"teleport_pending"` flag (plus a `"teleport_deadline"` timeout) so the
+guidance tick can ignore stale samples entirely until the real arrival
+is confirmed. See `fgcore/gui/main_window.py`'s `_update_sut_pattern_
+guidance` for the actual shipped mechanism, and `params["teleport"]`
+itself also ends up riding inside `self._sut_pattern["pattern_params"]`
+(via `dict(params)`) alongside everything else — harmless, since
+nothing reads it back out from there, but the original claim that
+nothing teleport-related would be stored was incomplete.
 
 ## Integration points (UI)
 

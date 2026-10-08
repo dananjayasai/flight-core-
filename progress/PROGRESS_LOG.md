@@ -59,13 +59,61 @@ requested`) against a real `AutopilotController` with
 needed to verify what gets queued and with what arguments) - not a
 reimplementation of the logic under test.
 
+**The final whole-branch review (opus) found and fixed two real,
+deeper bugs the four task-level reviews structurally couldn't see -
+caught by actually simulating the lifecycle, not just reading code**:
+
+1. **(Critical) Stale pre-teleport telemetry defeated the whole
+   feature.** `reposition_aircraft`'s telnet write only *queues* a
+   command - it takes a real ~0.3-0.4s round trip to actually reach
+   FlightGear, while telemetry keeps arriving at 10Hz in the
+   meantime. `_update_sut_pattern_guidance` had no awareness of this:
+   it would process those still-stale samples as if they were real
+   route-tracking data, overwriting the correctly-seeded start-point
+   position, caching a capture-phase tangent point from the aircraft's
+   OLD (pre-teleport) location, and corrupting lap-wrap tracking. In
+   the worst case a one-pass pattern got falsely marked "complete" and
+   cleared on the very first post-teleport tick; otherwise the
+   aircraft got steered toward a tangent point computed from where it
+   used to be, not where it actually now is. Fixed with a new
+   `"teleport_pending"` flag (plus a timeout deadline, in case the
+   teleport never lands): `_update_sut_pattern_guidance` now ignores
+   every sample entirely - no state touched at all - until the real
+   telemetry confirms the aircraft has actually arrived near the
+   pattern's start point, or the deadline expires and it falls back to
+   normal tracking from wherever the aircraft genuinely is. The status
+   bar shows "Teleporting to *pattern* pattern start..." during this
+   window.
+2. **(Important) A nested `batch()` call silently broke the outer
+   batch it was nested inside.** `AutopilotController._run` already
+   wraps a burst of pending commands in one shared `client.batch()`;
+   `reposition_aircraft`'s own action closure also opened its own
+   nested `batch()`. `TelnetPropertyClient.batch()`'s own suppression
+   flag was a plain, non-reentrant bool, so the inner block's exit
+   prematurely ended the OUTER batch's suppression too - every
+   remaining command in that burst (Speed Hold/Altitude Hold
+   engagement, right after a teleport) then paid its own full telnet
+   round-trip delay instead of sharing the outer batch's single one,
+   adding roughly 1-3 seconds of the aircraft flying the new teleported
+   state on its OLD throttle/autopilot modes. Fixed by making `batch()`
+   reentrant - only the outermost call actually ends suppression and
+   drains.
+
+Both were independently reproduced (one via real simulation scripts,
+one via a real client object) before being accepted, and independently
+re-verified by a scoped re-review after the fix - not accepted on
+either agent's word alone.
+
 **Not yet visually confirmed live** - same standing caveat as every
-recent sub-project: right-click the map, choose a pattern kind under
-"Main Aircraft (SUT)", check "Teleport aircraft to start", and watch
-whether the real aircraft snaps cleanly to the start point (vs.
-snapping violently, tumbling, or not moving at all) still needs an
-actual FlightGear session to confirm, as does the start-marker flag's
-on-screen position and its disappearance on Stop SUT Pattern.
+recent sub-project, now the single most important one to actually
+check given what the final review found: right-click the map, choose
+a pattern kind under "Main Aircraft (SUT)", check "Teleport aircraft
+to start", and watch whether the real aircraft snaps cleanly to the
+start point (vs. snapping violently, tumbling, or not moving at all),
+whether the "Teleporting..." status actually clears within a couple
+of seconds instead of hanging, and whether the start-marker flag's
+on-screen position and its disappearance on every pattern-ending path
+(not only Stop SUT Pattern) look right.
 
 ---
 
