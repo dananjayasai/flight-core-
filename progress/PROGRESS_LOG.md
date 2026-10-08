@@ -7,6 +7,81 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-08 (session 82) - Chains (multi-hop access): live custody tracking + export on the Emitters tab, built via Subagent-Driven Development - the third and final of the three approved follow-on sub-projects, caught a real display-staleness bug in its own final review (and an identical twin bug in the already-shipped Coverage Figures of Merit)
+
+**What this is**: the third and final of three follow-on sub-projects
+approved together after EOIR (session 80) and Coverage Figures of
+Merit (session 81). Not the general STK-style relay/graph-reachability
+feature between arbitrary emitters - the narrower, SUT-handoff-
+tracking version: which specific emitter(s) have custody of the SUT
+right now, and did custody ever hand off cleanly, or was there a real
+gap with nobody watching. Reuses the exact same three-mechanism
+"covered" check Coverage Figures of Merit already computes (radar
+Detection % >= 0.5, SUT RWR = Yes, or EOIR % >= 0.5) - no new detection
+physics - and shares that same feature's existing Start/Stop/Reset
+session rather than adding a second set of controls.
+
+**New**: `fgcore/los/coverage.py`'s sibling, `fgcore/los/chains.py`
+(`ChainTracker`/`ChainEvent` - a pure, Qt-free interval tracker: each
+covering emitter gets its own open/close time interval, plus a
+synthetic "GAP" interval open exactly when nobody covers the SUT), a
+live readout + a small log table on the Emitters tab, and an "Export
+Chain Log..." button writing the current in-memory log to Excel/CSV
+(following the existing `LoggingPanel` export convention - the panel
+opens the save dialog, `MainWindow` writes the file - not routed
+through the database-backed `exporters.py` machinery, since this
+feature, like Coverage Figures of Merit, is deliberately in-memory
+only).
+
+**Built via Subagent-Driven Development** (4 tasks, worktree
+`worktree-chains-multi-hop-access`, now merged to master). Two real
+test-script defects caught and fixed (test-only, zero implementation
+changes) during execution - the same "verify before trusting a
+subagent's count" discipline from every other sub-project this
+session: Task 1's own test undercounted one marker's closed-interval
+total by one (hand-traced the real timeline to confirm the
+implementation was right, the test was wrong); Task 4's own test
+expected an exported blank cell to read back as `""` after an
+openpyxl save/load round-trip, but openpyxl itself normalizes an empty
+string to `None` on save (independently reproduced via a standalone
+script before ruling, not just trusted from the implementer's report).
+
+**The real finding, caught by the final whole-branch review and
+reproduced with a real script**: `_disconnect()` correctly paused the
+chain tracker's data (closing every open custody interval) but never
+refreshed what was actually ON SCREEN - so the live readout and log
+table kept showing the stale pre-disconnect state ("Covered by: E1")
+indefinitely after a disconnect, even though the tracker's own
+internal state was already correct. The only other place that
+refresh gets called lives inside `_update_los_readings`'s own
+aircraft-position guard, which never runs again once
+`_last_aircraft_position` goes back to `None` on disconnect - the
+exact same reason `_disconnect` needed its own direct `pause()` call
+in the first place, just for the *display* side this time, not the
+data side. **While verifying this, an identical, pre-existing twin bug
+turned up in the separate, already-shipped Coverage Figures of Merit
+feature** - its own readout was never refreshed on disconnect either,
+for the exact same reason. Both fixed together in one dispatch, since
+it's the same root cause at the same call site in the same method.
+Caught and fixed before merge, not shipped and patched later - and a
+reminder that a tracker's own internal correctness and what's actually
+rendered on screen are two different claims that need two different
+checks.
+
+**Not yet visually confirmed live** - same standing caveat as every
+other sub-project this session: the accumulator logic, the UI wiring,
+the export, and the disconnect-refresh fix are all verified exact
+through direct code review and real tick/handler-method tests, but
+nobody has watched the live readout correctly name a specific emitter,
+show a GAP, or survive a real disconnect/reconnect against an actual
+running FlightGear session yet.
+
+**This closes out the three-part follow-on roadmap approved earlier
+this session** (EOIR, Coverage Figures of Merit, Chains) - no further
+sub-project is implied after this one without further direction.
+
+---
+
 ## 2026-10-07 (session 81) - Coverage Figures of Merit: a live flight-exposure stat on the Emitters tab, built via Subagent-Driven Development, caught a real telemetry-stall gap in its own final review
 
 **What this is**: the second of three follow-on sub-projects approved

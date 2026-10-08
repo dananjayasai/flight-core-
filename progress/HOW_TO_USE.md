@@ -1092,6 +1092,44 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     added - close FlightGear (or pull its network cable) without
     clicking Disconnect here and confirm the total stops growing
     within a few seconds rather than continuing to climb.
+  **Chain Log (SUT Custody)** (session 82 - third and final of the three
+  follow-on sub-projects, see `PROGRESS_LOG.md`): a new group box below
+  the Active Routes table, sharing the **Start**/**Stop**/**Reset**
+  buttons above - this is the same session as Coverage Figures of
+  Merit, just a different view of it. Answers a different question
+  than the percentage above: not "how much of the time was I covered,"
+  but "which *specific* emitter(s) have me right now, and did custody
+  ever hand off cleanly?"
+  - **Live readout**: "Covered by: E1, E3" (every emitter currently
+    covering you, by name - lists more than one if several cover you
+    at once), "GAP - no coverage" (nobody currently covers you), or
+    "-- (not started)".
+  - **Log table**: one row per interval, most recent first - which
+    emitter (or "GAP"), when it started, when it ended (blank while
+    still ongoing - its Duration keeps counting up live), and how
+    long it lasted. A static/marine/ship emitter shows its plain name
+    here (it has no "E#" label, but can still cover you via radar).
+  - **Export Chain Log...** button: saves the current log to Excel or
+    CSV (pick the file type in the save dialog) for offline review.
+  - **A pause (Stop, Disconnect, or the same silent-stall detection
+    Coverage Figures of Merit uses) closes every currently-open row**
+    rather than leaving it open across the gap - so if the SAME
+    emitter is still covering you when you resume, you'll see TWO
+    separate rows for it (one ending at the pause, one starting at the
+    resume) rather than one continuous one. This is intentional - it
+    keeps every row's own duration honest about what was actually
+    observed, at the cost of looking "split" across a pause.
+  - **Not yet visually confirmed live** - same caveat as every other
+    detection feature above. **Please check once:** fly near one
+    configured emitter and confirm the readout names it correctly;
+    with two emitters covering at once, confirm both are listed;
+    fly out of range of all of them and confirm a GAP row appears;
+    Stop/Start/Reset and confirm the log behaves as described above;
+    and confirm a Disconnect (or closing FlightGear outright) freezes
+    the readout at a sensible state instead of leaving it stuck
+    showing whoever covered you last - this exact bug was found and
+    fixed during this sub-project's own final review, so it's worth
+    specifically re-checking live.
 - **Double-click an Airborne Emitter row** to open its control dialog -
   stays open and keeps updating live, doesn't block the rest of the app:
   - **Manual**: Latitude/Longitude/Altitude/Heading/Speed + Apply, same as
