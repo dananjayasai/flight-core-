@@ -22,6 +22,53 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
 
+# 1 knot = 1.68781 ft/s - the real aircraft's velocity properties below
+# are body-axis feet/second, not knots.
+_KT_TO_FPS = 1.68781
+
+
+def _reposition_sut_action(
+    client: TelnetPropertyClient, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+) -> None:
+    """The actual property-write sequence for AutopilotController.
+    reposition_aircraft, extracted to a free function so it can be
+    tested directly against a fake client object without needing a
+    real telnet connection/worker thread - unlike most of this
+    controller's other property writes, the exact property set, the
+    freeze/unfreeze bookending, and the kt->ft/s unit conversion all
+    need to be exactly right here, not just "probably fine" (see the
+    design spec's own Known Limitations on why this specifically needs
+    live verification before being trusted).
+
+    Freezes /sim/freeze/position before writing and unfreezes it after,
+    inside one batch() block, so the whole sequence reaches FlightGear
+    as one fast burst (see TelnetPropertyClient.batch's own docstring)
+    rather than several seconds of individual round trips. The real
+    aircraft's JSBSim-driven position/orientation/velocity are
+    continuously recomputed every frame while running - writing to them
+    unfrozen risks the FDM overwriting the write on its very next
+    integration step (unlike an airborne emitter, which has no real
+    flight dynamics fighting the write - its position always just
+    sticks immediately). Pitch/roll are leveled to 0 and sideslip/climb
+    to 0 - this assumes a level pattern start, matching the "exact
+    match" design choice (position, altitude, heading, AND speed all
+    set to the pattern's own start state, so there's no gap for the
+    existing capture-phase guidance logic to close)."""
+    with client.batch():
+        client.set("/sim/freeze/position", True)
+        client.set("/position/latitude-deg", lat)
+        client.set("/position/longitude-deg", lon)
+        client.set("/position/altitude-ft", altitude_ft)
+        client.set("/orientation/heading-deg", heading_deg)
+        client.set("/orientation/pitch-deg", 0.0)
+        client.set("/orientation/roll-deg", 0.0)
+        client.set("/velocities/uBody-fps", speed_kt * _KT_TO_FPS)
+        client.set("/velocities/vBody-fps", 0.0)
+        client.set("/velocities/wBody-fps", 0.0)
+        client.set("/velocities/vertical-speed-fps", 0.0)
+        client.set("/sim/freeze/position", False)
+
+
 HEADING_LOCK_PATH = "/autopilot/locks/heading"
 HEADING_BUG_PATH = "/autopilot/settings/heading-bug-deg"
 ALTITUDE_LOCK_PATH = "/autopilot/locks/altitude"
@@ -395,6 +442,24 @@ class AutopilotController(QObject):
     def set_route_active(self, active: bool) -> None:
         self._submit(
             lambda client: client.set(ROUTE_MANAGER_ACTIVE_PATH, "1" if active else "0"), "route_active"
+        )
+
+    # -- main aircraft (SUT) reposition --------------------------------------
+
+    def reposition_aircraft(
+        self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+    ) -> None:
+        """Instantly places the real, live FlightGear-simulated main
+        aircraft at the given position/altitude/heading/speed - used by
+        the map's "Fly Pattern Here" Teleport option so testing a
+        pattern doesn't require actually flying/taxiing there first.
+        See _reposition_sut_action's own docstring for the actual
+        property sequence and why it needs a freeze/unfreeze bracket
+        (unlike this class's airborne-emitter position writes, which
+        never need one)."""
+        self._submit(
+            lambda client: _reposition_sut_action(client, lat, lon, altitude_ft, heading_deg, speed_kt),
+            "reposition_sut",
         )
 
     # -- airborne emitters ---------------------------------------------------
