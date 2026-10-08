@@ -330,7 +330,7 @@ class MapPatternParamsDialog(QDialog):
     the shared defaults), for whichever kind was actually right-clicked.
     Center lat/lon comes from the click itself, not asked here."""
 
-    def __init__(self, kind: str, initial: dict | None = None, parent=None):
+    def __init__(self, kind: str, initial: dict | None = None, parent=None, *, fly_with_sut: bool = False):
         super().__init__(parent)
         self._kind = kind
         title = PATTERN_KIND_TITLES[kind]
@@ -344,12 +344,31 @@ class MapPatternParamsDialog(QDialog):
         self.repeat_checkbox.setChecked(bool(initial.get("repeat", True)))
         self.repeat_checkbox.setToolTip("Repeat the pattern indefinitely, or fly it once and stop.")
 
+        # Only meaningful for the main aircraft (SUT) - a new airborne
+        # emitter has no real flight dynamics to teleport in the first
+        # place; its position is just wherever this dialog's own center
+        # point already says. See docs/superpowers/specs/2026-10-08-sut-
+        # pattern-teleport-design.md.
+        if fly_with_sut:
+            self.teleport_checkbox = QCheckBox("Teleport aircraft to start")
+            self.teleport_checkbox.setChecked(bool(initial.get("teleport", False)))
+            self.teleport_checkbox.setToolTip(
+                "Instantly place the aircraft at this pattern's own start "
+                "position, altitude, heading, and speed, instead of "
+                "flying over and intercepting it from wherever it "
+                "currently is."
+            )
+        else:
+            self.teleport_checkbox = None
+
         form = QFormLayout()
         for _key, label, spin in self._dimension_fields:
             form.addRow(label, spin)
         form.addRow("Height / altitude (ft):", self.altitude_spin)
         form.addRow("Speed (kt):", self.speed_spin)
         form.addRow("Repeat:", self.repeat_checkbox)
+        if self.teleport_checkbox is not None:
+            form.addRow("", self.teleport_checkbox)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -362,12 +381,13 @@ class MapPatternParamsDialog(QDialog):
     def dimensions(self) -> dict:
         """Just the size/shape fields (params still needs center_lat/lon
         merged in by the caller, same as DEFAULT_PATTERN_DIMENSIONS[kind]
-        already required) plus altitude/speed/repeat."""
+        already required) plus altitude/speed/repeat/teleport."""
         return {
             **{key: spin.value() for key, _label, spin in self._dimension_fields},
             "altitude_ft": self.altitude_spin.value(),
             "speed_kt": self.speed_spin.value(),
             "repeat": self.repeat_checkbox.isChecked(),
+            "teleport": self.teleport_checkbox.isChecked() if self.teleport_checkbox is not None else False,
         }
 
 
