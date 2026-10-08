@@ -134,6 +134,31 @@ shape). Then, after the dict is built:
   fly-over-and-intercept behavior, including its own existing
   `last_lat`/`last_lon` seeding, is completely unchanged in that case.
 
+**A second, analogous wrinkle in the same function, further down**:
+the existing Speed Hold engagement gate (`engaging_speed_hold =
+current_groundspeed_kt is None or current_groundspeed_kt <
+_SUT_PATTERN_STATIONARY_SPEED_KT`, where `current_groundspeed_kt =
+self._last_aircraft_groundspeed_kt`) exists specifically to avoid
+yanking the throttle on an aircraft that's already stably flying at
+some other real speed. That reasoning doesn't apply after a teleport
+— `self._last_aircraft_groundspeed_kt` there is still the **pre-teleport**
+speed (same staleness source as the position above), and the real
+velocity has just been set directly to `params["speed_kt"]` via
+`reposition_aircraft`'s own velocity write. If the pre-teleport speed
+happened to be above `_SUT_PATTERN_STATIONARY_SPEED_KT` (e.g. the
+aircraft was cruising fast before the teleport), `engaging_speed_hold`
+would evaluate `False` and leave the throttle unmanaged — at whatever
+power setting it had *before* the teleport, which would then fight to
+re-accelerate the aircraft away from the speed the teleport just set.
+Fix: when `params.get("teleport")` is true, `engaging_speed_hold` is
+unconditionally `True` — a teleport is exactly the "this aircraft is
+not already stably flying something else" case the existing gate's
+own reasoning describes, just arrived at a different way than genuinely
+sitting stationary. The line just below it,
+`feasibility_speed_kt = params["speed_kt"] if engaging_speed_hold else
+current_groundspeed_kt`, needs no separate change — it already reads
+correctly (`params["speed_kt"]`) once `engaging_speed_hold` is `True`.
+
 ### The pattern-start marker
 
 `MapView` (`fgcore/gui/widgets/map_view.py`) gains `set_sut_pattern_start
