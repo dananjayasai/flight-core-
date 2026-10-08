@@ -327,6 +327,21 @@ _SUT_PATTERN_LOOKAHEAD_SEC = 10.0
 # correctly at whatever real speed the aircraft actually has, with no
 # need to match the pattern's own configured speed at all.
 _SUT_PATTERN_STATIONARY_SPEED_KT = 20.0
+# How close (km) the real aircraft must get to a teleported pattern's
+# own start point before _update_sut_pattern_guidance trusts telemetry
+# again - see _on_pattern_fly_with_sut_requested's own "teleport_pending"
+# comment. reposition_aircraft's telnet write is asynchronous, so
+# several STALE telemetry samples (10Hz - far cheaper than one ~0.3-0.4s
+# telnet round trip) carrying the pre-teleport position normally arrive
+# and would otherwise get processed as real route-tracking data before
+# the real teleport lands.
+_SUT_PATTERN_TELEPORT_ARRIVAL_KM = 0.1
+# How long to wait for a teleport to land before giving up and falling
+# back to normal capture-phase tracking from wherever the aircraft
+# actually is - comfortably above the telnet layer's own real
+# per-command latency, so one merely-slow round trip isn't mistaken for
+# "it never landed".
+_SUT_PATTERN_TELEPORT_TIMEOUT_SEC = 5.0
 
 # Weight-on-wheels can flip false at a mere ~7-8 ft AGL and stay there for
 # several seconds on a marginal bounce right at the edge of flying speed
@@ -3543,6 +3558,13 @@ class MainWindow(QMainWindow):
             # wrapping backward is what tells the tracker "this segment
             # just finished, move to the next one".
             "current_segment_along_km": 0.0,
+            # Only True when teleporting - see _update_sut_pattern_
+            # guidance's own comment for why stale pre-teleport telemetry
+            # samples must be completely ignored (not just given a
+            # correctly-seeded last_lat/last_lon to diff against) until
+            # the real teleport has actually landed.
+            "teleport_pending": teleporting,
+            "teleport_deadline": time.time() + _SUT_PATTERN_TELEPORT_TIMEOUT_SEC if teleporting else None,
         }
         # Heading Bug mode (_engage_fly_to_heading, every tick above) only
         # ever commands roll/heading - it never touches throttle, same as
@@ -3716,6 +3738,35 @@ class MainWindow(QMainWindow):
         length anyway), while a non-repeating pattern's completion is
         still answered from real position, not raw odometry."""
         pattern = self._sut_pattern
+        if pattern.get("teleport_pending"):
+            close_enough = haversine_distance_km(
+                sample.latitude_deg, sample.longitude_deg, pattern["start_lat"], pattern["start_lon"]
+            ) <= _SUT_PATTERN_TELEPORT_ARRIVAL_KM
+            timed_out = time.time() > pattern["teleport_deadline"]
+            if not (close_enough or timed_out):
+                # Stale, pre-teleport telemetry is still arriving (the
+                # telnet write is async - see _on_pattern_fly_with_sut_
+                # requested's own comment). Skip ALL state mutation below
+                # entirely rather than letting this tick's distance/
+                # progress/capture-tangent tracking get fed a position
+                # the aircraft isn't actually at anymore - even a single
+                # stale sample processed here would corrupt last_lat/
+                # last_lon (overwriting the correctly-seeded start point)
+                # and could cache a capture_tangent_point from the wrong
+                # position entirely.
+                self.statusBar().showMessage(f"Teleporting to {pattern['kind_label']} pattern start...", 2000)
+                return
+            pattern["teleport_pending"] = False
+            if timed_out and not close_enough:
+                # The teleport never landed (FlightGear ignored the
+                # write, or this took far longer than a normal telnet
+                # round trip) - fall back to the existing capture-phase
+                # logic instead of pretending the aircraft is at the
+                # start: re-seed last_lat/last_lon from wherever it
+                # genuinely is right now, so the tracking math below
+                # measures a real delta from here, not from the stale
+                # start-point seed nothing has actually reached.
+                pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
         pattern["distance_flown_km"] += haversine_distance_km(
             pattern["last_lat"], pattern["last_lon"], sample.latitude_deg, sample.longitude_deg
         )

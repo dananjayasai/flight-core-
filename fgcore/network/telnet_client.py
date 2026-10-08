@@ -181,13 +181,24 @@ class TelnetPropertyClient:
         Get-heavy call patterns, like the 1Hz autopilot state poll, don't
         go through this and keep their one-at-a-time round trips - a much
         lower-volume path than the airborne-emitter tick this exists for.
+
+        Reentrant: nesting this (e.g. a single action within _run's own
+        outer batched burst that opens its own inner batch() too, as
+        AutopilotController.reposition_aircraft's action does) must not
+        let the INNER block's exit prematurely end the OUTER block's own
+        suppression - only the outermost call actually flips _batching
+        back to False and drains. A real bug found by this project's own
+        final-review process: without this, the inner exit silently broke
+        batching for every command still pending in the outer burst.
         """
+        was_already_batching = self._batching
         self._batching = True
         try:
             yield
         finally:
-            self._batching = False
-            self._drain_pending()
+            if not was_already_batching:
+                self._batching = False
+                self._drain_pending()
 
     def list_children(self, path: str) -> list["PropertyNode"]:
         """Lists path's direct children (FlightGear's `ls` command) - unlike
