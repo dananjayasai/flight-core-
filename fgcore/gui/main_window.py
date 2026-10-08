@@ -3470,6 +3470,21 @@ class MainWindow(QMainWindow):
         self._on_clear_target()
         start_lat, start_lon, start_heading_deg, segments = _pattern_flight_path(kind, params)
         _waypoints, center_lat, center_lon, kind_label, dims_text = _pattern_waypoints(kind, params)
+        teleporting = bool(params.get("teleport"))
+        # self._last_aircraft_position at this instant is the PRE-
+        # teleport position - the telnet write reposition_aircraft
+        # queues below hasn't reached FlightGear yet, let alone been
+        # reflected back in a telemetry sample (see docs/superpowers/
+        # specs/2026-10-08-sut-pattern-teleport-design.md's own
+        # Architecture section for why this can't just fall out of the
+        # existing default). When teleporting, the aircraft is ABOUT to
+        # be placed exactly at the pattern's own start point, so that's
+        # the correct value to seed here up front - not whatever stale
+        # position telemetry last reported.
+        if teleporting:
+            last_lat, last_lon = start_lat, start_lon
+        else:
+            last_lat, last_lon = self._last_aircraft_position or (start_lat, start_lon)
         self._sut_pattern = {
             "start_lat": start_lat, "start_lon": start_lon, "start_heading_deg": start_heading_deg,
             "segments": segments, "speed_kt": params["speed_kt"], "repeat": bool(params["repeat"]),
@@ -3479,10 +3494,11 @@ class MainWindow(QMainWindow):
             # wall-clock time - starts at the aircraft's own current
             # position if known, else the path's own start point (only
             # reachable if a pattern is somehow requested before the very
-            # first telemetry sample arrives).
+            # first telemetry sample arrives) - or, when teleporting, the
+            # pattern's own start point directly (see comment above).
             "distance_flown_km": 0.0,
-            "last_lat": (self._last_aircraft_position or (start_lat, start_lon))[0],
-            "last_lon": (self._last_aircraft_position or (start_lat, start_lon))[1],
+            "last_lat": last_lat,
+            "last_lon": last_lon,
             # Lap-wrap tracking - see _update_sut_pattern_guidance's own
             # docstring for why this exists alongside the
             # position-projected path_progress_km fix: a closed loop
@@ -3552,7 +3568,24 @@ class MainWindow(QMainWindow):
         # heading bug) since the autopilot's own speed-hold PID runs
         # continuously on its own once armed.
         current_groundspeed_kt = self._last_aircraft_groundspeed_kt
-        engaging_speed_hold = current_groundspeed_kt is None or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
+        # self._last_aircraft_groundspeed_kt here is also the PRE-
+        # teleport speed (same staleness source as last_lat/last_lon
+        # above) - the existing gate below exists specifically to avoid
+        # yanking the throttle on an aircraft already stably flying at
+        # some OTHER real speed, which doesn't apply after a teleport:
+        # the real velocity has just been set directly to
+        # params["speed_kt"] via reposition_aircraft's own write, so
+        # Speed Hold must engage unconditionally here, the same way it
+        # already would for a genuinely stationary aircraft.
+        engaging_speed_hold = (
+            teleporting
+            or current_groundspeed_kt is None
+            or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
+        )
+        if teleporting:
+            self._autopilot.reposition_aircraft(
+                start_lat, start_lon, params["altitude_ft"], start_heading_deg, params["speed_kt"],
+            )
         if engaging_speed_hold:
             speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
             self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
@@ -3586,6 +3619,10 @@ class MainWindow(QMainWindow):
         self._autopilot.engage_kap140_altitude(params["altitude_ft"])
         self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", params["altitude_ft"])
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
+        # Every SUT pattern gets a start marker, teleported or not (per
+        # the approved scope) - a fixed point distinct from the
+        # aircraft's own live position as it moves around the loop.
+        self._map_panel.set_sut_pattern_start(start_lat, start_lon)
         speed_status = f"Speed Hold {params['speed_kt']:.0f} kt" if engaging_speed_hold else "your own throttle (already flying)"
         self._patterns_panel.set_sut_pattern_status(
             f"Flying {kind_label} with SUT - {dims_text} - Alt {params['altitude_ft']:.0f} ft - "
@@ -3940,6 +3977,7 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
         self._map_panel.clear_sut_pattern_preview()
+        self._map_panel.clear_sut_pattern_start()
         self._patterns_panel.clear_sut_pattern_status()
 
     def _on_pattern_context_requested(self, lat: float, lon: float, kind: str, fly_with_sut: bool) -> None:
@@ -3977,7 +4015,7 @@ class MainWindow(QMainWindow):
         ):
             default_params = dict(default_params)
             default_params["speed_kt"] = round(self._last_aircraft_groundspeed_kt)
-        dialog = MapPatternParamsDialog(kind, default_params, self)
+        dialog = MapPatternParamsDialog(kind, default_params, self, fly_with_sut=fly_with_sut)
         if dialog.exec() != QDialog.Accepted:
             return
         params = dialog.dimensions()
