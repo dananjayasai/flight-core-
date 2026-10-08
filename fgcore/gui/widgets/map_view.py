@@ -212,6 +212,11 @@ class MapView(QWidget):
         # one pattern at a time) plus one per airborne emitter (several can
         # each run their own pattern simultaneously).
         self._sut_pattern_preview: list[tuple[float, float]] = []
+        # Where the current SUT pattern began - a fixed point, distinct
+        # from the aircraft's own live position which moves around the
+        # loop. See docs/superpowers/specs/2026-10-08-sut-pattern-
+        # teleport-design.md. None whenever no SUT pattern is active.
+        self._sut_pattern_start: tuple[float, float] | None = None
         self._emitter_pattern_previews: dict[int, list[tuple[float, float]]] = {}
         self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
         # Per-airborne-emitter trails, keyed by marker id since there can be
@@ -437,6 +442,14 @@ class MapView(QWidget):
 
     def clear_sut_pattern_preview(self) -> None:
         self.set_sut_pattern_preview([])
+
+    def set_sut_pattern_start(self, lat: float, lon: float) -> None:
+        self._sut_pattern_start = (lat, lon)
+        self._invalidate_static()
+
+    def clear_sut_pattern_start(self) -> None:
+        self._sut_pattern_start = None
+        self._invalidate_static()
 
     def set_emitter_pattern_preview(self, marker_id: int, points: list[tuple[float, float]]) -> None:
         self._emitter_pattern_previews[marker_id] = points
@@ -1192,6 +1205,8 @@ class MapView(QWidget):
         come) so a marker glyph is never hidden underneath a preview line."""
         if self._sut_pattern_preview:
             self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
+        if self._sut_pattern_start is not None:
+            self._paint_sut_pattern_start(painter)
         # Each emitter's planned-pattern preview paints in a color tied to
         # that emitter's own stable assigned identity
         # (_pattern_preview_color) rather than one shared color for every
@@ -1202,6 +1217,26 @@ class MapView(QWidget):
         # (_emitter_color) instead of reusing it exactly.
         for marker_id, points in self._emitter_pattern_previews.items():
             self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id))
+
+    def _paint_sut_pattern_start(self, painter: QPainter) -> None:
+        """A small flag glyph at the SUT pattern's own fixed start
+        point - distinct from the amber pattern-outline color above and
+        from every existing marker color (see _MARKER_COLORS and
+        EmitterIdentityRegistry's own palette), so "where did this loop
+        begin" reads clearly at a glance even while the aircraft itself
+        is elsewhere on the loop."""
+        start_color = QColor(255, 20, 147)
+        center = self._to_pixel(*self._sut_pattern_start)
+        pole_top = QPointF(center.x(), center.y() - 16)
+        painter.setPen(QPen(start_color, 2))
+        painter.drawLine(center, pole_top)
+        flag = QPolygonF([
+            pole_top,
+            QPointF(pole_top.x() + 12, pole_top.y() + 4),
+            QPointF(pole_top.x(), pole_top.y() + 8),
+        ])
+        painter.setBrush(QBrush(start_color))
+        painter.drawPolygon(flag)
 
     def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor) -> None:
         if len(points) < 2:

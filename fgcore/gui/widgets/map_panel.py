@@ -367,6 +367,12 @@ class MapPanel(QWidget):
     def clear_sut_pattern_preview(self) -> None:
         self.map_view.clear_sut_pattern_preview()
 
+    def set_sut_pattern_start(self, lat: float, lon: float) -> None:
+        self.map_view.set_sut_pattern_start(lat, lon)
+
+    def clear_sut_pattern_start(self) -> None:
+        self.map_view.clear_sut_pattern_start()
+
     def set_emitter_pattern_preview(self, marker_id: int, points: list[tuple[float, float]]) -> None:
         self.map_view.set_emitter_pattern_preview(marker_id, points)
 
