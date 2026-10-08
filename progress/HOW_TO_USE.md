@@ -600,7 +600,19 @@ selected** - a compact transport bar (only live once a session is loaded):
     Patterns tab needed. Picking one pops a small dialog (session 36,
     user ask: "make an option where can set how big the pattern should
     be") to set dimensions/altitude/speed/repeat before it starts,
-    pre-filled with sensible defaults - Cancel starts nothing.
+    pre-filled with sensible defaults - Cancel starts nothing. For the
+    Main Aircraft (SUT) branch only (session 83), this dialog also
+    offers a **Teleport aircraft to start** checkbox - instead of
+    flying/taxiing over to the pattern's own start point and letting
+    pursuit guidance capture it, the real aircraft is placed there
+    instantly (position, altitude, heading, and speed all set directly)
+    the moment the pattern starts. Unchecked by default; a brand-new
+    airborne emitter has no real flight dynamics to teleport, so it
+    never offers this option. Every SUT pattern, teleported or not,
+    also drops a small distinctive flag marker on the map at the
+    pattern's own start point - a fixed reference point, separate from
+    the aircraft's own live position marker, that stays until **Stop
+    SUT Pattern** is pressed.
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to

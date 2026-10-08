@@ -7,6 +7,68 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-08 (session 83) - SUT pattern teleport + a persistent start marker, built via Subagent-Driven Development (4 tasks)
+
+**What this is**: a "Teleport aircraft to start" checkbox on the map's
+**Fly Pattern Here** dialog, for the Main Aircraft (SUT) branch only -
+instead of having to fly/taxi over to a pattern's own start point and
+let the existing pursuit-guidance capture it, the real aircraft can now
+be placed there instantly (position, altitude, heading, and speed all
+set directly via telnet). Every SUT pattern, teleported or not, also
+now drops a small distinctive flag-style marker on the map at the
+pattern's own start point, so it stays visible as a fixed reference
+while the aircraft's own live position marker moves around the loop -
+previously there was nothing on the map marking where a pattern
+actually began.
+
+**New**: `AutopilotController.reposition_aircraft` (Task 1) - writes
+lat/lon/altitude/heading/speed directly to the real, live
+FlightGear-simulated aircraft's position properties, bracketed by a
+freeze/unfreeze (same pattern as the existing airborne-emitter
+reposition path, which doesn't need the bracket since those aren't
+real physics-simulated aircraft). `MapPatternParamsDialog`'s new
+`fly_with_sut` constructor flag (Task 2) gates the teleport checkbox
+to only the SUT branch - a brand-new airborne emitter has no real
+flight dynamics to teleport in the first place. `MapView.
+set_sut_pattern_start`/`clear_sut_pattern_start` (Task 3) draw/remove
+the start-flag marker.
+
+**The wiring (Task 4, the integration-heavy finish) had two real
+stale-data traps, both flagged by the plan's own author while writing
+it and confirmed still present when this task actually executed**:
+`reposition_aircraft`'s telnet write only ever *queues* a command on
+`AutopilotController`'s own worker thread - by the time
+`_on_pattern_fly_with_sut_requested` builds `self._sut_pattern`, the
+write hasn't reached FlightGear yet, so `self._last_aircraft_position`
+and `self._last_aircraft_groundspeed_kt` are still the PRE-teleport
+values. Seeding `last_lat`/`last_lon` from the old default
+(`self._last_aircraft_position or (start_lat, start_lon)`) would have
+silently fed the distance-tracking math a wrong-side-of-the-map start
+point for a teleport specifically; it now seeds from the pattern's own
+`start_lat`/`start_lon` directly whenever teleporting. Likewise the
+existing Speed Hold engagement gate (only engage if the aircraft is
+genuinely near-stationary) would have left Speed Hold disengaged at
+whatever throttle setting matched the OLD pre-teleport cruise speed,
+fighting the velocity the teleport just set directly - fixed by making
+Speed Hold engagement unconditional whenever teleporting.
+
+**Tested** via the real handler methods directly (`_on_pattern_fly_
+with_sut_requested`, `_on_clear_sut_pattern`, `_on_pattern_context_
+requested`) against a real `AutopilotController` with
+`reposition_aircraft` swapped for a capturing stub (no live FlightGear
+needed to verify what gets queued and with what arguments) - not a
+reimplementation of the logic under test.
+
+**Not yet visually confirmed live** - same standing caveat as every
+recent sub-project: right-click the map, choose a pattern kind under
+"Main Aircraft (SUT)", check "Teleport aircraft to start", and watch
+whether the real aircraft snaps cleanly to the start point (vs.
+snapping violently, tumbling, or not moving at all) still needs an
+actual FlightGear session to confirm, as does the start-marker flag's
+on-screen position and its disappearance on Stop SUT Pattern.
+
+---
+
 ## 2026-10-08 (session 82) - Chains (multi-hop access): live custody tracking + export on the Emitters tab, built via Subagent-Driven Development - the third and final of the three approved follow-on sub-projects, caught a real display-staleness bug in its own final review (and an identical twin bug in the already-shipped Coverage Figures of Merit)
 
 **What this is**: the third and final of three follow-on sub-projects
