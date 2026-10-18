@@ -5227,7 +5227,6 @@ class MainWindow(QMainWindow):
             }
 
         data = build_scenario_dict(name, emitters, sut, background)
-        os.makedirs("scenarios", exist_ok=True)
         filename = sanitize_scenario_name(name)
         path = os.path.join("scenarios", f"{filename}.json")
         if os.path.exists(path):
@@ -5238,6 +5237,7 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.Yes:
                 return
         try:
+            os.makedirs("scenarios", exist_ok=True)
             save_scenario_file(path, data)
         except OSError as exc:
             QMessageBox.critical(self, "Save Scenario failed", str(exc))
