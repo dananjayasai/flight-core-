@@ -1,8 +1,16 @@
 """Builds a self-hosted Cesium quantized-mesh terrain tile set from a
-cached SRTM GeoTIFF (see fetch_srtm.py), using Cesium's standard
-GeographicTilingScheme (EPSG:4326, TMS y-ordering - y=0 is the
-southernmost row, 2 root tiles at zoom 0) so CesiumTerrainProvider's own
-defaults apply with no extra configuration needed on the JS side.
+cached SRTM GeoTIFF (see fetch_srtm.py) or any other raster rasterio/GDAL
+can open - including a DTED .dt1/.dt2 file, GDAL's DTED driver needs no
+extra setup - using Cesium's standard GeographicTilingScheme (EPSG:4326,
+TMS y-ordering - y=0 is the southernmost row, 2 root tiles at zoom 0) so
+CesiumTerrainProvider's own defaults apply with no extra configuration
+needed on the JS side.
+
+--geotiff accepts more than one path (see _open_source): adjacent tiles
+(e.g. several DTED cells covering a larger area than any one 1x1-degree
+file) are mosaicked into one raster via rasterio.merge before building
+tiles, so the rest of this module always deals with a single coherent
+source regardless of how many files were actually passed in.
 
 Regular-grid meshes, not Delatin-simplified TINs: pydelatin (the usual
 mesh-simplification step in most quantized-mesh pipelines) has no
@@ -26,6 +34,7 @@ once this core mechanism is confirmed working end to end).
 """
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -33,6 +42,8 @@ import os
 import numpy as np
 import quantized_mesh_encoder
 import rasterio
+import rasterio.io
+import rasterio.merge
 
 GRID_SIZE = 32  # vertices per tile edge is GRID_SIZE + 1 (33x33) - a moderate, not-yet-tuned density
 
@@ -98,7 +109,41 @@ def build_tile_mesh(src: "rasterio.DatasetReader", band: np.ndarray, min_lon: fl
     return positions, triangles
 
 
-def build_tileset(geotiff_path: str, out_dir: str, min_zoom: int, max_zoom: int) -> None:
+@contextlib.contextmanager
+def _open_source(paths: list[str]):
+    """Yields a single rasterio dataset covering every path's own extent.
+
+    One path (the common case: fetch_srtm.py's own output, or a single
+    DTED cell): opens it directly, unchanged from this script's original
+    single-file behavior. Multiple paths (e.g. several adjacent DTED
+    cells that together cover a larger area than any one 1x1-degree tile)
+    are mosaicked into one in-memory raster via rasterio.merge.merge -
+    format-agnostic (works for GeoTIFF, DTED, or a mix), since merge()
+    only needs each dataset's own georeferencing, not a shared driver."""
+    if len(paths) == 1:
+        with rasterio.open(paths[0]) as src:
+            yield src
+        return
+
+    with contextlib.ExitStack() as stack:
+        datasets = [stack.enter_context(rasterio.open(p)) for p in paths]
+        mosaic, transform = rasterio.merge.merge(datasets)
+        profile = datasets[0].profile.copy()
+        profile.update(
+            driver="GTiff",  # a source DTED/VRT profile's own driver isn't writable directly
+            height=mosaic.shape[1],
+            width=mosaic.shape[2],
+            transform=transform,
+            count=mosaic.shape[0],
+        )
+        with rasterio.io.MemoryFile() as memfile:
+            with memfile.open(**profile) as dst:
+                dst.write(mosaic)
+            with memfile.open() as mosaic_src:
+                yield mosaic_src
+
+
+def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoom: int) -> None:
     # Cesium's client-side terrain loading walks the quadtree from the
     # root down, consulting layer.json's per-level `available` ranges at
     # each step to decide whether to descend further - a leaf level with
@@ -111,8 +156,20 @@ def build_tileset(geotiff_path: str, out_dir: str, min_zoom: int, max_zoom: int)
     # edge-clamping just repeats the nearest real height into that extra
     # area - fine for a small validation region, not real coverage).
     available_by_level = []
-    with rasterio.open(geotiff_path) as src:
-        band = src.read(1)
+    with _open_source(geotiff_paths) as src:
+        # masked=True + filled(0): a single-file source's own crop is all
+        # real data by construction (fetch_srtm.py only ever windows a
+        # VRT to the exact requested box), so this was always a no-op
+        # there. A multi-file MOSAIC is different - its bounding
+        # rectangle is the union of every input's extent, which can (and
+        # for two geographically separate regions, does) contain real
+        # NODATA holes INSIDE that rectangle, not just at its outer edge
+        # (where build_tile_mesh's own clamping already handles it).
+        # Sampling a hole without this would read the source's raw
+        # NODATA sentinel (e.g. SRTM's -32768) straight through as if it
+        # were a real height in meters - confirmed by direct testing
+        # against a real Delhi+Karnataka mosaic before this fix existed.
+        band = src.read(1, masked=True).filled(0)
         src_bounds = src.bounds
         total_tiles = 0
         for zoom in range(min_zoom, max_zoom + 1):
@@ -186,7 +243,14 @@ def build_tileset(geotiff_path: str, out_dir: str, min_zoom: int, max_zoom: int)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--geotiff", required=True, help="Input GeoTIFF from fetch_srtm.py")
+    parser.add_argument(
+        "--geotiff",
+        required=True,
+        nargs="+",
+        help="Input GeoTIFF (from fetch_srtm.py) or your own raster(s) - anything rasterio/GDAL can "
+        "open, e.g. a DTED .dt1/.dt2 file. Pass more than one path to mosaic adjacent tiles "
+        "(e.g. several DTED cells) into one coverage area before building tiles.",
+    )
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--min-zoom", type=int, default=0)
     parser.add_argument("--zoom", type=int, required=True, help="Maximum (leaf) zoom level to generate")

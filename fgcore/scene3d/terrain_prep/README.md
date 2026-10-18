@@ -43,6 +43,18 @@ see `build_quantized_mesh.py`'s own docstring.)
     --geotiff <path.tif> --out-dir fgcore\scene3d\web\terrain --min-zoom 0 --zoom <N>
 ```
 
+`--geotiff` accepts anything rasterio/GDAL can open, not just
+`fetch_srtm.py`'s own output - a DTED `.dt1`/`.dt2` file works directly,
+no conversion needed (GDAL's DTED driver is built in). Pass more than
+one path to mosaic adjacent tiles into one coverage area first (e.g.
+several DTED cells covering a larger area than any single 1x1-degree
+file):
+
+```
+.venv-terrain312\Scripts\python.exe fgcore\scene3d\terrain_prep\build_quantized_mesh.py ^
+    --geotiff tile1.dt2 tile2.dt2 --out-dir fgcore\scene3d\web\terrain --min-zoom 0 --zoom <N>
+```
+
 `--zoom` is the finest (leaf) level generated; `--min-zoom` (default 0)
 must stay 0 unless you know every level down to it will still be
 generated elsewhere - CesiumTerrainProvider walks its tile pyramid from
