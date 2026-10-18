@@ -208,17 +208,28 @@ const axisTriad = createAxisTriad(Cesium.Cartesian3.fromDegrees(TERRAIN_VALIDATI
 function cameraViewCenter() {
   const canvas = viewer.scene.canvas;
   const screenCenter = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
-  const picked = viewer.camera.pickEllipsoid(screenCenter, viewer.scene.globe.ellipsoid);
+  // globe.pick (a real ray-vs-terrain intersection against the loaded
+  // quantized-mesh terrain) replaces pickEllipsoid (which only ever hits
+  // the smooth mathematical WGS84 ellipsoid, ignoring real elevation) -
+  // without this, every X/Y/Z snap pivoted on where screen-center would
+  // land at sea level, not on the real ground/hillside actually under
+  // it, visibly wrong wherever the loaded terrain has real relief.
+  const ray = viewer.camera.getPickRay(screenCenter);
+  const picked = ray && viewer.scene.globe.pick(ray, viewer.scene);
   if (picked) {
     return picked;
   }
   // The camera can be tilted such that screen-center points off into
-  // space above the horizon, with no ellipsoid intersection at all -
-  // falls back to directly below the camera's own current position
-  // rather than an arbitrary fixed point, so the view still pivots
-  // somewhere near where you've actually navigated to.
+  // space above the horizon, with no terrain intersection at all (or no
+  // terrain tile loaded yet at this location) - falls back to directly
+  // below the camera's own current position rather than an arbitrary
+  // fixed point, so the view still pivots somewhere near where you've
+  // actually navigated to. Uses real terrain height here too (falling
+  // back to 0 only if no terrain tile covers this location at all),
+  // same reasoning as the ray-pick above.
   const carto = viewer.camera.positionCartographic;
-  return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, 0);
+  const terrainHeight = viewer.scene.globe.getHeight(carto);
+  return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, terrainHeight || 0);
 }
 
 function snapCameraToAxis(headingDeg, pitchDeg) {
