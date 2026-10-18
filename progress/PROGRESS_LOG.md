@@ -7,6 +7,226 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-18 (session 87) - Real terrain for Karnataka in the 3D view, merged with the existing Delhi patch (a real NODATA bug found and fixed along the way)
+
+**What shipped**: `fgcore/scene3d/web/terrain/` now covers Karnataka
+(74.0-78.6°E, 11.5-18.5°N - a rectangular crop, so it also includes thin
+slivers of Goa/Maharashtra/Telangana/Andhra Pradesh/Tamil Nadu/Kerala at
+the edges) in addition to the existing small Delhi validation patch,
+zoom 0-9 (same proven level the Delhi patch already used), fetched via
+the existing `fetch_srtm.py`/`build_quantized_mesh.py` pipeline - no new
+tooling needed, both scripts already existed.
+
+**Why Delhi and Karnataka had to be merged into ONE build, not two
+separate ones**: quantized-mesh tiles at low zoom cover huge areas (the
+whole globe is 2 tiles at zoom 0) - Delhi (~28.6°N) and Karnataka
+(11.5-18.5°N) land in the SAME tile path at several low zoom levels
+despite being nowhere near each other on the ground. Running two
+separate `build_quantized_mesh.py` invocations against the same output
+directory would have silently overwritten Delhi's own data at every
+shared tile path with Karnataka's, or vice versa depending on run
+order - caught by checking this BEFORE running anything, not by hitting
+it live. Used this session's own earlier DTED-mosaic addition to
+`build_quantized_mesh.py` (originally built for combining adjacent DTED
+cells) to merge the Delhi and Karnataka GeoTIFF crops into one source
+raster first, then built the whole combined tile set in one pass -
+confirmed Delhi's own previously-known tile coordinates (zoom 9,
+x=730-731, y=174-175) land inside the new combined layer.json's
+availability range, and spot-checked real elevation values at a Delhi
+point (216m, matching session 71's own documented 171-329m range for
+that area) and two Karnataka points (575m central, 868m south) directly
+against the merged raster before building any tiles from it.
+
+**A real bug found by that same merge, fixed before shipping**: the
+merged raster's own bounding rectangle spans the full gap between Delhi
+and Karnataka (there's nothing geographically between them this project
+has data for) - sampling a point in that gap read SRTM's raw NODATA
+sentinel (-32768) straight through as if it were a real height in
+meters, which would have rendered as an absurd several-kilometer-deep
+pit in the 3D view anywhere between the two regions. Impossible to hit
+with the old single-file-only pipeline (a single fetched crop is real
+data everywhere inside its own bounds, by construction), so a real gap
+this exact change introduced, not a pre-existing issue. Fixed in
+`build_tileset` by reading the source band as `read(1, masked=True)
+.filled(0)` instead of a plain `read(1)` - confirmed as a true no-op for
+the existing single-file Delhi case (re-ran it, diffed the output
+against the pre-fix version, byte-for-byte identical) and confirmed the
+gap now reads 0 instead of -32768 before rebuilding the real combined
+set.
+
+**Scope limitation, worth being explicit about**: this only extends the
+3D view's VISUAL terrain. The separate Python-side LOS/detection-math
+elevation data (`fgcore/los/data/delhi_elevation.npz`, read by
+`fgcore/los/elevation_grid.py`) is untouched - real terrain-aware
+coverage/detection math still only works inside the original Delhi
+patch, same documented limitation as before. Karnataka looks right in
+the 3D view now; it doesn't yet feed real-terrain LOS calculations.
+
+**Not yet visually confirmed live** - same standing caveat as every
+other terrain/3D-view change this project has shipped; only watching
+the real 3D view over Karnataka can confirm the rendered hills actually
+look right, not just that the underlying data/math checks out.
+
+## 2026-10-18 (session 86) - Four bounded fixes: 3D terrain-aware camera pivot, GeoTIFF auto-bounds for Load Map, a real zoom-out floor for loaded backgrounds, and a genuinely stable 2D trail
+
+**3D view X/Y/Z camera-snap buttons** (`fgcore/scene3d/web/scene.js`'s
+`cameraViewCenter`) picked the screen-center pivot point against the
+smooth mathematical ellipsoid (`camera.pickEllipsoid`) or a hardcoded
+sea-level fallback, never the real loaded quantized-mesh terrain -
+wrong wherever real elevation has meaningful relief. Replaced with
+`globe.pick`/`getHeight` (real terrain-ray intersection / real sampled
+height), falling back to sea level only where no terrain tile covers
+that location at all. Not yet visually confirmed live - same standing
+caveat as every other 3D-view-only fix this session; nothing short of
+watching the real 3D view can prove a camera-pivot change actually
+looks right.
+
+**Load Map Image now accepts `.tif`/`.tiff`**, with automatic bounds
+detection from a GeoTIFF's own embedded georeferencing when present.
+New `fgcore/mapping/geotiff_bounds.py` - a small, dependency-free TIFF
+tag reader (rasterio/GDAL can't be a main-app dependency, same
+constraint as `fgcore/los/elevation_grid.py`), deliberately narrow:
+resolves only a GeoTIFF already in a plain geographic (lat/lon degree)
+CRS, returning `None` (falls back to the existing manual bounds dialog,
+same as any non-georeferenced image) for a projected CRS, BigTIFF, or
+anything else it can't confidently resolve rather than guessing.
+Verified against real data, not just unit-tested in isolation: the real
+Delhi SRTM GeoTIFF this project already uses parses back its exact
+known bounds; a synthetic UTM-projected GeoTIFF and a synthetic
+non-georeferenced plain TIFF both correctly come back `None`; Qt's own
+`QPixmap` was independently confirmed to decode the real Delhi GeoTIFF
+end-to-end (`QImageReader.supportedImageFormats()` lists `tif`/`tiff` in
+this environment).
+
+**2D map zoom-out floor, scoped correctly after almost shipping a
+regression**: with a custom background image loaded, zoom-out now stops
+once that image already fills the view (computed from the same
+fit-to-viewport formula `reset_view()` already used, extracted into a
+shared `_fit_zoom_for_bounds` helper) - previously you could zoom out
+indefinitely into a shrinking island of real map surrounded by blank
+space. Caught before shipping: the first version of this also applied
+the new floor when NO background is loaded, which would have silently
+undone session 61's own explicit, already-shipped decision to remove
+the zoom-out floor for the default view entirely ("let's have it upto
+how much ever we have off the map", commit `cb8f14b6`) - found by
+reading HOW_TO_USE.md's own existing zoom section before declaring this
+done, not by being told. Fixed to only apply the new floor when
+`_background_bounds` is actually set; verified both cases directly (no
+background: zooms all the way to `_MIN_ZOOM` unchanged; background
+loaded: stops exactly at the computed fit zoom, not below).
+
+**2D trail (aircraft + each airborne emitter) no longer reshuffles every
+repaint.** Root cause: the old `_paint_point_trail` recomputed its
+stride-based decimation of the FULL raw history from scratch on every
+single paintEvent - the stride jumped to a new value every ~400 raw
+samples (reselecting an entirely different point subset), and once a
+trail's raw buffer filled and started evicting from the front (an hour
+of flight for the aircraft), the stride's anchor ("whatever's currently
+at index 0") moved on literally every tick, reshuffling continuously.
+Most visible zoomed in, where the same point-selection change covers far
+more screen pixels - this is what "when you zoom in you can see how
+inaccurate it is and it keeps moving" was actually describing, confirmed
+by reading the real code before proposing anything (same discipline as
+every turn-radius investigation this project has gone through). Fixed
+with a new `_DecimatedTrail` class: the keep/drop decision for each
+point is made once, when it arrives, and never revisited - a kept
+point's screen position never changes after being drawn; the buffer
+only ever thins (halves + doubles its future stride) when it hits its
+cap, which only ever DROPS points, never reshuffles survivors. The
+live-position tip is tracked separately so the trail's own end still
+never visibly lags the aircraft/emitter icon between kept samples,
+without that tracking destabilizing anything already drawn. Verified
+with a real test, not just reasoning about it: fed 10000 synthetic
+samples through a fresh buffer and confirmed every point that survived
+an early snapshot into the final kept set was byte-for-byte unchanged,
+the cap was never exceeded, and two `display_points()` calls with no
+new append in between returned identical lists (zero per-frame
+recomputation). Also smoke-tested inside a real `MapView` widget with a
+forced repaint across 2000 ticks - no crash, correct counts.
+
+
+
+**What changed**: `fgcore/scene3d/terrain_prep/build_quantized_mesh.py`'s
+`--geotiff` argument now accepts one or more paths (`nargs="+"`,
+previously a single required path). One path: byte-for-byte identical
+behavior to before (verified directly - ran the pre-change script and
+the changed script against the same freshly-fetched Delhi GeoTIFF,
+`diff -rq` the two output directories, identical). More than one path:
+mosaicked into a single in-memory raster via `rasterio.merge.merge()`
+(new `_open_source()` helper) before building tiles, exactly as if it
+had been one file all along.
+
+**Why**: user asked whether a DTED file (the format USGS/NASA actually
+distribute SRTM data in - see `fetch_srtm.py`'s own docstring) could be
+loaded directly instead of going through `fetch_srtm.py`'s online fetch.
+Checked first rather than assuming: `build_tileset`'s rasterio calls
+(`.transform`/`.bounds`/`.read(1)`/`.height`/`.width`) were already
+completely format-agnostic, and this project's bundled GDAL (3.12.4, in
+`.venv-terrain312`) has DTED as a built-in driver
+(`rasterio.driver_from_extension` maps `.dt1`/`.dt2` straight to
+`"DTED"`, confirmed directly) - so a single DTED file already worked
+with zero code changes. The only real gap was multiple adjacent DTED
+cells (DTED's native tiling is one file per 1x1-degree cell) needing to
+combine into one coverage area, which this session's change adds.
+
+**Verified with real data, not just read**: the single-path regression
+above, plus a synthetic two-tile mosaic test (two adjacent 1-degree
+GeoTIFFs with distinct, known elevation values) confirming the merged
+output correctly samples each tile's own real value at its own location
+(not overwritten by or averaged with its neighbor) by reading the
+pre-encoding height grid directly for tiles on each side of the
+seam.
+
+## 2026-10-18 (session 84) - Airborne emitter's 3D model swapped for a textured version, after a user report that the untextured one "looked wrong"
+
+**What changed**: `fgcore/models3d/defaults/military_fighterjet.glb` (the
+bundled default for `Scene3DActorKind.EMITTER_AIRBORNE`) replaced with
+"Future Fighterjet v2" by Julius Krischan Makowka/Origin/H-Hour
+(OpenGameArt.org) - a textured rebuild of the same lineage as the
+previous (v1) model, which had only 7 real UV coordinates and shipped
+fully flat-shaded/untextured. v2 has 1824 real UV coordinates and a real
+1024x1024 diffuse texture.
+
+**A real conversion bug found along the way**: the downloaded `.mtl`
+declared `Kd`/`Ka`/`Ks` color values but had no `map_Kd` line at all, so
+the real `diffuse.png` sitting right next to it in the zip was never
+wired up - trimesh (the OBJ-to-glb converter already used for this
+project's other hand-converted models) silently produced an untextured
+material with no error, exactly reproducing v1's own failure mode for a
+different underlying reason. Fixed by adding one `map_Kd diffuse.png`
+line to the `.mtl` before conversion. A second, separate blocker: the
+image actually failed to decode even after that fix - trimesh's MTL
+parser was swallowing the real exception in a bare `except BaseException`
+(a `ModuleNotFoundError` for Pillow, trimesh's lazy-loaded image
+backend, not installed in the project's offline terrain-tooling venv
+where this conversion ran). Only visible by re-running with Python's
+logging configured at DEBUG - the swallowed exception is otherwise
+silent. Fixed by installing Pillow into `.venv-terrain312`.
+
+**Licensing tradeoff, decided by the user, not by me**: v2 is GPL 2.0+
+only - unlike v1 (dual-licensed GPL/CC-BY-SA, letting this project pick
+the CC-BY-SA option specifically to avoid GPL), v2's author didn't offer
+an alternative license. Every other bundled model in this project
+deliberately avoids GPL (CC0 or CC-BY-SA only, per this directory's own
+`THIRD_PARTY_LICENSES.md`) - flagged this explicitly as a real
+licensing-risk tradeoff rather than deciding it myself; the user chose
+to accept GPL 2.0 for this specific file after hearing the tradeoff.
+
+**Not carried through**: the zip's normal map (`normals.png`) - trimesh's
+OBJ-to-glTF path for PBR normal textures is less proven than base color,
+and the real diffuse texture alone is already a large upgrade over v1.
+Can be added later if wanted.
+
+**Not yet visually confirmed live**: the existing global
+`MODEL_HEADING_OFFSET_DEG` heading correction in `scene.js` was only
+ever empirically verified against `Cesium_Air.glb`'s own forward axis
+(see session 78's comments in that file), never against this
+differently-sourced, format-converted model. Please check in the 3D
+view that an airborne emitter's nose actually points the way it's
+heading/turning, not sideways or backwards - if it's wrong, the fix is
+almost certainly a per-model heading offset rather than touching the
+SUT's already-verified-correct one.
+
 ## 2026-10-08 (session 83) - SUT pattern teleport + a persistent start marker, built via Subagent-Driven Development (4 tasks)
 
 **What this is**: a "Teleport aircraft to start" checkbox on the map's

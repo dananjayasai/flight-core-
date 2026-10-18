@@ -241,6 +241,15 @@ India still renders flat for now; full coverage is a follow-up once this
 mechanism is confirmed working for you live. A labeled red/green/blue
 East/North/Up axis triad is drawn at that same validation location, so
 it's easy to find and to get your bearings once the camera is tilted.
+**Session 87**: Karnataka (74.0-78.6 E, 11.5-18.5 N - a rectangular crop,
+so it also catches thin slivers of neighboring states at the edges) now
+has the same real terrain too, merged into the same tile set as the
+Delhi patch rather than replacing it - both show real hills now, the
+rest of India is still flat. This is the 3D view's own VISUAL terrain
+only - the separate LOS/detection-math side (coverage %, Detection %
+columns, the colored SUT-to-emitter lines) still only has real elevation
+data for the original Delhi patch; that part of the app doesn't know
+about Karnataka's terrain yet.
 
 **Session 69: the SUT and every airborne emitter now show live**, updating
 in real time exactly as they move on the 2D map - each as a colored dot
@@ -278,7 +287,11 @@ fixed Delhi point before the SUT existed) no matter where you'd actually
 navigated/zoomed the camera to - now they pivot on wherever you're
 currently looking, so navigating somewhere else first and then clicking
 X/Y/Z looks along that axis from there, not back at a fixed "start
-point."
+point." **Fixed session 85**: the point these buttons pivot on was still
+picked against the smooth mathematical ellipsoid (sea level everywhere),
+not the real loaded terrain - wherever real elevation data has meaningful
+relief, the X/Y/Z views now pivot on the actual ground/hillside under
+screen-center instead of an imaginary flat sea-level point there.
 
 **Session 71: real line-of-sight lines.** Every placed emitter now draws
 a dashed line to the SUT once both have a known position - **green means
@@ -548,7 +561,15 @@ selected** - a compact transport bar (only live once a session is loaded):
   loaded) - **Clear Map** puts the map back in its natural default state
   (tile cache + label overlay if fetched, else the bundled India image,
   else blank) rather than just clearing the custom image and leaving the
-  map blank (a real bug, fixed session 33).
+  map blank (a real bug, fixed session 33). **Session 85**: **Load
+  Map...** now also accepts `.tif`/`.tiff`, not just PNG/JPG/BMP. If the
+  file carries its own real-world georeferencing (common for a map
+  cropped/exported from GIS software to cover a specific region) the
+  top/bottom/left/right bounds are detected automatically and applied -
+  no typing lat/lon by hand, and a dialog shows the detected values
+  before the map loads. A plain (non-georeferenced) TIFF, or one in a
+  projected coordinate system this doesn't attempt to reproject, falls
+  back to the same manual bounds-entry dialog BMP/PNG/JPG already use.
 - **Place names and borders overlay** (session 31): the same script with
   `--layer labels` added (e.g. `python scripts\fetch_map_tiles.py --region
   india --min-zoom 4 --max-zoom 11 --layer labels`) downloads a second,
@@ -652,6 +673,11 @@ selected** - a compact transport bar (only live once a session is loaded):
   no longer stops at a whole-continent view - it now goes all the way
   out to the whole planet (user ask: "let's have it upto how much ever
   we have off the map"). Zooming back in works normally from any point.
+  **Session 85**: that whole-planet floor is still exactly how it
+  behaves with no custom background loaded - but with one loaded (Load
+  Map... above), zoom-out now stops once that image already fills the
+  view, instead of being able to zoom out indefinitely into a shrinking
+  island of actual map surrounded by blank space.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.
