@@ -40,33 +40,48 @@ material/color data in the source `.dae` files).
 
 ## military_fighterjet.glb
 
-Source: OpenGameArt.org, "Future Fighterjet" by Julius Krischan Makowka,
-https://opengameart.org/content/future-fighterjet
+Source: OpenGameArt.org, "Future Fighterjet v2" by Julius Krischan
+Makowka, Origin, and H-Hour, https://opengameart.org/content/future-fighterjet-v2
+- a textured rebuild of the same author's original "Future Fighterjet"
+(used as this file's own v1, see git history for that version's entry).
 
 Downloaded from:
-https://opengameart.org/sites/default/files/future_figherjet.zip
-(`future_figherjet.obj`)
+https://opengameart.org/sites/default/files/future_fighterjet.zip
+(`fighterjet.obj` + `fighterjet.mtl` + `diffuse.png`; `normals.png`/
+`normals.tga` and the editable `diffuse.psd` are in the zip but not used
+here - see conversion note below)
 
-License: dual-licensed by the author, GPL v2 (or later) OR Creative
-Commons Attribution-ShareAlike 3.0 (CC-BY-SA) - used here under the
-CC-BY-SA 3.0 option, consistent with this file's attribution convention
-for every other asset. Attribution: "Future Fighterjet" by Julius
-Krischan Makowka (jkmakowka@yahoo.de), 2010, CC-BY-SA 3.0. Any further
+License: GPL 2.0 or later - this version has no CC-BY-SA alternative
+(unlike v1). Attribution, per the zip's own credits.txt: original
+concept by Julius; model rebuilt/unwrapped for normal-map baking and
+textured by Origin; final color/touches by H-Hour. Any further
 redistribution of this specific file (not the FlightCore app as a
-whole) should carry the same attribution and share-alike terms.
+whole) should carry the same GPL 2.0+ terms.
 
 Converted from Wavefront OBJ to a single self-contained `.glb` using
-`trimesh`. The zip's own `.obj` referenced a `.mtl`/texture file
-(`figher_update3.mtl`) that wasn't actually included in the download,
-and the mesh's few real UV coordinates (7, for an 887-vertex mesh)
-couldn't have textured it meaningfully even if it had been - the
-converted model is untextured (flat-shaded default material), same
-practical result the source file would have rendered as regardless.
+`trimesh` (+ Pillow, to decode the texture). The source `.mtl` declared
+`Kd`/`Ka`/`Ks` but no `map_Kd` line at all (so the real 1024x1024
+`diffuse.png` sitting right next to it in the zip was never actually
+wired up) - added one `map_Kd diffuse.png` line to the `.mtl` before
+conversion so trimesh's existing OBJ/MTL texture loading picks it up
+normally. The normal map (`normals.png`) was NOT carried through (no
+`map_Bump`/`norm` line added) - trimesh's OBJ-to-glTF path for PBR
+normal textures is less proven than base color, and the real 1823-UV
+diffuse texture alone is already a large upgrade over v1 (v1 had only 7
+real UV coordinates and shipped fully untextured/flat-shaded).
 
-Bundled default for `Scene3DActorKind.EMITTER_AIRBORNE` (session 78,
-replacing session 78's earlier `CesiumDrone.glb` choice) - an actual
-fighter jet silhouette reads as more clearly military than a drone, and
-stays visually distinct from the SUT's own Cesium_Air biplane.
+Bundled default for `Scene3DActorKind.EMITTER_AIRBORNE` (session 78
+picked v1's untextured fighter jet over an earlier `CesiumDrone.glb`
+choice; this later session swapped in v2 specifically for its real
+texture, per user report that the untextured v1 "looked wrong"). An
+actual fighter jet silhouette reads as more clearly military than a
+drone, and stays visually distinct from the SUT's own Cesium_Air
+biplane. NOT yet visually confirmed live - the existing global
+`MODEL_HEADING_OFFSET_DEG` heading correction in scene.js was only ever
+empirically verified against Cesium_Air.glb's own forward axis, never
+against this file's; please check in the 3D view that an airborne
+emitter's nose actually points the way it's heading/turning, not
+sideways or backwards.
 
 ## ocean_buoy.glb
 
