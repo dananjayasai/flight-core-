@@ -60,17 +60,14 @@ _PATTERN_MENU_KINDS = (
 # already assumes.
 _MIN_ZOOM = 0.0
 _MAX_ZOOM = 19.0
-# At the ~10 Hz telemetry rate, this covers a full hour of flight - cheap to
-# retain (a deque of (lat, lon) tuples), unlike the cost of drawing that many
-# segments (see _TRAIL_MAX_SEGMENTS below, which handles that separately).
-_TRAIL_MAXLEN = 36000
-# _paint_trail draws each segment with its own pen color for the fade
-# effect, so drawing all _TRAIL_MAXLEN points every paintEvent (up to
-# several times a second) was the map's main source of stutter on a long
-# flight. Decimating to an evenly-spaced subset keeps the drawn shape
-# visually identical (a great-circle-ish arc doesn't need every 0.1s
-# sample to look smooth) while capping draw calls regardless of flight
-# length.
+# Cap on how many points _DecimatedTrail ever keeps for one trail
+# (the aircraft's own, or one per airborne emitter) - bounds both memory
+# and draw cost regardless of flight length. See _DecimatedTrail's own
+# docstring for how decimation happens (incrementally, as points arrive)
+# and why - replaces an earlier approach that recomputed a stride/islice
+# decimation of the full raw history on every single paintEvent, which
+# made the rendered trail visibly reshuffle rather than hold still (see
+# PROGRESS_LOG.md).
 _TRAIL_MAX_SEGMENTS = 400
 
 # Used only until the user loads a custom map image: this app's airport
@@ -148,6 +145,70 @@ _AIRCRAFT_ICON = QPolygonF(
 )
 
 
+class _DecimatedTrail:
+    """Incrementally-decimated point buffer for one flight-path trail
+    (the aircraft's own, or one per airborne emitter).
+
+    Replaces an earlier approach that stored every raw sample and
+    recomputed a stride/islice decimation of the WHOLE history on every
+    single paintEvent. That looked fine in isolation but was never
+    actually stable: the stride (raw count // target count) jumped to a
+    new value every time the raw count crossed a multiple of the target,
+    reselecting an entirely different subset of points - and once the
+    raw buffer's own maxlen started evicting from the front (long
+    flights), the stride's anchor point (always "whatever is currently
+    at index 0") kept moving too, reshuffling the selection on literally
+    every tick. The rendered trail visibly "swam" rather than holding
+    still, worst at high zoom where the same point-selection change
+    covers many more screen pixels.
+
+    Here, the decision to keep or drop a point is made once, when it
+    arrives, and never revisited - a kept point's screen position never
+    changes after being drawn. `cap` bounds memory/draw cost forever: a
+    point is kept only once every `_stride` samples, and whenever the
+    kept set reaches `cap`, it's thinned to every other point (halving
+    it) and `_stride` doubles for future points. Kept points are only
+    ever DROPPED by that thinning, never reshuffled - an infrequent,
+    legitimate "lower resolution for very old history" step, not jitter.
+    """
+
+    def __init__(self, cap: int = _TRAIL_MAX_SEGMENTS) -> None:
+        self._cap = cap
+        self._stride = 1
+        self._countdown = 1
+        self.points: deque[tuple[float, float]] = deque()
+        # The true current position, tracked separately from `points` so
+        # the trail's own tip never visibly lags behind the aircraft/
+        # emitter icon between kept samples - display_points() appends it
+        # as one extra, live-tracking final segment without it ever
+        # being "kept" (and therefore without it ever destabilizing an
+        # already-drawn point).
+        self.latest: tuple[float, float] | None = None
+
+    def append(self, lat: float, lon: float) -> None:
+        self.latest = (lat, lon)
+        self._countdown -= 1
+        if self._countdown > 0:
+            return
+        self._countdown = self._stride
+        self.points.append((lat, lon))
+        if len(self.points) > self._cap:
+            self.points = deque(islice(self.points, 0, None, 2))
+            self._stride *= 2
+
+    def clear(self) -> None:
+        self._stride = 1
+        self._countdown = 1
+        self.points.clear()
+        self.latest = None
+
+    def display_points(self) -> list[tuple[float, float]]:
+        pts = list(self.points)
+        if self.latest is not None and (not pts or pts[-1] != self.latest):
+            pts.append(self.latest)
+        return pts
+
+
 class MapView(QWidget):
     hover_position_changed = Signal(float, float)
     # Escape key while this widget has focus - meaningful only while it's
@@ -218,13 +279,13 @@ class MapView(QWidget):
         # teleport-design.md. None whenever no SUT pattern is active.
         self._sut_pattern_start: tuple[float, float] | None = None
         self._emitter_pattern_previews: dict[int, list[tuple[float, float]]] = {}
-        self._trail: deque[tuple[float, float]] = deque(maxlen=_TRAIL_MAXLEN)
+        self._trail = _DecimatedTrail()
         # Per-airborne-emitter trails, keyed by marker id since there can be
         # several emitters flying at once, each with its own independent
-        # trail rather than one shared line. Same maxlen/decimation-on-paint
-        # approach as the aircraft's own _trail above, just one deque per
-        # emitter instead of a single one.
-        self._emitter_trails: dict[int, deque[tuple[float, float]]] = {}
+        # trail rather than one shared line. Same _DecimatedTrail approach
+        # as the aircraft's own _trail above, just one instance per emitter
+        # instead of a single one.
+        self._emitter_trails: dict[int, _DecimatedTrail] = {}
         self._aircraft_pos: tuple[float, float] | None = None
         self._aircraft_heading = 0.0
         self._has_aircraft = False
@@ -385,7 +446,7 @@ class MapView(QWidget):
         self._aircraft_pos = (lat, lon)
         self._aircraft_heading = heading_deg
         self._has_aircraft = True
-        self._trail.append((lat, lon))
+        self._trail.append(lat, lon)
         self.update()
 
     def clear_trail(self) -> None:
@@ -398,8 +459,8 @@ class MapView(QWidget):
         emitter_tick, ~1Hz) alongside the existing position update, same
         "update position + append trail in one call" shape as
         set_aircraft_position above."""
-        trail = self._emitter_trails.setdefault(marker_id, deque(maxlen=_TRAIL_MAXLEN))
-        trail.append((lat, lon))
+        trail = self._emitter_trails.setdefault(marker_id, _DecimatedTrail())
+        trail.append(lat, lon)
         self.update()
 
     def clear_emitter_trail(self, marker_id: int) -> None:
@@ -536,17 +597,19 @@ class MapView(QWidget):
         same hue family, clearly different color."""
         return self._emitter_color(marker_id).lighter(165)
 
-    def reset_view(self) -> None:
-        b = self._background_bounds or _NEUTRAL_BOUNDS
-        self._center_lat = (b["min_lat"] + b["max_lat"]) / 2
-        self._center_lon = (b["min_lon"] + b["max_lon"]) / 2
+    def _fit_zoom_for_bounds(self, b: dict) -> float:
+        """The zoom level that fits b's Mercator pixel span into this
+        widget's current size (with margin) - projected at an arbitrary
+        reference zoom first since Mercator's pixel-per-degree isn't
+        constant, then converted to an absolute zoom via the scale factor
+        needed (2**zoom scaling means a size ratio converts to a zoom
+        delta via log2). Any reference_zoom value gives the same answer.
 
-        # Solve for the zoom level that fits b's Mercator pixel span into
-        # the widget (with margin) - projected at an arbitrary reference
-        # zoom first since Mercator's pixel-per-degree isn't constant, then
-        # converted to an absolute zoom via the scale factor needed
-        # (2**zoom scaling means a size ratio converts to a zoom delta via
-        # log2). Any reference_zoom value gives the same answer.
+        Shared by reset_view (the default view on load/background-change)
+        and _min_zoom_for_content (the live zoom-out floor) - both mean
+        "the zoom at which this bounds rectangle fills the view," just
+        used for different purposes, so the one calculation serves both
+        rather than drifting out of sync if tuned separately."""
         margin = 0.9
         w = max(self.width(), 1)
         h = max(self.height(), 1)
@@ -557,7 +620,36 @@ class MapView(QWidget):
         span_h = max(y1 - y0, 1e-6)
         zoom_for_width = reference_zoom + math.log2((w * margin) / span_w)
         zoom_for_height = reference_zoom + math.log2((h * margin) / span_h)
-        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, min(zoom_for_width, zoom_for_height)))
+        return max(_MIN_ZOOM, min(_MAX_ZOOM, min(zoom_for_width, zoom_for_height)))
+
+    def _min_zoom_for_content(self) -> float:
+        """The zoom-out floor: with a custom background image loaded,
+        never zoom out past the point where that image already fills the
+        view - zooming out further only adds blank margin around a
+        shrinking island of actual map, never shows more real content.
+
+        With NO background loaded, there is no floor here at all - zoom-
+        out goes all the way to the whole planet (_MIN_ZOOM), same as
+        session 61 explicitly shipped ("let's have it upto how much ever
+        we have off the map" - see HOW_TO_USE.md/commit cb8f14b6) and
+        still want preserved. Only a loaded background image's own extent
+        is a genuine "nothing more to see past this" boundary - the
+        default base map/tile layer isn't, and silently re-imposing one
+        here would undo that already-explicit, already-shipped decision.
+
+        Computed fresh on every call (cheap - a handful of floating-point
+        ops, no I/O) rather than cached, so it automatically tracks window
+        resizes and background load/clear with no separate invalidation
+        to maintain."""
+        if self._background_bounds is None:
+            return _MIN_ZOOM
+        return self._fit_zoom_for_bounds(self._background_bounds)
+
+    def reset_view(self) -> None:
+        b = self._background_bounds or _NEUTRAL_BOUNDS
+        self._center_lat = (b["min_lat"] + b["max_lat"]) / 2
+        self._center_lon = (b["min_lon"] + b["max_lon"]) / 2
+        self._zoom = self._fit_zoom_for_bounds(b)
         self._fitted_once = True
         self._invalidate_static()
 
@@ -627,7 +719,7 @@ class MapView(QWidget):
         log2, since Mercator's world size scales as 2**zoom."""
         if self._locked:
             return
-        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, self._zoom + math.log2(factor)))
+        self._zoom = max(self._min_zoom_for_content(), min(_MAX_ZOOM, self._zoom + math.log2(factor)))
         self._invalidate_static()
 
     # -- projection ---------------------------------------------------------
@@ -692,7 +784,7 @@ class MapView(QWidget):
             return
         anchor_lat, anchor_lon = self._to_latlon(event.position())
         factor = 1.15 if event.angleDelta().y() > 0 else (1 / 1.15)
-        self._zoom = max(_MIN_ZOOM, min(_MAX_ZOOM, self._zoom + math.log2(factor)))
+        self._zoom = max(self._min_zoom_for_content(), min(_MAX_ZOOM, self._zoom + math.log2(factor)))
         self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
         self._invalidate_static()
 
@@ -1017,39 +1109,28 @@ class MapView(QWidget):
         return pixmap
 
     def _paint_trail(self, painter: QPainter) -> None:
-        self._paint_point_trail(painter, self._trail, 255, 190, 60)
+        self._paint_point_trail(painter, self._trail.display_points(), 255, 190, 60)
 
     def _paint_emitter_trails(self, painter: QPainter) -> None:
         """One independent trail per airborne emitter - same fading-line
         technique as the aircraft's own _paint_trail, just looped over
-        every emitter's own deque. Each trail paints in its own emitter's
-        stable assigned color (_emitter_color) so two emitters' trails
-        stay distinguishable from each other, not just from the
+        every emitter's own _DecimatedTrail. Each trail paints in its own
+        emitter's stable assigned color (_emitter_color) so two emitters'
+        trails stay distinguishable from each other, not just from the
         aircraft's."""
         for marker_id, trail in self._emitter_trails.items():
             color = self._emitter_color(marker_id)
-            self._paint_point_trail(painter, trail, color.red(), color.green(), color.blue())
+            self._paint_point_trail(painter, trail.display_points(), color.red(), color.green(), color.blue())
 
-    def _paint_point_trail(self, painter: QPainter, raw_points, red: int, green: int, blue: int) -> None:
+    def _paint_point_trail(self, painter: QPainter, points: list[tuple[float, float]], red: int, green: int, blue: int) -> None:
         """Shared fading-line renderer behind _paint_trail/
-        _paint_emitter_trails - decimates to _TRAIL_MAX_SEGMENTS points
-        (islice only materializes the strided subset, unlike
-        list(raw_points)[::stride], so this doesn't first copy every
-        _TRAIL_MAXLEN point just to throw most of them away) and fades
-        from faint to full alpha along its length so the direction of
-        travel (older = fainter) is visible at a glance."""
-        raw_len = len(raw_points)
-        if raw_len < 2:
-            return
-        stride = max(1, raw_len // _TRAIL_MAX_SEGMENTS)
-        points = list(islice(raw_points, 0, None, stride))
-        # Always keep the most recent point (deque's O(1) end access) in
-        # the decimated set so the trail's leading edge never visibly lags
-        # behind the aircraft/emitter icon while it's still building up.
-        last_point = raw_points[-1]
-        if points[-1] != last_point:
-            points.append(last_point)
+        _paint_emitter_trails - points is already the final, decimated
+        point list (see _DecimatedTrail), so this only draws: fades from
+        faint to full alpha along its length so the direction of travel
+        (older = fainter) is visible at a glance."""
         n = len(points)
+        if n < 2:
+            return
         pen = QPen()
         pen.setWidth(2)
         painter.setBrush(Qt.NoBrush)
