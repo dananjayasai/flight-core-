@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
 from fgcore.gui.widgets.map_view import MapView
 from fgcore.mapping.background import MapBackground
+from fgcore.mapping.geotiff_bounds import read_geographic_bounds
 from fgcore.mapping.models import MapMarker
 
 # Wheel-zoom uses 1.15 per notch (map_view.py); the +/- buttons use a
@@ -320,18 +321,39 @@ class MapPanel(QWidget):
 
     def _on_load_map_clicked(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Load Map Image", "", "Images (*.png *.jpg *.jpeg *.bmp)"
+            self, "Load Map Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)"
         )
         if not path:
             return
 
-        dialog = _MapBoundsDialog(self)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        bounds = dialog.bounds()
-        if bounds["min_lat"] >= bounds["max_lat"] or bounds["min_lon"] >= bounds["max_lon"]:
-            QMessageBox.critical(self, "Load Map failed", "Bottom/left edges must be less than top/right edges.")
-            return
+        # A .tif/.tiff may carry its own real-world georeferencing (common
+        # for a map exported/cropped from GIS software) - auto-detect and
+        # skip the manual dialog when it does. BMP/PNG/JPG never carry this
+        # kind of metadata, and a .tif with no georeferencing (or a
+        # projected CRS this module doesn't attempt to reproject) falls
+        # through to the same manual dialog those formats always use.
+        bounds = None
+        if path.lower().endswith((".tif", ".tiff")):
+            bounds = read_geographic_bounds(path)
+            if bounds is not None:
+                QMessageBox.information(
+                    self,
+                    "Map bounds detected",
+                    "Detected geographic bounds from this GeoTIFF's own georeferencing:\n\n"
+                    f"Top: {bounds['max_lat']:.6f}\n"
+                    f"Bottom: {bounds['min_lat']:.6f}\n"
+                    f"Left: {bounds['min_lon']:.6f}\n"
+                    f"Right: {bounds['max_lon']:.6f}",
+                )
+
+        if bounds is None:
+            dialog = _MapBoundsDialog(self)
+            if dialog.exec() != QDialog.Accepted:
+                return
+            bounds = dialog.bounds()
+            if bounds["min_lat"] >= bounds["max_lat"] or bounds["min_lon"] >= bounds["max_lon"]:
+                QMessageBox.critical(self, "Load Map failed", "Bottom/left edges must be less than top/right edges.")
+                return
 
         try:
             self.map_view.set_background_image(path, bounds)
