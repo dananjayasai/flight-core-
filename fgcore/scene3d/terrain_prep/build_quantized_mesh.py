@@ -128,14 +128,25 @@ def _open_source(paths: list[str]):
     with contextlib.ExitStack() as stack:
         datasets = [stack.enter_context(rasterio.open(p)) for p in paths]
         mosaic, transform = rasterio.merge.merge(datasets)
-        profile = datasets[0].profile.copy()
-        profile.update(
-            driver="GTiff",  # a source DTED/VRT profile's own driver isn't writable directly
-            height=mosaic.shape[1],
-            width=mosaic.shape[2],
-            transform=transform,
-            count=mosaic.shape[0],
-        )
+        # A fresh, minimal profile - NOT datasets[0].profile.copy(). The
+        # source's own profile can carry format-specific hints (e.g.
+        # DTED's own internal blockxsize/blockysize) that are meaningless,
+        # and sometimes outright invalid, for a GTiff write at this
+        # mosaic's own size (confirmed directly: merging two real DTED
+        # cells raised "TIFF dataset blocks must be multiples of 16" from
+        # a carried-over DTED block size that doesn't divide this mosaic's
+        # dimensions). Only the handful of keys a GTiff write actually
+        # needs are set here, explicitly.
+        profile = {
+            "driver": "GTiff",
+            "dtype": mosaic.dtype,
+            "nodata": datasets[0].nodata,
+            "crs": datasets[0].crs,
+            "height": mosaic.shape[1],
+            "width": mosaic.shape[2],
+            "transform": transform,
+            "count": mosaic.shape[0],
+        }
         with rasterio.io.MemoryFile() as memfile:
             with memfile.open(**profile) as dst:
                 dst.write(mosaic)
