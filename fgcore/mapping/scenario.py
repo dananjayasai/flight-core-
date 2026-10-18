@@ -75,11 +75,24 @@ def validate_scenario_dict(data: object) -> list[str]:
 
     sut = data.get("sut")
     if sut is not None:
-        errors.extend(_validate_latlon(sut, "sut"))
+        if not isinstance(sut, dict):
+            errors.append("'sut' must be an object")
+        else:
+            errors.extend(_validate_latlon(sut, "sut"))
+            for field in ("altitude_ft", "heading_deg", "speed_kt"):
+                if not isinstance(sut.get(field), (int, float)):
+                    errors.append(f"sut: missing or non-numeric '{field}'")
 
     background = data.get("background")
-    if background is not None and not isinstance(background, dict):
-        errors.append("'background' must be an object")
+    if background is not None:
+        if not isinstance(background, dict):
+            errors.append("'background' must be an object")
+        else:
+            if not isinstance(background.get("image_path"), str):
+                errors.append("background: missing or non-string 'image_path'")
+            for field in ("min_lat", "max_lat", "min_lon", "max_lon"):
+                if not isinstance(background.get(field), (int, float)):
+                    errors.append(f"background: missing or non-numeric '{field}'")
 
     return errors
 
@@ -92,8 +105,41 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
     kind = emitter.get("kind")
     if kind not in _VALID_KINDS:
         errors.append(f"{prefix}: unknown kind {kind!r}")
+    if not isinstance(emitter.get("name"), str):
+        errors.append(f"{prefix}: missing or non-string 'name'")
     errors.extend(_validate_latlon(emitter, prefix))
+    route = emitter.get("route")
+    if route is not None:
+        errors.extend(_validate_route(route, prefix))
     return errors
+
+
+def _validate_route(route: object, prefix: str) -> list[str]:
+    if not isinstance(route, dict):
+        return [f"{prefix}.route is not a JSON object"]
+    mode = route.get("mode")
+    if mode == "pattern":
+        errors = []
+        if not isinstance(route.get("pattern_kind"), str):
+            errors.append(f"{prefix}.route: missing or non-string 'pattern_kind'")
+        if not isinstance(route.get("params"), dict):
+            errors.append(f"{prefix}.route: missing or non-dict 'params'")
+        return errors
+    if mode == "waypoints":
+        errors = []
+        points = route.get("points")
+        valid_points = (
+            isinstance(points, list) and len(points) > 0
+            and all(isinstance(p, list) and len(p) == 2 and all(isinstance(v, (int, float)) for v in p) for p in points)
+        )
+        if not valid_points:
+            errors.append(f"{prefix}.route: 'points' must be a non-empty list of [lat, lon] pairs")
+        if not isinstance(route.get("repeat"), bool):
+            errors.append(f"{prefix}.route: missing or non-bool 'repeat'")
+        if not isinstance(route.get("speed_kt"), (int, float)):
+            errors.append(f"{prefix}.route: missing or non-numeric 'speed_kt'")
+        return errors
+    return [f"{prefix}.route: unknown mode {mode!r}"]
 
 
 def _validate_latlon(obj: dict, prefix: str) -> list[str]:
