@@ -100,6 +100,10 @@ class MapPanel(QWidget):
     # the full story.
     sut_pattern_stop_requested = Signal()
     emitter_pattern_stop_requested = Signal(int)  # marker id
+    # "Save Scenario..."/"Load Scenario..." toolbar buttons - see
+    # MainWindow._on_scenario_save_requested.
+    scenario_save_requested = Signal(str)  # scenario name, as typed
+    scenario_load_requested = Signal(str)  # absolute path to the chosen .json file
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -134,6 +138,10 @@ class MapPanel(QWidget):
         self._load_map_btn.clicked.connect(self._on_load_map_clicked)
         self._clear_map_btn = QPushButton("Clear Map")
         self._clear_map_btn.clicked.connect(self._on_clear_map_clicked)
+        self._save_scenario_btn = QPushButton("Save Scenario...")
+        self._save_scenario_btn.clicked.connect(self._on_save_scenario_clicked)
+        self._load_scenario_btn = QPushButton("Load Scenario...")
+        self._load_scenario_btn.clicked.connect(self._on_load_scenario_clicked)
         self._reset_view_btn = QPushButton("Reset View")
         self._reset_view_btn.clicked.connect(self.map_view.reset_view)
         self._center_aircraft_btn = QPushButton("Center on Aircraft")
@@ -179,6 +187,8 @@ class MapPanel(QWidget):
         map_toolbar.addWidget(self._fullscreen_btn)
         map_toolbar.addWidget(self._load_map_btn)
         map_toolbar.addWidget(self._clear_map_btn)
+        map_toolbar.addWidget(self._save_scenario_btn)
+        map_toolbar.addWidget(self._load_scenario_btn)
         map_toolbar.addWidget(self._reset_view_btn)
         map_toolbar.addWidget(self._center_aircraft_btn)
 
@@ -366,6 +376,18 @@ class MapPanel(QWidget):
     def _on_clear_map_clicked(self) -> None:
         self.map_view.clear_background_image()
         self.background_changed.emit(None)
+
+    def _on_save_scenario_clicked(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Scenario", "Scenario name:")
+        if not ok or not name.strip():
+            return
+        self.scenario_save_requested.emit(name.strip())
+
+    def _on_load_scenario_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Load Scenario", "scenarios", "Scenario files (*.json)")
+        if not path:
+            return
+        self.scenario_load_requested.emit(path)
 
     # -- map interaction --------------------------------------------------------
 

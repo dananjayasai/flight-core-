@@ -1,6 +1,7 @@
 import csv
 import logging
 import math
+import os
 import re
 import time
 from datetime import datetime
@@ -136,6 +137,12 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.scenario import (
+    build_scenario_dict,
+    route_intent_from_state,
+    sanitize_scenario_name,
+    save_scenario_file,
+)
 from fgcore.models.telemetry import TelemetrySample
 from fgcore.models3d.model_manager import ModelManager
 from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
@@ -1119,6 +1126,7 @@ class MainWindow(QMainWindow):
         self._map_panel.emitter_pattern_stop_requested.connect(self._on_airborne_route_stop)
         self._map_panel.background_changed.connect(self._on_background_changed)
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
+        self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
 
@@ -5183,6 +5191,58 @@ class MainWindow(QMainWindow):
             self._apply_default_map_background()
         else:
             self._background_store.save(background)
+
+    def _on_scenario_save_requested(self, name: str) -> None:
+        emitters = []
+        for marker in self._marker_store.load_all():
+            route = None
+            if marker.kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
+                state = self._airborne_emitter_state.get(marker.id)
+                if state is not None:
+                    route = route_intent_from_state(state)
+            emitters.append({
+                "kind": marker.kind.value, "name": marker.name, "lat": marker.lat, "lon": marker.lon,
+                "range_km": marker.range_km, "mast_height_agl_m": marker.mast_height_agl_m,
+                "radar_preset_id": marker.radar_preset_id, "eoir_sensor_preset_id": marker.eoir_sensor_preset_id,
+                "route": route,
+            })
+
+        sut = None
+        if self._last_aircraft_position is not None:
+            lat, lon = self._last_aircraft_position
+            sut = {
+                "lat": lat, "lon": lon,
+                "altitude_ft": self._last_aircraft_altitude_ft or 0.0,
+                "heading_deg": self._last_aircraft_heading_deg or 0.0,
+                "speed_kt": self._last_aircraft_groundspeed_kt or 0.0,
+                "teleport": True,
+            }
+
+        background_row = self._background_store.load()
+        background = None
+        if background_row is not None:
+            background = {
+                "image_path": background_row.image_path, "min_lat": background_row.min_lat,
+                "max_lat": background_row.max_lat, "min_lon": background_row.min_lon, "max_lon": background_row.max_lon,
+            }
+
+        data = build_scenario_dict(name, emitters, sut, background)
+        os.makedirs("scenarios", exist_ok=True)
+        filename = sanitize_scenario_name(name)
+        path = os.path.join("scenarios", f"{filename}.json")
+        if os.path.exists(path):
+            reply = QMessageBox.question(
+                self, "Overwrite scenario?", f'A scenario named "{filename}" already exists. Overwrite it?',
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
+        try:
+            save_scenario_file(path, data)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save Scenario failed", str(exc))
+            return
+        self.statusBar().showMessage(f"Scenario saved to {path}", 5000)
 
     # -- screenshot --------------------------------------------------------------
 
