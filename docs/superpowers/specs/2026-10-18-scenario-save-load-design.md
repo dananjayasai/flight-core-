@@ -79,8 +79,10 @@ valid in a Windows path, since this is a Windows-first app).
       "route": {
         "mode": "pattern",
         "pattern_kind": "circle",
-        "params": {"radius_km": 10.0, "altitude_ft": 8000.0, "speed_kt": 220.0, "repeat": true, "teleport": false},
-        "center_lat": 12.9, "center_lon": 77.5
+        "params": {
+          "diameter_km": 20.0, "center_lat": 12.9, "center_lon": 77.5,
+          "altitude_ft": 8000.0, "speed_kt": 220.0, "repeat": true, "teleport": false
+        }
       }
     },
     {
@@ -104,10 +106,18 @@ emitter's `route` is `null` for every non-airborne kind, and for an
 airborne emitter that's placed but not currently following any
 route/pattern (manually controlled). For one that is, `route.mode` is
 either:
-- `"pattern"` - `pattern_kind` (`"circle"`/`"racetrack"`/`"figure8"`),
-  `params` (exactly `MapPatternParamsDialog.dimensions()`'s own return
-  shape - size fields vary per kind, plus `altitude_ft`/`speed_kt`/
-  `repeat`/`teleport`), and the pattern's own center point.
+- `"pattern"` - `pattern_kind` (`"circle"`/`"racetrack"`/`"figure8"`/
+  `"custom"`) and `params`: exactly the flat dict
+  `_on_pattern_start_requested` actually receives and stores verbatim
+  (`state["pattern_params"]`) - `MapPatternParamsDialog.dimensions()`'s
+  size/altitude/speed/repeat/teleport fields (named per kind - a circle
+  uses `diameter_km`, confirmed against `_pattern_waypoints`'s real
+  code, not guessed) PLUS `center_lat`/`center_lon` merged in by the
+  caller before the pattern starts (required INSIDE `params`, not a
+  sibling field - `_pattern_waypoints`/`_pattern_flight_path` read
+  `params["center_lat"]` directly). `"custom"` is the one exception:
+  `params["waypoints"]` carries the hand-built point list instead of a
+  center + size.
 - `"waypoints"` - `points` (an ordered `[[lat, lon], ...]` list),
   `altitude_ft`, `speed_kt`, `repeat`.
 
