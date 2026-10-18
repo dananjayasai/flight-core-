@@ -118,3 +118,28 @@ def load_scenario_file(path: str) -> dict:
     for catching these and showing a message, not this function."""
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def route_intent_from_state(state: dict) -> dict | None:
+    """Reads one airborne emitter's live _airborne_emitter_state entry
+    (fgcore/gui/main_window.py) and returns its route/pattern in
+    saveable form, or None if it isn't currently flying one.
+
+    segments is the "is this actually flying right now" signal (not
+    pattern_running/pattern_kind - see _on_airborne_route_stop's own
+    comment: pattern_kind/pattern_params are never cleared when a
+    pattern stops, so checking them alone would report a stopped
+    pattern as still active)."""
+    if state.get("segments") is None:
+        return None
+    if state.get("pattern_running") and state.get("pattern_kind") is not None:
+        return {"mode": "pattern", "pattern_kind": state["pattern_kind"], "params": state.get("pattern_params") or {}}
+    waypoints = state.get("pending_route_waypoints")
+    if waypoints:
+        return {
+            "mode": "waypoints",
+            "points": [[lat, lon] for lat, lon in waypoints],
+            "repeat": bool(state.get("route_repeat", False)),
+            "speed_kt": float(state.get("route_speed_kt", 0.0)),
+        }
+    return None

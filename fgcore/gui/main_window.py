@@ -3424,6 +3424,10 @@ class MainWindow(QMainWindow):
             path_start_time=time.monotonic(),
             pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
             pattern_dims_text=dims_text,
+            pattern_kind=kind,  # <-- new: the raw kind string, needed to
+                                 # reconstruct this route on scenario load
+                                 # (pattern_kind_label is a display string,
+                                 # not necessarily the same text).
             # Raw params dict, kept as-is rather than picked apart into
             # separate state keys, so each individual dimension
             # (diameter_km/length_km/orientation_deg, etc.) can be shown
