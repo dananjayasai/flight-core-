@@ -135,7 +135,13 @@ def route_intent_from_state(state: dict) -> dict | None:
     if state.get("pattern_running") and state.get("pattern_kind") is not None:
         return {"mode": "pattern", "pattern_kind": state["pattern_kind"], "params": state.get("pattern_params") or {}}
     waypoints = state.get("pending_route_waypoints")
-    if waypoints:
+    # speed_kt > 0 guard: _on_airborne_route_stop unconditionally zeroes
+    # speed_kt on any stop (pattern or waypoint route) but - unlike
+    # pattern_running for a tagged pattern - never clears
+    # pending_route_waypoints/segments for a hand-built waypoint route,
+    # so without this check a STOPPED custom route would be reported as
+    # still actively flying.
+    if waypoints and state.get("speed_kt", 0) > 0:
         return {
             "mode": "waypoints",
             "points": [[lat, lon] for lat, lon in waypoints],
