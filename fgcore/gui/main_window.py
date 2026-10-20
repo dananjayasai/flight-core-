@@ -3830,6 +3830,20 @@ class MainWindow(QMainWindow):
             self._autopilot.reposition_aircraft(
                 start_lat, start_lon, params["altitude_ft"], start_heading_deg, params["speed_kt"],
             )
+            # Without this, the map trail still has its pre-teleport
+            # points sitting in the buffer - the very next telemetry
+            # sample lands at the pattern's own (possibly far-away)
+            # start point, and _paint_point_trail draws a straight line
+            # connecting the two, exactly the same "trail jump" artifact
+            # the disconnect/reconnect case already clears the trail for
+            # above (see that comment) - a teleport is just as much of a
+            # position discontinuity as a disconnect is, and the stale
+            # pre-teleport samples that keep arriving while
+            # "teleport_pending" is true (see _update_sut_pattern_
+            # guidance, which already ignores them for pattern-tracking
+            # purposes) would otherwise still get appended to this trail
+            # unconditionally by _on_sample before that flag clears.
+            self._map_panel.map_view.clear_trail()
         if engaging_speed_hold:
             speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
             self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
@@ -4305,6 +4319,20 @@ class MainWindow(QMainWindow):
         self._marker_store.update_position(marker_id, lat, lon)
         if marker_id in self._airborne_emitter_state:
             state = self._airborne_emitter_state[marker_id]
+            # Same trail-jump artifact as a SUT pattern teleport (see
+            # _on_pattern_fly_with_sut_requested's own comment on
+            # clear_trail()) and the same root cause: lat/lon below gets
+            # set directly to a possibly-far-away new position (manual
+            # reposition is instant, by design - see the comment a few
+            # lines down), but this emitter's trail buffer still has its
+            # pre-edit points in it. The very next tick's
+            # record_emitter_position() would otherwise append the new
+            # position right next to the old one, and _paint_emitter_
+            # trails would draw a straight line connecting them. Only
+            # relevant here (not in the `else` branch below, which
+            # registers a brand-new emitter that has no trail yet to jump
+            # from).
+            self._map_panel.map_view.clear_emitter_trail(marker_id)
             # Altitude is not snapped instantly to the requested value
             # here; only the target changes, so _on_airborne_emitter_
             # tick's own climb-rate-limited ramp (step_altitude_ft_toward)
