@@ -7,6 +7,54 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-21 (session 93) - Map/trail bug audit found 2 real trail-jump bugs, Chain Log export rewritten to per-emitter sheets, a full stress test + timing measurement in progress
+
+User asked for a general bug hunt (map/trails/replay), per-emitter log
+separation, and a stress test with real data-transmission timing
+numbers. Investigated via three parallel background agents first,
+then implemented the concrete fixes that came back.
+
+**Replay stop/clear behavior**: verified ALREADY fully correct (session
+70's own fix) - Stop clears the route/SUT marker/emitter markers and
+the FlightGear ghost(s), and loading a new session also clears old
+state first via the same Stop path. Nothing to change here.
+
+**2 real trail-jump bugs found and fixed** - both the same root cause
+(a position discontinuity bypassing the trail-clearing discipline the
+disconnect/reconnect case already has), from two different call sites:
+1. `_on_pattern_fly_with_sut_requested` with teleport=True - stale
+   pre-teleport telemetry samples (already ignored for pattern-tracking
+   via `teleport_pending`, but never kept off the map trail too) drew a
+   straight line from the old position to the pattern's new, possibly
+   far-away start point. Now calls `map_view.clear_trail()` right
+   alongside the teleport.
+2. `_on_airborne_emitter_edited` (the control dialog's manual
+   reposition) - the next tick's `record_emitter_position()` appended
+   the new position right next to the pre-edit trail. Now calls
+   `map_view.clear_emitter_trail(marker_id)`.
+
+Also investigated and confirmed NOT bugs: marker-removal trail cleanup
+(sound), marker ID reuse (SQLite AUTOINCREMENT never reuses), the 3D
+view (no trail accumulation exists there to leak), and replay reload
+(already clean).
+
+**Chain Log export rewritten to per-emitter sheets/sections** - this
+was the one export left in the whole app where every emitter's (and
+the synthetic GAP interval's) data still landed in one time-interleaved
+table with only a free-text label distinguishing rows (the Session
+Export's Emitters/Turn-Analysis sheets already had this per-source
+treatment). Excel now gets one worksheet per source (GAP last), with
+the same marker-id-qualified collision fallback the existing per-
+emitter sheets already use for same-named emitters; CSV (no multi-
+sheet capability) keeps one file but with rows grouped contiguously by
+source instead of interleaved by timestamp.
+
+**Stress test + timing measurement**: in progress (background agent,
+real instrumented run against the dev simulator - not just a code
+read) at the time of this entry; findings and real measured delay
+numbers for the SUT/emitter data pipeline will be logged in the next
+entry once it reports.
+
 ## 2026-10-21 (session 92) - Whole-India terrain, a scoped 2D zoom-out floor, 2D Standard/Terrain tiles fetched for India, and a real fix for the Pop Out window-chrome bug (the flags-only fix from session 91 did NOT work)
 
 **Pop Out, take 2**: user confirmed session 91's fix (explicit native

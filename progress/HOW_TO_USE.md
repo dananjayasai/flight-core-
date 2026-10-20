@@ -1201,6 +1201,11 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     here (it has no "E#" label, but can still cover you via radar).
   - **Export Chain Log...** button: saves the current log to Excel or
     CSV (pick the file type in the save dialog) for offline review.
+    **Session 93**: Excel now gives each emitter its own worksheet (GAP
+    intervals get their own sheet too, placed last) instead of one
+    sheet with every emitter's intervals mixed together by timestamp -
+    CSV stays one file (it can't have multiple sheets) but its rows are
+    now grouped by emitter instead of interleaved by time.
   - **A pause (Stop, Disconnect, or the same silent-stall detection
     Coverage Figures of Merit uses) closes every currently-open row**
     rather than leaving it open across the gap - so if the SAME
