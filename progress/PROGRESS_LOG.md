@@ -7,6 +7,48 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-20 (session 90) - Fixed a real bug: the "back of the globe" rendered as plain black in the 3D view
+
+**User report**: "back of the globe is blank" - confirmed via the Console
+tab's JS-error logging (`scene3d/panel.py`'s `_LoggingWebEnginePage`,
+itself added in an earlier session after a different live-only globe bug)
+showing `Failed to obtain terrain tile ... Request has failed` for two of
+the handful of low-zoom terrain tiles that exist.
+
+**Root cause** (confirmed directly in code, then reproduced with a
+synthetic GeoTIFF before touching anything): `build_quantized_mesh.py`'s
+`tiles_covering_bounds()` only ever generated tiles overlapping the
+source GeoTIFF's own bounds - at EVERY zoom level, including the
+coarsest ones. At zoom 0, the whole globe is just 2 tiles side by side
+(east/west hemisphere); only the one covering India's longitude
+(`x=1`) was ever built. Cesium's terrain quadtree needs SOME root tile
+to even start descending into a region - with zero tiles anywhere
+along the other hemisphere's branch (not even the root), Cesium can't
+construct globe surface geometry there at all, so it renders as plain
+black/space rather than falling back to flat ground.
+
+**Fix**: a new `GLOBAL_BASE_MAX_ZOOM = 2` generates a flat (height 0)
+tile for every tile address at zoom 0-2 that isn't already real GeoTIFF
+data (42 small tiles total) - Cesium now always has a complete global
+root to descend from, while the existing sparse, India-region-only real
+tiles at deeper zooms (3-9) are completely untouched - the same
+"full-globe low-res base + regional high-res patch" pattern real-world
+Cesium terrain datasets already use. Applied to the already-shipped
+Delhi+Karnataka `terrain/` directly via a backfill script that only adds
+the missing flat tiles and rewrites `layer.json`'s zoom 0-2 availability
+- every existing real tile file is confirmed byte-identical (`git diff`
+showed no change to any of them before committing).
+
+**Verified** with a throwaway synthetic-GeoTIFF test (levels 0-2 end up
+fully populated with availability spanning the whole level; a level
+above `GLOBAL_BASE_MAX_ZOOM` stays exactly as sparse as before; the flat
+tile's own height data is confirmed 0 everywhere, not
+`build_tile_mesh`'s edge-clamped real-data repeat, which would have
+silently painted Delhi's elevation across the wrong hemisphere instead).
+Not yet visually confirmed in the live running app - same standing
+caveat as every other 3D-view change; only an actual look at the
+rotated globe can confirm the black area is gone.
+
 ## 2026-10-20 (session 89) - 2D map compass + Satellite/Standard/Terrain basemap layers
 
 **What shipped**: a fixed "N"/"E" compass glyph in the map's top-left
