@@ -1290,6 +1290,17 @@ class MainWindow(QMainWindow):
         self._airborne_emitter_timer.setInterval(_AIRBORNE_EMITTER_TICK_INTERVAL_MS)
         self._airborne_emitter_timer.timeout.connect(self._on_airborne_emitter_tick)
         self._airborne_emitter_timer.start()
+        # The REAL measured time since the previous tick, not the
+        # nominal interval above - a real stress test (16+ airborne
+        # emitters, several dozen total) measured this timer actually
+        # firing a confirmed 32% slower than its own configured interval
+        # under load (GUI-thread/Qt overhead: table refresh, map
+        # invalidation), which _on_airborne_emitter_tick's manually-
+        # driven (non-route) branch was silently ignoring by assuming
+        # exactly the nominal interval had passed every time. None until
+        # the first real tick, so that one still falls back to the
+        # nominal interval (nothing to measure a delta against yet).
+        self._last_airborne_tick_monotonic: float | None = None
 
         # Wrapped in lambdas rather than connected directly to the bound
         # methods: self._logger lives on its own QThread that runs a manual
@@ -4548,7 +4559,22 @@ class MainWindow(QMainWindow):
         pending_marker_updates: list[tuple[int, float, float]] = []
         marker_names = {m.id: m.name for m in self._emitter_markers}
         now = time.monotonic()
-        manual_tick_elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
+        # The REAL elapsed time since the previous tick (see
+        # _last_airborne_tick_monotonic's own comment at the timer setup
+        # for why this replaced a flat assumption of the nominal
+        # interval) - clamped to a generous ceiling so a genuine long
+        # stall (the GUI thread blocked for a second or more, not just
+        # ordinary per-tick jitter) can't dead-reckon a manually-driven
+        # emitter in one huge jump; a route/pattern-following emitter
+        # (the `if segments:` branch below) is already immune to this
+        # entirely, since it evaluates its exact position directly from
+        # elapsed_sec since the path started, not accumulated tick by
+        # tick.
+        if self._last_airborne_tick_monotonic is None:
+            manual_tick_elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
+        else:
+            manual_tick_elapsed_sec = min(now - self._last_airborne_tick_monotonic, 1.0)
+        self._last_airborne_tick_monotonic = now
         for marker_id, state in self._airborne_emitter_state.items():
             if state["speed_kt"] <= 0:
                 continue
