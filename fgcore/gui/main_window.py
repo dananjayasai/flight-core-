@@ -845,25 +845,102 @@ def _chain_log_row(event: "ChainEvent", now: float) -> tuple[str, str, str, floa
     return (event.label, started_text, ended_text, duration_sec)
 
 
+def _chain_log_rows_by_marker(events: list["ChainEvent"]) -> list[tuple[int | None, str, list["ChainEvent"]]]:
+    """Groups events - ChainTracker.all_events's own time-sorted, fully
+    interleaved order (every emitter's intervals mixed together by
+    when they started, GAP intervals included) - into one (marker_id,
+    label, events) entry per distinct marker_id (None for the synthetic
+    GAP interval), in first-appearance order, with GAP always moved
+    last regardless of when its first interval actually started (it's
+    bookkeeping, not an emitter, so it reads better after the real
+    ones). Each group's own events keep their original relative
+    (time-ascending) order - only the GROUPING changes, not the order
+    within a group.
+
+    This is the exact same "give each source its own section instead
+    of one interleaved table" treatment fgcore/flightlog/exporters.py's
+    _rows_by_marker/_turn_analysis_rows_by_source already give the
+    session export's Emitters/Turn-Analysis sheets - applied here
+    because all_events comes back pre-sorted by time across every
+    marker at once, not grouped, so the Chain Log export had been
+    showing every emitter's rows jumbled together by timestamp with
+    nothing but a free-text label distinguishing them."""
+    order: list[int | None] = []
+    groups: dict[int | None, list[ChainEvent]] = {}
+    latest_label: dict[int | None, str] = {}
+    for event in events:
+        if event.marker_id not in groups:
+            order.append(event.marker_id)
+            groups[event.marker_id] = []
+        groups[event.marker_id].append(event)
+        latest_label[event.marker_id] = event.label  # a renamed-mid-session emitter logs under its latest name, same convention _rows_by_marker uses
+    if None in order:
+        order.remove(None)
+        order.append(None)
+    return [(marker_id, latest_label[marker_id], groups[marker_id]) for marker_id in order]
+
+
 def _write_chain_log_csv(events: list["ChainEvent"], out_path: str, now: float) -> None:
+    """Writes every emitter's (and GAP's) custody intervals as one
+    contiguous block per source instead of interleaved by timestamp -
+    CSV has no sheets to split into (unlike the Excel version below),
+    so grouping the ROW ORDER itself is what "nothing should be jumbled"
+    means for this format, mirroring how the session export's own Turn
+    Analysis CSV stays one file with a distinguishing column rather
+    than splitting into companion files."""
     with open(out_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(("Emitter", "Started", "Ended", "Duration (sec)"))
-        for event in events:
-            label, started_text, ended_text, duration_sec = _chain_log_row(event, now)
-            writer.writerow((label, started_text, ended_text, f"{duration_sec:.1f}"))
+        for _marker_id, _label, marker_events in _chain_log_rows_by_marker(events):
+            for event in marker_events:
+                label, started_text, ended_text, duration_sec = _chain_log_row(event, now)
+                writer.writerow((label, started_text, ended_text, f"{duration_sec:.1f}"))
 
 
 def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float) -> None:
+    """One worksheet per emitter (GAP last) instead of a single "Chain
+    Log" sheet with every emitter's intervals interleaved by timestamp -
+    same per-source-sheet treatment exporters.py's own Turn Analysis
+    Excel export already gives its data, applied here since this export
+    had been the one place in the whole app where multiple emitters'
+    logged data still landed in one shared, time-interleaved table with
+    no separation at all."""
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Chain Log"
-    ws.append(("Emitter", "Started", "Ended", "Duration (sec)"))
-    for event in events:
-        ws.append(_chain_log_row(event, now))
-    for column_cells in ws.columns:
-        max_len = max(len(str(cell.value)) for cell in column_cells)
-        ws.column_dimensions[column_cells[0].column_letter].width = max(10, max_len + 2)
+    groups = _chain_log_rows_by_marker(events)
+    if not groups:
+        # No custody intervals were ever recorded - openpyxl requires at
+        # least one sheet to save a valid workbook at all, so the
+        # default blank one stays (just retitled/header-only), same
+        # "empty but valid" result the pre-per-sheet version of this
+        # function always produced for an empty events list.
+        ws = wb.active
+        ws.title = "Chain Log"
+        ws.append(("Emitter", "Started", "Ended", "Duration (sec)"))
+    else:
+        wb.remove(wb.active)  # the default blank sheet Workbook() always starts with - replaced by one real sheet per source below
+        # Collision guard: ChainEvent.label is "E1"/"E2"/... for an
+        # airborne emitter (already marker_id-derived and therefore
+        # unique) but just the bare MapMarker.name for a static/marine/
+        # ship one - two emitters placed with the same name (the Add
+        # Emitter dialog enforces no uniqueness) would otherwise want
+        # the identical sheet title. Same fallback export_excel's own
+        # per-emitter sheets already use: fall back to a marker-id-
+        # qualified name only once a plain-name collision actually
+        # happens, so the common case keeps the shorter, readable title.
+        used_sheet_names: set[str] = set()
+        for marker_id, label, marker_events in groups:
+            base_name = label if marker_id is not None else "GAP"
+            sheet_name = exporters._safe_sheet_name(base_name)
+            if sheet_name in used_sheet_names:
+                sheet_name = exporters._safe_sheet_name(f"{base_name} (E{marker_id})")
+            used_sheet_names.add(sheet_name)
+            ws = wb.create_sheet(sheet_name)
+            ws.append(("Emitter", "Started", "Ended", "Duration (sec)"))
+            for event in marker_events:
+                ws.append(_chain_log_row(event, now))
+            for column_cells in ws.columns:
+                max_len = max(len(str(cell.value)) for cell in column_cells)
+                ws.column_dimensions[column_cells[0].column_letter].width = max(10, max_len + 2)
     wb.save(str(out_path))
 
 
