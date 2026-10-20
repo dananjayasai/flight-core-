@@ -650,6 +650,29 @@ class _FloatingPanelWindow(QWidget):
     button. force_close bypasses that for real application shutdown (see
     MainWindow.closeEvent)."""
 
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        # Explicit, rather than trusting Qt's implicit default for a bare
+        # parentless QWidget, after a live report that the 3D View's own
+        # popped-out window opened full-screen with no minimize/maximize/
+        # close controls at all - this window's other two uses (Map, RWR
+        # Scope) have no issue, pointing at the 3D View's QWebEngineView
+        # (a Chromium-backed widget) specifically: embedding one is a
+        # documented PySide6/Qt WebEngine limitation on Windows where the
+        # native window chrome can get overridden (PYSIDE-2248, marked
+        # out of scope by Qt itself, not something this app's own code
+        # controls) rather than something unique to this class. Setting
+        # these flags explicitly costs nothing for the two working cases
+        # and is the straightforward thing to try first for the broken
+        # one - not yet confirmed live whether it's enough on its own.
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.WindowTitleHint
+            | Qt.WindowSystemMenuHint
+            | Qt.WindowMinMaxButtonsHint
+            | Qt.WindowCloseButtonHint
+        )
+
     def closeEvent(self, event) -> None:
         if getattr(self, "_force_closing", False):
             super().closeEvent(event)
