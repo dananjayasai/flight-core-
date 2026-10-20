@@ -10,7 +10,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -626,6 +626,76 @@ class _ConnectionBar(QWidget):
         layout.addWidget(self.connect_button)
 
 
+class _FloatingWindowTitleBar(QWidget):
+    """Custom-drawn title bar for _FloatingPanelWindow - provides the
+    drag-to-move gesture and minimize/maximize/close buttons a frameless
+    window has none of natively. See _FloatingPanelWindow's own docstring
+    for why this exists instead of a native title bar."""
+
+    def __init__(self, floating_window: "_FloatingPanelWindow") -> None:
+        super().__init__(floating_window)
+        self._floating_window = floating_window
+        self._drag_anchor: QPoint | None = None
+        self.setObjectName("floatingWindowTitleBar")
+        self.setFixedHeight(32)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 0, 4, 0)
+        layout.setSpacing(2)
+        self.title_label = QLabel("")
+        layout.addWidget(self.title_label)
+        layout.addStretch(1)
+
+        self.minimize_button = QPushButton("–")
+        self.maximize_button = QPushButton("□")
+        self.close_button = QPushButton("✕")
+        for button in (self.minimize_button, self.maximize_button, self.close_button):
+            button.setFixedSize(30, 26)
+            # Same gotcha session 60 already hit on the map's zoom +/-
+            # buttons: the app-wide QPushButton QSS rule pads 16px per
+            # side, which swallows a short glyph in a small fixed-size
+            # button entirely (renders blank). mapZoomButton's own fix
+            # (near-zero padding) is reused verbatim under a new name
+            # rather than repeating the same invisible-button bug on the
+            # very buttons meant to fix "no visible close/min/max".
+            button.setObjectName("floatingWindowTitleBarButton")
+            layout.addWidget(button)
+        # A dynamic property (not objectName - that's already taken by
+        # the shared base styling above, and QSS objectName selectors
+        # are a single exact name, not a combinable class list) so QSS
+        # can give just the close button its own hover color on top of
+        # the three buttons' shared base style.
+        self.close_button.setProperty("danger", True)
+        self.minimize_button.clicked.connect(floating_window.showMinimized)
+        self.maximize_button.clicked.connect(floating_window.toggle_maximize)
+        self.close_button.clicked.connect(floating_window.close)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            # Maximized windows restore-then-follow the cursor on drag -
+            # the same convention native title bars use (dragging a
+            # maximized window un-maximizes it under your cursor rather
+            # than just not moving at all).
+            if self._floating_window.isMaximized():
+                self._floating_window.toggle_maximize()
+            self._drag_anchor = event.globalPosition().toPoint() - self._floating_window.pos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_anchor is not None and event.buttons() & Qt.LeftButton:
+            self._floating_window.move(event.globalPosition().toPoint() - self._drag_anchor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_anchor = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._floating_window.toggle_maximize()
+        super().mouseDoubleClickEvent(event)
+
+
 class _FloatingPanelWindow(QWidget):
     """Ordinary top-level window that hosts one _DockablePanel while it's
     undocked - a plain parentless QWidget, deliberately NOT a QDockWidget.
@@ -637,41 +707,70 @@ class _FloatingPanelWindow(QWidget):
     maximize, restore, or close controls at all - QDockWidget manages its
     own floating-window flags internally and reapplies them around the
     same transition this class was hooking, so the forced flags lost the
-    race. A plain top-level QWidget has none of that internal machinery
-    fighting back: minimize/maximize/restore/close all work exactly like
-    any other normal window, for free.
+    race.
 
-    The trade is losing QDockWidget's drag-to-dock gesture - docking here
-    is a manual "Dock to Main Window" / "Pop Out" button on the wrapped
-    _DockablePanel instead (see MainWindow._on_panel_toggle). Closing this
-    window (the native X) hides it rather than destroying it - the
-    wrapped panel holds live state (map tiles, loaded 3D models/entities)
-    that must survive being closed and reopened via the "Map + 3D" toggle
-    button. force_close bypasses that for real application shutdown (see
-    MainWindow.closeEvent)."""
+    A plain top-level QWidget was tried next, relying on Qt's native
+    window chrome (and later, explicit WindowTitleHint/MinMaxButtonsHint/
+    CloseButtonHint flags when the implicit default didn't help) - fine
+    for the Map and RWR Scope panels, but the 3D View's own popped-out
+    window STILL had no minimize/maximize/close controls at all, flags
+    or not. That isolates the problem to the 3D View's QWebEngineView
+    (a Chromium-backed widget) specifically: embedding one is a
+    documented PySide6/Qt WebEngine limitation on Windows where Chromium
+    appears to override/obscure the native window frame regardless of
+    what flags the Qt side asks for (PYSIDE-2248, marked out of scope by
+    Qt itself - no flag combination reliably fixes it).
+
+    This class now goes frameless (Qt.FramelessWindowHint) and draws its
+    OWN title bar (_FloatingWindowTitleBar) with its own minimize/
+    maximize/close buttons and drag-to-move handling, instead of trying
+    to coexist with whatever Chromium does to the native one - it no
+    longer depends on native chrome cooperating at all, so it works
+    identically for every panel regardless of what's inside it. The
+    trade is the same one as before (no drag-to-dock gesture - a manual
+    "Dock to Main Window" / "Pop Out" button on the wrapped
+    _DockablePanel instead, see MainWindow._on_panel_toggle) plus a new
+    one: no edge-drag resize (not asked for; the window can still be
+    maximized/restored). Closing this window (the close button) hides it
+    rather than destroying it - the wrapped panel holds live state (map
+    tiles, loaded 3D models/entities) that must survive being closed and
+    reopened via the "Map + 3D" toggle button. force_close bypasses that
+    for real application shutdown (see MainWindow.closeEvent)."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        # Explicit, rather than trusting Qt's implicit default for a bare
-        # parentless QWidget, after a live report that the 3D View's own
-        # popped-out window opened full-screen with no minimize/maximize/
-        # close controls at all - this window's other two uses (Map, RWR
-        # Scope) have no issue, pointing at the 3D View's QWebEngineView
-        # (a Chromium-backed widget) specifically: embedding one is a
-        # documented PySide6/Qt WebEngine limitation on Windows where the
-        # native window chrome can get overridden (PYSIDE-2248, marked
-        # out of scope by Qt itself, not something this app's own code
-        # controls) rather than something unique to this class. Setting
-        # these flags explicitly costs nothing for the two working cases
-        # and is the straightforward thing to try first for the broken
-        # one - not yet confirmed live whether it's enough on its own.
-        self.setWindowFlags(
-            Qt.Window
-            | Qt.WindowTitleHint
-            | Qt.WindowSystemMenuHint
-            | Qt.WindowMinMaxButtonsHint
-            | Qt.WindowCloseButtonHint
-        )
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(1, 1, 1, 1)
+        outer_layout.setSpacing(0)
+        self.setObjectName("floatingPanelWindow")
+
+        self._title_bar = _FloatingWindowTitleBar(self)
+        outer_layout.addWidget(self._title_bar)
+
+        # Exposed via content_layout() rather than letting callers build
+        # their own QVBoxLayout(this_window) the way the old native-
+        # chrome version did - this window already owns its one top-level
+        # layout (outer_layout, above), so a caller's content goes into
+        # this nested one instead, below the title bar.
+        self._content_layout = QVBoxLayout()
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.setSpacing(0)
+        outer_layout.addLayout(self._content_layout, stretch=1)
+
+    def content_layout(self) -> QVBoxLayout:
+        return self._content_layout
+
+    def setWindowTitle(self, title: str) -> None:
+        super().setWindowTitle(title)  # still sets the real OS-level title (taskbar, Alt+Tab)
+        self._title_bar.title_label.setText(title)
+
+    def toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     def closeEvent(self, event) -> None:
         if getattr(self, "_force_closing", False):
@@ -1416,21 +1515,15 @@ class MainWindow(QMainWindow):
 
         self._map_float_window = _FloatingPanelWindow()
         self._map_float_window.setWindowTitle("FlightCore - Map")
-        map_float_layout = QVBoxLayout(self._map_float_window)
-        map_float_layout.setContentsMargins(0, 0, 0, 0)
-        map_float_layout.addWidget(self._map_dockable)
+        self._map_float_window.content_layout().addWidget(self._map_dockable)
 
         self._scene3d_float_window = _FloatingPanelWindow()
         self._scene3d_float_window.setWindowTitle("FlightCore - 3D View")
-        scene3d_float_layout = QVBoxLayout(self._scene3d_float_window)
-        scene3d_float_layout.setContentsMargins(0, 0, 0, 0)
-        scene3d_float_layout.addWidget(self._scene3d_dockable)
+        self._scene3d_float_window.content_layout().addWidget(self._scene3d_dockable)
 
         self._rwr_scope_float_window = _FloatingPanelWindow()
         self._rwr_scope_float_window.setWindowTitle("FlightCore - RWR Scope")
-        rwr_scope_float_layout = QVBoxLayout(self._rwr_scope_float_window)
-        rwr_scope_float_layout.setContentsMargins(0, 0, 0, 0)
-        rwr_scope_float_layout.addWidget(self._rwr_scope_dockable)
+        self._rwr_scope_float_window.content_layout().addWidget(self._rwr_scope_dockable)
         self._rwr_scope_float_window.resize(260, 260)
 
         self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
@@ -4971,7 +5064,7 @@ class MainWindow(QMainWindow):
         layout held it before, so this is just two addWidget calls)."""
         float_window = self._dockable_float_windows[dockable]
         if dockable.is_docked():
-            float_window.layout().addWidget(dockable)
+            float_window.content_layout().addWidget(dockable)
             dockable.set_docked(False)
             float_window.show()
             float_window.raise_()

@@ -289,6 +289,31 @@ QPushButton#mapZoomButton {
     font-weight: 700;
 }
 
+/* _FloatingPanelWindow's own title bar (minimize/maximize/close) - same
+   fixed-size-button-with-a-short-glyph situation as mapZoomButton above,
+   same fix (near-zero padding so the glyph actually renders instead of
+   being swallowed by the app-wide 16px-per-side default). Flat/borderless
+   and a touch more muted than a normal button, to read as title-bar
+   chrome rather than another dialog action button; close gets a red
+   hover to match the near-universal "red = close" convention. */
+QPushButton#floatingWindowTitleBarButton {
+    padding: 0px;
+    font-size: 13px;
+    font-weight: 600;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+}
+
+QPushButton#floatingWindowTitleBarButton:hover {
+    background: #294863;
+    border: none;
+}
+
+QPushButton#floatingWindowTitleBarButton[danger="true"]:hover {
+    background: #a83232;
+}
+
 /* -- tables / lists ------------------------------------------------------- */
 
 QTableWidget, QListWidget {
