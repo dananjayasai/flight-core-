@@ -60,6 +60,55 @@ _PATTERN_MENU_KINDS = (
 # already assumes.
 _MIN_ZOOM = 0.0
 _MAX_ZOOM = 19.0
+
+
+def _scan_layer_content_bounds(cache_dir: str) -> dict | None:
+    """Finds the COARSEST zoom level actually present in a basemap
+    layer's tile cache dir and returns the real lon/lat bounds its tiles
+    there cover - used as that layer's own zoom-out floor (see
+    MapView._min_zoom_for_content). None if the dir has no tiles at all.
+
+    Why the coarsest level specifically: a layer fetched only for a
+    bounded region (e.g. --region india) has NO tiles below whatever
+    --min-zoom it was fetched with, so its real content literally stops
+    existing anywhere once you zoom out past that level - the coarsest
+    present level's own extent IS the true "nothing more to see past
+    this" boundary. A layer that WAS fetched at world scope down to
+    zoom 0 (today's satellite cache) naturally gets a bounds covering
+    the whole globe here, which _fit_zoom_for_bounds turns back into
+    essentially no floor at all - the same "zoom out to the whole
+    planet" behavior already explicitly wanted for that case (session
+    61), with no separate per-layer special-casing needed to preserve it."""
+    root = Path(cache_dir)
+    try:
+        zoom_levels = [int(p.name) for p in root.iterdir() if p.is_dir() and p.name.isdigit()]
+    except OSError:
+        return None
+    if not zoom_levels:
+        return None
+    zoom = min(zoom_levels)
+    xs: list[int] = []
+    ys: list[int] = []
+    for x_dir in (root / str(zoom)).iterdir():
+        if not x_dir.is_dir() or not x_dir.name.isdigit():
+            continue
+        x = int(x_dir.name)
+        for tile_file in x_dir.iterdir():
+            y_str = tile_file.stem
+            if y_str.isdigit():
+                xs.append(x)
+                ys.append(int(y_str))
+    if not xs:
+        return None
+    # Both corner tiles' own bounds, min/max'd together - robust
+    # regardless of which corner (min_x,min_y) vs (max_x,max_y) maps to
+    # geographic north/south/east/west under the tiling scheme's own Y
+    # convention, rather than assuming one particular orientation.
+    lon_a, lat_a, lon_b, lat_b = web_mercator.tile_bounds(min(xs), min(ys), zoom)
+    lon_c, lat_c, lon_d, lat_d = web_mercator.tile_bounds(max(xs), max(ys), zoom)
+    lons = (lon_a, lon_b, lon_c, lon_d)
+    lats = (lat_a, lat_b, lat_c, lat_d)
+    return {"min_lon": min(lons), "max_lon": max(lons), "min_lat": min(lats), "max_lat": max(lats)}
 # Cap on how many points _DecimatedTrail ever keeps for one trail
 # (the aircraft's own, or one per airborne emitter) - bounds both memory
 # and draw cost regardless of flight length. See _DecimatedTrail's own
@@ -375,6 +424,14 @@ class MapView(QWidget):
         }
         self._active_layer = "satellite"
         self._tile_mode_active = False
+        # The real geographic extent each layer's cache was actually
+        # fetched for (scanned from disk - see _scan_layer_content_bounds
+        # - whenever set_layer_tile_cache_dir sets a path) - used as the
+        # active layer's own zoom-out floor in _min_zoom_for_content, so
+        # zooming out never goes past where that layer's own real content
+        # ends. None until scanned (or if the cache dir has no tiles at
+        # all yet).
+        self._layer_content_bounds: dict[str, dict | None] = {"satellite": None, "standard": None, "terrain": None}
 
         # Optional second tile set (fgcore/data/label_tile_cache/{z}/{x}/{y}.png,
         # fetched via scripts/fetch_map_tiles.py --layer labels) drawn on top
@@ -440,6 +497,7 @@ class MapView(QWidget):
             raise ValueError(f"unknown map layer {layer!r}")
         self._layer_tile_dirs[layer] = path
         self._layer_tile_pixmap_caches[layer] = {}
+        self._layer_content_bounds[layer] = None if path is None else _scan_layer_content_bounds(path)
         if path is not None:
             self._background_pixmap = None
             self._background_bounds = None
@@ -660,27 +718,37 @@ class MapView(QWidget):
         return max(_MIN_ZOOM, min(_MAX_ZOOM, min(zoom_for_width, zoom_for_height)))
 
     def _min_zoom_for_content(self) -> float:
-        """The zoom-out floor: with a custom background image loaded,
-        never zoom out past the point where that image already fills the
-        view - zooming out further only adds blank margin around a
-        shrinking island of actual map, never shows more real content.
+        """The zoom-out floor: never zoom out past the point where
+        whatever's actually on screen already fills the view - zooming
+        out further only adds blank margin around a shrinking island of
+        actual map, never shows more real content.
 
-        With NO background loaded, there is no floor here at all - zoom-
-        out goes all the way to the whole planet (_MIN_ZOOM), same as
-        session 61 explicitly shipped ("let's have it upto how much ever
-        we have off the map" - see HOW_TO_USE.md/commit cb8f14b6) and
-        still want preserved. Only a loaded background image's own extent
-        is a genuine "nothing more to see past this" boundary - the
-        default base map/tile layer isn't, and silently re-imposing one
-        here would undo that already-explicit, already-shipped decision.
+        A custom background image's own extent is the clearest case (it
+        covers a known, fixed rectangle). In tile mode, the ACTIVE
+        layer's own real content bounds (see _scan_layer_content_bounds,
+        cached in _layer_content_bounds whenever set_layer_tile_cache_dir
+        runs) serve the same role - this still naturally preserves
+        session 61's explicit "no floor, zoom out to the whole planet"
+        decision for a layer that really was fetched at world scope
+        (its own coarsest-level bounds already span the globe, so
+        _fit_zoom_for_bounds on them comes out to essentially _MIN_ZOOM
+        anyway), while giving a layer fetched only for one region (e.g.
+        Standard/Terrain, India only so far) a real floor where its
+        tiles actually stop existing, instead of a blank margin growing
+        forever as you keep zooming out.
 
         Computed fresh on every call (cheap - a handful of floating-point
-        ops, no I/O) rather than cached, so it automatically tracks window
-        resizes and background load/clear with no separate invalidation
-        to maintain."""
-        if self._background_bounds is None:
-            return _MIN_ZOOM
-        return self._fit_zoom_for_bounds(self._background_bounds)
+        ops against already-cached bounds, no I/O) rather than cached
+        itself, so it automatically tracks window resizes and
+        background/layer changes with no separate invalidation to
+        maintain."""
+        if self._background_bounds is not None:
+            return self._fit_zoom_for_bounds(self._background_bounds)
+        if self._tile_mode_active:
+            bounds = self._layer_content_bounds.get(self._active_layer)
+            if bounds is not None:
+                return self._fit_zoom_for_bounds(bounds)
+        return _MIN_ZOOM
 
     def reset_view(self) -> None:
         b = self._background_bounds or _NEUTRAL_BOUNDS
