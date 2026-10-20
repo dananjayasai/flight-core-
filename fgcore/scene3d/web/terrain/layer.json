@@ -38,56 +38,56 @@
       {
         "startX": 11,
         "startY": 2,
-        "endX": 11,
+        "endX": 12,
         "endY": 3
       }
     ],
     [
       {
         "startX": 22,
-        "startY": 5,
-        "endX": 23,
+        "startY": 4,
+        "endX": 24,
         "endY": 7
       }
     ],
     [
       {
         "startX": 44,
-        "startY": 10,
-        "endX": 47,
+        "startY": 9,
+        "endX": 49,
         "endY": 14
       }
     ],
     [
       {
-        "startX": 89,
-        "startY": 21,
-        "endX": 94,
+        "startX": 88,
+        "startY": 18,
+        "endX": 98,
         "endY": 29
       }
     ],
     [
       {
-        "startX": 179,
-        "startY": 43,
-        "endX": 188,
-        "endY": 58
+        "startX": 176,
+        "startY": 37,
+        "endX": 197,
+        "endY": 59
       }
     ],
     [
       {
-        "startX": 359,
-        "startY": 86,
-        "endX": 376,
-        "endY": 116
+        "startX": 352,
+        "startY": 74,
+        "endX": 395,
+        "endY": 119
       }
     ],
     [
       {
-        "startX": 718,
-        "startY": 173,
-        "endX": 753,
-        "endY": 233
+        "startX": 704,
+        "startY": 149,
+        "endX": 790,
+        "endY": 238
       }
     ]
   ]
