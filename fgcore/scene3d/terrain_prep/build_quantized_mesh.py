@@ -151,16 +151,32 @@ def build_flat_tile_mesh(min_lon: float, min_lat: float, max_lon: float, max_lat
 
 
 @contextlib.contextmanager
-def _open_source(paths: list[str]):
+def _open_source(paths: list[str], merge_res_deg: float | None = None):
     """Yields a single rasterio dataset covering every path's own extent.
 
     One path (the common case: fetch_srtm.py's own output, or a single
     DTED cell): opens it directly, unchanged from this script's original
     single-file behavior. Multiple paths (e.g. several adjacent DTED
-    cells that together cover a larger area than any one 1x1-degree tile)
-    are mosaicked into one in-memory raster via rasterio.merge.merge -
-    format-agnostic (works for GeoTIFF, DTED, or a mix), since merge()
-    only needs each dataset's own georeferencing, not a shared driver."""
+    cells that together cover a larger area than any one 1x1-degree tile,
+    or two geographically distant real-terrain regions like Delhi and a
+    much bigger south-India block) are mosaicked into one in-memory
+    raster via rasterio.merge.merge - format-agnostic (works for GeoTIFF,
+    DTED, or a mix), since merge() only needs each dataset's own
+    georeferencing, not a shared driver.
+
+    merge_res_deg matters once the inputs are geographically far apart:
+    rasterio.merge.merge's own default resolution (when not given one
+    explicitly) is simply the FIRST input's own pixel size, applied
+    across the ENTIRE union bounding box - fine for two nearby small
+    crops (Delhi+Karnataka's own combined box is modest), but a small
+    high-resolution Delhi crop merged with a much larger region by that
+    same rule would try to build a canvas at Delhi's own fine resolution
+    across the whole gap between them, which for a large enough gap
+    needs far more memory than this machine comfortably has. Passing an
+    explicit, coarser merge_res_deg (matching whatever the larger input
+    was already decimated to - see fetch_srtm.py's own MAX_DIMENSION_PX)
+    keeps the merged canvas's pixel count bounded by its geographic
+    extent instead of by its finest input's resolution."""
     if len(paths) == 1:
         with rasterio.open(paths[0]) as src:
             yield src
@@ -168,7 +184,8 @@ def _open_source(paths: list[str]):
 
     with contextlib.ExitStack() as stack:
         datasets = [stack.enter_context(rasterio.open(p)) for p in paths]
-        mosaic, transform = rasterio.merge.merge(datasets)
+        merge_kwargs = {} if merge_res_deg is None else {"res": (merge_res_deg, merge_res_deg)}
+        mosaic, transform = rasterio.merge.merge(datasets, **merge_kwargs)
         # A fresh, minimal profile - NOT datasets[0].profile.copy(). The
         # source's own profile can carry format-specific hints (e.g.
         # DTED's own internal blockxsize/blockysize) that are meaningless,
@@ -215,7 +232,7 @@ def _write_tile(out_dir: str, zoom: int, x: int, y: int, positions: np.ndarray, 
         quantized_mesh_encoder.encode(f, positions, triangles, bounds=bounds)
 
 
-def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoom: int) -> None:
+def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoom: int, merge_res_deg: float | None = None) -> None:
     # Cesium's client-side terrain loading walks the quadtree from the
     # root down, consulting layer.json's per-level `available` ranges at
     # each step to decide whether to descend further - a leaf level with
@@ -228,7 +245,7 @@ def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoo
     # edge-clamping just repeats the nearest real height into that extra
     # area - fine for a small validation region, not real coverage).
     available_by_level = []
-    with _open_source(geotiff_paths) as src:
+    with _open_source(geotiff_paths, merge_res_deg) as src:
         # masked=True + filled(0): a single-file source's own crop is all
         # real data by construction (fetch_srtm.py only ever windows a
         # VRT to the exact requested box), so this was always a no-op
@@ -328,8 +345,15 @@ def main() -> None:
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--min-zoom", type=int, default=0)
     parser.add_argument("--zoom", type=int, required=True, help="Maximum (leaf) zoom level to generate")
+    parser.add_argument(
+        "--merge-res-deg", type=float, default=None,
+        help="Only matters with multiple --geotiff paths that are geographically far apart (e.g. Delhi "
+        "plus a much bigger, separately-fetched region) - see _open_source's own docstring. Without "
+        "this, merging a small high-resolution crop with a much larger one builds the WHOLE combined "
+        "canvas at the small crop's own fine resolution, which can need far more memory than expected.",
+    )
     args = parser.parse_args()
-    build_tileset(args.geotiff, args.out_dir, args.min_zoom, args.zoom)
+    build_tileset(args.geotiff, args.out_dir, args.min_zoom, args.zoom, args.merge_res_deg)
 
 
 if __name__ == "__main__":
