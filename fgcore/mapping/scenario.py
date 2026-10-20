@@ -21,7 +21,18 @@ from fgcore.mapping.models import MarkerKind
 
 SCHEMA_VERSION = 1
 
-_VALID_KINDS = {kind.value for kind in MarkerKind}
+# Only the four emitter kinds are ever saveable/loadable as a scenario
+# emitter entry - a waypoint/destination/airport marker is map-only
+# navigation state, not an emitter, and was never meant to round-trip
+# through a scenario file (see MainWindow._on_scenario_save_requested's
+# own marker.kind.is_emitter filter, which this must stay in sync with).
+_VALID_KINDS = {kind.value for kind in MarkerKind if kind.is_emitter}
+# The only pattern_kind strings _pattern_waypoints/_pattern_flight_path
+# (fgcore/gui/main_window.py) actually understand - anything else falls
+# through their if/elif chain into the figure8 branch and KeyErrors on a
+# missing loop_diameter_km, which must be caught here, before any live
+# map mutation, rather than there.
+_VALID_PATTERN_KINDS = {"circle", "racetrack", "figure8", "custom"}
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
 
@@ -110,6 +121,12 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
     errors.extend(_validate_latlon(emitter, prefix))
     route = emitter.get("route")
     if route is not None:
+        # Only an airborne emitter can actually fly a route/pattern live
+        # (_on_pattern_start_requested hardcodes EMITTER_AIRBORNE on the
+        # marker it creates) - a marine/static/ship emitter with a route
+        # would silently turn into an airborne one on load otherwise.
+        if kind != MarkerKind.EMITTER_AIRBORNE.value:
+            errors.append(f"{prefix}: a non-airborne emitter ({kind!r}) cannot have a route")
         errors.extend(_validate_route(route, prefix))
     return errors
 
@@ -120,10 +137,19 @@ def _validate_route(route: object, prefix: str) -> list[str]:
     mode = route.get("mode")
     if mode == "pattern":
         errors = []
-        if not isinstance(route.get("pattern_kind"), str):
-            errors.append(f"{prefix}.route: missing or non-string 'pattern_kind'")
-        if not isinstance(route.get("params"), dict):
+        pattern_kind = route.get("pattern_kind")
+        if pattern_kind not in _VALID_PATTERN_KINDS:
+            errors.append(f"{prefix}.route: unknown pattern_kind {pattern_kind!r}")
+        params = route.get("params")
+        if not isinstance(params, dict):
             errors.append(f"{prefix}.route: missing or non-dict 'params'")
+        else:
+            if not isinstance(params.get("altitude_ft"), (int, float)):
+                errors.append(f"{prefix}.route: params missing or non-numeric 'altitude_ft'")
+            if not isinstance(params.get("speed_kt"), (int, float)):
+                errors.append(f"{prefix}.route: params missing or non-numeric 'speed_kt'")
+            if not isinstance(params.get("repeat"), bool):
+                errors.append(f"{prefix}.route: params missing or non-bool 'repeat'")
         return errors
     if mode == "waypoints":
         errors = []
@@ -138,6 +164,8 @@ def _validate_route(route: object, prefix: str) -> list[str]:
             errors.append(f"{prefix}.route: missing or non-bool 'repeat'")
         if not isinstance(route.get("speed_kt"), (int, float)):
             errors.append(f"{prefix}.route: missing or non-numeric 'speed_kt'")
+        if not isinstance(route.get("altitude_ft"), (int, float)):
+            errors.append(f"{prefix}.route: missing or non-numeric 'altitude_ft'")
         return errors
     return [f"{prefix}.route: unknown mode {mode!r}"]
 
@@ -193,5 +221,10 @@ def route_intent_from_state(state: dict) -> dict | None:
             "points": [[lat, lon] for lat, lon in waypoints],
             "repeat": bool(state.get("route_repeat", False)),
             "speed_kt": float(state.get("route_speed_kt", 0.0)),
+            # Needed on load so the reconstructed emitter comes back at
+            # its real saved altitude instead of _on_emitter_added's
+            # hardcoded 3000ft default (see MainWindow._on_scenario_
+            # load_requested's waypoints-mode branch).
+            "altitude_ft": float(state.get("altitude_ft", 0.0)),
         }
     return None

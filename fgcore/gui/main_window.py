@@ -154,6 +154,11 @@ from fgcore.scene3d.panel import Scene3DPanel
 from fgcore.settings_store import AppSettingsStore
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
+# Scenario save/load files - anchored to the repo root the same way
+# DB_PATH is above, not the process's current working directory, so
+# launching the app from a different working directory doesn't scatter
+# scenario files or open the Load Scenario dialog in the wrong place.
+SCENARIOS_DIR = Path(__file__).resolve().parent.parent.parent / "scenarios"
 # Populated by running scripts/fetch_india_map.py once (needs internet on
 # whatever machine runs it) - the app itself only ever reads this local
 # file, never touches the network for it. See _load_persisted_background.
@@ -1131,6 +1136,7 @@ class MainWindow(QMainWindow):
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
         self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
         self._map_panel.scenario_load_requested.connect(self._on_scenario_load_requested)
+        self._map_panel.set_scenarios_dir(str(SCENARIOS_DIR))
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
 
@@ -5199,13 +5205,31 @@ class MainWindow(QMainWindow):
     def _on_scenario_save_requested(self, name: str) -> None:
         emitters = []
         for marker in self._marker_store.load_all():
+            # Waypoint/destination/airport markers are map-only navigation
+            # state, not emitters - never meant to round-trip through a
+            # scenario file (scenario.py's _VALID_KINDS only accepts the
+            # four emitter kinds, so saving one here would just make the
+            # file unloadable).
+            if not marker.kind.is_emitter:
+                continue
             route = None
+            lat, lon = marker.lat, marker.lon
             if marker.kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
                 state = self._airborne_emitter_state.get(marker.id)
                 if state is not None:
                     route = route_intent_from_state(state)
+                    if route is not None and route["mode"] == "waypoints":
+                        # marker.lat/lon is wherever this emitter happens to
+                        # be RIGHT NOW (persisted periodically mid-flight),
+                        # not the fixed point its route's legs are actually
+                        # flown relative to - using it here would reshape
+                        # the route a little more each time it's saved and
+                        # reloaded. path_start_lat/lon is that real anchor
+                        # (see _on_airborne_route_start's own docstring).
+                        lat = state.get("path_start_lat", marker.lat)
+                        lon = state.get("path_start_lon", marker.lon)
             emitters.append({
-                "kind": marker.kind.value, "name": marker.name, "lat": marker.lat, "lon": marker.lon,
+                "kind": marker.kind.value, "name": marker.name, "lat": lat, "lon": lon,
                 "range_km": marker.range_km, "mast_height_agl_m": marker.mast_height_agl_m,
                 "radar_preset_id": marker.radar_preset_id, "eoir_sensor_preset_id": marker.eoir_sensor_preset_id,
                 "route": route,
@@ -5232,7 +5256,7 @@ class MainWindow(QMainWindow):
 
         data = build_scenario_dict(name, emitters, sut, background)
         filename = sanitize_scenario_name(name)
-        path = os.path.join("scenarios", f"{filename}.json")
+        path = os.path.join(str(SCENARIOS_DIR), f"{filename}.json")
         if os.path.exists(path):
             reply = QMessageBox.question(
                 self, "Overwrite scenario?", f'A scenario named "{filename}" already exists. Overwrite it?',
@@ -5241,7 +5265,7 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.Yes:
                 return
         try:
-            os.makedirs("scenarios", exist_ok=True)
+            os.makedirs(str(SCENARIOS_DIR), exist_ok=True)
             save_scenario_file(path, data)
         except OSError as exc:
             QMessageBox.critical(self, "Save Scenario failed", str(exc))
@@ -5256,77 +5280,143 @@ class MainWindow(QMainWindow):
             return
 
         errors = validate_scenario_dict(data)
+        # Belt-and-suspenders on top of validate_scenario_dict's own
+        # per-field checks: dry-run the REAL geometry functions
+        # (_pattern_waypoints/_pattern_flight_path) for every pattern-mode
+        # route, still entirely before any live-map mutation. This can
+        # never drift out of sync with whatever keys those functions
+        # actually need, unlike hand-duplicating a per-pattern-kind key
+        # list here - an unknown pattern_kind (caught above too, but kept
+        # here as well in case a future pattern kind is added to one side
+        # and not the other) or a kind-specific key missing from params
+        # (e.g. "spiral", or a circle missing diameter_km) would otherwise
+        # KeyError deep inside the mutation loop below, after some markers
+        # have already been wiped - exactly the half-wiped-blank-map
+        # failure this whole validation layer exists to prevent.
+        if isinstance(data, dict):
+            for index, emitter in enumerate(data.get("emitters") or []):
+                if not isinstance(emitter, dict):
+                    continue
+                route = emitter.get("route")
+                if isinstance(route, dict) and route.get("mode") == "pattern":
+                    try:
+                        _pattern_waypoints(route.get("pattern_kind"), route.get("params") or {})
+                        _pattern_flight_path(route.get("pattern_kind"), route.get("params") or {})
+                    except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError) as exc:
+                        errors.append(f"emitters[{index}].route: pattern geometry rejected it ({exc!r})")
         if errors:
             QMessageBox.critical(self, "Load Scenario failed", "This scenario file is invalid:\n\n" + "\n".join(errors))
             return
 
-        # Validated - safe to mutate the live map now. Same wipe startup
-        # already does (see MainWindow.__init__'s own comment on
-        # self._marker_store.remove_all()).
-        self._marker_store.remove_all()
-        self._refresh_markers()
+        try:
+            # Validated - safe to mutate the live map now. A proper live
+            # teardown of every existing marker first - NOT just the bare
+            # DB wipe startup's own self._marker_store.remove_all() does.
+            # remove_all() only deletes rows; it never touches
+            # _airborne_emitter_state/_airborne_slot_to_marker_id, the
+            # emitter identity registry, FlightGear slots, map trails,
+            # pattern previews, 3D entities, LOS access lines, or open
+            # control dialogs, and never logs a "stopped" pattern-event
+            # row for a tagged pattern - loading a second scenario into a
+            # non-fresh window would otherwise leave every previous
+            # airborne emitter behind as an invisible "ghost" still flying
+            # and still driving a FlightGear slot. _on_marker_remove_
+            # requested is the real live teardown path for one marker (see
+            # its own docstring for the full list above) - driving it here
+            # for every marker is the same "remove everything, one at a
+            # time" a user clicking Remove on each marker by hand would
+            # produce.
+            for marker in self._marker_store.load_all():
+                self._on_marker_remove_requested(marker.id)
+            # Also stops a running SUT pattern/Fly-To target - not tied to
+            # any single emitter marker, so untouched by the loop above.
+            self._on_clear_target()
+            self._marker_store.remove_all()  # harmless backstop in case anything above was missed
+            self._refresh_markers()
 
-        for emitter in data["emitters"]:
-            kind = MarkerKind(emitter["kind"])
-            route = emitter.get("route")
+            for emitter in data["emitters"]:
+                kind = MarkerKind(emitter["kind"])
+                route = emitter.get("route")
 
-            # A "pattern" route is reconstructed by _on_pattern_start_requested
-            # alone, the SAME entry point a live "Fly Pattern Here" uses -
-            # it creates its OWN marker (name "<Kind> Pattern", position at
-            # the pattern's own start point, computed from route["params"]),
-            # not one built from this emitter's saved lat/lon/name. Calling
-            # _on_emitter_added here too would create a stray SECOND marker
-            # for the same scenario entry. This loses nothing real:
-            # _on_pattern_start_requested's marker never carries a radar/
-            # EOIR preset or range/mast-height in LIVE mode either (read
-            # its body - MapMarker(...) there sets neither) - a pattern-
-            # flown emitter's saved preset/range fields are already always
-            # None by construction, on both the save and load side, so
-            # skipping them here matches live mode exactly rather than
-            # losing data.
-            if route is not None and route["mode"] == "pattern":
-                self._on_pattern_start_requested(route["pattern_kind"], route["params"])
-                continue
+                # A "pattern" route is reconstructed by _on_pattern_start_requested
+                # alone, the SAME entry point a live "Fly Pattern Here" uses -
+                # it creates its OWN marker (name "<Kind> Pattern", position at
+                # the pattern's own start point, computed from route["params"]),
+                # not one built from this emitter's saved lat/lon/name. Calling
+                # _on_emitter_added here too would create a stray SECOND marker
+                # for the same scenario entry. This loses nothing real:
+                # _on_pattern_start_requested's marker never carries a radar/
+                # EOIR preset or range/mast-height in LIVE mode either (read
+                # its body - MapMarker(...) there sets neither) - a pattern-
+                # flown emitter's saved preset/range fields are already always
+                # None by construction, on both the save and load side, so
+                # skipping them here matches live mode exactly rather than
+                # losing data.
+                if route is not None and route["mode"] == "pattern":
+                    self._on_pattern_start_requested(route["pattern_kind"], route["params"])
+                    continue
 
-            radar_preset_id = emitter.get("radar_preset_id")
-            if radar_preset_id is not None and radar_preset_id not in RADAR_PRESETS:
-                radar_preset_id = None  # stale reference - skip just this field, keep the emitter
-            eoir_sensor_preset_id = emitter.get("eoir_sensor_preset_id")
-            if eoir_sensor_preset_id is not None and eoir_sensor_preset_id not in EOIR_SENSOR_PRESETS:
-                eoir_sensor_preset_id = None
+                radar_preset_id = emitter.get("radar_preset_id")
+                if radar_preset_id is not None and radar_preset_id not in RADAR_PRESETS:
+                    radar_preset_id = None  # stale reference - skip just this field, keep the emitter
+                eoir_sensor_preset_id = emitter.get("eoir_sensor_preset_id")
+                if eoir_sensor_preset_id is not None and eoir_sensor_preset_id not in EOIR_SENSOR_PRESETS:
+                    eoir_sensor_preset_id = None
 
-            self._on_emitter_added(
-                emitter["lat"], emitter["lon"], kind, emitter["name"],
-                emitter.get("range_km"), emitter.get("mast_height_agl_m"),
-                radar_preset_id, eoir_sensor_preset_id,
-            )
+                self._on_emitter_added(
+                    emitter["lat"], emitter["lon"], kind, emitter["name"],
+                    emitter.get("range_km"), emitter.get("mast_height_agl_m"),
+                    radar_preset_id, eoir_sensor_preset_id,
+                )
 
-            if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
-                continue
-            # The marker _on_emitter_added just created is the most
-            # recently added one - re-read it from the store rather than
-            # guessing an id, since _on_emitter_added doesn't return the
-            # marker it created.
-            marker_id = self._marker_store.load_all()[-1].id
-            if marker_id is None:
-                continue
-            if route["mode"] == "waypoints":
-                points = [tuple(p) for p in route["points"]]
-                self._on_airborne_route_set(marker_id, points, route["repeat"], route["speed_kt"])
-                self._on_airborne_route_start(marker_id)
+                if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
+                    continue
+                # The marker _on_emitter_added just created is the most
+                # recently added one - re-read it from the store rather than
+                # guessing an id, since _on_emitter_added doesn't return the
+                # marker it created.
+                marker_id = self._marker_store.load_all()[-1].id
+                if marker_id is None:
+                    continue
+                if route["mode"] == "waypoints":
+                    # _on_emitter_added just registered this marker at
+                    # _on_emitter_added's own hardcoded 3000ft default
+                    # (_register_airborne_emitter's call site) - overwrite
+                    # it directly with the real saved altitude BEFORE the
+                    # route starts. Direct assignment, not _on_airborne_
+                    # emitter_edited's gradual climb/descent ramp: there's
+                    # no real "previous altitude" to realistically climb
+                    # from on a freshly-reconstructed emitter, so a fake
+                    # ramp from the arbitrary 3000ft default that was never
+                    # actually real would be less correct than just
+                    # setting it instantly.
+                    if marker_id in self._airborne_emitter_state:
+                        self._airborne_emitter_state[marker_id]["altitude_ft"] = route["altitude_ft"]
+                        self._airborne_emitter_state[marker_id]["target_altitude_ft"] = route["altitude_ft"]
+                    points = [tuple(p) for p in route["points"]]
+                    self._on_airborne_route_set(marker_id, points, route["repeat"], route["speed_kt"])
+                    self._on_airborne_route_start(marker_id)
 
-        background = data.get("background")
-        if background is not None:
-            bounds = {k: background[k] for k in ("min_lat", "max_lat", "min_lon", "max_lon")}
-            try:
-                self._map_panel.map_view.set_background_image(background["image_path"], bounds)
-                self._background_store.save(MapBackground(image_path=background["image_path"], **bounds))
-            except ValueError as exc:
-                QMessageBox.warning(self, "Scenario loaded with a warning", f"Could not load the scenario's background image:\n{exc}")
+            background = data.get("background")
+            if background is not None:
+                bounds = {k: background[k] for k in ("min_lat", "max_lat", "min_lon", "max_lon")}
+                try:
+                    self._map_panel.map_view.set_background_image(background["image_path"], bounds)
+                    self._background_store.save(MapBackground(image_path=background["image_path"], **bounds))
+                except ValueError as exc:
+                    QMessageBox.warning(self, "Scenario loaded with a warning", f"Could not load the scenario's background image:\n{exc}")
 
-        sut = data.get("sut")
-        if sut is not None and sut.get("teleport") and self._autopilot is not None:
-            self._autopilot.reposition_aircraft(sut["lat"], sut["lon"], sut["altitude_ft"], sut["heading_deg"], sut["speed_kt"])
+            sut = data.get("sut")
+            if sut is not None and sut.get("teleport") and self._autopilot is not None:
+                self._autopilot.reposition_aircraft(sut["lat"], sut["lon"], sut["altitude_ft"], sut["heading_deg"], sut["speed_kt"])
+        except Exception as exc:
+            # Last-resort defense-in-depth backstop, not a replacement for
+            # the dry-run validation above - if anything still slips
+            # through once mutation has already started, say so plainly
+            # rather than leaving a silent half-loaded map with no
+            # explanation.
+            QMessageBox.critical(self, "Load Scenario failed", f"Scenario only partially loaded: {exc}")
+            return
 
         self.statusBar().showMessage(f"Scenario loaded from {path}", 5000)
 

@@ -15,6 +15,13 @@ flightgear_logs.sqlite3-wal
 # Stage 1c: user-imported custom 3D models are local data, not source -
 # same treatment as the runtime SQLite log above.
 fgcore/models3d/custom/
+# Scenario save/load: user-saved scenario files are local data, not
+# source - same treatment as fgcore/models3d/custom/ above. A later
+# sub-project (built-in scenario templates) will need to commit SPECIFIC
+# scenario files here despite this; that overlap is that sub-project's
+# problem to resolve (e.g. a scenarios/templates/ exception), not this
+# one's.
+scenarios/
 .claude/settings.local.json
 # Full git worktree checkouts Claude Code creates for isolated agent runs -
 # each is a complete copy of the repo (including fgcore/data's tile cache),

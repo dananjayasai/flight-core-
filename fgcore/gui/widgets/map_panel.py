@@ -112,6 +112,10 @@ class MapPanel(QWidget):
         # can put it back in the same place on exit - see
         # _enter_fullscreen/_exit_fullscreen.
         self._fullscreen_host: QWidget | None = None
+        # Overridden by MainWindow via set_scenarios_dir() with the real
+        # repo-root-anchored SCENARIOS_DIR right after construction - this
+        # plain relative default only matters if that call is ever skipped.
+        self._scenarios_dir = "scenarios"
 
         self.map_view = MapView()
         self.map_view.setToolTip(
@@ -384,10 +388,19 @@ class MapPanel(QWidget):
         self.scenario_save_requested.emit(name.strip())
 
     def _on_load_scenario_clicked(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Load Scenario", "scenarios", "Scenario files (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Load Scenario", self._scenarios_dir, "Scenario files (*.json)")
         if not path:
             return
         self.scenario_load_requested.emit(path)
+
+    def set_scenarios_dir(self, path: str) -> None:
+        """MainWindow calls this once at startup with SCENARIOS_DIR
+        (anchored to the repo root) so the Load Scenario dialog opens
+        there regardless of the process's current working directory -
+        same pattern as set_tile_cache_dir below. Defaults to the plain
+        "scenarios" relative path above until this is called, so the
+        dialog still opens somewhere sane if a caller ever forgets to."""
+        self._scenarios_dir = path
 
     # -- map interaction --------------------------------------------------------
 
