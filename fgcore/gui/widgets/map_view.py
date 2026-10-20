@@ -354,15 +354,27 @@ class MapView(QWidget):
         self._zoom = 5.0
         self._fitted_once = False
 
-        # World tile cache (fgcore/data/tile_cache/{z}/{x}/{y}.jpg, fetched
-        # offline via scripts/fetch_map_tiles.py) - mutually exclusive with
-        # a custom single-image background, whichever was set most
-        # recently wins (see set_tile_cache_dir/set_background_image).
-        # _tile_pixmap_cache is in-memory only (cleared on cache-dir change),
-        # separate from the on-disk cache - avoids re-reading the same
-        # tile file from disk every static-layer rebuild.
-        self._tile_cache_dir: str | None = None
-        self._tile_pixmap_cache: dict[tuple[int, int, int], QPixmap | None] = {}
+        # Three independent world tile caches - one per basemap layer
+        # (fgcore/data/tile_cache{,_standard,_terrain}/{z}/{x}/{y}.*,
+        # fetched offline via scripts/fetch_map_tiles.py) - mutually
+        # exclusive with a custom single-image background, whichever was
+        # set most recently wins (see set_layer_tile_cache_dir/
+        # set_background_image). _active_layer picks which one
+        # _paint_tiles actually reads from (see set_map_layer); switching
+        # layers never changes _tile_mode_active - only set_background_image
+        # and set_layer_tile_cache_dir do, so picking a layer that hasn't
+        # been fetched yet still gets _paint_tiles' own "no cached tiles"
+        # hint rather than silently falling back to a custom background
+        # image. Each *_pixmap_cache dict is in-memory only (cleared on
+        # that layer's cache-dir change), separate from the on-disk cache -
+        # avoids re-reading the same tile file from disk every static-
+        # layer rebuild.
+        self._layer_tile_dirs: dict[str, str | None] = {"satellite": None, "standard": None, "terrain": None}
+        self._layer_tile_pixmap_caches: dict[str, dict[tuple[int, int, int], QPixmap | None]] = {
+            "satellite": {}, "standard": {}, "terrain": {},
+        }
+        self._active_layer = "satellite"
+        self._tile_mode_active = False
 
         # Optional second tile set (fgcore/data/label_tile_cache/{z}/{x}/{y}.png,
         # fetched via scripts/fetch_map_tiles.py --layer labels) drawn on top
@@ -403,7 +415,7 @@ class MapView(QWidget):
             raise ValueError(f"Could not load image as a map background: {image_path}")
         self._background_pixmap = pixmap
         self._background_bounds = bounds
-        self._tile_cache_dir = None
+        self._tile_mode_active = False
         self.reset_view()
 
     def clear_background_image(self) -> None:
@@ -411,20 +423,45 @@ class MapView(QWidget):
         self._background_bounds = None
         self.reset_view()
 
-    def set_tile_cache_dir(self, path: str | None) -> None:
-        """Enables (or disables, if None) rendering from a world tile
-        cache fetched by scripts/fetch_map_tiles.py - mutually exclusive
-        with a custom single-image background (set_background_image),
-        whichever was called most recently wins, same precedence that
-        already existed between load/clear for the single-image case.
-        Missing tiles just render as a blank placeholder, not an error -
-        the cache is expected to be partial (only whatever area/zoom range
-        was actually fetched)."""
-        self._tile_cache_dir = path
-        self._tile_pixmap_cache = {}
+    def set_layer_tile_cache_dir(self, layer: str, path: str | None) -> None:
+        """Enables (or disables, if None) rendering the named basemap
+        layer ("satellite"/"standard"/"terrain") from a world tile cache
+        fetched by scripts/fetch_map_tiles.py - mutually exclusive with a
+        custom single-image background (set_background_image), whichever
+        was called most recently wins, same precedence that already
+        existed between load/clear for the single-image case. Missing
+        tiles just render as a blank placeholder, not an error - each
+        layer's cache is expected to be partial (only whatever area/zoom
+        range was actually fetched for it). _tile_mode_active is
+        recomputed from whether ANY layer now has a path, not just this
+        one - clearing one layer while another still has tiles must not
+        fall back to the custom background image."""
+        if layer not in self._layer_tile_dirs:
+            raise ValueError(f"unknown map layer {layer!r}")
+        self._layer_tile_dirs[layer] = path
+        self._layer_tile_pixmap_caches[layer] = {}
         if path is not None:
             self._background_pixmap = None
             self._background_bounds = None
+        self._tile_mode_active = any(d is not None for d in self._layer_tile_dirs.values())
+        self._invalidate_static()
+
+    def set_tile_cache_dir(self, path: str | None) -> None:
+        """Shortcut for set_layer_tile_cache_dir("satellite", path) - kept
+        under its original name since every existing caller (MapPanel,
+        MainWindow's default-background auto-detect) already uses it for
+        the satellite layer specifically."""
+        self.set_layer_tile_cache_dir("satellite", path)
+
+    def set_map_layer(self, layer: str) -> None:
+        """Switches which of the three pre-fetched tile sets _paint_tiles
+        reads from - called by MapPanel's Satellite/Standard/Terrain
+        toggle buttons. Does not itself engage or disengage tile mode
+        (see _tile_mode_active) - only which already-active layer is
+        shown."""
+        if layer not in self._layer_tile_dirs:
+            raise ValueError(f"unknown map layer {layer!r}")
+        self._active_layer = layer
         self._invalidate_static()
 
     def set_label_tile_cache_dir(self, path: str | None) -> None:
@@ -938,6 +975,7 @@ class MapView(QWidget):
             self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_scale_bar(painter)
+        self._paint_compass(painter)
         if self._show_legend:
             self._paint_legend(painter)
 
@@ -946,7 +984,7 @@ class MapView(QWidget):
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
         self._paint_background(painter)
-        if self._tile_cache_dir is not None:
+        if self._tile_mode_active:
             self._paint_tiles(painter)
         else:
             self._paint_background_image(painter)
@@ -1025,17 +1063,21 @@ class MapView(QWidget):
         )
 
     def _paint_tiles(self, painter: QPainter) -> None:
-        """Draws whatever world tile imagery is cached on disk
-        (fgcore/data/tile_cache/, fetched offline by
-        scripts/fetch_map_tiles.py) covering the current viewport -
-        missing tiles just leave that area blank (with a hint message if
-        NONE of the visible area has been fetched yet) rather than erroring,
-        since the cache is expected to only cover whatever area/zoom range
-        the user actually ran the fetch script for. If a label tile cache
-        is also set (--layer labels), draws the matching place-names/
-        borders tile directly on top of each imagery tile - purely
-        cosmetic, so a missing label tile just leaves that one tile
-        unlabeled rather than affecting found_any/the "no map" message."""
+        """Draws whichever basemap layer is active (see set_map_layer)
+        from its own on-disk tile cache (fgcore/data/tile_cache*/, fetched
+        offline by scripts/fetch_map_tiles.py) covering the current
+        viewport - missing tiles just leave that area blank (with a hint
+        message if NONE of the visible area has been fetched for THIS
+        layer) rather than erroring, since each layer's cache is expected
+        to only cover whatever area/zoom range the user actually ran the
+        fetch script for. If a label tile cache is also set (--layer
+        labels) AND the satellite layer is active, draws the matching
+        place-names/borders tile directly on top of each imagery tile -
+        purely cosmetic, so a missing label tile just leaves that one
+        tile unlabeled rather than affecting found_any/the "no map"
+        message. Standard/Terrain are skipped: Standard's own Esri tiles
+        already carry place-name labels baked in, and doubling them up
+        would just clutter the map."""
         zoom = int(round(max(0.0, min(19.0, self._zoom))))
         top_left_lat, top_left_lon = self._to_latlon(QPointF(0, 0))
         bottom_right_lat, bottom_right_lon = self._to_latlon(QPointF(self.width(), self.height()))
@@ -1057,21 +1099,31 @@ class MapView(QWidget):
                 target = QRectF(top_left, bottom_right)
                 painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
 
-                if self._label_tile_cache_dir is not None:
+                if self._active_layer == "satellite" and self._label_tile_cache_dir is not None:
                     label_pixmap = self._load_label_tile_pixmap(zoom, tx, ty)
                     if label_pixmap is not None:
                         painter.drawPixmap(target, label_pixmap, QRectF(label_pixmap.rect()))
 
         if not found_any:
+            fetch_flag = {"satellite": "imagery", "standard": "standard", "terrain": "terrain"}[self._active_layer]
             self._paint_no_map_message(
                 painter,
-                "No cached tiles for this area/zoom.\n"
-                "Run scripts\\fetch_map_tiles.py to download this region.",
+                f"No cached {self._active_layer} tiles for this area/zoom.\n"
+                f"Run scripts\\fetch_map_tiles.py --layer {fetch_flag} to download this region.",
             )
 
     def _load_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
+        # _tile_mode_active only means "at least one of the three layers
+        # has a cache dir" - it says nothing about the SPECIFIC layer
+        # that's currently active, which is exactly what's being read
+        # here. Satellite having tiles fetched does not mean Terrain
+        # does too - an unfetched active layer must behave exactly like
+        # any other missing tile (None, not a crash on Path(None)).
+        cache_dir = self._layer_tile_dirs[self._active_layer]
+        if cache_dir is None:
+            return None
         return self._load_cached_pixmap(
-            self._tile_pixmap_cache, self._tile_cache_dir, "jpg", zoom, tile_x, tile_y
+            self._layer_tile_pixmap_caches[self._active_layer], cache_dir, "jpg", zoom, tile_x, tile_y,
         )
 
     def _load_label_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
@@ -1434,6 +1486,33 @@ class MapView(QWidget):
         painter.drawLine(QPointF(x0, y - 5), QPointF(x0, y + 5))
         painter.drawLine(QPointF(x1, y - 5), QPointF(x1, y + 5))
         painter.drawText(QPointF(x0, y - 8), f"{bar_km:.0f} km")
+
+    def _paint_compass(self, painter: QPainter) -> None:
+        # Fixed screen-space overlay, top-left corner (opposite the scale
+        # bar's bottom-left and the legend's top-right, so nothing
+        # overlaps). The map is always north-up - only aircraft/emitter
+        # glyphs themselves rotate to show heading (see
+        # _paint_aircraft_icon) - so this never needs to track anything
+        # live, unlike a track-up map's compass would.
+        margin = 16
+        size = 28
+        origin = QPointF(margin + size, margin + size)
+
+        pen = QPen(QColor(220, 220, 220))
+        pen.setWidth(2)
+        painter.setPen(pen)
+
+        north = QPointF(origin.x(), origin.y() - size)
+        painter.drawLine(origin, north)
+        painter.drawLine(QPointF(north.x() - 4, north.y() + 6), north)
+        painter.drawLine(QPointF(north.x() + 4, north.y() + 6), north)
+        painter.drawText(QPointF(north.x() - 4, north.y() - 6), "N")
+
+        east = QPointF(origin.x() + size, origin.y())
+        painter.drawLine(origin, east)
+        painter.drawLine(QPointF(east.x() - 6, east.y() - 4), east)
+        painter.drawLine(QPointF(east.x() - 6, east.y() + 4), east)
+        painter.drawText(QPointF(east.x() + 4, east.y() + 4), "E")
 
     def _paint_legend(self, painter: QPainter) -> None:
         """Dynamic map legend listing each airborne emitter's identity,

@@ -1,5 +1,6 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -138,6 +139,29 @@ class MapPanel(QWidget):
         self._hover_label = QLabel("lat --, lon --")
         self._hover_label.setObjectName("hoverReadout")
 
+        # Basemap layer switcher - three mutually exclusive checkable
+        # buttons (QButtonGroup, not a QComboBox, per the user's own
+        # choice) over the three independent tile caches map_view.py now
+        # keeps (see MapView.set_map_layer). "Satellite" matches today's
+        # only-ever-existed default, so it starts checked; the other two
+        # just show map_view.py's own "no cached tiles" hint until their
+        # layer is actually fetched via fetch_map_tiles.py.
+        self._layer_satellite_btn = QPushButton("Satellite")
+        self._layer_satellite_btn.setCheckable(True)
+        self._layer_satellite_btn.setChecked(True)
+        self._layer_standard_btn = QPushButton("Standard")
+        self._layer_standard_btn.setCheckable(True)
+        self._layer_terrain_btn = QPushButton("Terrain")
+        self._layer_terrain_btn.setCheckable(True)
+        self._layer_button_group = QButtonGroup(self)
+        self._layer_button_group.setExclusive(True)
+        self._layer_button_group.addButton(self._layer_satellite_btn)
+        self._layer_button_group.addButton(self._layer_standard_btn)
+        self._layer_button_group.addButton(self._layer_terrain_btn)
+        self._layer_satellite_btn.clicked.connect(lambda: self.map_view.set_map_layer("satellite"))
+        self._layer_standard_btn.clicked.connect(lambda: self.map_view.set_map_layer("standard"))
+        self._layer_terrain_btn.clicked.connect(lambda: self.map_view.set_map_layer("terrain"))
+
         self._load_map_btn = QPushButton("Load Map...")
         self._load_map_btn.clicked.connect(self._on_load_map_clicked)
         self._clear_map_btn = QPushButton("Clear Map")
@@ -185,6 +209,9 @@ class MapPanel(QWidget):
         map_toolbar = QHBoxLayout()
         map_toolbar.addWidget(self._hover_label)
         map_toolbar.addStretch(1)
+        map_toolbar.addWidget(self._layer_satellite_btn)
+        map_toolbar.addWidget(self._layer_standard_btn)
+        map_toolbar.addWidget(self._layer_terrain_btn)
         map_toolbar.addWidget(self._zoom_out_btn)
         map_toolbar.addWidget(self._zoom_in_btn)
         map_toolbar.addWidget(self._lock_map_btn)
@@ -441,6 +468,9 @@ class MapPanel(QWidget):
 
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
+
+    def set_layer_tile_cache_dir(self, layer: str, path: str | None) -> None:
+        self.map_view.set_layer_tile_cache_dir(layer, path)
 
     def set_label_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_label_tile_cache_dir(path)

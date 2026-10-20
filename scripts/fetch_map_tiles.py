@@ -73,6 +73,24 @@ LAYERS = {
         "ext": "png",
         "typical_kb": (1, 15),
     },
+    # "Standard" basemap layer (map_view.py's MapView.set_map_layer) -
+    # Esri's road map, same {z}/{y}/{x} grid, already carries its own
+    # place-name labels baked in (unlike "imagery" above, which needs the
+    # separate "labels" overlay fetched on top of it).
+    "standard": {
+        "url": "https://server.arcgisonline.com/arcgis/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        "out_dir": _DATA_DIR / "tile_cache_standard",
+        "ext": "jpg",
+        "typical_kb": (5, 40),
+    },
+    # "Terrain" basemap layer - Esri's shaded-relief base, unlabeled like
+    # "imagery", same grid.
+    "terrain": {
+        "url": "https://server.arcgisonline.com/arcgis/rest/services/World_Terrain_Base/MapServer/tile/{z}/{y}/{x}",
+        "out_dir": _DATA_DIR / "tile_cache_terrain",
+        "ext": "jpg",
+        "typical_kb": (5, 40),
+    },
 }
 
 # "india" matches fgcore/gui/widgets/map_view.py's INDIA_BOUNDS. "world" is
@@ -102,7 +120,9 @@ def _parse_args() -> tuple[argparse.Namespace, dict]:
     parser.add_argument(
         "--layer", choices=sorted(LAYERS), default="imagery",
         help="'imagery' (default) fetches Esri World Imagery satellite tiles into tile_cache/; "
-        "'labels' fetches the matching place-names/borders overlay into label_tile_cache/",
+        "'labels' fetches the matching place-names/borders overlay into label_tile_cache/; "
+        "'standard' fetches Esri's road map into tile_cache_standard/; "
+        "'terrain' fetches Esri's shaded-relief base into tile_cache_terrain/",
     )
     args = parser.parse_args()
 

@@ -174,6 +174,13 @@ DEFAULT_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile
 # auto-detect-if-content-exists treatment, but never on its own (an
 # overlay is meaningless without the base imagery under it).
 DEFAULT_LABEL_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "label_tile_cache"
+# "Standard"/"Terrain" basemap layers (scripts/fetch_map_tiles.py --layer
+# standard/terrain) - independent of DEFAULT_TILE_CACHE_DIR above, each
+# auto-detected and wired the same way, so switching MapPanel's layer
+# buttons to one that was never fetched still just shows map_view.py's
+# own "no cached tiles" hint rather than erroring.
+DEFAULT_STANDARD_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile_cache_standard"
+DEFAULT_TERRAIN_TILE_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "tile_cache_terrain"
 
 
 def _dir_has_content(path: Path) -> bool:
@@ -5161,39 +5168,56 @@ class MainWindow(QMainWindow):
         Clearing the map must do more than just reset a custom
         single-image background: since a real tile cache is normally
         what's actually rendering, "Clear Map" also needs to restore
-        whichever tile cache it had overridden, or the map would be left
-        blank instead of the tile cache reappearing. Re-running this same
+        whichever tile cache(s) it had overridden, or the map would be
+        left blank instead of them reappearing. Re-running this same
         auto-detect after any clear puts the map back in its natural
-        default state (tile cache + label overlay if fetched, else the
-        bundled India image, else genuinely blank if nothing has ever been
+        default state (whichever of the three basemap layers - satellite/
+        standard/terrain - have actually been fetched, each wired
+        independently so MapPanel's layer buttons work regardless of
+        which ones were, else the bundled India image if NONE of the
+        three have, else genuinely blank if nothing has ever been
         fetched)."""
-        # Prefer the real-world tile cache (scripts/fetch_map_tiles.py) if
-        # it's been fetched, since that's real high-resolution imagery
-        # covering wherever it was fetched for, not just India.
+        # Prefer the real-world tile caches (scripts/fetch_map_tiles.py)
+        # over the old bundled India image wherever they've been fetched,
+        # since that's real high-resolution imagery covering wherever it
+        # was fetched for, not just India. Each layer is independent -
+        # a machine that only ever ran --layer terrain still gets a
+        # working Terrain button even with no satellite/standard tiles.
+        any_tile_layer = False
         if _dir_has_content(DEFAULT_TILE_CACHE_DIR):
-            self._map_panel.set_tile_cache_dir(str(DEFAULT_TILE_CACHE_DIR))
+            self._map_panel.set_layer_tile_cache_dir("satellite", str(DEFAULT_TILE_CACHE_DIR))
+            any_tile_layer = True
             # Overlay is optional - only set when it actually has content,
             # so an unfetched label cache just means unlabeled imagery
             # rather than a dir full of misses being checked every tile.
             if _dir_has_content(DEFAULT_LABEL_TILE_CACHE_DIR):
                 self._map_panel.set_label_tile_cache_dir(str(DEFAULT_LABEL_TILE_CACHE_DIR))
+        else:
+            self._map_panel.set_layer_tile_cache_dir("satellite", None)
+            self._map_panel.set_label_tile_cache_dir(None)
+
+        if _dir_has_content(DEFAULT_STANDARD_TILE_CACHE_DIR):
+            self._map_panel.set_layer_tile_cache_dir("standard", str(DEFAULT_STANDARD_TILE_CACHE_DIR))
+            any_tile_layer = True
+        else:
+            self._map_panel.set_layer_tile_cache_dir("standard", None)
+
+        if _dir_has_content(DEFAULT_TERRAIN_TILE_CACHE_DIR):
+            self._map_panel.set_layer_tile_cache_dir("terrain", str(DEFAULT_TERRAIN_TILE_CACHE_DIR))
+            any_tile_layer = True
+        else:
+            self._map_panel.set_layer_tile_cache_dir("terrain", None)
+
+        if any_tile_layer:
             return
 
         # Falls back to the older bundled India satellite image if
-        # scripts/fetch_india_map.py has been run instead. Both scripts
+        # scripts/fetch_india_map.py has been run instead and NONE of the
+        # three tile layers above have ever been fetched. Both scripts
         # need internet; the app itself never does - it only reads
         # whichever local file(s) those scripts produced, if any.
         if DEFAULT_INDIA_MAP_PATH.exists():
             self._map_panel.load_background(MapBackground(image_path=str(DEFAULT_INDIA_MAP_PATH), **INDIA_BOUNDS))
-            return
-
-        # Nothing has ever been fetched - explicitly clear the tile-cache
-        # dirs too (not just the single-image background MapPanel already
-        # cleared before emitting background_changed(None)), so a prior
-        # session's tile cache doesn't linger active if this machine's
-        # cache directories are genuinely empty at this exact moment.
-        self._map_panel.set_tile_cache_dir(None)
-        self._map_panel.set_label_tile_cache_dir(None)
 
     def _on_background_changed(self, background: MapBackground | None) -> None:
         if background is None:
