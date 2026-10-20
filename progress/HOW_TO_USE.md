@@ -539,6 +539,30 @@ selected** - a compact transport bar (only live once a session is loaded):
 
 ### The map
 
+- **Compass** (session 89): a small "N"/"E" indicator in the map's
+  top-left corner, always on - the map never rotates (only aircraft/
+  emitter icons spin to show heading), so this is a fixed reference, not
+  something that updates live.
+- **Satellite / Standard / Terrain basemap layers** (session 89): three
+  toggle buttons in the map toolbar switch which pre-fetched tile set the
+  map renders - Satellite is the same real-world imagery described below;
+  Standard is Esri's road map (place names/roads baked in); Terrain is
+  Esri's shaded-relief base. Each is fetched independently with
+  `scripts\fetch_map_tiles.py --layer standard` /
+  `--layer terrain` (same `--region`/zoom flags as imagery below, into
+  their own `tile_cache_standard/`/`tile_cache_terrain/` folders) - picking
+  a layer that hasn't been fetched yet just shows that layer's own "no
+  cached tiles" hint, not an error, and doesn't affect the other two.
+- **Save Scenario... / Load Scenario...** (session 88): saves every
+  emitter (position, presets, and - for an airborne emitter - its current
+  pattern or waypoint route) plus the SUT's position and the loaded
+  background image to a `.json` file under `scenarios/` (gitignored, same
+  treatment as other user-local data). Loading replays it through the
+  exact same live placement/routing code a manual click would use, so a
+  loaded emitter gets the same real LOS/detection math as one you placed
+  by hand. A bad or hand-edited file is validated in full before anything
+  on the map changes - it's rejected with an error dialog and the current
+  map is left untouched, never half-replaced.
 - **Show: toggles** (top of the map, session 19; two more added session
   54) - independently show/hide **Aircraft & Trail**, **Emitter Trails**,
   **Points on Map**, **Planned Patterns** (the dashed outlines showing

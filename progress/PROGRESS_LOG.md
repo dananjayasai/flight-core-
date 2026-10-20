@@ -7,6 +7,109 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-20 (session 89) - 2D map compass + Satellite/Standard/Terrain basemap layers
+
+**What shipped**: a fixed "N"/"E" compass glyph in the map's top-left
+corner (`MapView._paint_compass`, drawn unconditionally like the existing
+scale bar - the map is always north-up, only aircraft/emitter glyphs
+rotate, so it never needs to track anything live), plus three mutually
+exclusive toggle buttons in the map toolbar (Satellite/Standard/Terrain)
+that switch which of three independent, named tile caches the map
+renders from (`MapView.set_map_layer`). `scripts/fetch_map_tiles.py`
+gained two new `LAYERS` entries - `standard` (Esri World_Street_Map) and
+`terrain` (Esri World_Terrain_Base) - fetched into their own
+`tile_cache_standard/`/`tile_cache_terrain/` directories, same
+offline-pre-fetch-only pattern the existing satellite imagery already
+used. `MainWindow` auto-detects and wires all three independently at
+startup/Clear Map, falling back to the old bundled India image only if
+none of the three have ever been fetched.
+
+**A real bug caught live** (user pasted a repeating `paintEvent`
+traceback): switching to a layer that had never been fetched (e.g.
+Terrain) while tile mode was active because a DIFFERENT layer
+(Satellite) already had cached tiles crashed every repaint with
+`TypeError: ... not 'NoneType'` - `_load_tile_pixmap` read the active
+layer's own cache dir without checking it for `None` first, an invariant
+that held for the old single-layer design (tile mode and "the one dir"
+were the same boolean) but broke once there were three independent
+dirs. Fixed by treating an unfetched active layer exactly like any other
+missing tile (returns `None`, which `_paint_tiles` already shows its "no
+cached tiles" hint for) rather than letting `Path(None)` raise. The
+existing throwaway test suite hadn't caught it because it only ever
+called `_paint_tiles` via a real `paintEvent`/`grab()` with a FULLY
+unset `MapView` (tile mode off entirely) - PySide6 also silently
+swallows exceptions raised inside a Python `paintEvent` override instead
+of propagating them, so even a `grab()` call with the bug present
+wouldn't have raised in the test process itself; the regression test
+added afterward calls `_load_tile_pixmap` directly to actually catch it.
+
+**Verified**: a throwaway script (compass render via a real
+`grab()`-forced paintEvent; `set_map_layer`/`set_layer_tile_cache_dir`
+including the above regression case; `set_background_image`'s mutual
+exclusivity with tile mode; `MapPanel`'s 3-button wiring; a real
+`MainWindow` construction/re-apply smoke test) plus a live network check
+confirming both new Esri endpoints are real and reachable. Not yet
+visually confirmed live in the running app - same standing caveat as
+every other map/3D rendering change.
+
+**Environment note** (see `progress/NOTES.md`/memory for the broader
+context): this machine's `.venv` was built for Python 3.13, which isn't
+installed here any more (only 3.13's compiled numpy wheel exists, but
+only 3.14 and 3.12 are available via the `py` launcher) - numpy's C
+extension failed to import under 3.14 at the start of this session. Fixed
+by installing a cp314-compatible numpy build into the existing venv's
+`site-packages` (same version, 2.5.x) rather than rebuilding the whole
+venv - a minimal, reversible fix that unblocked every offscreen-Qt
+verification script this session needed. Separately, `QMessageBox.exec()`
+(and the `.critical`/`.warning`/`.question` convenience wrappers) block
+forever under `QT_QPA_PLATFORM=offscreen` in this environment - there's
+no real display for a user to dismiss the dialog, so any throwaway test
+script that exercises an error path showing a modal dialog needs those
+three methods monkeypatched to no-ops for the duration of the test (not
+a real app bug - under a real display the dialog behaves exactly as
+intended).
+
+## 2026-10-18 (session 88) - Scenario save/load (Live/Simulation Mode roadmap, sub-project 1/5), built via Subagent-Driven Development, final review caught a Critical ghost-emitter bug
+
+**What shipped**: Save/Load Scenario buttons in the map toolbar, writing
+a new JSON scenario format (`fgcore/mapping/scenario.py`) capturing every
+emitter's kind/position/presets, each airborne emitter's route INTENT
+(pattern kind+params, or waypoint list+repeat+speed+altitude - not the
+expanded flight path), the SUT's starting state (with an optional
+teleport-on-load), and the current background image/bounds. Loading
+drives the app's own existing live entry points
+(`_on_emitter_added`/`_on_pattern_start_requested`/`_on_airborne_route_set`/
+`_on_airborne_route_start`/`reposition_aircraft`/`set_background_image`)
+rather than a parallel "replay" implementation, so a loaded scenario
+automatically gets the same real LOS/detection math live mode has. Built
+via Subagent-Driven Development: 5 tasks (data model; route-intent
+tracking in `_airborne_emitter_state`; Save UI; Load UI with
+validate-before-mutate; whole-branch verification), each with its own
+task review and one fix round, plus a final whole-branch review on the
+most capable model.
+
+**The final review's real simulation (not just reading the diff) caught
+a Critical bug the per-task reviews couldn't see**: loading a second
+scenario into a non-fresh window left every previous airborne emitter
+running as an invisible "ghost" - `self._marker_store.remove_all()` only
+deletes database rows, never the live teardown
+(`_airborne_emitter_state`, FlightGear slots, 3D entities, trails,
+pattern-event logging) that `_on_marker_remove_requested` actually does
+per marker. Reproduced directly: double-loading the same scenario into
+one window grew from 2 state entries to 6. Bundled into one fix wave
+with six other review findings (deeper pattern-params validation via a
+dry-run of the real pattern-geometry functions; non-emitter markers
+incorrectly round-tripped as emitters; `scenarios/` resolved against the
+process cwd instead of the repo root; a waypoint route's real altitude
+and true start position lost on reload; a non-airborne emitter wrongly
+allowed to carry a route; a missing `.gitignore` entry) - all fixed and
+re-verified via a throwaway script that exercises every one of the 7
+findings directly against a live `MainWindow`, including the
+double/triple-load ghost-emitter check.
+
+**Not yet visually confirmed live** - same standing caveat as every
+other GUI change; only offscreen/synthetic verification has run so far.
+
 ## 2026-10-18 (session 87) - Real terrain for Karnataka in the 3D view, merged with the existing Delhi patch (a real NODATA bug found and fixed along the way)
 
 **What shipped**: `fgcore/scene3d/web/terrain/` now covers Karnataka
