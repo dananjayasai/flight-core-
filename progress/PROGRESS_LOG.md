@@ -49,11 +49,81 @@ emitter sheets already use for same-named emitters; CSV (no multi-
 sheet capability) keeps one file but with rows grouped contiguously by
 source instead of interleaved by timestamp.
 
-**Stress test + timing measurement**: in progress (background agent,
-real instrumented run against the dev simulator - not just a code
-read) at the time of this entry; findings and real measured delay
-numbers for the SUT/emitter data pipeline will be logged in the next
-entry once it reports.
+**Stress test + timing measurement** - real instrumented run (not a
+code-only read) against the dev simulator (`scripts/simulate_fg.py`):
+29 emitters (16 airborne - manual/circle/racetrack/figure8/waypoint
+routes - plus static/marine/ship), sustained 180 real seconds under
+load, memory/object-count sampling every 5s, plus a separate 30s
+focused pattern-geometry run with real logging active.
+
+- **SUT telemetry** (10Hz nominal, `fgcore/config.py`): observed mean
+  100.56ms, min 2.67ms, max 313.6ms, stdev 19.0ms over 1795 real
+  samples - essentially matches intended cadence even under load.
+- **Airborne emitter tick** (50ms/20Hz nominal,
+  `_AIRBORNE_EMITTER_TICK_INTERVAL_MS`): observed mean **66.24ms
+  (~15.1Hz), min 11.9ms, max 279.4ms, stdev 19.1ms** over 2725 real
+  ticks - a confirmed, measured **32% slip** from the nominal rate
+  under this load, GUI-thread/Qt overhead rather than network-bound.
+  **This directly surfaced a real correctness bug, fixed the same
+  session** - see below.
+- **Telnet round-trip for emitter position pushes**: measured mean
+  2.11ms (43,537 real round trips) - but explicitly a dev-simulator
+  artifact (its fake telnet server replies instantly). Real FlightGear
+  is independently documented elsewhere in this codebase at ~300-400ms
+  per round trip; the stress test validates the coalescing/dedup
+  mechanism holds up (no runaway backlog, queue depth sampled at 0
+  throughout) but cannot and does not claim to reproduce the real-world
+  latency magnitude.
+- **Memory/object growth**: RSS grew 201.9MB->237.1MB over 180s but the
+  growth rate decelerated monotonically throughout; `gc.get_objects()`
+  count stayed flat after an initial startup ramp; per-emitter
+  structures stayed exactly flat at the emitter count; the trail
+  decimation cap visibly fired and bounded itself as designed (e.g.
+  6368->3344 points on one halving). No unbounded growth, no leaks, no
+  exceptions.
+- **Pattern geometry correctness**: a live, tick-driven 30s circle
+  pattern (not a unit test calling the math in isolation) held an
+  EXACT 3.000km radius at all 472 logged samples and swept heading
+  90.0 deg -> 163.5 deg (73.5 deg), matching the expected arc almost
+  exactly (73.7 deg calculated) - confirms `position_at_elapsed_time`'s
+  correctness under real live execution, not just in isolation.
+- Previously-fixed issues (the O(N^2) Cross-Reference table throttle,
+  the trail-buffer memory leak) both confirmed still effective under
+  this load, not regressed.
+
+**Fixed**: the 32% tick-slip finding led directly to a real,
+confirmed-by-code correctness bug, not just a performance curiosity - a
+manually-driven (no route/pattern) airborne emitter's position was
+dead-reckoned using a FLAT assumed 50ms per tick regardless of how much
+real time had actually passed, unlike route/pattern-following emitters
+(already immune - they evaluate exact position from elapsed time since
+path start, not accumulated tick by tick). Under the measured ~32%
+slip this under-advanced a manually-driven emitter's real-world speed
+by roughly the same proportion. Now tracks the REAL time since the
+previous tick (clamped at a 1.0s ceiling against a pathological GUI
+stall), falling back to the nominal interval only on the very first
+tick. Verified with a throwaway script confirming the fix actually
+changes the computed position for a measured 66ms gap vs. the old
+fixed-50ms assumption, the clamp caps a simulated 5s stall at 1.0s, and
+a route/pattern emitter is completely unaffected.
+
+**Parked, not fixed**: a suspected (not reproduced live) stale-telnet-
+reply race on airborne-emitter slot reuse - `_on_command_timed`
+resolves which emitter's RTT/Data-Age column to update by looking up
+`_airborne_slot_to_marker_id[slot]` at CALLBACK time, not at the time
+the command was originally sent; if an old emitter is removed and a new
+one gets the same reused slot (round-robin, `_next_airborne_slot`)
+before the old emitter's in-flight round trip's callback fires, the
+new emitter would wrongly receive the stale RTT value. Real mechanism,
+confirmed by reading the code - but display-only (never misattributes
+an actual position), needs a narrow race window (rapid add/remove
+churn right at slot reuse), and fixing it properly means threading
+marker_id through `AutopilotController.set_airborne_emitter_position`'s
+public signature (used from 6 call sites) into the telnet command's own
+label, rather than a small/contained change. Not implemented this
+session - logged here with the exact mechanism so a future session
+doesn't need to re-derive it from scratch, deliberately not rushed for
+something unconfirmed and cosmetic-only.
 
 ## 2026-10-21 (session 92) - Whole-India terrain, a scoped 2D zoom-out floor, 2D Standard/Terrain tiles fetched for India, and a real fix for the Pop Out window-chrome bug (the flags-only fix from session 91 did NOT work)
 
