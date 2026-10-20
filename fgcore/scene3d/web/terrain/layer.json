@@ -12,7 +12,7 @@
   "available": [
     [
       {
-        "startX": 1,
+        "startX": 0,
         "startY": 0,
         "endX": 1,
         "endY": 0
@@ -20,18 +20,18 @@
     ],
     [
       {
-        "startX": 2,
+        "startX": 0,
         "startY": 0,
-        "endX": 2,
-        "endY": 0
+        "endX": 3,
+        "endY": 1
       }
     ],
     [
       {
-        "startX": 5,
-        "startY": 1,
-        "endX": 5,
-        "endY": 1
+        "startX": 0,
+        "startY": 0,
+        "endX": 7,
+        "endY": 3
       }
     ],
     [

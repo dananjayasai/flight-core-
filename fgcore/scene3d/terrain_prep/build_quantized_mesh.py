@@ -47,6 +47,20 @@ import rasterio.merge
 
 GRID_SIZE = 32  # vertices per tile edge is GRID_SIZE + 1 (33x33) - a moderate, not-yet-tuned density
 
+# Every zoom level up through this one gets a FLAT (build_flat_tile_mesh)
+# tile generated for every (x, y) address that isn't already covered by
+# real GeoTIFF data - not just the handful of tiles overlapping the
+# source bounds. Without this, only a single branch of the quadtree (the
+# one path leading down to the real data) has tiles at all: half the
+# globe by longitude has no level-0 root tile whatsoever, so Cesium can't
+# draw globe surface geometry there at all (confirmed live: renders as
+# plain black/space, not even a flat ellipsoid). 2 (zoom 0-2) is a small,
+# cheap set of real tiles (2 + 8 + 32 = 42 total, most of them flat
+# placeholders) - enough for Cesium to always have a global root to
+# descend from; the real, high-detail India-region tiles at deeper zooms
+# are untouched and stay exactly as sparse as before.
+GLOBAL_BASE_MAX_ZOOM = 2
+
 
 def tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
     """(min_lon, min_lat, max_lon, max_lat) for tile (z, x, y) under
@@ -75,22 +89,15 @@ def tiles_covering_bounds(min_lon: float, min_lat: float, max_lon: float, max_la
     return [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
 
 
-def build_tile_mesh(src: "rasterio.DatasetReader", band: np.ndarray, min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> tuple[np.ndarray, np.ndarray]:
-    """Samples a (GRID_SIZE+1)x(GRID_SIZE+1) regular grid of heights from
-    band over the given bounds via src's own georeferencing (correct
-    regardless of how the source GeoTIFF's native resolution compares to
-    this tile's own vertex density), returning (positions Nx3 of
-    [lon_deg, lat_deg, height_m], triangle indices Mx3)."""
-    n = GRID_SIZE + 1
+def _mesh_from_heights(heights: np.ndarray, min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> tuple[np.ndarray, np.ndarray]:
+    """Shared by build_tile_mesh/build_flat_tile_mesh - turns an already-
+    sampled (n x n) height grid into (positions Nx3 of [lon_deg, lat_deg,
+    height_m], triangle indices Mx3). n is read from heights.shape, not
+    GRID_SIZE directly, so both callers can share this unchanged."""
+    n = heights.shape[0]
     lons = np.linspace(min_lon, max_lon, n)
     lats = np.linspace(max_lat, min_lat, n)  # north (index 0) to south, plain image row order
     lon_grid, lat_grid = np.meshgrid(lons, lats)  # lon_grid[i, j] == lons[j]; lat_grid[i, j] == lats[i]
-
-    rows, cols = rasterio.transform.rowcol(src.transform, lon_grid.ravel(), lat_grid.ravel())
-    rows = np.clip(np.asarray(rows), 0, src.height - 1)
-    cols = np.clip(np.asarray(cols), 0, src.width - 1)
-    heights = band[rows, cols].astype(np.float64).reshape(n, n)
-
     positions = np.column_stack([lon_grid.ravel(), lat_grid.ravel(), heights.ravel()])
 
     # Vertex index for grid cell (i, j) is i*n+j (matches the row-major
@@ -107,6 +114,40 @@ def build_tile_mesh(src: "rasterio.DatasetReader", band: np.ndarray, min_lon: fl
     tri2 = np.column_stack([top_right, bottom_left, bottom_right])
     triangles = np.vstack([tri1, tri2]).astype(np.uint32)
     return positions, triangles
+
+
+def build_tile_mesh(src: "rasterio.DatasetReader", band: np.ndarray, min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> tuple[np.ndarray, np.ndarray]:
+    """Samples a (GRID_SIZE+1)x(GRID_SIZE+1) regular grid of heights from
+    band over the given bounds via src's own georeferencing (correct
+    regardless of how the source GeoTIFF's native resolution compares to
+    this tile's own vertex density), returning (positions Nx3 of
+    [lon_deg, lat_deg, height_m], triangle indices Mx3)."""
+    n = GRID_SIZE + 1
+    lons = np.linspace(min_lon, max_lon, n)
+    lats = np.linspace(max_lat, min_lat, n)  # north (index 0) to south, plain image row order
+    lon_grid, lat_grid = np.meshgrid(lons, lats)  # lon_grid[i, j] == lons[j]; lat_grid[i, j] == lats[i]
+
+    rows, cols = rasterio.transform.rowcol(src.transform, lon_grid.ravel(), lat_grid.ravel())
+    rows = np.clip(np.asarray(rows), 0, src.height - 1)
+    cols = np.clip(np.asarray(cols), 0, src.width - 1)
+    heights = band[rows, cols].astype(np.float64).reshape(n, n)
+    return _mesh_from_heights(heights, min_lon, min_lat, max_lon, max_lat)
+
+
+def build_flat_tile_mesh(min_lon: float, min_lat: float, max_lon: float, max_lat: float) -> tuple[np.ndarray, np.ndarray]:
+    """Same regular-grid mesh as build_tile_mesh, but at a constant height
+    of 0 everywhere - used for the full-globe coarse base levels (see
+    build_tileset's GLOBAL_BASE_MAX_ZOOM) so Cesium's terrain quadtree has
+    a reachable root/ancestor tile EVERYWHERE, not only along the single
+    branch leading down to the real GeoTIFF-covered region. build_tile_mesh
+    itself can't be reused for this: sampling it against a source raster
+    far outside that raster's own extent clamps to the nearest edge pixel
+    (rasterio.transform.rowcol + np.clip in build_tile_mesh), silently
+    repeating whatever real elevation sits at that raster's edge across
+    the entire rest of the globe instead of reading as flat ground."""
+    n = GRID_SIZE + 1
+    heights = np.zeros((n, n), dtype=np.float64)
+    return _mesh_from_heights(heights, min_lon, min_lat, max_lon, max_lat)
 
 
 @contextlib.contextmanager
@@ -154,6 +195,26 @@ def _open_source(paths: list[str]):
                 yield mosaic_src
 
 
+def _write_tile(out_dir: str, zoom: int, x: int, y: int, positions: np.ndarray, triangles: np.ndarray, bounds: tuple[float, float, float, float]) -> None:
+    tile_dir = os.path.join(out_dir, str(zoom), str(x))
+    os.makedirs(tile_dir, exist_ok=True)
+    tile_path = os.path.join(tile_dir, f"{y}.terrain")
+    # Written UNCOMPRESSED - gzip compression of .terrain tiles is
+    # optional per the quantized-mesh spec (Cesium auto-detects the gzip
+    # magic bytes and falls back to reading the tile as plain/
+    # uncompressed if absent), and two different gzip-header issues in a
+    # row (an embedded filename field, still unresolved even after
+    # removing it) pointed at real, hard-to-pin-down incompatibility
+    # between Python's gzip output and whatever decompressor CesiumJS
+    # bundles in this specific embedding environment. Removing gzip
+    # removes that whole class of bug outright - at only a few KB per
+    # tile, the bandwidth cost of skipping compression is negligible for
+    # this validation-scale dataset (real-world size becomes worth
+    # revisiting once full-India generation is in scope).
+    with open(tile_path, "wb") as f:
+        quantized_mesh_encoder.encode(f, positions, triangles, bounds=bounds)
+
+
 def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoom: int) -> None:
     # Cesium's client-side terrain loading walks the quadtree from the
     # root down, consulting layer.json's per-level `available` ranges at
@@ -185,29 +246,31 @@ def build_tileset(geotiff_paths: list[str], out_dir: str, min_zoom: int, max_zoo
         total_tiles = 0
         for zoom in range(min_zoom, max_zoom + 1):
             tiles = tiles_covering_bounds(src_bounds.left, src_bounds.bottom, src_bounds.right, src_bounds.top, zoom)
+            real_tile_set = set(tiles)
             for x, y in tiles:
-                min_lon, min_lat, max_lon, max_lat = tile_bounds(zoom, x, y)
-                positions, triangles = build_tile_mesh(src, band, min_lon, min_lat, max_lon, max_lat)
+                bounds = tile_bounds(zoom, x, y)
+                positions, triangles = build_tile_mesh(src, band, *bounds)
+                _write_tile(out_dir, zoom, x, y, positions, triangles, bounds)
 
-                tile_dir = os.path.join(out_dir, str(zoom), str(x))
-                os.makedirs(tile_dir, exist_ok=True)
-                tile_path = os.path.join(tile_dir, f"{y}.terrain")
-                # Written UNCOMPRESSED - gzip compression of .terrain
-                # tiles is optional per the quantized-mesh spec (Cesium
-                # auto-detects the gzip magic bytes and falls back to
-                # reading the tile as plain/uncompressed if absent), and
-                # two different gzip-header issues in a row (an embedded
-                # filename field, still unresolved even after removing
-                # it) pointed at real, hard-to-pin-down incompatibility
-                # between Python's gzip output and whatever decompressor
-                # CesiumJS bundles in this specific embedding
-                # environment. Removing gzip removes that whole class of
-                # bug outright - at only a few KB per tile, the bandwidth
-                # cost of skipping compression is negligible for this
-                # validation-scale dataset (real-world size becomes worth
-                # revisiting once full-India generation is in scope).
-                with open(tile_path, "wb") as f:
-                    quantized_mesh_encoder.encode(f, positions, triangles, bounds=(min_lon, min_lat, max_lon, max_lat))
+            # Fills in every OTHER (x, y) at this level with a flat
+            # placeholder, up through GLOBAL_BASE_MAX_ZOOM only - see that
+            # constant's own comment for why this is needed at all (a
+            # missing root tile for an entire hemisphere renders as
+            # plain black, not flat ground) and why it stays capped to a
+            # handful of coarse levels (deeper levels would mean
+            # generating most of the globe at real resolution, defeating
+            # the point of a small regional validation patch).
+            if zoom <= GLOBAL_BASE_MAX_ZOOM:
+                num_cols = 2 ** (zoom + 1)
+                num_rows = 2 ** zoom
+                for x in range(num_cols):
+                    for y in range(num_rows):
+                        if (x, y) in real_tile_set:
+                            continue
+                        bounds = tile_bounds(zoom, x, y)
+                        positions, triangles = build_flat_tile_mesh(*bounds)
+                        _write_tile(out_dir, zoom, x, y, positions, triangles, bounds)
+                        tiles.append((x, y))
 
             xs = [x for x, _ in tiles]
             ys = [y for _, y in tiles]
