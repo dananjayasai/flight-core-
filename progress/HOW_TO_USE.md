@@ -198,6 +198,19 @@ FlightCore used to properly shut down the Map and 3D View floating
 windows but never the RWR Scope one (missed when it was added) - it's
 now included in that same shutdown cleanup.
 
+**2026-10-21: the popped-out windows now draw their own title bar**
+instead of relying on the OS's native one - a user report that the 3D
+View's own popped-out window had no minimize/maximize/close controls at
+all (even after trying explicit native window flags first) turned out
+to be a real, Qt-acknowledged limitation of embedding a browser engine
+in a plain top-level window on Windows, not something fixable by
+asking for different flags. Each pop-out window now has its own dark
+header bar with **–** (minimize) / **□** (maximize/restore) / **✕**
+(close) buttons - drag that bar to move the window, double-click it to
+maximize/restore, same as before. One difference from a native window:
+no drag-to-resize from the window's edges (maximize/restore still
+works) - not otherwise needed, so not added.
+
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
 FlightCore's own Qt UI):
@@ -701,7 +714,12 @@ selected** - a compact transport bar (only live once a session is loaded):
   behaves with no custom background loaded - but with one loaded (Load
   Map... above), zoom-out now stops once that image already fills the
   view, instead of being able to zoom out indefinitely into a shrinking
-  island of actual map surrounded by blank space.
+  island of actual map surrounded by blank space. **Session 92**: the
+  same "stop once real content fills the view" treatment now also
+  applies per basemap layer (Satellite/Standard/Terrain, below) - zoom
+  out on Satellite still reaches the whole planet (it was fetched at
+  world scope), but Standard/Terrain (fetched for India only so far)
+  floor out at India's own edge instead of growing blank margin past it.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

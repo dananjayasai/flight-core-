@@ -7,6 +7,69 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-21 (session 92) - Whole-India terrain, a scoped 2D zoom-out floor, 2D Standard/Terrain tiles fetched for India, and a real fix for the Pop Out window-chrome bug (the flags-only fix from session 91 did NOT work)
+
+**Pop Out, take 2**: user confirmed session 91's fix (explicit native
+window flags) did NOT resolve it - the 3D View's popped-out window
+still opened with no minimize/maximize/close controls. That rules out
+"the implicit default just wasn't enough" and points at something
+actively overriding the native frame regardless of requested flags,
+consistent with Qt's own PYSIDE-2248 (Chromium-embedded widgets
+overriding native window chrome on Windows) being marked out of scope -
+no flag combination reliably routes around it.
+`fgcore/gui/main_window.py`'s `_FloatingPanelWindow` now goes fully
+frameless and draws its own title bar (`_FloatingWindowTitleBar`) with
+real minimize/maximize/close buttons and drag-to-move (press-drag the
+bar; double-click toggles maximize; dragging a maximized window
+restores it under the cursor first) - stops depending on native chrome
+cooperating at all, so it's identical for every panel regardless of
+content. Caught one real bug via the throwaway test itself:
+`_on_panel_toggle`'s dock<->float reparenting was still pointed at
+`float_window.layout()` (the outer layout, now holding the title bar)
+instead of the new `content_layout()`, which would have made a popped-
+out panel's content invisible. The three new title-bar buttons needed
+the exact same QSS fix session 60 already needed once for the map's
+zoom +/- buttons (16px/side default padding swallows a short glyph in
+a small fixed button) - reused under a new objectName. Known trade-off:
+no edge-drag resize (not asked for; maximize/restore still works).
+
+**2D map zoom-out floor, scoped to the active layer**: user report -
+zooming out on the 2D map went past wherever the active layer's tiles
+actually exist, growing blank margin instead of stopping. The existing
+floor mechanism (`_min_zoom_for_content`, built for a custom background
+image) was deliberately NOT applied to tile layers before now (session
+61's explicit "zoom out to the whole planet" decision, reasonable when
+satellite was the only layer and had world-scope zoom-0 coverage) -
+stopped being reasonable once Standard/Terrain (India-only) existed
+too. Generalized rather than special-cased: `_scan_layer_content_bounds`
+reads each layer's own COARSEST present zoom level's real tile extent
+from disk, and the floor uses the ACTIVE layer's own bounds - this
+naturally reproduces "no real floor" for a world-scope layer (its
+coarsest tile already spans the globe) while giving a region-scope
+layer a real, correct one, with no per-layer special-casing.
+
+**2D map Standard/Terrain tiles fetched for India** (zoom 4-10, ~11.5k
+tiles each) - these two new basemap layers (added this session) had
+code but zero actual tiles until now, so toggling to either showed
+nothing. Deeper zoom (matching satellite's zoom 11) can be added later
+without redoing this - the fetch script skips already-downloaded tiles.
+
+**3D terrain expanded to the whole of India** - supersedes the Delhi +
+7-state patches from the last two sessions entirely. Fetched the single
+bounding box the app itself already uses as "India" (67.5-98.0E,
+6.0-37.5N), so no merge was needed this time. ~41 minutes, almost all
+network fetch (decimated to 7746x8000px, ~437m/pixel - still several
+times finer than any real zoom level's mesh needs); the tile-building
+step itself took 27s for 10586 tiles. Verified directly:
+`layer.json`'s availability matches the real on-disk tile count exactly
+at every level checked, and elevation spot-checks across the whole
+country (not just the old patches) are all plausible - Delhi ~218m,
+Mumbai ~5m, Shimla/Himalaya ~1947m, Kolkata ~13m, Karnataka ~607m, open
+ocean flat 0m.
+
+Not yet visually confirmed live - same standing caveat as every other
+GUI/3D-view change this session.
+
 ## 2026-10-20 (session 91) - Real terrain expanded from Karnataka alone to Karnataka + 6 full neighboring states, plus a Pop Out window-chrome fix
 
 **Pop Out fix**: user report - the 3D View panel's "Pop Out" button opened
