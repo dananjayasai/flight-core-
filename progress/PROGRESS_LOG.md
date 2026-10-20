@@ -7,6 +7,57 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-20 (session 91) - Real terrain expanded from Karnataka alone to Karnataka + 6 full neighboring states, plus a Pop Out window-chrome fix
+
+**Pop Out fix**: user report - the 3D View panel's "Pop Out" button opened
+full-screen with no minimize/maximize/close controls, the exact symptom
+`_FloatingPanelWindow` was specifically written (session 78) to avoid.
+Confirmed the Map panel's own Pop Out (same class, same code path) works
+fine, narrowing it to the 3D View's content specifically: it's the only
+one of the three pop-out panels that embeds a `QWebEngineView`.
+Chromium-backed widgets overriding native window chrome on Windows is a
+documented PySide6/Qt WebEngine limitation (PYSIDE-2248, marked out of
+scope by Qt itself). `_FloatingPanelWindow.__init__` now sets
+`Qt.Window | WindowTitleHint | WindowSystemMenuHint |
+WindowMinMaxButtonsHint | WindowCloseButtonHint` explicitly rather than
+relying on Qt's implicit default - verified the flags are present and
+survive the real dock↔float toggle, but an offscreen test can't confirm
+whether Chromium actually respects them with a real display/compositor
+involved, so this needs a real look before calling it fully fixed.
+
+**Terrain expansion**: real elevation data now covers Karnataka, Goa,
+Maharashtra, Telangana, Andhra Pradesh, Tamil Nadu, and Kerala in full
+(not just the thin slivers the previous Karnataka-only crop happened to
+catch at its edges) - combined bounds 72.6-84.8°E, 8.0-22.1°N, from real
+OSM Nominatim lookups per state. Delhi's small validation patch is
+merged in alongside it as before.
+
+This region was large enough to need new memory-safety plumbing first:
+`fetch_srtm.py` now caps a fetched crop's longer side at 8000px via
+GDAL's own windowed resampled read (`Resampling.average`) instead of
+ever materializing a full-resolution read in memory - a native-
+resolution fetch over an area this size would have needed several GB
+RAM on a machine with 15GB total and only ~2.8GB free at the time.
+`build_quantized_mesh.py`'s merge step gained an explicit
+`merge_res_deg` for the same reason: `rasterio.merge.merge`'s own
+default resolution (the first input's own, applied across the whole
+combined bounding box) would have tried to build the entire gap between
+Delhi and the south block at Delhi's own finer resolution.
+
+Real build: ~9.5 minutes total, almost all of it the network fetch (the
+tile-building step itself took 8.3s for 3038 tiles across zoom 0-9).
+Verified directly: the rebuilt `layer.json`'s per-level availability
+exactly matches the real on-disk tile count at every level checked - no
+gap between declared-available and real tiles (the same class of bug
+just fixed for the globe's other hemisphere, re-checked here since the
+expanded region reopened the question). Spot-checked real elevation
+survives the merge (Delhi ~223m, Karnataka ~608-686m, both plausible)
+and the gap between Delhi and the south block reads flat rather than a
+garbage sentinel.
+
+Not yet visually confirmed live - same standing caveat as every other
+3D-view change. More regions planned incrementally from here.
+
 ## 2026-10-20 (session 90) - Fixed a real bug: the "back of the globe" rendered as plain black in the 3D view
 
 **User report**: "back of the globe is blank" - confirmed via the Console
