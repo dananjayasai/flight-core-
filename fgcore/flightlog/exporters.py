@@ -151,6 +151,29 @@ def _pattern_event_rows_for_session(db_path: str | Path, session_id: int) -> lis
         conn.close()
 
 
+def _pattern_event_rows_by_source(pattern_rows: list[sqlite3.Row]) -> list[tuple[str, list[sqlite3.Row]]]:
+    """Groups pattern_rows (fetch_session_pattern_events' own ORDER BY
+    wall_time - every source's started/stopped events interleaved by
+    when they happened) by source_name (SUT first, then each emitter in
+    first-appearance order) instead of one shared, time-sorted table -
+    same per-source treatment _turn_analysis_rows_by_source already
+    gives Turn Analysis, applied here since Pattern Events had been the
+    one export left mixing every source's rows together with only a
+    column (not a section/sheet) telling them apart."""
+    order: list[str] = []
+    grouped: dict[str, list[sqlite3.Row]] = {}
+    for row in pattern_rows:
+        source = row["source_name"]
+        if source not in grouped:
+            grouped[source] = []
+            order.append(source)
+        grouped[source].append(row)
+    if "SUT (Main Aircraft)" in order:
+        order.remove("SUT (Main Aircraft)")
+        order.insert(0, "SUT (Main Aircraft)")
+    return [(source, grouped[source]) for source in order]
+
+
 @dataclass
 class ExportResult:
     """What actually got written - primary_count is the main file's own
@@ -294,8 +317,15 @@ def export_csv(db_path: str | Path, session_id: int, out_path: str | Path) -> Ex
         with open(patterns_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(PATTERN_EVENT_COLUMNS)
-            for row in pattern_rows:
-                writer.writerow(row[col] for col in PATTERN_EVENT_COLUMNS)
+            # Grouped by source (SUT first, then each emitter) rather
+            # than the raw wall_time order every source's rows actually
+            # come back in - CSV has no sheets to split into the way
+            # Excel's Pattern Events tabs do, so this is what "nothing
+            # jumbled, in order" means for this format, same treatment
+            # the Turn Analysis CSV companion just below already gets.
+            for _source, source_rows in _pattern_event_rows_by_source(pattern_rows):
+                for row in source_rows:
+                    writer.writerow(row[col] for col in PATTERN_EVENT_COLUMNS)
         result.pattern_event_count = len(pattern_rows)
         result.extra_files.append(str(patterns_path))
     return result
@@ -336,13 +366,29 @@ def export_excel(db_path: str | Path, session_id: int, out_path: str | Path) -> 
             emitter_ws.append([row[col] for col in EMITTER_EXPORT_COLUMNS])
         _autosize_columns(emitter_ws)
 
+    # One Pattern Events tab PER SOURCE (the SUT, then each emitter),
+    # instead of a single "Pattern Events" sheet interleaving every
+    # source's started/stopped rows by wall_time - same reasoning, same
+    # column-dropping convention (source_name is redundant once the tab
+    # name itself says which source it is) as the Turn Analysis tabs
+    # just below.
     pattern_rows = _pattern_event_rows_for_session(db_path, session_id)
     if pattern_rows:
-        patterns_ws = wb.create_sheet("Pattern Events")
-        patterns_ws.append(list(PATTERN_EVENT_COLUMNS))
-        for row in pattern_rows:
-            patterns_ws.append([row[col] for col in PATTERN_EVENT_COLUMNS])
-        _autosize_columns(patterns_ws)
+        patterns_columns = [c for c in PATTERN_EVENT_COLUMNS if c != "source_name"]
+        used_pattern_sheet_names: set[str] = set()
+        for source, source_rows in _pattern_event_rows_by_source(pattern_rows):
+            sheet_name = _safe_sheet_name(f"Patterns {source}")
+            if sheet_name in used_pattern_sheet_names:
+                # Only reachable if two distinct sources' names truncate
+                # to the same 31 characters - same fallback the Turn
+                # Analysis tabs below use.
+                sheet_name = _safe_sheet_name(f"Patterns {source}"[:27] + f" {len(used_pattern_sheet_names)}")
+            used_pattern_sheet_names.add(sheet_name)
+            patterns_ws = wb.create_sheet(sheet_name)
+            patterns_ws.append(patterns_columns)
+            for row in source_rows:
+                patterns_ws.append([row[col] for col in patterns_columns])
+            _autosize_columns(patterns_ws)
 
     # One Turn Analysis tab PER SOURCE (the SUT, then each emitter),
     # instead of a single "Turn Analysis" sheet interleaving every
@@ -429,6 +475,12 @@ def export_text(db_path: str | Path, session_id: int, out_path: str | Path) -> E
 
     pattern_rows = _pattern_event_rows_for_session(db_path, session_id)
     if pattern_rows:
+        # Grouped by source (SUT first, then each emitter) instead of
+        # the raw wall_time order fetch_session_pattern_events returns -
+        # same "nothing jumbled, in order" treatment the CSV companion
+        # above gets; plain text has no sheets either, so row order is
+        # the only lever this format has.
+        pattern_rows = [row for _source, source_rows in _pattern_event_rows_by_source(pattern_rows) for row in source_rows]
         p_widths = {col: len(col) for col in PATTERN_EVENT_COLUMNS}
         str_pattern_rows = [
             ["" if row[col] is None else row[col] for col in PATTERN_EVENT_COLUMNS] for row in pattern_rows
