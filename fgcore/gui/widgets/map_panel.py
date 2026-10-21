@@ -162,13 +162,22 @@ class MapPanel(QWidget):
         self._layer_standard_btn.clicked.connect(lambda: self.map_view.set_map_layer("standard"))
         self._layer_terrain_btn.clicked.connect(lambda: self.map_view.set_map_layer("terrain"))
 
+        # "Load Map" and "Load Scenario" sit side by side with similar
+        # enough names ("Map" vs "Scenario") that it's easy to click the
+        # wrong one expecting the other's behavior - tooltips spell out
+        # the actual difference: a background IMAGE only, vs. the FULL
+        # saved state (every emitter, SUT position, patterns/routes).
         self._load_map_btn = QPushButton("Load Map...")
+        self._load_map_btn.setToolTip("Loads a background image only (a satellite photo or chart) - does not touch emitters, the SUT, or routes.")
         self._load_map_btn.clicked.connect(self._on_load_map_clicked)
         self._clear_map_btn = QPushButton("Clear Map")
+        self._clear_map_btn.setToolTip("Clears a loaded background image, restoring the default tile cache/basemap - does not touch emitters, the SUT, or routes.")
         self._clear_map_btn.clicked.connect(self._on_clear_map_clicked)
         self._save_scenario_btn = QPushButton("Save Scenario...")
+        self._save_scenario_btn.setToolTip("Saves the FULL current state to a file: every emitter, the SUT's position, patterns/routes, and the loaded background image.")
         self._save_scenario_btn.clicked.connect(self._on_save_scenario_clicked)
         self._load_scenario_btn = QPushButton("Load Scenario...")
+        self._load_scenario_btn.setToolTip("Loads a FULL saved state from a file: every emitter, the SUT's position, patterns/routes, and its background image - replaces what's on the map now.")
         self._load_scenario_btn.clicked.connect(self._on_load_scenario_clicked)
         self._reset_view_btn = QPushButton("Reset View")
         self._reset_view_btn.clicked.connect(self.map_view.reset_view)
@@ -264,11 +273,27 @@ class MapPanel(QWidget):
         self._map_toolbar_layout = map_toolbar
         self._map_display_toggles_layout = map_display_toggles
 
+        # Every core map action (Add Waypoint, Add Emitter, Fly Pattern
+        # Here, Add Route Waypoint To, Remove) lives ONLY behind a
+        # right-click context menu (see map_view.py's own
+        # contextMenuEvent) - there is no toolbar button or menu-bar
+        # entry for any of it, and nothing on screen told a first-time
+        # user that right-clicking the map does anything at all. Same
+        # fix the Emitters tab's own hint label (just above its live
+        # table) already uses for its own "right-click to add" gap.
+        self._context_menu_hint = QLabel(
+            "Right-click anywhere on the map to add a waypoint, emitter, "
+            "or fly a pattern here - every placement action starts there."
+        )
+        self._context_menu_hint.setWordWrap(True)
+        self._context_menu_hint.setObjectName("hoverReadout")
+
         self._map_column_widget = QWidget()
         map_column = QVBoxLayout(self._map_column_widget)
         map_column.setContentsMargins(0, 0, 0, 0)
         map_column.addLayout(map_toolbar)
         map_column.addLayout(map_display_toggles)
+        map_column.addWidget(self._context_menu_hint)
         map_column.addWidget(self.map_view, stretch=1)
 
         # No side list/table of markers: "Add Point" appends straight into

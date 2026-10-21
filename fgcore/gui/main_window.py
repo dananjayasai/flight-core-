@@ -1405,33 +1405,15 @@ class MainWindow(QMainWindow):
         self._patterns_panel.all_emitter_patterns_clear_requested.connect(self._on_clear_all_emitter_patterns)
         self._patterns_panel.set_aircraft_position_provider(lambda: self._last_aircraft_position)
 
-        self._environment_panel.unlimited_fuel_toggled.connect(
-            lambda enabled: self._autopilot and self._autopilot.set_unlimited_fuel(enabled)
-        )
-        self._environment_panel.refuel_requested.connect(
-            lambda: self._autopilot and self._autopilot.refuel_all_tanks()
-        )
-        self._environment_panel.manual_weather_toggled.connect(
-            lambda enabled: self._autopilot and self._autopilot.set_manual_weather(enabled)
-        )
-        self._environment_panel.wind_apply_requested.connect(
-            lambda speed_kt, from_hdg: self._autopilot and self._autopilot.set_wind(speed_kt, from_hdg)
-        )
-        self._environment_panel.visibility_apply_requested.connect(
-            lambda visibility_m: self._autopilot and self._autopilot.set_visibility(visibility_m)
-        )
-        self._environment_panel.atmosphere_apply_requested.connect(
-            lambda temp_c, pressure_inhg: self._autopilot and self._autopilot.set_atmosphere(temp_c, pressure_inhg)
-        )
-        self._environment_panel.turbulence_apply_requested.connect(
-            lambda magnitude: self._autopilot and self._autopilot.set_turbulence(magnitude)
-        )
-        self._environment_panel.clouds_apply_requested.connect(
-            lambda layers: self._autopilot and self._autopilot.set_cloud_layers(layers)
-        )
-        self._environment_panel.clear_clouds_requested.connect(
-            lambda: self._autopilot and self._autopilot.clear_all_clouds()
-        )
+        self._environment_panel.unlimited_fuel_toggled.connect(self._on_unlimited_fuel_toggled)
+        self._environment_panel.refuel_requested.connect(self._on_refuel_requested)
+        self._environment_panel.manual_weather_toggled.connect(self._on_manual_weather_toggled)
+        self._environment_panel.wind_apply_requested.connect(self._on_wind_apply_requested)
+        self._environment_panel.visibility_apply_requested.connect(self._on_visibility_apply_requested)
+        self._environment_panel.atmosphere_apply_requested.connect(self._on_atmosphere_apply_requested)
+        self._environment_panel.turbulence_apply_requested.connect(self._on_turbulence_apply_requested)
+        self._environment_panel.clouds_apply_requested.connect(self._on_clouds_apply_requested)
+        self._environment_panel.clear_clouds_requested.connect(self._on_clear_clouds_requested)
         self._environment_panel.time_of_day_requested.connect(self._on_time_of_day_requested)
 
         self._flightgear_launcher_panel.fgfs_path_changed.connect(self._settings_store.set_fgfs_exe_path)
@@ -4988,6 +4970,7 @@ class MainWindow(QMainWindow):
 
     def _on_time_of_day_requested(self, time_of_day: str) -> None:
         if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
         longitude_deg = (
             self._last_aircraft_position[1]
@@ -4995,6 +4978,78 @@ class MainWindow(QMainWindow):
             else DEFAULT_TIME_OF_DAY_LONGITUDE_DEG
         )
         self._autopilot.set_time_of_day(time_of_day, longitude_deg)
+        self.statusBar().showMessage(f"Time of day set to {time_of_day}", 5000)
+
+    # Every Fuel & Weather "Apply" action below used to be a bare lambda
+    # (`self._autopilot and self._autopilot.set_X(...)`) with no feedback
+    # at all - a disconnected click silently did nothing, with no way to
+    # tell short of going and checking inside FlightGear itself, unlike
+    # the matching "Connect to FlightGear first." pattern Route Manager/
+    # Navigation/Emitters already use everywhere else in this file. Named
+    # handlers (not lambdas) so each gets that same check plus a real
+    # confirmation message once it actually ran.
+    def _on_unlimited_fuel_toggled(self, enabled: bool) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_unlimited_fuel(enabled)
+        self.statusBar().showMessage(f"Unlimited fuel {'enabled' if enabled else 'disabled'}", 5000)
+
+    def _on_refuel_requested(self) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.refuel_all_tanks()
+        self.statusBar().showMessage("Refueled all tanks", 5000)
+
+    def _on_manual_weather_toggled(self, enabled: bool) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_manual_weather(enabled)
+        self.statusBar().showMessage(f"Manual weather {'enabled' if enabled else 'disabled'}", 5000)
+
+    def _on_wind_apply_requested(self, speed_kt: float, from_hdg: float) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_wind(speed_kt, from_hdg)
+        self.statusBar().showMessage(f"Wind applied: {speed_kt:.0f} kt from {from_hdg:.0f} deg", 5000)
+
+    def _on_visibility_apply_requested(self, visibility_m: float) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_visibility(visibility_m)
+        self.statusBar().showMessage(f"Visibility applied: {visibility_m:.0f} m", 5000)
+
+    def _on_atmosphere_apply_requested(self, temp_c: float, pressure_inhg: float) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_atmosphere(temp_c, pressure_inhg)
+        self.statusBar().showMessage(f"Atmosphere applied: {temp_c:.0f}°C, {pressure_inhg:.2f} inHg", 5000)
+
+    def _on_turbulence_apply_requested(self, magnitude: float) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_turbulence(magnitude)
+        self.statusBar().showMessage(f"Turbulence applied: {magnitude:.2f}", 5000)
+
+    def _on_clouds_apply_requested(self, layers: list) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.set_cloud_layers(layers)
+        self.statusBar().showMessage(f"Cloud layer(s) applied ({len(layers)})", 5000)
+
+    def _on_clear_clouds_requested(self) -> None:
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        self._autopilot.clear_all_clouds()
+        self.statusBar().showMessage("Clouds cleared", 5000)
 
     # -- FlightGear setup (airborne emitter control script) -------------------
 

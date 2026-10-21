@@ -603,6 +603,19 @@ QCheckBox::indicator:disabled {
     background-color: #0a0f16;
 }
 
+/* Experimental/optional checkboxes (currently: Emitters tab's chase
+   view + fast UDP position feed) - visually distinct from the required
+   setup controls right above them in the same group, so skimming
+   through the one-time setup step doesn't risk ticking one of these by
+   mistake. Italic + muted, same "this is secondary" signal
+   #hoverReadout text already uses elsewhere, applied to a checkbox's
+   own label instead. */
+QCheckBox#experimentalCheckbox {
+    font-weight: 400;
+    font-style: italic;
+    color: #9fb0c0;
+}
+
 /* -- live telemetry / autopilot readouts ------------------------------------
    The one place a second, monospace font family matters most - every real
    number in the app lives here, and tabular figures (Cascadia Mono/Consolas)

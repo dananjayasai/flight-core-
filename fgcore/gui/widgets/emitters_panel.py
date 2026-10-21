@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
@@ -101,6 +103,35 @@ _TABLE_COLUMNS = (
     # docs/superpowers/specs/2026-10-06-eoir-detection-design.md.
     "EOIR %",
 )
+# Plain-English tooltips for _TABLE_COLUMNS headers that aren't
+# self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
+# EOIR) or a term that's easy to confuse with a DIFFERENT column that
+# sounds similar (Detection % vs SUT RWR vs EOIR % are three physically
+# distinct detection mechanisms, easy to read as the same thing at a
+# glance). Reuses the exact explanations already written as comments
+# next to each column's own definition above - those never reached the
+# UI itself before this, only ever visible to someone reading the
+# source. Columns left out here (Type, Name, Lat, Lon, Altitude,
+# Heading, Speed, Range, Roll, Pitch, Turn Radius) are already clear
+# from their own label.
+_TABLE_COLUMN_TOOLTIPS = {
+    "#": "This emitter's identity label (E1, E2, ...) for an airborne emitter, or just its row number otherwise.",
+    "AOA (deg)": "Angle of Arrival: the direction this emitter is from the main aircraft's own nose, in degrees.",
+    "Update RTT (ms)": "How long the last position push to FlightGear actually took (telnet round-trip time). "
+    "\"--\" for a static/marine/ship emitter, which never goes through telnet.",
+    "Data Age (ms)": "How long ago that last position update happened. \"--\" for a static/marine/ship emitter.",
+    "Pattern": "The pattern this airborne emitter is currently flying (circle/racetrack/figure-8), if any. "
+    "\"--\" for manual control or a plain hand-built route.",
+    "Detection %": "Probability the SUT's own radar would detect THIS emitter right now (monostatic/reflection-based, "
+    "accounts for terrain occlusion, range, and the SUT's RCS). \"--\" if either side has no detection configuration.",
+    "SUT RWR": "Does the SUT's own antenna array passively detect this emitter's radar? (One-way RF, a different "
+    "mechanism from Detection % above - not the same number.) \"--\" for a static/marine/ship emitter with no antenna array.",
+    "Emitter RWR": "Does THIS emitter's own antenna array passively detect the SUT's radar? Same one-way RF mechanism as SUT RWR, "
+    "just the other direction.",
+    "EOIR %": "Electro-optical/infrared detection probability - a third, physically distinct mechanism from both Detection % "
+    "(radar) and SUT/Emitter RWR (passive RF): resolution and atmospheric/radiometric, no radio transmission involved at all. "
+    "Airborne-only; \"--\" for Static/Marine/Ship.",
+}
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
 _CROSS_READING_COLUMNS = (
@@ -571,6 +602,7 @@ class EmittersPanel(QWidget):
         self._chase_view_checkbox = QCheckBox(
             "Enable emitter chase view (experimental - only if FlightGear is launched via FlightCore)"
         )
+        self._chase_view_checkbox.setObjectName("experimentalCheckbox")
         self._chase_view_checkbox.toggled.connect(self.emitter_chase_view_enabled_changed)
 
         # Even a perfectly batched telnet round trip still costs
@@ -586,7 +618,20 @@ class EmittersPanel(QWidget):
         self._emitter_feed_checkbox = QCheckBox(
             "Enable fast emitter position feed (UDP, experimental - lower latency than telnet)"
         )
+        self._emitter_feed_checkbox.setObjectName("experimentalCheckbox")
         self._emitter_feed_checkbox.toggled.connect(self.emitter_feed_enabled_changed)
+
+        # A visual break before the two experimental checkboxes above -
+        # they used to sit directly under "Install Emitter Control
+        # Script" with nothing (not even a blank line) marking them as
+        # optional/separate from that required one-time step, an easy
+        # mis-click while doing the actual setup. style.qss's own
+        # #experimentalCheckbox rule (italic, muted) reinforces the same
+        # "this one's different" signal on the checkboxes themselves.
+        experimental_separator = QFrame()
+        experimental_separator.setFrameShape(QFrame.HLine)
+        experimental_label = QLabel("Experimental (optional):")
+        experimental_label.setObjectName("hoverReadout")
 
         fg_home_row = QHBoxLayout()
         fg_home_row.addWidget(QLabel("FlightGear home ($FG_HOME):"))
@@ -597,13 +642,24 @@ class EmittersPanel(QWidget):
         model_path_row.addWidget(QLabel("Emitter model (relative to FG_ROOT):"))
         model_path_row.addWidget(self._model_path_edit, stretch=1)
 
-        setup_group = QGroupBox("Airborne Emitter Setup (one-time)")
-        setup_layout = QVBoxLayout(setup_group)
+        setup_body = QWidget()
+        setup_layout = QVBoxLayout(setup_body)
         setup_layout.addLayout(fg_home_row)
         setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
+        setup_layout.addWidget(experimental_separator)
+        setup_layout.addWidget(experimental_label)
         setup_layout.addWidget(self._chase_view_checkbox)
         setup_layout.addWidget(self._emitter_feed_checkbox)
+        # A one-time-per-machine setup step had equal visual weight to the
+        # live tables below it that get used every flight, with no way to
+        # get it out of the way - a plain QGroupBox has no collapse
+        # mechanic at all. Same CollapsibleSection the Aircraft tab's own
+        # Flight/Route Manager/Data Logging/Console sections already use.
+        # Starts expanded (most users haven't set this up yet the first
+        # time they see it) - collapsing it is a one-click, one-time
+        # action per session from here on, not persisted across restarts.
+        setup_group = CollapsibleSection("Airborne Emitter Setup (one-time)", setup_body, start_expanded=True)
 
         # -- live table -----------------------------------------------------
 
@@ -622,6 +678,10 @@ class EmittersPanel(QWidget):
 
         self._table = QTableWidget(0, len(_TABLE_COLUMNS))
         self._table.setHorizontalHeaderLabels(_TABLE_COLUMNS)
+        for col, label in enumerate(_TABLE_COLUMNS):
+            tooltip = _TABLE_COLUMN_TOOLTIPS.get(label)
+            if tooltip:
+                self._table.horizontalHeaderItem(col).setToolTip(tooltip)
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._table.setSelectionMode(QTableWidget.NoSelection)
