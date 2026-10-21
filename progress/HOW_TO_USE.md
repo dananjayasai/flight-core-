@@ -624,6 +624,17 @@ selected** - a compact transport bar (only live once a session is loaded):
   other at low zoom" behavior other markers already had) - no setup needed,
   and they can't be accidentally deleted via the map's right-click "Remove"
   (that's reserved for markers you've actually placed).
+- **Session 94**: a persistent hint line now sits right above the map
+  itself ("Right-click anywhere on the map to add a waypoint, emitter,
+  or fly a pattern here...") - every placement action below lived only
+  behind this right-click menu with nothing on screen saying so before
+  this, the single easiest thing to miss in the whole app on a first
+  look. Also, **Load Map...**/**Load Scenario...**/**Clear Map**/**Save
+  Scenario...** now each have a tooltip spelling out the difference
+  between "background image only" (Load/Clear Map) and "the full saved
+  state - every emitter, SUT, routes" (Save/Load Scenario) - their
+  similar names made it easy to click the wrong one expecting the
+  other's behavior.
 - **Right-click anywhere on the map** for:
   - **Add Waypoint Here** - names the point, then (session 70) asks the
     altitude/speed you want the aircraft to fly to reach it - pre-filled
@@ -886,6 +897,15 @@ The map also now shows a small legend (top-right, appears once there's
 something to show) listing every airborne emitter's label/name/color,
 the SUT, and the planned-pattern-vs-actual-trail line styles.
 
+- **Session 94**: this whole group is now collapsible (click its header
+  to expand/collapse, same as the Aircraft tab's own Flight/Route
+  Manager/Data Logging/Console sections) - starts expanded, so collapse
+  it once you've set it up and it stays out of the way for the rest of
+  the session instead of always taking up the same space as the live
+  tables below it. The two experimental checkboxes just below the
+  Install button also now have a visual separator and italic styling,
+  so they read as clearly optional/separate from the actual required
+  setup step.
 - **Airborne Emitter Setup**: one-time setup for live-controlled airborne
   emitters - see `INSTALL.md` Step 7. Set the **FlightGear home
   ($FG_HOME)** path (Browse if the default doesn't look right for this
@@ -956,6 +976,10 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   script's cosmetic easing window to match the faster rate - **click
   Install Emitter Control Script again and restart FlightGear** to pick
   up both.
+- **Session 94**: every acronym/easily-confused column header below
+  (AOA, Update RTT, Data Age, SUT RWR, Emitter RWR, EOIR %, Detection %)
+  now has a real tooltip - hover the header itself for a plain-English
+  explanation instead of needing to come back to this page.
 - **Table**: every emitter you've added, with live **Lat/Lon/Altitude/
   Heading/Speed**, **Range** and **AOA** (Angle of Arrival, degrees
   relative to your aircraft's nose - 0 = dead ahead, positive = right,
@@ -1562,6 +1586,12 @@ but was never actually shown anywhere before this).
 
 ## Fuel & Weather tab
 
+**Session 94**: every action on this tab now shows "Connect to
+FlightGear first." in the status bar if you click it before connecting
+(previously silent - nothing visibly happened, you had to go check
+inside FlightGear itself to tell), plus a real confirmation message
+once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
+
 - **Fuel**: **Unlimited Fuel** toggle (freezes fuel burn), **Refuel All
   Tanks** (one-click, works whether or not unlimited fuel is on).
 - **Manual Weather Control**: check this *first* - it disables FlightGear's
@@ -1641,7 +1671,13 @@ analyze that with all the data from SUT and airborne emitters").
   shared "Emitters" sheet - each emitter's own logged snapshots on its
   own sheet. A new **Pattern Events** sheet lists every pattern start/
   stop, for the SUT and for each emitter, with the pattern's kind and
-  dimensions. Any of these sheets is simply absent if there's nothing to
+  dimensions. **Session 94**: in Excel, Pattern Events is now one tab
+  PER SOURCE too (same per-source treatment Turn Analysis above already
+  got) - previously one shared sheet interleaving every source's
+  started/stopped rows together by timestamp. CSV/Text keep a single
+  "_patterns" file (no per-source split there, same as Turn Analysis's
+  own CSV/Text), but its rows are now grouped contiguously by source
+  instead of interleaved. Any of these sheets is simply absent if there's nothing to
   put in it (no emitters were placed, nothing ever turned, no pattern was
   ever started). **Session 62/63**: each emitter's own sheet/file now
   also includes real `pitch_deg` and `vertical_speed_fps` columns

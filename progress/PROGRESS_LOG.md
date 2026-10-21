@@ -7,6 +7,52 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-10-21 (session 94) - Pattern Events export split per source, plus a UI polish pass (6 findings from a dedicated usability audit)
+
+Finished the remaining items from session 93's "anything left?" check-in.
+
+**Pattern Events export** - the other export left mixing every source's
+(SUT's and every emitter's) started/stopped rows together by timestamp,
+same gap the previous session's Chain Log fix addressed.
+`_pattern_event_rows_by_source` (fgcore/flightlog/exporters.py) groups
+by source_name (SUT first), same treatment Turn Analysis already had:
+Excel gets one tab per source (source_name column dropped, same
+convention the Turn Analysis tabs use), CSV/Text keep their existing
+single companion file but with rows grouped contiguously by source.
+Verified with a throwaway script against a real SQLite session.
+
+**UI polish pass** - six concrete fixes from a dedicated usability
+audit (not guessed), ranked by how often an end user would hit each
+gap:
+1. Every core map action (Add Waypoint, Add Emitter, Fly Pattern Here,
+   Remove, etc.) lives ONLY behind a right-click context menu with
+   nothing on screen saying so - added a persistent hint label above
+   the map (same pattern the Emitters tab's own hint already uses).
+2. The Emitters table's acronym/easily-confused column headers (AOA,
+   RTT, RWR, EOIR, Detection %) now have real tooltips - the
+   plain-English explanations already existed as source comments, they
+   just never reached the UI.
+3. Fuel & Weather's Apply actions (wind/visibility/atmosphere/
+   turbulence/clouds/refuel/unlimited fuel/time-of-day) were bare
+   lambdas with no connection check and no confirmation, unlike nearly
+   every comparable action elsewhere in the app - converted to named
+   handlers with the same "Connect to FlightGear first." pattern plus a
+   real status-bar confirmation once something actually happens.
+4. "Load Map..." vs "Load Scenario..." (background image only vs. the
+   full saved state) now have distinct tooltips - similar enough names
+   that clicking the wrong one was an easy mistake.
+5. The Emitters tab's one-time "Airborne Emitter Setup" group is now a
+   collapsible section (same one the Aircraft tab's own sections
+   already use) instead of permanently taking up the same space as the
+   live tables used every flight.
+6. The two experimental checkboxes (chase view, fast UDP emitter feed)
+   get a visual separator + italic/muted styling instead of sitting
+   directly under the required install button with zero distinction.
+
+Verified with a throwaway script against a real MainWindow covering
+all six changes; the updated stylesheet still parses and applies
+without error.
+
 ## 2026-10-21 (session 93) - Map/trail bug audit found 2 real trail-jump bugs, Chain Log export rewritten to per-emitter sheets, a full stress test + timing measurement in progress
 
 User asked for a general bug hunt (map/trails/replay), per-emitter log
