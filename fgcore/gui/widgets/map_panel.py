@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
+from fgcore.gui.widgets.emitter_palette_panel import EmitterPalettePanel
 from fgcore.gui.widgets.map_view import MapView
 from fgcore.mapping.background import MapBackground
 from fgcore.mapping.geotiff_bounds import read_geographic_bounds
@@ -124,6 +125,8 @@ class MapPanel(QWidget):
         self.map_view = MapView()
         self.map_view.setToolTip(
             "Right-click to add a waypoint or emitter here, or Fly Pattern Here.\n"
+            "Or drag an emitter button below onto the map, or click one then "
+            "click the map.\n"
             "An emitter added this way is stationary - for one that flies a pattern, "
             "use the Fly Pattern Here submenu or the Patterns tab.\n"
             'With an airborne emitter\'s control dialog open (double-click it), right-click '
@@ -139,6 +142,15 @@ class MapPanel(QWidget):
         self.map_view.emitter_pattern_stop_requested.connect(self.emitter_pattern_stop_requested)
         self.map_view.simulation_start_requested.connect(self.simulation_start_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
+
+        # Drag-onto-map / click-to-place alternative to the right-click
+        # "Add Emitter" submenu - see emitter_palette_panel.py's own
+        # module docstring. Both paths end up at the same
+        # _on_emitter_context below, so there's no separate placement
+        # logic to keep in sync.
+        self._emitter_palette_panel = EmitterPalettePanel()
+        self._emitter_palette_panel.armed_kind_changed.connect(self.map_view.set_armed_emitter_kind)
+        self.map_view.armed_kind_consumed.connect(self._emitter_palette_panel.clear_armed)
 
         self._hover_label = QLabel("lat --, lon --")
         self._hover_label.setObjectName("hoverReadout")
@@ -287,7 +299,9 @@ class MapPanel(QWidget):
         # table) already uses for its own "right-click to add" gap.
         self._context_menu_hint = QLabel(
             "Right-click anywhere on the map to add a waypoint, emitter, "
-            "or fly a pattern here - every placement action starts there."
+            "or fly a pattern here - every placement action starts there. "
+            "Or use the emitter buttons below: drag one onto the map, or "
+            "click one then click the map."
         )
         self._context_menu_hint.setWordWrap(True)
         self._context_menu_hint.setObjectName("hoverReadout")
@@ -296,6 +310,7 @@ class MapPanel(QWidget):
         map_column = QVBoxLayout(self._map_column_widget)
         map_column.setContentsMargins(0, 0, 0, 0)
         map_column.addLayout(map_toolbar)
+        map_column.addWidget(self._emitter_palette_panel)
         map_column.addLayout(map_display_toggles)
         map_column.addWidget(self._context_menu_hint)
         map_column.addWidget(self.map_view, stretch=1)

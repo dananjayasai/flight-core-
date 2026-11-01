@@ -60,11 +60,22 @@ there are. Unlike "Start Scenario Here" above, this is available in
 **both** Live Mode and Simulation Mode - it's just "what's out there
 right now," useful regardless of mode. Double-click an airborne emitter
 to open its control dialog, same as double-clicking its row in the
-Emitters/Patterns tabs. Read-only for now - dragging an emitter kind
-from a palette onto the map, and click-to-place, are a later slice.
+Emitters/Patterns tabs. Still read-only itself - dragging a marker
+within the tree to move it isn't built.
 
-Still to come in later sessions (not built yet): drag-and-drop/click-to-
-place from the Object Browser onto the map, and a visual redesign.
+**Drag-and-drop / click-to-place emitters (session 98, next slice)**: a
+row of emitter buttons (Static/Airborne/Marine/Ship) sits right above
+the map in both modes. Either **drag** one onto the map and drop it
+where you want the emitter, or **click** one (it stays highlighted while
+armed) then click anywhere on the map to place it there - Escape cancels
+an armed click without placing anything. Both ways open the exact same
+name/range/mast-height/preset dialog the right-click "Add Emitter"
+submenu already uses, so there's nothing new to learn about the dialog
+itself, just two faster ways to reach it than right-click > Add Emitter
+> pick a kind.
+
+Still to come in later sessions (not built yet): a visual/color redesign
+for a more professional look.
 
 ## Five tabs, not one long screen
 

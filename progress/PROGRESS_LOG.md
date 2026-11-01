@@ -111,6 +111,63 @@ no-op (the id would never read back). Caught by writing the real
 `Qt.ItemDataRole.UserRole`-based read alongside the write and testing
 the round trip, not by reasoning about the numbers.
 
+**Build slice 3, same session: drag-and-drop / click-to-place
+emitters.** The "still to come" item from slice 2's own note, built
+immediately after since the user said to keep going. A new
+`EmitterPalettePanel` (`fgcore/gui/widgets/emitter_palette_panel.py`) -
+one button per emitter kind (Static/Airborne/Marine/Ship, same order as
+the right-click submenu), sitting in `MapPanel`'s own toolbar column,
+available in both modes. Two ways to place:
+- **Drag** a button onto the map and drop it - `_PaletteButton` starts a
+  real `QDrag` once the press exceeds Qt's own drag-start threshold
+  (`QApplication.startDragDistance()`), carrying the `MarkerKind`'s enum
+  name over a new shared MIME type (`MapView.EMITTER_DRAG_MIME_TYPE`);
+  `MapView.dropEvent` decodes it and reaches `emitter_context_requested`
+  - the exact same signal the right-click "Add Emitter" submenu already
+  emits, so the AddEmitterDialog name/range/mast-height/preset flow is
+  unchanged and there's no second placement implementation to drift out
+  of sync.
+- **Click** a button to arm it (`MapView.set_armed_emitter_kind`, cursor
+  becomes a crosshair), then click anywhere on the map - `mousePressEvent`
+  checks the armed kind first (before its existing pan-drag-start logic),
+  places one emitter there, then disarms itself and emits a new
+  `armed_kind_consumed` signal so the palette button un-checks. One
+  placement per arm, same as a single drag. Escape also disarms (checked
+  first in `keyPressEvent`, so it cancels the placement instead of also
+  firing `escape_pressed`/exiting fullscreen).
+
+Renamed `MapView`'s `_EMITTER_MENU_KINDS` to the public
+`EMITTER_MENU_KINDS` so the new palette module could import the same
+(label, kind) list instead of duplicating it - one list now drives both
+the right-click submenu and the palette buttons, in the same order.
+
+**Verification:** real throwaway offscreen tests against a bare
+`MapView()` (not wrapped in `MapPanel`) - arm/switch/disarm/`clear_armed`
+button-state transitions in `EmitterPalettePanel`; an armed click placing
+exactly once, disarming, and NOT also starting a pan-drag; an unarmed
+click still starting the normal pan-drag unchanged; Escape disarming
+without firing `escape_pressed`; a drop with the right MIME type placing
+the right kind; a drop with an unrelated MIME type being ignored. Also a
+full offscreen `MainWindow()` construction to confirm the new panel wires
+in without breaking startup. `py_compile` clean on every touched file.
+
+Real gotcha hit while writing the first version of this test: testing
+through a real `MapPanel` (rather than a bare `MapView`) hung forever,
+because `MapPanel` already connects `emitter_context_requested` straight
+to `AddEmitterDialog(...).exec()` - a real modal dialog with no way to
+close it headless. Not a bug, just the same modal-dialog wiring the
+existing right-click flow already has; the fix was testing against a
+bare `MapView` and leaving the dialog itself to the (already-shipped)
+right-click flow's own coverage.
+
+**Not yet visually confirmed live** - same caveat as every other feature
+in this log. **Please check once:** drag each of the four emitter
+buttons onto the map and confirm the Add Emitter dialog opens at the
+drop point with the right kind pre-filled; click a button, confirm it
+stays highlighted, click the map, confirm the same dialog opens there and
+the button un-highlights; press Escape after arming and confirm nothing
+gets placed.
+
 Read-only for now, as the roadmap's sub-project 3 name already implies
 ("map drag-and-drop + tree Object Browser") - dragging a kind from a
 palette onto the map, and click-to-place, are explicitly deferred to

@@ -29,12 +29,19 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 
 # (menu label, MarkerKind) for the right-click "Add Emitter" submenu -
 # order matches how the user described the four types.
-_EMITTER_MENU_KINDS = (
+EMITTER_MENU_KINDS = (
     ("Static Emitter", MarkerKind.EMITTER_STATIC),
     ("Airborne Emitter", MarkerKind.EMITTER_AIRBORNE),
     ("Marine Emitter", MarkerKind.EMITTER_MARINE),
     ("Ship Emitter", MarkerKind.EMITTER_SHIP),
 )
+
+# Shared MIME type for dragging an emitter kind from EmitterPalettePanel
+# onto this widget (see dragEnterEvent/dropEvent below) - the payload is
+# just the MarkerKind's enum .name, ASCII-encoded. Defined here rather
+# than in the palette module since this is the side that both drags
+# (palette) and drops (map) need to agree on.
+EMITTER_DRAG_MIME_TYPE = "application/x-flightcore-emitter-kind"
 
 # (menu label, pattern kind) for the right-click "Fly Pattern Here"
 # submenu - same three kinds the Patterns tab offers, just with sensible
@@ -312,6 +319,10 @@ class MapView(QWidget):
     # just offered standalone (no pattern attached) and gated behind the
     # mode toggle rather than a submenu + checkbox.
     simulation_start_requested = Signal(float, float)  # lat, lon
+    # EmitterPalettePanel's armed button was consumed by a one-shot
+    # placement (see mousePressEvent) and needs to visually un-check
+    # itself - MapPanel wires this to EmitterPalettePanel.clear_armed().
+    armed_kind_consumed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -319,6 +330,15 @@ class MapView(QWidget):
         self._simulation_mode_active = False
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setAcceptDrops(True)
+        # Set by EmitterPalettePanel's click-to-arm buttons (via
+        # set_armed_emitter_kind) - the next plain left-click places this
+        # kind at the clicked point instead of starting a pan-drag, then
+        # disarms itself (one placement per arm, same as a single drag-
+        # drop). Dragging a palette button onto the map (dropEvent below)
+        # reaches the same emitter_context_requested signal without ever
+        # touching this field.
+        self._armed_emitter_kind: MarkerKind | None = None
 
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
@@ -959,6 +979,12 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._armed_emitter_kind is not None:
+            lat, lon = self._to_latlon(event.position())
+            self.emitter_context_requested.emit(lat, lon, self._armed_emitter_kind)
+            self.set_armed_emitter_kind(None)
+            self.armed_kind_consumed.emit()
+            return
         if event.button() == Qt.LeftButton and not self._locked:
             self._drag_anchor_pos = event.position()
             self._drag_anchor_latlon = self._to_latlon(event.position())
@@ -985,9 +1011,45 @@ class MapView(QWidget):
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape:
-            self.escape_pressed.emit()
+            if self._armed_emitter_kind is not None:
+                # Escape cancels an armed click-to-place without also
+                # exiting fullscreen (escape_pressed's other consumer) -
+                # the two are different "cancel" scopes and firing both
+                # would be surprising mid-placement.
+                self.set_armed_emitter_kind(None)
+                self.armed_kind_consumed.emit()
+            else:
+                self.escape_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def set_armed_emitter_kind(self, kind: MarkerKind | None) -> None:
+        """Arms/disarms click-to-place for one emitter kind - see
+        _armed_emitter_kind's docstring. Called by MapPanel from
+        EmitterPalettePanel.armed_kind_changed."""
+        self._armed_emitter_kind = kind
+        self.setCursor(Qt.CrossCursor if kind is not None else Qt.ArrowCursor)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat(EMITTER_DRAG_MIME_TYPE):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if event.mimeData().hasFormat(EMITTER_DRAG_MIME_TYPE):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        mime = event.mimeData()
+        if not mime.hasFormat(EMITTER_DRAG_MIME_TYPE):
+            return
+        kind_name = bytes(mime.data(EMITTER_DRAG_MIME_TYPE)).decode("ascii")
+        try:
+            kind = MarkerKind[kind_name]
+        except KeyError:
+            return
+        lat, lon = self._to_latlon(event.position())
+        self.emitter_context_requested.emit(lat, lon, kind)
+        event.acceptProposedAction()
 
     def _marker_at(self, pos: QPointF) -> MapMarker | None:
         """Closest marker to pos within _MARKER_HIT_RADIUS_PX, if any -
@@ -1033,7 +1095,7 @@ class MapView(QWidget):
         add_waypoint_action = menu.addAction("Add Waypoint Here")
         emitter_menu = menu.addMenu("Add Emitter")
         emitter_actions = {}
-        for label, kind in _EMITTER_MENU_KINDS:
+        for label, kind in EMITTER_MENU_KINDS:
             emitter_actions[emitter_menu.addAction(label)] = kind
 
         # "Fly Pattern Here" - two submenus (new airborne emitter / main
