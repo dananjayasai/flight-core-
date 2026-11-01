@@ -112,42 +112,35 @@ which of the three toggle buttons is currently selected - you can switch
 back to **Map** or **FlightGear View** while a replay is loaded or playing
 and it keeps running underneath.
 
-### Map + 3D / FlightGear View / Replay toggle
+### Map / FlightGear View / Replay toggle
 
-Below the FlightGear launch controls, three buttons - **Map + 3D**,
+Below the FlightGear launch controls, three buttons - **Map**,
 **FlightGear View**, and **Replay** (moved here from the System tab in
 session 28) - control the same screen area's FlightGear-view/Replay
-pane, plus (for **Map + 3D**) two independent, standalone windows for
-the 2D map and the 3D battlespace view (see "3D Map" below). **Map + 3D**
-switches to a placeholder page in the main window explaining this, and
-opens/raises both windows if either was closed. **FlightGear View** is
-FlightGear's own live 3D view, embedded directly inside FlightCore's
-window (not a separate window) - it still can't be shown alongside
-anything else in that same pane, since Qt itself doesn't allow drawing
-anything on top of an embedded foreign window, a genuinely different,
-more restrictive mechanism than the 3D Map's own Cesium view. **Replay**
+pane, plus (for **Map**) a standalone window for the 2D map (see "The
+map" below). **Map** switches to a placeholder page in the main window
+explaining this, and opens/raises that window if it was closed.
+**FlightGear View** is FlightGear's own live 3D view, embedded directly
+inside FlightCore's window (not a separate window) - it still can't be
+shown alongside anything else in that same pane, since Qt itself doesn't
+allow drawing anything on top of an embedded foreign window. **Replay**
 is the Replay setup panel (session picker, Load, Drive-FlightGear
 toggle, readout - see "Replay" below). Once FlightGear finishes loading
 after **Launch FlightGear**, the toggle switches to **FlightGear View**
 automatically. If FlightGear stops or crashes, that pane shows a
 placeholder ("FlightGear is not running...") instead of a dead/black
-area - switch back to **Map + 3D** any time, launching/stopping doesn't
+area - switch back to **Map** any time, launching/stopping doesn't
 affect it.
 
-**Session 76: Map and 3D Map merged into one side-by-side split**
-(previously two separate toggle buttons/pages), briefly a fixed
-`QSplitter` inside the main window.
-
-**Session 77: Map and 3D Map each moved into their own standalone,
-top-level window** instead of sharing a fixed split - so either can be
-dragged to a second monitor, resized, or maximized on its own without
-affecting the other or the main FlightCore window. Both open
-automatically when FlightCore launches (matching the previous
-always-visible default) and reopen automatically the moment you click
-**Map + 3D** if you closed one by hand - closing a Map/3D window just
-hides it, it doesn't destroy the map/3D state underneath, so nothing is
-lost by closing and reopening. If you close FlightCore's main window,
-both Map/3D windows close with it.
+**Session 77: Map moved into its own standalone, top-level window**
+instead of sharing a fixed split with the (since-removed) 3D battlespace
+view - so it can be dragged to a second monitor, resized, or maximized
+on its own without affecting the main FlightCore window. It opens
+automatically when FlightCore launches and reopens automatically the
+moment you click **Map** if you closed it by hand - closing the Map
+window just hides it, it doesn't destroy the map state underneath, so
+nothing is lost by closing and reopening. If you close FlightCore's main
+window, the Map window closes with it.
 
 **Session 78 (first attempt, reverted): `QDockWidget`-based docking.**
 Tried making the floating windows `QDockWidget`s so dragging would dock
@@ -158,58 +151,37 @@ at all - a `QDockWidget`'s floating state manages its own window flags
 internally and was overriding the forced ones. Reverted.
 
 **Session 78 (shipped): plain floating windows + a manual Dock/Pop Out
-button.** Each of the **Map** and **3D View** windows is an ordinary
+button.** Each of the **Map** and **RWR Scope** windows is an ordinary
 top-level window again (like session 77, so minimize/maximize/
 restore/close all just work - nothing is fighting them this time), with
-a small header bar above the map/3D content itself holding one button:
+a small header bar above the panel's own content holding one button:
 **"Dock to Main Window"**. Click it and that panel moves into a
-side-by-side area inside FlightCore's own window (switching to **Map +
-3D** if you weren't already there) and its floating window closes; the
+side-by-side area inside FlightCore's own window (switching to **Map**
+if you weren't already there) and its floating window closes; the
 button now reads **"Pop Out"** - click it again to send the panel back
-to its own independent, maximizable window. The two panels dock/pop out
-completely independently - map docked while 3D floats, or any other
-combination, is fine. This trades away drag-and-drop docking (which a
-real `QDockWidget` would give for free, but which is exactly what broke
-the window chrome above) for a single reliable button. **Not yet
-visually confirmed live** - the 3D view (a `QWebEngineView`) has always
-been expected to behave normally as an independent top-level window, but
-neither the multi-window arrangement nor the dock/pop-out toggle has
-actually been watched render on a real desktop yet.
+to its own independent, maximizable window. The panels dock/pop out
+completely independently - either combination is fine. This trades away
+drag-and-drop docking (which a real `QDockWidget` would give for free,
+but which is exactly what broke the window chrome above) for a single
+reliable button.
 
-**Session 78: a third window joined this pattern - RWR Scope** (see the
-**SUT RWR / Emitter RWR** entry below for what it shows). Same
-"Dock to Main Window"/"Pop Out" button, and has its own **Reopen RWR
-Scope Window** button next to the existing Map/3D reopen buttons if you
-pop it out and then close it. Fixing this properly required a small but
-real bug fix: the button's handler used to hardcode "if this panel isn't
-Map, it must be 3D View" to find which floating window to show/hide,
-which only worked for exactly two panels - adding this third one without
-fixing that would have made its button silently toggle the 3D View's
-window instead of its own. Now uses a proper lookup that works for any
-number of panels.
-
-**2026-10-01: all three (Map, 3D View, RWR Scope) now start DOCKED into
-the main FlightCore window by default**, not as separate floating
-windows - one single window on launch instead of three, with each
-panel's own **"Pop Out"** button still available any time you want to
-drag one to its own window/second monitor (click it again to bring it
-back). Also fixed a small gap found while making this change: closing
-FlightCore used to properly shut down the Map and 3D View floating
-windows but never the RWR Scope one (missed when it was added) - it's
-now included in that same shutdown cleanup.
+**2026-10-01: both Map and RWR Scope now start DOCKED into the main
+FlightCore window by default**, not as separate floating windows - one
+single window on launch instead of several, with each panel's own
+**"Pop Out"** button still available any time you want to drag one to
+its own window/second monitor (click it again to bring it back).
 
 **2026-10-21: the popped-out windows now draw their own title bar**
-instead of relying on the OS's native one - a user report that the 3D
-View's own popped-out window had no minimize/maximize/close controls at
-all (even after trying explicit native window flags first) turned out
-to be a real, Qt-acknowledged limitation of embedding a browser engine
-in a plain top-level window on Windows, not something fixable by
-asking for different flags. Each pop-out window now has its own dark
-header bar with **–** (minimize) / **□** (maximize/restore) / **✕**
-(close) buttons - drag that bar to move the window, double-click it to
-maximize/restore, same as before. One difference from a native window:
-no drag-to-resize from the window's edges (maximize/restore still
-works) - not otherwise needed, so not added.
+instead of relying on the OS's native one - a real, Qt-acknowledged
+limitation in how a Chromium-embedding top-level window handled its own
+window chrome on Windows turned out to affect the dock/pop-out mechanism
+more broadly, not something fixable by asking for different flags. Each
+pop-out window now has its own dark header bar with **–** (minimize) /
+**□** (maximize/restore) / **✕** (close) buttons - drag that bar to move
+the window, double-click it to maximize/restore, same as before. One
+difference from a native window: no drag-to-resize from the window's
+edges (maximize/restore still works) - not otherwise needed, so not
+added.
 
 **Session 43 fixes for two embedding glitches** (both Windows-only Win32
 interop issues in how FlightGear's foreign window is embedded, not
@@ -226,279 +198,9 @@ FlightCore's own Qt UI):
   cursor and could leave it stuck invisible even after moving back out
   into the rest of FlightCore's UI, until enough mouse movement
   eventually broke it loose on its own. Switching away from **FlightGear
-  View** to either **Map + 3D** or **Replay** (or FlightGear stopping/
+  View** to either **Map** or **Replay** (or FlightGear stopping/
   crashing) now force-restores the cursor and drops any stray mouse
   capture automatically - **also worth confirming live**.
-
-### 3D Map (session 67 Stage 1a, session 68 terrain/zoom, session 69 live entities, session 70 emitter coverage rings + smooth motion, session 74 real 3D models)
-
-A new battlespace-visualization view, separate from FlightGear's own 3D
-view above - see `PRD.md`/`architecture.md` at the project root for the
-full plan (line-of-sight analysis, custom aircraft models, terrain
-elevation data), and `EXPLAINER.md` for a plain-English walkthrough of
-Cesium/DTED/STK if you need to explain any of this to someone else.
-The **3D View** window (opened via **Map + 3D**, see above) shows a
-rotatable/zoomable 3D Earth (mouse-drag to
-orbit, scroll to zoom - scroll speed increased in session 68, right-drag
-to pan, or use the **+ / -** zoom buttons in the bottom-right corner)
-with satellite imagery, opening on a tilted (not straight-down) view so
-it actually reads as 3D. (Session 68's first tilt attempt was too steep
-and could show a blank view instead of the globe on some window shapes -
-fixed same session with a shallower, safer tilt.)
-
-**Session 68: real terrain, in one place so far.** Around Delhi
-specifically (a small validation patch, roughly 77.0-77.3 E, 28.4-28.8
-N), the ground now shows genuine elevation - real hills, not a flat
-surface - built from actual SRTM/DTED elevation data. Everywhere else in
-India still renders flat for now; full coverage is a follow-up once this
-mechanism is confirmed working for you live. A labeled red/green/blue
-East/North/Up axis triad is drawn at that same validation location, so
-it's easy to find and to get your bearings once the camera is tilted.
-**Session 87**: Karnataka (74.0-78.6 E, 11.5-18.5 N - a rectangular crop,
-so it also catches thin slivers of neighboring states at the edges) now
-has the same real terrain too, merged into the same tile set as the
-Delhi patch rather than replacing it - both show real hills now, the
-rest of India is still flat. This is the 3D view's own VISUAL terrain
-only - the separate LOS/detection-math side (coverage %, Detection %
-columns, the colored SUT-to-emitter lines) still only has real elevation
-data for the original Delhi patch; that part of the app doesn't know
-about Karnataka's terrain yet.
-
-**Session 69: the SUT and every airborne emitter now show live**, updating
-in real time exactly as they move on the 2D map - each as a colored dot
-with a short line showing which way it's pointed and a text label. Not
-an actual 3D aircraft shape yet - see "Not there yet" below for why.
-
-**Session 70: static/marine/ship emitters are now visible in the 3D view
-too** (previously only the SUT and airborne emitters showed up here at
-all), each colored to match its kind on the 2D map (red = static, orange
-= airborne, light blue = marine, purple = ship). Any emitter with a
-configured detection range now also draws a translucent coverage-range
-ring on the ground around it, sized to that real range - the visual
-equivalent of the range circle already drawn on the 2D map. An emitter
-with no configured range simply shows no ring. This is a purely visual
-step (borrowed from how STK's own 3D view renders sensor coverage) - it
-doesn't compute or show actual line-of-sight yet.
-
-**Session 70 continued: motion is smooth now.** The SUT and every emitter
-used to snap instantly to each new position - most visible on the
-airborne emitters' 20Hz updates. Positions now interpolate smoothly
-between updates instead of jumping (a fixed ~0.3s smoothing window, so
-there's a small, deliberate, barely-noticeable lag behind the true
-live position in exchange for motion that actually reads as continuous).
-
-**Session 70 continued: the axis triad now follows the SUT**, instead of
-sitting fixed at the Delhi terrain-validation point regardless of where
-the aircraft actually is (before your first telemetry sample arrives
-each run, it still shows there as a sensible default). Two new buttons,
-**X** / **Y** / **Z**, sit at the top-right of the 3D view next to the
-zoom controls - click one to snap the camera to look straight along that
-axis (X = face east, Y = face north, Z = straight down), instead of
-hunting for the angle by hand with mouse-drag orbit. **Fixed same
-session**: these buttons initially always pivoted on the SUT (or the
-fixed Delhi point before the SUT existed) no matter where you'd actually
-navigated/zoomed the camera to - now they pivot on wherever you're
-currently looking, so navigating somewhere else first and then clicking
-X/Y/Z looks along that axis from there, not back at a fixed "start
-point." **Fixed session 85**: the point these buttons pivot on was still
-picked against the smooth mathematical ellipsoid (sea level everywhere),
-not the real loaded terrain - wherever real elevation data has meaningful
-relief, the X/Y/Z views now pivot on the actual ground/hillside under
-screen-center instead of an imaginary flat sea-level point there.
-
-**Session 71: real line-of-sight lines.** Every placed emitter now draws
-a dashed line to the SUT once both have a known position - **green means
-visible, red means terrain is blocking the line** (real Az-El horizon-
-mask/terrain math against the actual Delhi elevation data, not a
-straight-line-distance guess). Updates about once a second (real terrain
-sampling per pair - no benefit updating faster than you can read it).
-Ground/marine/ship emitters use each one's own detection mast height
-(set in the "Add Emitter" dialog); airborne emitters use their live
-altitude. Outside the Delhi validation patch (no real terrain there yet),
-this falls back to always-visible rather than guessing. This first pass
-only checks SUT-vs-each-emitter, not emitter-vs-emitter - a tracked
-follow-up, not an oversight.
-
-**Session 73: emitters now draw LOS lines to each other too, not just to
-the SUT.** Every pair of placed emitters gets its own dashed line (same
-green-visible/red-blocked convention, same ~once-a-second update), so
-with three or more emitters placed you'll see a full mesh of lines
-between them in addition to each one's line to the SUT. Deleting an
-emitter now correctly clears its lines against every other emitter it
-was paired with, not only its line to the SUT.
-
-**Session 74 (Stage 1c): real 3D models instead of dots.** The SUT and
-every emitter now show as an actual 3D model that points the way it's
-flying and banks/pitches with it - the colored dot and heading line
-disappear once the model has loaded (the text label stays, so same-kind
-entities can still be told apart). Until a model finishes loading (a
-moment after the view opens), the old dot/line still shows as a
-fallback. The **Models...** button above the 3D view opens a dialog to
-import your own `.glb` model per entity kind (SUT, static/airborne/
-marine/ship emitter) and adjust its scale - changes apply live, no
-restart needed. Only binary glTF (`.glb`) files are supported: from
-Blender, use File > Export > glTF 2.0 and set Format to **glTF Binary
-(.glb)** - not the "glTF Separate" or "glTF Embedded" (`.gltf`) options,
-which will be rejected. A file that isn't a valid model is rejected with
-an error message rather than silently doing nothing. If a model imports
-fine but then fails to load in the 3D view itself, the reason is logged
-in the **Console** tab.
-
-**Using your own real aircraft model for the SUT**: yes, this is exactly
-what the **SUT (Main Aircraft)** row in **Models...** is for - if you
-have a Blender model of the actual aircraft (e.g. from your office),
-export it as **glTF Binary (.glb)** (File > Export > glTF 2.0, Format =
-**glTF Binary (.glb)**), then **Models...** > **SUT (Main Aircraft)**
-row > **Import Custom...** > pick the file. Check **"Embed textures"** (or
-your Blender version's equivalent export option) before exporting so
-textures travel inside the one `.glb` file - otherwise it may load
-untextured. The **Scale** field on the same row is there if it comes in
-too big or too small, and **Reset to Default** puts the bundled
-`Cesium_Air.glb` biplane back if you ever want to revert.
-
-**Session 78: kind-appropriate bundled defaults**, replacing the single
-Cesium_Air.glb biplane every kind used to share before you imported your
-own. Each kind now defaults to something that actually looks the part
-until you replace it, all in `fgcore/models3d/defaults/` (sources/
-licenses in that folder's `THIRD_PARTY_LICENSES.md`):
-- **SUT**: `Cesium_Air.glb` (unchanged - a small biplane, Apache 2.0)
-- **Static Emitter**: `military_tank.glb` - a CC0 tank (OpenGameArt)
-- **Airborne Emitter**: `military_fighterjet.glb` - a CC-BY-SA fighter
-  jet (OpenGameArt), visually distinct from the SUT's own biplane
-- **Marine Emitter**: `ocean_buoy.glb` - an ocean buoy (CC0/Poly Haven)
-- **Ship Emitter**: `dutch_ship_medium.glb` - a sailing ship (CC0/Poly
-  Haven)
-
-**Immediately swapped Static/Airborne to actual military-styled models**
-after a follow-up ask - the first pass above (tower, drone) shipped
-before a proper search happened. A free, redistributable, genuinely
-military-looking model turned out to be much harder to source than a
-generic one: most of what's out there for radar sites/warships/fighter
-jets on free catalogs (found several good CC0 candidates - an actual
-F-15, a Dutch patrol boat, a French aircraft carrier) is only available
-as Blender's own `.blend` source format, which needs Blender itself
-installed to convert to `.glb` - not available in this environment. Only
-Static (a tank, COLLADA source) and Airborne (a fighter jet, OBJ source)
-turned up in an already-exported format convertible without Blender.
-Marine and Ship stay as their civilian shapes (buoy, sailing ship) for
-now - genuinely military options exist but only in `.blend`, so they're
-a real future win if this project ever gets Blender available to convert
-with (or if you export one yourself and hand over the `.glb` - the same
-"Models..." import always accepts your own file regardless).
-
-The fighter jet model is untextured (its source `.obj` referenced a
-texture file that wasn't actually included in the download, and had too
-few real UV coordinates to texture it properly anyway) - it'll render as
-flat-shaded gray geometry, which still clearly reads as a jet silhouette.
-
-These are still just test placeholders, not a claim of tactical
-accuracy - swap any of them for your own model via **Models...** at any
-time, same as before. **Not yet visually confirmed live** - same as
-every other 3D Map feature, these have been validated as well-formed
-`.glb` files and correctly wired to their kind, but not yet watched
-actually rendering in the running app.
-
-**Needs live confirmation - please check this once (this part can't be
-tested automatically, the 3D view only really renders in the running
-app):**
-1. Launch the app, place one static emitter and one airborne emitter
-   (with a pattern that includes a turn and a climb), and switch to
-   **Map + 3D**.
-2. Confirm the SUT and both emitters each show a real 3D aircraft model,
-   not a dot.
-3. Confirm each model's **nose points the direction it's actually
-   moving** (compare with its track on the 2D map) - not sideways or
-   backward.
-4. Watch the airborne emitter through a turn: it should visibly **bank
-   into the turn** (right wing down in a right turn), not just slide
-   around flat. During a climb its nose should tilt **up**.
-5. Click **Models...**, import a custom `.glb` for one kind, and confirm
-   it replaces that kind's model in the 3D view right away, without
-   restarting.
-6. Import a deliberately-invalid file (e.g. a renamed `.txt`) and
-   confirm a clear error appears instead of nothing happening.
-If the nose points 90 degrees off or the bank goes the wrong way, note
-which - the heading/roll convention was checked against Cesium's own
-math outside the app, but not yet by eye on a live flying model.
-
-**Needs internet the first time it's opened each app run** - the 3D
-engine (CesiumJS) currently loads from an online CDN rather than being
-bundled with the app (self-hosting it, like the 2D map's own tile cache,
-is a tracked follow-up, not done yet). Once loaded, Chromium's own cache
-means reopening the tab again in the same run doesn't re-fetch it. The
-terrain tiles themselves, once generated, are ordinary local files and
-need no internet at all.
-
-**Session 75 (Stage 2): a new "Coverage" toggle button, top-left of the
-3D view next to the existing zoom/axis controls, shows a live, combined
-visibility-coverage overlay for every placed emitter at once** (static,
-airborne, marine, ship - all kinds together, not one at a time). Off by
-default. Click it on and the ground gets draped with a color overlay
-built from a grid of sample cells (70x70, covering the area around all
-placed emitters - the camera view doesn't affect it) - each
-cell colors in wherever at least one placed emitter has a real, terrain-
-unobstructed line of sight to it, and stays uncolored/transparent where
-every emitter's view is blocked. This goes beyond Stage 1d's existing
-per-pair dashed LOS lines (SUT-to-emitter, emitter-to-emitter), which
-still work exactly as before and aren't replaced by this - the overlay
-is a combined "what can any emitter see" ground-surface view instead of
-individual line pairs. Updates continuously as emitters move (a small
-slice of the grid's cells is recomputed every frame rather than the
-whole grid at once, so it stays responsive instead of stalling on a
-big recompute); if an emitter is placed or moves outside the current
-grid's area, the grid automatically rebuilds, growing to cover both the
-old area and the new position (it only grows, never shrinks back, so an
-airborne emitter flying a pattern doesn't keep blanking the overlay by
-repeatedly crossing a tight boundary). Moving the camera never rebuilds
-it. Because the grid is always 70x70 cells regardless of how big an area
-it covers, placing emitters far apart (especially a distant airborne
-emitter) stretches every cell and noticeably coarsens the coverage
-detail near any one area. Ground emitters (static/marine/ship) are
-treated as sitting 10m above the real terrain at their position (the
-same default mast height the 2D LOS lines use; a per-emitter mast height
-override isn't applied to this overlay yet). Click **Coverage** again to turn it off - this fully stops the
-per-frame update loop, not just hides the overlay, so it costs nothing
-while unused. Real terrain heights back this (batch-fetched once per
-grid rebuild via Cesium's own terrain-sampling API and cached, not
-resampled every frame), reusing the same straight-line LOS algorithm
-`fgcore/los/engine.py` already uses for Stage 1d's lines, ported to
-JavaScript for the per-frame hot path. **Terrain-only occlusion is a
-real, accepted limitation**: unlike a human eye, the overlay does not
-treat the 3D models added in Stage 1c as obstructions, so a model
-sitting between an emitter and a ground cell doesn't block that cell's
-coverage the way a real hill would - only terrain elevation blocks the
-view. Like Stage 1a's own terrain, real elevation data (and therefore
-meaningful, non-flat coverage results) currently only exists in the
-Delhi validation patch (roughly 77.0-77.3 E, 28.4-28.8 N) - elsewhere,
-the ground is flat, so coverage there isn't a meaningful test of the
-occlusion logic.
-
-**Needs live confirmation (Stage 2 Coverage overlay) - please check
-this once; the offscreen test harness used for the rest of this stage's
-own verification can't render Cesium's actual output or measure real
-frame rate, so none of this has been watched live yet:**
-1. Click **Coverage** to turn it on.
-2. Place several emitters (including at least one **Airborne** one)
-   near the Delhi validation patch (roughly 77.0-77.3 E, 28.4-28.8 N)
-   so line-of-sight against real hills is actually being tested, not a
-   flat fallback. Include at least one static/marine/ship emitter and
-   confirm it shows coverage around itself too, not just the airborne one.
-3. Confirm the ground visibly colors (green) in the areas those
-   emitters can actually see, and stays uncolored/transparent in areas
-   terrain blocks them - not colored everywhere, and not blank
-   everywhere.
-4. Fly or move the airborne emitter and confirm the colored area keeps
-   updating live as it moves, rather than freezing on its position at
-   the moment Coverage was turned on.
-5. Click **Coverage** again and confirm the overlay fully disappears.
-6. With Coverage on and a realistic number of emitters placed, check
-   real frame rate/responsiveness on your own hardware - this is the
-   one part of this stage that genuinely could not be measured in the
-   offscreen test harness, and it's what actually validates (or
-   invalidates) the grid size and per-frame cell-slice constants chosen
-   during development (a 70x70 grid, 200 cells recomputed per frame).
-   If it feels sluggish, that's exactly the kind of feedback needed to
-   retune those numbers.
 
 ### Replay
 
@@ -661,8 +363,8 @@ selected** - a compact transport bar (only live once a session is loaded):
     ones. **Session 71**: now asks for a **Name**, **Detection range
     (km)**, and **Mast/antenna height (m AGL)** in one dialog when you add
     it - previously it only ever asked for a name, so the detection-range
-    ring (both on the 2D map and the 3D view) could never actually be
-    turned on for any emitter, and nothing had a real height for
+    ring on the 2D map could never actually be turned on for any
+    emitter, and nothing had a real height for
     line-of-sight calculations to use. Set range to 0 for no ring.
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
     (SUT)) - Circle/Racetrack/Figure-8, right here, no trip to the
@@ -1028,9 +730,9 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   radar detection engine, see `PROGRESS_LOG.md`): real, physically-
   grounded probability (0-100%) that the SUT would actually be detected
   by this emitter's radar right now - not pure geometric visibility.
-  Computed from real slant range, real terrain occlusion (the same
-  1Hz-throttled line-of-sight check that already feeds the 3D view's
-  colored LOS lines), and the SUT's own aspect-dependent radar cross-
+  Computed from real slant range, real terrain occlusion (a 1Hz-
+  throttled line-of-sight check against real elevation data), and the
+  SUT's own aspect-dependent radar cross-
   section, via the exact single-pulse Swerling Case 1/2 closed-form
   result (`Pd = Pfa ** (1/(1+SNR))`). Shows **"--"** whenever a real
   probability can't be computed for this reading - in practice this
@@ -1085,9 +787,8 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     actual Detection % column update against a real running FlightGear
     session yet. **Please check once:**
     1. Place a **static** emitter near the Delhi validation patch
-       (roughly 77.0-77.3 E, 28.4-28.8 N - real terrain data lives here,
-       see "3D Map" above) with **Radar type** set to one of the three
-       presets (not None).
+       (roughly 77.0-77.3 E, 28.4-28.8 N - real terrain data lives here)
+       with **Radar type** set to one of the three presets (not None).
     2. Fly the SUT closer to and farther from it, and through a turn so
        your aspect relative to the emitter changes - confirm **Detection
        %** shows a real number that visibly changes with range and
@@ -1131,7 +832,7 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
   **RWR Scope window** (session 78 - sub-project B3, the last piece of
   the three-part RWR decomposition): a small circular display, like a
   cockpit Radar Warning Receiver indicator, opens as its own window
-  alongside Map and 3D View (see the dock/float window notes above). 8
+  alongside Map (see the dock/float window notes above). 8
   wedges around a center aircraft dot, nose always pointing up (it's
   heading-relative, so it turns with you automatically). Each wedge's
   shading shows whether that direction is covered by a top-mounted or

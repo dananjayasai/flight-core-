@@ -1,8 +1,14 @@
 # FlightCore — System Requirements
 
 What this machine needs to run FlightCore reliably today, plus what the
-3D map and real-aircraft-emitter work (see `PRD.md`/`architecture.md`)
-will add. Kept up to date alongside those docs.
+real-aircraft-emitter work (see `PRD.md`) will add. Kept up to date
+alongside those docs.
+
+The Cesium-based 3D map tab this section used to cover was removed
+(session 95) - it depended on live internet access (CDN-loaded CesiumJS
+plus live satellite imagery), which conflicted with this project's
+offline-first requirement. See `architecture.md`'s own removal notice for
+the full history.
 
 ## Required today (current app)
 
@@ -27,61 +33,25 @@ will add. Kept up to date alongside those docs.
   loopback (127.0.0.1) by default — no external network access required
   for core functionality.
 
-## Additional requirements once the 3D map ships (Stage 1)
+## Regenerating the LOS elevation grid (maintainer-only, NOT needed to run FlightCore)
 
-- **GPU / graphics driver**: a GPU with real WebGL2 support and an
-  up-to-date driver. CesiumJS is a WebGL-heavy 3D globe renderer running
-  inside `QWebEngineView` (Chromium) — integrated graphics from the last
-  ~5 years should work but will render at lower quality/framerate than a
-  discrete GPU; anything without functioning WebGL2 will not run the 3D
-  view at all (the rest of the app is unaffected).
-- **Internet, first launch only (per session)**: the 3D Map tab currently
-  loads CesiumJS itself from a CDN, not a local copy — see "Vendoring
-  Cesium locally" below. Everything else in the app, including the
-  terrain tiles themselves once generated, works fully offline.
-- **PySide6 add-on**: `PySide6-Addons>=6.7` (bundles `QtWebEngineWidgets`/
-  `QtWebEngineCore`) — added to `requirements.txt`. Confirmed already
-  present alongside `PySide6` in this environment; installs the same way
-  if not.
-- **Disk, additional**: self-hosted terrain tiles
-  (`fgcore/scene3d/web/terrain/`) — committed to the repo like
-  `fgcore/data/tile_cache/` already is. Currently only a small validation
-  patch (~50KB, a handful of tiles around Delhi) while the pipeline is
-  proven out; full India coverage will need considerably more (order of
-  low single-digit GB, to be measured for real once generated rather than
-  estimated here).
-- **RAM**: no specific new floor identified yet; Chromium-based
-  `QWebEngineView` typically adds on the order of a few hundred MB
-  resident while the 3D tab is open. Not yet measured against this app
-  specifically.
+The line-of-sight engine's real-terrain elevation data
+(`fgcore/los/data/*.npz`) is a small set of already-built, static files
+committed to the repo, the same way `fgcore/data/tile_cache/` already is
+for the 2D map - nothing here runs when FlightCore starts. Regenerating
+or extending that data needs a second, dedicated Python 3.12 environment,
+because the elevation-fetch tooling (`rasterio`) doesn't yet publish
+prebuilt Windows wheels for Python 3.14 (this project's own version), and
+building it from source needs a C++ compiler this project otherwise
+avoids requiring. See `fgcore/los/terrain_prep/README.md` for full setup,
+including how to prepare this on a machine with internet access and
+transfer it to one without (`prepare_offline_bundle.py`) - verified
+end-to-end: a bundle built on a connected machine installs correctly
+with `pip install --no-index` on a simulated offline one.
 
-### Generating/expanding terrain tiles (maintainer-only, NOT needed to run FlightCore)
-
-Building new terrain tiles - not running the app itself - needs a
-second, dedicated Python 3.12 environment, because the terrain-tiling
-libraries (`rasterio`, `quantized-mesh-encoder`) don't yet publish
-prebuilt Windows wheels for Python 3.14 (this project's own version),
-and building them from source needs a C++ compiler this project
-otherwise avoids requiring. See
-`fgcore/scene3d/terrain_prep/README.md` for full setup, including how to
-prepare this on a machine with internet access and transfer it to one
-without (`prepare_offline_bundle.py`) - verified end-to-end: a bundle
-built on a connected machine installs correctly with
-`pip install --no-index` on a simulated offline one.
-
-**This is never needed just to run FlightCore** - the generated tile
+**This is never needed just to run FlightCore** - the generated `.npz`
 files are ordinary static files, committed to the repo like everything
 else `fgcore/data/` already holds.
-
-### Vendoring Cesium locally (tracked, not done)
-
-CesiumJS itself (the 3D engine, not the terrain data) still loads from
-a CDN rather than being bundled with the app - Cesium's own recommended
-self-hosting method is copying its entire built `Build/Cesium` output
-folder (many files - Workers, Assets, ThirdParty libraries all referenced
-by relative path at runtime), which is real, non-trivial effort deferred
-for now in favor of shipping working functionality sooner. Tracked as a
-real follow-up so the 3D Map tab can work fully offline too.
 
 ## Additional requirements once real-aircraft emitters ship (pending design decision)
 

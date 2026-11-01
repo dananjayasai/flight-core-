@@ -1,5 +1,5 @@
 """ElevationGrid - loads a plain numpy elevation grid (.npz) exported
-offline by fgcore/scene3d/terrain_prep/export_elevation_grid.py, and
+offline by fgcore/los/terrain_prep/export_elevation_grid.py, and
 answers "what's the ground height here" / "is this point inside real
 data at all" without rasterio (which has no Windows wheel for
 FlightCore's own Python version, so it can never be a runtime dependency

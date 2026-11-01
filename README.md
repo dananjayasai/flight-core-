@@ -204,7 +204,7 @@ via the **Emitters** tab:
   own blind cone) - **SUT RWR** is whether the SUT's own array currently
   hears a given emitter; **Emitter RWR** is the reverse.
 - **RWR Scope window**: a small circular display, opening alongside the
-  Map and 3D View windows, that visualizes **SUT RWR** the way a real
+  Map window, that visualizes **SUT RWR** the way a real
   cockpit RWR instrument does - 8 wedges around a center aircraft glyph,
   nose always up, each wedge shaded by whether that direction is a top-
   or belly-mounted antenna, lighting up when a threat is currently

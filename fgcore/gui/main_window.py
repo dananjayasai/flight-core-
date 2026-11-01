@@ -76,7 +76,6 @@ from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
-from fgcore.gui.widgets.model_assignment_dialog import ModelAssignmentDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
@@ -147,10 +146,8 @@ from fgcore.mapping.scenario import (
     validate_scenario_dict,
 )
 from fgcore.models.telemetry import TelemetrySample
-from fgcore.models3d.model_manager import ModelManager
 from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
-from fgcore.scene3d.panel import Scene3DPanel
 from fgcore.settings_store import AppSettingsStore
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
@@ -733,9 +730,9 @@ class _FloatingPanelWindow(QWidget):
     one: no edge-drag resize (not asked for; the window can still be
     maximized/restored). Closing this window (the close button) hides it
     rather than destroying it - the wrapped panel holds live state (map
-    tiles, loaded 3D models/entities) that must survive being closed and
-    reopened via the "Map + 3D" toggle button. force_close bypasses that
-    for real application shutdown (see MainWindow.closeEvent)."""
+    tiles, markers) that must survive being closed and reopened via the
+    "Map" toggle button. force_close bypasses that for real application
+    shutdown (see MainWindow.closeEvent)."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1019,7 +1016,6 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._flightgear_launcher = FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
-        self._scene3d_panel = Scene3DPanel()
         self._property_tree_panel = PropertyTreePanel()
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
@@ -1257,9 +1253,6 @@ class MainWindow(QMainWindow):
         self._ils_approach_active = False
 
         self._marker_store = MarkerStore(DB_PATH)
-        self._model_manager = ModelManager(DB_PATH)
-        self._scene3d_panel.bridge.model_assignments_provider = self._model_manager.list_assignments
-        self._scene3d_panel.models_dialog_requested.connect(self._on_models_dialog_requested)
         self._background_store = MapBackgroundStore(DB_PATH)
         # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
         # always shown on the map alongside whatever the user has placed -
@@ -1476,17 +1469,16 @@ class MainWindow(QMainWindow):
         self._refresh_markers()
         self._load_persisted_background()
 
-        # "Map + 3D" starts checked (see _build_flight_tab), but that
+        # "Map" starts checked (see _build_flight_tab), but that
         # setChecked(True) happens before buttonToggled is connected, so it
         # never fires _on_view_toggle_changed - handled explicitly here.
-        # All three panels (Map, 3D View, RWR Scope) start DOCKED into the
+        # Both remaining panels (Map, RWR Scope) start DOCKED into the
         # main window's own splitter rather than as separate floating
         # windows - each starts undocked (_DockablePanel.__init__), so
         # _on_panel_toggle's "not docked yet" branch docks it; the last
-        # call also leaves _flight_view_stack on the Map+3D page and the
+        # call also leaves _flight_view_stack on the Map page and the
         # Map view button checked, matching the previous default view.
         self._on_panel_toggle(self._map_dockable)
-        self._on_panel_toggle(self._scene3d_dockable)
         self._on_panel_toggle(self._rwr_scope_dockable)
 
     # -- top-level layout ---------------------------------------------------
@@ -1528,19 +1520,19 @@ class MainWindow(QMainWindow):
         # window_embed.py/NOTES.md's "Why FlightGear embedding was wrongly
         # 'ruled out'" entry), so this is a toggle between full-size views
         # rather than a split.
-        self._map_view_button = QPushButton("Map + 3D")
+        self._map_view_button = QPushButton("Map")
         self._map_view_button.setObjectName("screenSwitchButton")
         self._map_view_button.setCheckable(True)
         self._map_view_button.setChecked(True)
         self._flightgear_view_button = QPushButton("FlightGear View")
         self._flightgear_view_button.setObjectName("screenSwitchButton")
         self._flightgear_view_button.setCheckable(True)
-        # Third peer of Map+3D/FlightGear View - keeping the session
+        # Third peer of Map/FlightGear View - keeping the session
         # picker/Load/Drive-FlightGear setup next to the map and FlightGear
         # view puts it where it's actually used, rather than tucked away
         # in the System tab. Selecting this swaps the same content area to
         # ReplayPanel; the transport bar below stays visible no matter
-        # which of the three is selected, so switching back to "Map + 3D"
+        # which of the three is selected, so switching back to "Map"
         # after loading a session is the only extra step needed to
         # actually watch it play.
         self._replay_view_button = QPushButton("Replay")
@@ -1575,21 +1567,23 @@ class MainWindow(QMainWindow):
         # has none of that machinery to fight) plus a manual "Dock to Main
         # Window" / "Pop Out" button on each panel (_DockablePanel) that
         # reparents it into self._docked_splitter below instead of relying
-        # on drag-and-drop. **Not yet visually confirmed live** - same
-        # "needs eyes on a real window, not just an offscreen construction
-        # test" caveat every other 3D Map feature has had.
+        # on drag-and-drop.
+        #
+        # Session 95: the 3D View (Cesium-based battlespace visualization)
+        # was removed entirely - it depended on live internet access for
+        # both the CesiumJS library itself (CDN-loaded) and the satellite
+        # imagery draped on its terrain, which conflicted with this
+        # project's offline-first goal and, unlike the self-hosted 2D map,
+        # had no practical way to become offline-capable without a much
+        # larger rewrite. Only Map and RWR Scope remain on this same
+        # dock/float mechanism.
         self._map_dockable = _DockablePanel("Map", self._map_panel, self._on_panel_toggle)
-        self._scene3d_dockable = _DockablePanel("3D View", self._scene3d_panel, self._on_panel_toggle)
         self._rwr_scope_panel = RwrScopePanel()
         self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
 
         self._map_float_window = _FloatingPanelWindow()
         self._map_float_window.setWindowTitle("FlightCore - Map")
         self._map_float_window.content_layout().addWidget(self._map_dockable)
-
-        self._scene3d_float_window = _FloatingPanelWindow()
-        self._scene3d_float_window.setWindowTitle("FlightCore - 3D View")
-        self._scene3d_float_window.content_layout().addWidget(self._scene3d_dockable)
 
         self._rwr_scope_float_window = _FloatingPanelWindow()
         self._rwr_scope_float_window.setWindowTitle("FlightCore - RWR Scope")
@@ -1598,56 +1592,45 @@ class MainWindow(QMainWindow):
 
         self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
             self._map_dockable: self._map_float_window,
-            self._scene3d_dockable: self._scene3d_float_window,
             self._rwr_scope_dockable: self._rwr_scope_float_window,
         }
 
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
-            half_width = available.width() // 2
             self._map_float_window.setGeometry(
-                available.x(), available.y(), half_width, available.height()
-            )
-            self._scene3d_float_window.setGeometry(
-                available.x() + half_width, available.y(),
-                available.width() - half_width, available.height(),
+                available.x(), available.y(), available.width(), available.height()
             )
         else:
             self._map_float_window.resize(900, 700)
-            self._scene3d_float_window.resize(900, 700)
 
-        # Holds whichever of the two panels are currently docked (0, 1, or
-        # 2 of them - independent per panel). Starts empty, since both
-        # start floating.
+        # Holds whichever of the two panels (Map, RWR Scope) are currently
+        # docked (0, 1, or 2 of them - independent per panel). Starts
+        # empty, since both start floating.
         self._docked_splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        map_and_3d_page = QWidget()
-        page_layout = QVBoxLayout(map_and_3d_page)
+        map_page = QWidget()
+        page_layout = QVBoxLayout(map_page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.addWidget(self._docked_splitter, stretch=1)
         info_row = QHBoxLayout()
         info_row.addWidget(QLabel(
-            "Map and 3D View open as separate windows by default - use "
-            "either one's \"Dock to Main Window\" button to attach it "
-            "here instead, or \"Pop Out\" to send it back to its own "
-            "window."
+            "Map opens as a separate window by default - use its "
+            "\"Dock to Main Window\" button to attach it here instead, "
+            "or \"Pop Out\" to send it back to its own window."
         ))
         info_row.addStretch(1)
         reopen_map_button = QPushButton("Reopen Map Window")
         reopen_map_button.clicked.connect(self._show_map_panel)
         info_row.addWidget(reopen_map_button)
-        reopen_3d_button = QPushButton("Reopen 3D Window")
-        reopen_3d_button.clicked.connect(self._show_scene3d_panel)
-        info_row.addWidget(reopen_3d_button)
         reopen_rwr_scope_button = QPushButton("Reopen RWR Scope Window")
         reopen_rwr_scope_button.clicked.connect(self._show_rwr_scope_panel)
         info_row.addWidget(reopen_rwr_scope_button)
         page_layout.addLayout(info_row)
-        self._map_and_3d_page = map_and_3d_page
+        self._map_page = map_page
 
         self._flight_view_stack = QStackedWidget()
-        self._flight_view_stack.addWidget(self._map_and_3d_page)
+        self._flight_view_stack.addWidget(self._map_page)
         self._flight_view_stack.addWidget(self._flightgear_view_container)
         self._flight_view_stack.addWidget(self._replay_panel)
 
@@ -1918,14 +1901,6 @@ class MainWindow(QMainWindow):
         self._logger.log_sample(sample)
         self._map_panel.map_view.set_aircraft_position(
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
-        )
-        # 3D Map (Stage 1b) - same push-only-what-changed shape as the 2D
-        # map line right above; "sut" is the fixed entity id scene.js
-        # recognizes for coloring the main aircraft distinctly from
-        # emitters (see scene.js's colorForEntityId).
-        self._scene3d_panel.bridge.entity_updated.emit(
-            "sut", sample.latitude_deg, sample.longitude_deg, sample.altitude_ft,
-            sample.heading_deg, sample.roll_deg, sample.pitch_deg,
         )
         if self._emitter_markers:
             self._emitters_panel.refresh(
@@ -2852,22 +2827,6 @@ class MainWindow(QMainWindow):
         markers = self._marker_store.load_all()
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
-        for marker in self._emitter_markers:
-            if marker.id is None:
-                continue
-            entity_id = f"emitter_{marker.id}"
-            self._scene3d_panel.bridge.emitter_style_updated.emit(
-                entity_id, marker.kind.name, marker.range_km or 0.0
-            )
-            if marker.kind is not MarkerKind.EMITTER_AIRBORNE:
-                # Static/marine/ship emitters never move and have no tick
-                # of their own pushing position to the 3D view (only
-                # EMITTER_AIRBORNE gets one, via _on_airborne_emitter_tick)
-                # - push it here instead, once per refresh, since a refresh
-                # already fires on every add/edit/remove.
-                self._scene3d_panel.bridge.entity_updated.emit(
-                    entity_id, marker.lat, marker.lon, 0.0, 0.0, 0.0, 0.0
-                )
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
@@ -3126,10 +3085,7 @@ class MainWindow(QMainWindow):
         cached AzElMask (STK's own technique - see architecture.md) as the
         observer whenever one side of a pair is fixed; airborne-vs-
         airborne uses the straight-line terrain check since neither side
-        is a fixed facility a mask would suit. Pushed to the 3D view via
-        Scene3DBridge.access_updated so the colored access/no-access lines
-        there stay in sync with what this actually computes, not
-        recomputed independently in JS."""
+        is a fixed facility a mask would suit."""
         elevation_grid = self._get_elevation_grid()
         if elevation_grid is None:
             return
@@ -3186,10 +3142,6 @@ class MainWindow(QMainWindow):
                 )
                 reading.detection_probability = detection_prob
                 self._sut_detection_by_marker_id[marker.id] = detection_prob
-                self._scene3d_panel.bridge.access_updated.emit(
-                    "sut", f"emitter_{marker.id}", reading.visible, reading.elevation_deg,
-                    reading.azimuth_deg, reading.slant_range_km,
-                )
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the three mechanisms
@@ -3248,33 +3200,6 @@ class MainWindow(QMainWindow):
             self._refresh_coverage_readout()
             self._refresh_chain_readout()
 
-        for i, marker_a in enumerate(self._emitter_markers):
-            if marker_a.id is None:
-                continue
-            pos_a = self._emitter_lat_lon_height_m(marker_a, elevation_grid)
-            if pos_a is None:
-                continue
-            for marker_b in self._emitter_markers[i + 1 :]:
-                if marker_b.id is None:
-                    continue
-                pos_b = self._emitter_lat_lon_height_m(marker_b, elevation_grid)
-                if pos_b is None:
-                    continue
-                a_is_ground = marker_a.kind is not MarkerKind.EMITTER_AIRBORNE
-                b_is_ground = marker_b.kind is not MarkerKind.EMITTER_AIRBORNE
-                if a_is_ground:
-                    mask = self._get_az_el_mask(marker_a, elevation_grid)
-                    reading = check_access_from_mask(mask, *pos_b)
-                elif b_is_ground:
-                    mask = self._get_az_el_mask(marker_b, elevation_grid)
-                    reading = check_access_from_mask(mask, *pos_a)
-                else:
-                    reading = check_access_straight_line(*pos_a, *pos_b, elevation_grid)
-                self._scene3d_panel.bridge.access_updated.emit(
-                    f"emitter_{marker_a.id}", f"emitter_{marker_b.id}", reading.visible,
-                    reading.elevation_deg, reading.azimuth_deg, reading.slant_range_km,
-                )
-
     def _marker_name(self, marker_id: int) -> str:
         """Small shared lookup for pattern-event logging (database.py's
         pattern_events.source_name), so a stopped/removed emitter's
@@ -3285,33 +3210,6 @@ class MainWindow(QMainWindow):
             if marker.id == marker_id:
                 return marker.name
         return f"Emitter {marker_id}"
-
-    def _on_models_dialog_requested(self) -> None:
-        dialog = self._build_model_assignment_dialog()
-        dialog.exec()
-        self._scene3d_panel.bridge.model_load_failed.disconnect(dialog.on_model_load_failed)
-        # Parented to MainWindow, so without this every "Models..." click
-        # would leave one more dead dialog alive for the app's lifetime.
-        dialog.deleteLater()
-
-    def _build_model_assignment_dialog(self) -> ModelAssignmentDialog:
-        """Builds and fully wires (but does not show) the 3D Models
-        dialog - kept separate from _on_models_dialog_requested's call to
-        QDialog.exec() specifically so tests can drive the dialog
-        directly without ever triggering that blocking modal event loop.
-        A real QDialog.exec() call with nothing to close it hangs forever
-        under offscreen/automated testing - a trap this project has hit
-        before (see progress/NOTES.md's "Modal QMessageBox/QDialog Hangs
-        Under Offscreen Testing" entry) - so this split exists precisely
-        to keep Task 7's own verification script from falling into it."""
-        dialog = ModelAssignmentDialog(self._model_manager, self)
-        dialog.model_previewed.connect(
-            lambda kind_name, model_path, scale: self._scene3d_panel.bridge.model_assignment_changed.emit(
-                kind_name, model_path, scale
-            )
-        )
-        self._scene3d_panel.bridge.model_load_failed.connect(dialog.on_model_load_failed)
-        return dialog
 
     def _on_marker_remove_requested(self, marker_id: int) -> None:
         """Right-click a marker on the map, choose "Remove" - see
@@ -3380,22 +3278,6 @@ class MainWindow(QMainWindow):
             # _airborne_slot_to_marker_id comment).
             if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
                 del self._airborne_slot_to_marker_id[state["slot"]]
-        # Unconditional (not just the airborne branch above) since static/
-        # marine/ship emitters are now also pushed into the 3D view (see
-        # _refresh_markers) - a harmless no-op for any marker id that was
-        # never added as a 3D entity (waypoints/destinations/airports).
-        self._scene3d_panel.bridge.entity_removed.emit(f"emitter_{marker_id}")
-        self._scene3d_panel.bridge.access_cleared.emit("sut", f"emitter_{marker_id}")
-        # Also clear any emitter-vs-emitter LOS line involving this
-        # marker (_update_los_readings' second loop) - emitted in both
-        # orderings since which side was "a" depends on marker id order,
-        # not something worth reconstructing here; scene.js's own
-        # onAccessCleared no-ops harmlessly for whichever ordering wasn't
-        # actually a tracked key.
-        for other in self._emitter_markers:
-            if other.id is not None and other.id != marker_id:
-                self._scene3d_panel.bridge.access_cleared.emit(f"emitter_{other.id}", f"emitter_{marker_id}")
-                self._scene3d_panel.bridge.access_cleared.emit(f"emitter_{marker_id}", f"emitter_{other.id}")
         self._az_el_masks.pop(marker_id, None)
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
@@ -4789,15 +4671,6 @@ class MainWindow(QMainWindow):
                 last_update_rtt_ms=state.get("last_update_rtt_ms"),
                 data_age_sec=(time.time() - last_update_wall_time) if last_update_wall_time is not None else None,
             )
-            # 3D Map (Stage 1b) - a thin push through Scene3DBridge, same
-            # "only push what changed" shape as everything else this tick
-            # already updates; scene.js keeps its own per-entity Cesium
-            # state in sync, nothing about emitter state lives in the 3D
-            # view itself.
-            self._scene3d_panel.bridge.entity_updated.emit(
-                f"emitter_{marker_id}", new_lat, new_lon, state["altitude_ft"], state["heading_deg"],
-                bank_deg, state["pitch_deg"],
-            )
         if pending_marker_updates:
             self._marker_store.update_positions_batch(pending_marker_updates)
         self._emitters_panel.refresh_active_routes(active_routes)
@@ -5233,8 +5106,8 @@ class MainWindow(QMainWindow):
         if button is not self._flightgear_view_button:
             self._flightgear_view_container.deactivate()
         if button is self._map_view_button:
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
-            self._show_map_and_3d_windows()
+            self._flight_view_stack.setCurrentWidget(self._map_page)
+            self._show_map_windows()
         elif button is self._flightgear_view_button:
             self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
             self._flightgear_view_container.activate()
@@ -5259,36 +5132,27 @@ class MainWindow(QMainWindow):
             float_window.hide()
             self._docked_splitter.addWidget(dockable)
             dockable.set_docked(True)
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
+            self._flight_view_stack.setCurrentWidget(self._map_page)
             self._map_view_button.setChecked(True)
 
     def _show_map_panel(self) -> None:
         if self._map_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
+            self._flight_view_stack.setCurrentWidget(self._map_page)
             return
         self._map_float_window.show()
         self._map_float_window.raise_()
         self._map_float_window.activateWindow()
 
-    def _show_scene3d_panel(self) -> None:
-        if self._scene3d_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
-            return
-        self._scene3d_float_window.show()
-        self._scene3d_float_window.raise_()
-        self._scene3d_float_window.activateWindow()
-
     def _show_rwr_scope_panel(self) -> None:
         if self._rwr_scope_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_and_3d_page)
+            self._flight_view_stack.setCurrentWidget(self._map_page)
             return
         self._rwr_scope_float_window.show()
         self._rwr_scope_float_window.raise_()
         self._rwr_scope_float_window.activateWindow()
 
-    def _show_map_and_3d_windows(self) -> None:
+    def _show_map_windows(self) -> None:
         self._show_map_panel()
-        self._show_scene3d_panel()
         self._show_rwr_scope_panel()
 
     def _set_active_target(
@@ -5767,15 +5631,15 @@ class MainWindow(QMainWindow):
     # -- shutdown --------------------------------------------------------------
 
     def closeEvent(self, event) -> None:
-        # The Map/3D floating windows override closeEvent to hide-not-close
-        # (so the "Map + 3D" toggle can reopen them) - force_close bypasses
+        # The Map/RWR Scope floating windows override closeEvent to
+        # hide-not-close (so their own toggle buttons can reopen them) -
+        # force_close bypasses
         # that here, otherwise a closed-but-hidden one would still count as
         # a top-level window and QApplication (which quits when none
         # remain visible) would never exit. Harmless to call on a window
         # that's currently docked (hidden already, since its content was
         # reparented into the docked splitter) or already hidden.
         self._map_float_window.force_close()
-        self._scene3d_float_window.force_close()
         self._rwr_scope_float_window.force_close()
         self._disconnect()
         self._logger.stop()

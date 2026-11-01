@@ -1,5 +1,12 @@
 # FlightCore 3D — Plain-English Explainer
 
+> **REMOVED (session 95):** the Cesium-based 3D battlespace view this
+> document explains was deleted from the app - it depended on live
+> internet access (a CDN-loaded CesiumJS library plus live satellite
+> imagery), which conflicted with this project's offline-first
+> requirement. Kept as historical context for the design rationale; see
+> `architecture.md`'s own removal notice for the full story.
+
 Written so you can read this once and then explain the 3D-map work to
 someone else without needing to look anything up. No code, no jargon
 without a definition the first time it shows up.

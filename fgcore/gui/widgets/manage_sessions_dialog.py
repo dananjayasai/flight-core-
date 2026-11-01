@@ -1,9 +1,8 @@
 """ManageSessionsDialog - lets the user permanently delete old flight-log
 sessions (and every telemetry/emitter/pattern-event row that references
 them) so the session picker doesn't get cluttered with stale test runs
-over time. Opened from LoggingPanel's "Manage Sessions..." button. Same
-"dialog construction split from .exec()" pattern as ModelAssignmentDialog
-- MainWindow builds and wires the dialog in one method, then calls
+over time. Opened from LoggingPanel's "Manage Sessions..." button.
+MainWindow builds and wires the dialog in one method, then calls
 .exec() separately, so offscreen tests can exercise the wiring without
 ever calling .exec() (which hangs under QT_QPA_PLATFORM=offscreen, same
 as QMessageBox.warning/question - see Stage 1c's own carryover gotcha).

@@ -7,6 +7,66 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-01 (session 95) - Removed the Cesium-based 3D View entirely (offline-first conflict)
+
+User request: "remove 3d view its notr useful for offline use need a
+diffrent thing first just remove it and fix the bugs along with it" - the
+3D battlespace visualization panel (`fgcore/scene3d/`) depended on live
+internet access for both the CesiumJS library itself (loaded from a CDN,
+never vendored locally - see `SYSTEM_REQUIREMENTS.md`'s old "Vendoring
+Cesium locally (tracked, not done)" note) and the satellite imagery
+draped on its terrain, which conflicted with this project's offline-first
+requirement. Confirmed with the user before touching anything: fully
+delete the code (not just hide it, git history keeps it recoverable),
+remove the terrain-tile pipeline too, and otherwise just don't break
+anything else in the process - no unrelated bug-fixing bundled in.
+
+**Deleted:** `fgcore/scene3d/` in full (`Scene3DPanel`, `Scene3DBridge`,
+the Cesium `web/` assets and committed terrain tiles, the quantized-mesh
+tile builder); `fgcore/models3d/` in full (`ModelAssignment`/
+`ModelManager`, the default `.glb` models and their licenses); the
+`ModelAssignmentDialog` widget; every wiring point for these in
+`fgcore/gui/main_window.py` (construction, bridge push calls on every SUT/
+emitter position update, the LOS-to-3D-view access-line pushes, the
+Models dialog handlers, the dock/float-window plumbing for a third
+panel, its `closeEvent` cleanup); the `QTWEBENGINE_CHROMIUM_FLAGS`
+ANGLE-backend workaround in `main.py` (moot once nothing uses
+`QWebEngineView` anywhere in the app - confirmed via a repo-wide grep);
+and the now-unneeded `PySide6-Addons` dependency from `requirements.txt`
+(it only ever existed to bundle `QtWebEngineWidgets`/`QtWebEngineCore`).
+
+**Kept, relocated:** the LOS elevation-grid generation tooling
+(`fetch_srtm.py`, `export_elevation_grid.py`, `prepare_offline_bundle.py`)
+used to live under the doomed `fgcore/scene3d/terrain_prep/`, but it
+feeds `fgcore/los/elevation_grid.py` - a real, independent line-of-sight/
+detection-math input (Detection %/SUT RWR/Emitter RWR/EOIR % columns),
+not a 3D-visualization concern - so instead of deleting it along with
+the rest of the terrain pipeline, it was moved with history preserved to
+`fgcore/los/terrain_prep/` with a freshly-written README scoped to its
+real purpose, and the Cesium-only `build_quantized_mesh.py` (plus its own
+README) was deleted on its own. **Also kept, unrelated to Cesium despite
+similar naming:** FlightGear's own embedded 3D view (the "FlightGear
+View" toggle, Win32 HWND-embedded, nothing to do with this app's own
+Cesium panel) and its "View This Emitter (3rd Person)"/chase-view
+feature, plus the fast UDP emitter feed - both still intact.
+
+**UI changes:** the "Map + 3D" toggle button is now just "Map" (it only
+ever opened one window going forward); the Map and RWR Scope windows'
+screen-split geometry now gives Map the full available screen instead of
+sharing it with a 3D window that no longer exists.
+
+Verified via a real offscreen `MainWindow()` construction + `
+_refresh_markers()`/`_update_los_readings()` call (these two methods had
+the bulk of the removed bridge-push wiring) - constructs and runs clean
+with no `_scene3d_panel`/`_model_manager`/`_scene3d_dockable` attributes
+left behind. `architecture.md`, `architecture-essentials.md`, `PRD.md`,
+`EXPLAINER.md`, and `SYSTEM_REQUIREMENTS.md` (all written for the 3D
+view specifically) got a removal notice rather than being deleted, since
+they're real historical design-rationale records, not currently-accurate
+instructions; `HOW_TO_USE.md`'s substantial 3D-View-specific sections
+were removed outright, since that file's own convention is to reflect
+only current behavior.
+
 ## 2026-10-21 (session 94) - Pattern Events export split per source, plus a UI polish pass (6 findings from a dedicated usability audit)
 
 Finished the remaining items from session 93's "anything left?" check-in.

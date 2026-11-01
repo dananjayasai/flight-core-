@@ -1,5 +1,12 @@
 # FlightCore 3D — Product Requirements Document
 
+> **REMOVED (session 95):** the Cesium-based 3D battlespace view this
+> document specifies was deleted from the app - it depended on live
+> internet access (a CDN-loaded CesiumJS library plus live satellite
+> imagery), which conflicted with this project's offline-first
+> requirement. Kept as historical context for the design rationale; see
+> `architecture.md`'s own removal notice for the full story.
+
 ## What this is
 
 An addition to FlightCore (the existing PySide6 FlightGear companion app) that

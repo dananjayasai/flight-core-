@@ -1,5 +1,16 @@
 # FlightCore 3D — Architecture
 
+> **REMOVED (session 95):** the Cesium-based 3D battlespace view described
+> in this document was deleted from the app - it depended on live internet
+> access (a CDN-loaded CesiumJS library plus live satellite imagery), which
+> conflicted with this project's offline-first requirement. This file is
+> kept as a historical record of the original design rationale, not a
+> description of current behavior. `fgcore/scene3d/` and `fgcore/models3d/`
+> no longer exist; the LOS elevation-grid tooling that used to live under
+> `fgcore/scene3d/terrain_prep/` was relocated to
+> `fgcore/los/terrain_prep/` (it feeds real detection math, unrelated to
+> 3D visualization) - see that folder's own README.md.
+
 Companion to `PRD.md` (what/why) and `architecture-essentials.md` (the
 condensed cheat-sheet version of this document). This file is the full
 technical record: stack choices with rationale, data models, module
