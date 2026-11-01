@@ -50,10 +50,21 @@ physics of its own), it just skips the manual takeoff/positioning step
 before a scenario begins. Works for any kind of scenario afterward -
 add emitters, start a pattern, or just fly manually from that point.
 
-Still to come in later sessions (not built yet): a window showing every
-placed emitter in a property tree with drag-and-drop, and a visual
-redesign. This toggle and "Start Scenario Here" are the foundation they
-build on.
+**Object Browser window** (session 98): opens alongside Map and RWR
+Scope (same dock/float mechanism - "Dock to Main Window"/"Pop Out", a
+"Reopen Object Browser Window" button if you lose track of it) - a live
+tree of everything currently placed: the SUT's own live position first,
+then one group per kind actually present (Airborne/Static/Marine/Ship
+Emitters, Waypoints, Destinations, Airports), each labeled with how many
+there are. Unlike "Start Scenario Here" above, this is available in
+**both** Live Mode and Simulation Mode - it's just "what's out there
+right now," useful regardless of mode. Double-click an airborne emitter
+to open its control dialog, same as double-clicking its row in the
+Emitters/Patterns tabs. Read-only for now - dragging an emitter kind
+from a palette onto the map, and click-to-place, are a later slice.
+
+Still to come in later sessions (not built yet): drag-and-drop/click-to-
+place from the Object Browser onto the map, and a visual redesign.
 
 ## Five tabs, not one long screen
 

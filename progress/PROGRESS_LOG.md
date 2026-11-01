@@ -79,8 +79,61 @@ right-click anywhere on the map, confirm "Start Scenario Here" appears
 (and doesn't in Live Mode), fill in the dialog, and confirm the real
 aircraft actually teleports there in FlightGear with no takeoff needed.
 
-**Still to come** (next build slices, not started): the emitter
-property-tree/drag-and-drop window, and the GUI visual redesign.
+**Build slice 2, same session: Object Browser window.** A new
+`ObjectBrowserPanel` (`fgcore/gui/widgets/object_browser_panel.py`) - a
+live `QTreeWidget` of everything currently placed: the SUT's own
+position first (if telemetry has ever arrived), then one group per
+marker kind actually present (Airborne/Static/Marine/Ship Emitters,
+Waypoints, Destinations, Airports), each header showing a live count,
+children labeled with the emitter's own per-kind identity (from
+session 97's generalized `EmitterIdentityRegistry`) or plain name for
+non-emitter markers. Available in **both** modes - deliberately NOT
+gated behind the mode toggle, since "what's currently placed" matters
+regardless (see the panel's own module docstring for why). Wired onto
+the exact same dock/float mechanism Map and RWR Scope already use
+(`_DockablePanel`/`_FloatingPanelWindow`, registered in
+`_dockable_float_windows`, a "Reopen Object Browser Window" button,
+`force_close()` on app shutdown) - adding a third panel to that
+mechanism needed zero changes to `_on_panel_toggle` itself, confirming
+it was already written generically rather than hardcoded for two.
+Refreshed from the same single choke point every other marker-driven
+UI already uses (`MainWindow._refresh_markers`), so it can never drift
+out of sync with the map/Emitters tab. Double-clicking a row reuses
+`EmittersPanel.open_control_dialog_for_marker` - the exact same entry
+point PatternsPanel's own double-click already calls, not a new copy of
+that logic.
+
+Caught and fixed before shipping: `QTreeWidgetItem.setData`'s role
+argument needs `Qt.ItemDataRole.UserRole` (256), not the literal `1`
+(which is actually `DecorationRole`) - would have silently stored the
+marker id under the wrong role, making every double-click look like a
+no-op (the id would never read back). Caught by writing the real
+`Qt.ItemDataRole.UserRole`-based read alongside the write and testing
+the round trip, not by reasoning about the numbers.
+
+Read-only for now, as the roadmap's sub-project 3 name already implies
+("map drag-and-drop + tree Object Browser") - dragging a kind from a
+palette onto the map, and click-to-place, are explicitly deferred to
+the next slice rather than bundled in here.
+
+**Verification:** real offscreen construction of the standalone panel
+(grouping/counts/labels/SUT row/double-click, including confirming a
+double-click on a GROUP header - no marker id attached - is a no-op,
+not a crash) and of a real `MainWindow` (dock state matches Map/RWR
+Scope's own startup convention; `_on_emitter_added` through the real
+handler populates the tree, not just the standalone widget in
+isolation). `py_compile` clean.
+
+**Not yet visually confirmed live** - same caveat as everything else in
+this log. **Please check once:** open the Object Browser window in
+either mode, place a few different kinds of markers, confirm the groups/
+counts/labels update live and match what's actually on the map, and
+confirm double-clicking an airborne emitter's row opens its control
+dialog.
+
+**Still to come** (next build slices, not started): drag-and-drop/
+click-to-place from the Object Browser onto the map, and the GUI visual
+redesign.
 
 ---
 

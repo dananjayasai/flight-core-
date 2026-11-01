@@ -77,6 +77,7 @@ from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
+from fgcore.gui.widgets.object_browser_panel import ObjectBrowserPanel
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
     DEFAULT_PATTERN_DIMENSIONS,
@@ -1490,6 +1491,7 @@ class MainWindow(QMainWindow):
         # Map view button checked, matching the previous default view.
         self._on_panel_toggle(self._map_dockable)
         self._on_panel_toggle(self._rwr_scope_dockable)
+        self._on_panel_toggle(self._object_browser_dockable)
 
     # -- top-level layout ---------------------------------------------------
 
@@ -1636,6 +1638,13 @@ class MainWindow(QMainWindow):
         self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
         self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
+        # Live in both Live Mode and Simulation Mode (unlike "Start
+        # Scenario Here" - see _build_mode_toggle_row) - see
+        # object_browser_panel.py's own module docstring for why.
+        self._object_browser_panel = ObjectBrowserPanel()
+        self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
+        self._object_browser_panel.marker_double_clicked.connect(self._emitters_panel.open_control_dialog_for_marker)
+        self._object_browser_dockable = _DockablePanel("Object Browser", self._object_browser_panel, self._on_panel_toggle)
 
         self._map_float_window = _FloatingPanelWindow()
         self._map_float_window.setWindowTitle("FlightCore - Map")
@@ -1646,9 +1655,15 @@ class MainWindow(QMainWindow):
         self._rwr_scope_float_window.content_layout().addWidget(self._rwr_scope_dockable)
         self._rwr_scope_float_window.resize(260, 300)
 
+        self._object_browser_float_window = _FloatingPanelWindow()
+        self._object_browser_float_window.setWindowTitle("FlightCore - Object Browser")
+        self._object_browser_float_window.content_layout().addWidget(self._object_browser_dockable)
+        self._object_browser_float_window.resize(320, 420)
+
         self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
             self._map_dockable: self._map_float_window,
             self._rwr_scope_dockable: self._rwr_scope_float_window,
+            self._object_browser_dockable: self._object_browser_float_window,
         }
 
         screen = QGuiApplication.primaryScreen()
@@ -1682,6 +1697,9 @@ class MainWindow(QMainWindow):
         reopen_rwr_scope_button = QPushButton("Reopen RWR Scope Window")
         reopen_rwr_scope_button.clicked.connect(self._show_rwr_scope_panel)
         info_row.addWidget(reopen_rwr_scope_button)
+        reopen_object_browser_button = QPushButton("Reopen Object Browser Window")
+        reopen_object_browser_button.clicked.connect(self._show_object_browser_panel)
+        info_row.addWidget(reopen_object_browser_button)
         page_layout.addLayout(info_row)
         self._map_page = map_page
 
@@ -2884,6 +2902,7 @@ class MainWindow(QMainWindow):
         markers = self._marker_store.load_all()
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
+        self._object_browser_panel.refresh(markers, self._last_aircraft_position)
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
@@ -5248,9 +5267,18 @@ class MainWindow(QMainWindow):
         self._rwr_scope_float_window.raise_()
         self._rwr_scope_float_window.activateWindow()
 
+    def _show_object_browser_panel(self) -> None:
+        if self._object_browser_dockable.is_docked():
+            self._flight_view_stack.setCurrentWidget(self._map_page)
+            return
+        self._object_browser_float_window.show()
+        self._object_browser_float_window.raise_()
+        self._object_browser_float_window.activateWindow()
+
     def _show_map_windows(self) -> None:
         self._show_map_panel()
         self._show_rwr_scope_panel()
+        self._show_object_browser_panel()
 
     def _set_active_target(
         self,
@@ -5738,6 +5766,7 @@ class MainWindow(QMainWindow):
         # reparented into the docked splitter) or already hidden.
         self._map_float_window.force_close()
         self._rwr_scope_float_window.force_close()
+        self._object_browser_float_window.force_close()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
