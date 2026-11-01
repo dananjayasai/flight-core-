@@ -587,17 +587,33 @@ A plain **Add Emitter** always starts stationary (0 kt) - for a moving
 one, use the Patterns section below or the map's **Fly Pattern Here**
 submenu instead.
 
-**Each airborne emitter now gets a permanent "E1"/"E2"/"E3"... label and
-its own distinct color the instant it's added (session 54)** - stable for
-as long as that emitter exists, even as others are added/removed around
-it, and used consistently everywhere it appears: the map (marker, trail,
-and planned-pattern preview all match), the table's own "#" column below
-(colored badge), and the Active Routes/Cross-Reference tables' name
-columns. Before this, every airborne emitter shared one color and could
-be genuinely hard to tell apart on the map with several running at once.
+**Every emitter now gets a permanent per-kind label and its own distinct
+color the instant it's added (session 54, generalized to every kind in
+session 97)** - airborne is "A1"/"A2"/..., static is "S1"/"S2"/...,
+marine is "M1"/"M2"/..., ship is "SH1"/"SH2"/..., each kind numbering
+independently. The label/color stay fixed for as long as that emitter
+exists, even as others of the same kind are added/removed around it, and
+are used consistently everywhere the emitter appears: the map (marker,
+and for airborne also its trail/planned-pattern preview), the table's
+own "#" column below (colored badge), and the Active Routes/Cross-
+Reference/Chain Log tables' name columns. Before session 54, every
+airborne emitter shared one color and could be genuinely hard to tell
+apart on the map with several running at once; before session 97, only
+airborne had this at all - static/marine/ship each just shared one color
+for the whole kind with no individual numbering.
+
+**Session 97**: removing an emitter and adding a new one of the same
+kind now reuses the lowest free number instead of climbing forever (e.g.
+remove A1, add a new airborne emitter, it becomes A1 again, not A3) -
+safe because every place that logs a label (pattern events, Chain Log
+export) snapshots the string at the time, keyed alongside the emitter's
+own permanent marker id, so a reused label never corrupts an
+already-written historical row.
+
 The map also now shows a small legend (top-right, appears once there's
-something to show) listing every airborne emitter's label/name/color,
-the SUT, and the planned-pattern-vs-actual-trail line styles.
+something to show) with one section per emitter kind present, listing
+each emitter's label/name/color, the SUT, and the planned-pattern-vs-
+actual-trail line styles.
 
 - **Session 94**: this whole group is now collapsible (click its header
   to expand/collapse, same as the Aircraft tab's own Flight/Route

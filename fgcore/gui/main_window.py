@@ -915,15 +915,14 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
         ws.append(("Emitter", "Started", "Ended", "Duration (sec)"))
     else:
         wb.remove(wb.active)  # the default blank sheet Workbook() always starts with - replaced by one real sheet per source below
-        # Collision guard: ChainEvent.label is "E1"/"E2"/... for an
-        # airborne emitter (already marker_id-derived and therefore
-        # unique) but just the bare MapMarker.name for a static/marine/
-        # ship one - two emitters placed with the same name (the Add
-        # Emitter dialog enforces no uniqueness) would otherwise want
-        # the identical sheet title. Same fallback export_excel's own
-        # per-emitter sheets already use: fall back to a marker-id-
-        # qualified name only once a plain-name collision actually
-        # happens, so the common case keeps the shorter, readable title.
+        # Collision guard: every real emitter's ChainEvent.label is
+        # already a unique per-kind identity ("A1"/"S1"/"M1"/"SH1"/..., see
+        # fgcore.mapping.emitter_identity), so this is a defensive no-op
+        # for them today - kept as cheap insurance (and it's still what
+        # guards the synthetic "GAP" label) rather than removed, same
+        # fallback export_excel's own per-emitter sheets already use: fall
+        # back to a marker-id-qualified name only once a collision
+        # actually happens, so the common case keeps the shorter title.
         used_sheet_names: set[str] = set()
         for marker_id, label, marker_events in groups:
             base_name = label if marker_id is not None else "GAP"
@@ -1021,14 +1020,14 @@ class MainWindow(QMainWindow):
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
         self._emitter_markers: list[MapMarker] = []
-        # Single shared source of truth for every airborne emitter's
-        # persistent "E<n>" label + stable color (see fgcore/mapping/
+        # Single shared source of truth for every emitter's (any kind's)
+        # persistent per-kind label + stable color (see fgcore/mapping/
         # emitter_identity.py's own module docstring for why one shared
-        # instance, assigned in _register_airborne_emitter, rather than
-        # map_view.py/emitters_panel.py each computing their own
-        # independently). A fresh instance every app launch, matching
-        # every other piece of per-session emitter state (this app clears
-        # its whole map at every startup already).
+        # instance, assigned in _on_emitter_added/_register_airborne_
+        # emitter, rather than map_view.py/emitters_panel.py each
+        # computing their own independently). A fresh instance every app
+        # launch, matching every other piece of per-session emitter state
+        # (this app clears its whole map at every startup already).
         self._emitter_identity_registry = EmitterIdentityRegistry()
         self._map_panel.map_view.set_identity_registry(self._emitter_identity_registry)
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
@@ -2989,14 +2988,13 @@ class MainWindow(QMainWindow):
         self._settings_store.set_rwr_scope_range_km(range_km)
 
     def _label_for_marker(self, marker_id: int) -> str:
-        """"E1"/"E2"/... for an airborne emitter (via the shared
-        EmitterIdentityRegistry), or the plain MapMarker.name for a
-        static/marine/ship one, which has no such identity but can
-        still cover the SUT via radar alone - see the Chains design
-        spec's own Semantics section. Falls back to a plain "#<id>" in
-        the defensive case the marker itself can no longer be found
-        (shouldn't happen: covered_marker_ids is always derived from
-        self._emitter_markers in the same tick that calls this)."""
+        """The emitter's per-kind identity label ("A1"/"S1"/"M1"/"SH1",
+        via the shared EmitterIdentityRegistry - every emitter kind has
+        one, see that module). Falls back to the plain MapMarker.name,
+        then a bare "#<id>", in the defensive case an identity or the
+        marker itself can no longer be found (shouldn't happen:
+        covered_marker_ids is always derived from self._emitter_markers
+        in the same tick that calls this)."""
         identity = self._emitter_identity_registry.get(marker_id)
         if identity is not None:
             return identity.label
@@ -3277,7 +3275,6 @@ class MainWindow(QMainWindow):
                 self._autopilot.clear_airborne_emitter(state["slot"])
             self._map_panel.map_view.clear_emitter_trail(marker_id)
             self._map_panel.clear_emitter_pattern_preview(marker_id)
-            self._emitter_identity_registry.release(marker_id)
             # Only remove the slot mapping if this emitter still owns it (a
             # later emitter could already have taken it over via the
             # slot-sharing wraparound - see this class's own
@@ -3297,6 +3294,12 @@ class MainWindow(QMainWindow):
         self._last_logged_emitter_state.pop(marker_id, None)
         self._last_logged_emitter_time.pop(marker_id, None)
         self._last_marker_persist_time.pop(marker_id, None)
+        # release() is its own no-op for a marker with no identity (a
+        # waypoint/destination, or one already released) - unconditional
+        # here (not just inside the airborne-only `if state is not None`
+        # branch above) since every emitter kind gets an identity now,
+        # not just airborne.
+        self._emitter_identity_registry.release(marker_id)
         self._refresh_markers()
 
         self._waypoint_queue = [wp for wp in self._waypoint_queue if wp[3] != marker_id]
@@ -3340,6 +3343,15 @@ class MainWindow(QMainWindow):
                 eoir_sensor_preset_id=eoir_sensor_preset_id,
             )
         )
+        # Non-airborne kinds have no "_register_*" entry point of their
+        # own, so this is the one place to assign their stable per-kind
+        # label/color - before anything else (the map, the Emitters tab
+        # table) ever paints/lists it. Airborne gets its identity assigned
+        # inside _register_airborne_emitter instead (below), since that
+        # method is also reached from other airborne-creation paths this
+        # one doesn't cover (pattern-start, Fly-With-SUT).
+        if marker.id is not None and kind is not MarkerKind.EMITTER_AIRBORNE:
+            self._emitter_identity_registry.assign(marker.id, kind)
         self._refresh_markers()
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
@@ -3348,13 +3360,16 @@ class MainWindow(QMainWindow):
     def _register_airborne_emitter(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
     ) -> None:
-        # Assigns this emitter's permanent "E<n>" label/color the instant
+        # Assigns this emitter's permanent "A<n>" label/color the instant
         # it exists, before anything else (the map, the Emitters tab
         # table) ever paints/lists it - see EmitterIdentityRegistry.
         # assign's own docstring for why this is safe to call
         # unconditionally even though nothing about identity assignment
-        # depends on the rest of this method.
-        self._emitter_identity_registry.assign(marker_id)
+        # depends on the rest of this method. This is the one place every
+        # airborne-creation path (_on_emitter_added, pattern-start,
+        # Fly-With-SUT, and the move/edit re-registration path) funnels
+        # through, so it's the single spot that needs to assign it.
+        self._emitter_identity_registry.assign(marker_id, MarkerKind.EMITTER_AIRBORNE)
         slot = self._next_airborne_slot
         # The last _REPLAY_RESERVED_SLOT_COUNT slots are reserved for
         # session replay's own ghosts (both the main aircraft's and

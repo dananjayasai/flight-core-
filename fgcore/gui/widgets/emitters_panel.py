@@ -945,9 +945,9 @@ class EmittersPanel(QWidget):
                 if self._identity_registry is not None and marker.id is not None
                 else None
             )
-            # "#" column: the persistent "E<n>" identity badge for an
-            # airborne emitter with one assigned, a plain 1-based row
-            # number for everything else.
+            # "#" column: the persistent per-kind identity badge
+            # ("A1"/"S1"/"M1"/"SH1"/...) for an emitter with one assigned,
+            # a plain 1-based row number for anything without one.
             set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
             set_cell(self._table, row, 1, marker.kind.display_name)
             set_cell(self._table, row, 2, marker.name)

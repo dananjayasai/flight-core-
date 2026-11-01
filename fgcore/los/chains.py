@@ -16,8 +16,8 @@ _GAP_LABEL = "GAP"
 @dataclass
 class ChainEvent:
     """marker_id: None for the synthetic GAP interval (see record_tick's
-    own docstring). label: "E1"/"E2"/... for an airborne emitter, a
-    plain MapMarker.name for a static/marine/ship one, or "GAP".
+    own docstring). label: the emitter's per-kind identity ("A1"/"S1"/
+    "M1"/"SH1"/..., see fgcore.mapping.emitter_identity) or "GAP".
     started_at/ended_at: wall-clock time.time() values (matching
     MainWindow._last_sut_sample_received_at's own convention, NOT
     time.monotonic()) - ended_at is None while the interval is still

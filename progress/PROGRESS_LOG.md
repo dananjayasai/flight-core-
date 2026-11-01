@@ -7,6 +7,126 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-01 (session 97) - Per-kind emitter identity (A/S/M/SH) + number reuse; kicked off the Live/Simulation Mode roadmap's remaining pieces
+
+**User request (verbatim, bundled into one large message):** a "Live
+Mode" vs "Simulation Mode" split (Simulation Mode able to create
+scenarios, starting the SUT wherever clicked on the map instead of a
+takeoff sequence), a scenario-creation window showing placed emitters in
+a property tree with drag-and-drop, loading scenarios including STK
+files, a full professional GUI/color redesign, dropping non-India map
+data, fixing "the zoom," sharper tiles for Karnataka, a bug where
+removing then re-adding an emitter leaves its number "stuck," and
+per-kind label prefixes ("A1, A2... for airborne and likewise for other
+emitters").
+
+**Backup taken first:** annotated git tag `backup-2026-11-01-pre-sim-
+mode` at the commit just before this session's work (`c633207f`) - `git
+reset --hard backup-2026-11-01-pre-sim-mode` rolls back to right before
+any of this.
+
+**Found: this already has a roadmap.** `docs/superpowers/specs/
+2026-10-18-scenario-save-load-design.md` documents a 5-part "Live/
+Simulation Mode roadmap" - sub-project 1 (Scenario Save/Load) already
+shipped (`fgcore/mapping/scenario.py`). The other four, in the roadmap's
+own order: body masking, map drag-and-drop + tree Object Browser,
+expanded pattern library, built-in scenario templates. The user's new
+ask lines up closely with sub-project 3 (drag-and-drop + tree browser),
+plus several things not in that roadmap at all (a formal mode split,
+no-takeoff scenario starts, STK import, a visual redesign, map data
+trimming). Decomposed and clarified with the user via AskUserQuestion
+before touching anything (per this project's brainstorming-skill
+discipline for architectural-scale asks):
+- Live/Simulation Mode: two explicit modes, confirmed.
+- No-takeoff scenario start (teleport to the clicked point): confirmed
+  for BOTH modes, not simulation-only.
+- STK files: the user described `.sc` as STK's real scenario format -
+  internal/proprietary, normally only read/written through the STK
+  application or its own API (PySTK), not hand-parseable from a spec.
+  **Deferred** - not attempted this session; would need either a real
+  sample file or STK API access to build against, neither of which
+  exists yet.
+- Map cleanup: confirmed all of - drop the `world` region option, prune
+  already-downloaded non-India tiles, clamp the zoom range, fetch
+  sharper Karnataka tiles - plus two more reports folded in below.
+These four items (mode split, no-takeoff start, scenario-creation
+UI/property-tree/drag-and-drop, full GUI redesign) are NOT done yet -
+each is its own architectural-scale piece needing its own brainstorm/
+spec/plan before implementation, flagged to the user as separate future
+sessions rather than rushed into this one.
+
+**What WAS done this session - the two concrete, bounded reports:**
+
+**1. The "stuck at E2" report was investigated (systematic-debugging),
+root-caused, and NOT found to be a bug** - `fgcore/mapping/
+emitter_identity.py`'s `EmitterIdentityRegistry` deliberately never
+reused a freed number, by design, specifically so a label could never
+refer to two different physical emitters within one session. Asked the
+user whether to still change it; they asked for a design that fixes
+both the "feels stuck" complaint AND preserves the original safety
+concern. Found one: every place that actually PERSISTS a label
+(`pattern_events.source_name`, the Chain Log Excel export) already
+snapshots the label string at the moment it's written, keyed alongside
+the emitter's own permanent, never-reused `marker_id` - and
+`export_excel`'s own per-emitter sheet naming already has a working
+marker-id-qualified collision fallback for the case where two groups
+would otherwise want the same display name. Reusing the lowest freed
+number for the *live* display therefore can't corrupt any already-
+written historical record. Implemented: `release()` now returns a freed
+index to a per-kind min-heap; `assign()` drains the lowest freed index
+before incrementing, so remove-then-re-add gets the same number back.
+
+**2. Per-kind identity, generalized from airborne-only to every emitter
+kind** (the user's "likewise for other emitters also same you do" ask),
+with the user's chosen prefixes: Airborne=**A**, Static=**S**,
+Marine=**M**, Ship=**SH** (airborne's old "E1"/"E2" scheme renamed to
+"A1"/"A2" in the process). Each kind numbers independently - adding a
+static emitter never skips a number because airborne emitters already
+exist. `EmitterIdentityRegistry.assign`/`EmitterIdentity` now take/carry
+a `kind` (needed so `release()` returns a freed index to the RIGHT
+kind's pool). `MainWindow._on_emitter_added` now assigns an identity for
+every non-airborne kind right after creating the marker (airborne keeps
+getting it from `_register_airborne_emitter`, the one chokepoint shared
+by all three ways an airborne emitter can be created - plain add,
+pattern-start, Fly-With-SUT - so moving the call there instead would
+have silently broken the other two paths; caught by actually grepping
+every caller rather than assuming the one call site I first touched was
+the only one). `_on_marker_remove_requested` now releases the identity
+unconditionally (it used to live inside the airborne-only `if state is
+not None` branch, which is exactly why static/marine/ship never freed
+anything before). `map_view.py`'s per-marker color/label and the map
+legend were already written generically enough (`identity.color_rgb if
+identity is not None else ...`) that loosening one `is_airborne` gate and
+turning the legend's single airborne section into one section per
+present kind was the only drawing-side change needed - confirmed via a
+real `.grab()` paintEvent, not just reasoning about the code.
+
+**Not yet visually confirmed live** - same caveat as every other
+detection/visual-identity feature in this log. **Please check once:**
+place a mix of static/marine/ship/airborne emitters, confirm each gets
+its own color and a label with the right prefix (not all "E" anymore),
+remove one and add a same-kind replacement, and confirm it gets the
+removed one's number back rather than climbing to a new one.
+
+**Verification:** real throwaway scripts (deleted after use) - per-kind
+independent numbering, idempotent re-assign, release-then-reuse-lowest,
+clear() resetting everything; a real `MainWindow` add/remove/re-add
+round trip through the actual GUI handlers confirming a static emitter's
+identity is correctly released (it never was before) and reused; a real
+`MapView.grab()` paintEvent with all four kinds present and identities
+assigned, confirming the loosened color gate and the per-kind legend
+don't raise. `py_compile` clean on every touched file.
+
+**Map data / zoom / "3 layers" reports - not yet started.** Flagged for
+the next piece of this session's work: dropping the `world` region
+option from `scripts/fetch_map_tiles.py`, pruning non-India tiles already
+on disk (`fgcore/data/tile_cache` alone is 2.3 GB; `tile_cache_standard`/
+`tile_cache_terrain` not yet measured), clamping the map's zoom range, a
+Karnataka high-zoom tile preset, and a bug check across the existing
+three tile layers (imagery/standard/terrain) the user asked for.
+
+---
+
 ## 2026-11-01 (session 96) - RWR Scope window rebuilt into an actual radar-style plot
 
 **User request (verbatim):** "rwr scope can u change to an actually radar

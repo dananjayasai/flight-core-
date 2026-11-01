@@ -1468,11 +1468,12 @@ class MapView(QWidget):
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue
-            # An airborne emitter with an assigned identity paints in its
-            # own stable color, matching its own trail/pattern preview -
-            # every other marker kind uses one shared color per kind.
-            is_airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
-            identity = self._identity_registry.get(marker.id) if is_airborne and self._identity_registry is not None else None
+            # Any emitter (any kind) with an assigned identity paints in
+            # its own stable per-kind color, matching an airborne one's
+            # own trail/pattern preview - a waypoint/destination/airport
+            # (no identity ever assigned for those) uses the one shared
+            # color per kind instead.
+            identity = self._identity_registry.get(marker.id) if self._identity_registry is not None else None
             color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[marker.kind]
 
             if marker.kind.is_emitter and marker.range_km:
@@ -1496,9 +1497,9 @@ class MapView(QWidget):
             if marker.kind is MarkerKind.AIRPORT and self._zoom < _AIRPORT_LABEL_MIN_ZOOM:
                 continue
             painter.setPen(QPen(QColor(230, 230, 230)))
-            # "E<n> <name>" for an identified airborne emitter, so identity
-            # doesn't rely on color alone - just the name for everything
-            # else.
+            # "<label> <name>" (e.g. "A1 Bandit") for any emitter with an
+            # assigned identity, so identity doesn't rely on color alone -
+            # just the name for a waypoint/destination/airport.
             label = f"{identity.label} {marker.name}" if identity is not None else marker.name
             painter.drawText(pos + QPointF(9, 4), label)
 
@@ -1582,15 +1583,24 @@ class MapView(QWidget):
         painter.drawLine(QPointF(east.x() - 6, east.y() + 4), east)
         painter.drawText(QPointF(east.x() + 4, east.y() + 4), "E")
 
+    # Fixed display order for the per-kind legend sections below -
+    # matches the Add Emitter dialog's own kind order.
+    _LEGEND_EMITTER_KINDS = (
+        MarkerKind.EMITTER_AIRBORNE, MarkerKind.EMITTER_STATIC,
+        MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP,
+    )
+
     def _paint_legend(self, painter: QPainter) -> None:
-        """Dynamic map legend listing each airborne emitter's identity,
-        the main aircraft, and the path styles - fixed screen-space
-        overlay, top-right, drawn last so it's never hidden underneath the
-        map/markers. Skipped entirely (no emitters, no aircraft, nothing
-        to explain) rather than showing an empty box - see this method's
-        own early-return below."""
-        airborne = [m for m in self._markers if m.kind is MarkerKind.EMITTER_AIRBORNE]
-        if not airborne and not self._has_aircraft:
+        """Dynamic map legend listing every emitter's identity (grouped
+        into one section per kind), the main aircraft, and the path
+        styles - fixed screen-space overlay, top-right, drawn last so
+        it's never hidden underneath the map/markers. Skipped entirely
+        (no emitters, no aircraft, nothing to explain) rather than
+        showing an empty box - see this method's own early-return below."""
+        emitters_by_kind = {
+            kind: [m for m in self._markers if m.kind is kind] for kind in self._LEGEND_EMITTER_KINDS
+        }
+        if not any(emitters_by_kind.values()) and not self._has_aircraft:
             return
 
         font = QFont()
@@ -1599,12 +1609,14 @@ class MapView(QWidget):
         header_font.setBold(True)
 
         rows: list[tuple[str, QColor, bool]] = []  # (text, color, is_header)
-        if airborne:
-            rows.append(("AIRBORNE EMITTERS", QColor(200, 210, 225), True))
-            for marker in airborne:
+        for kind, markers in emitters_by_kind.items():
+            if not markers:
+                continue
+            rows.append((f"{kind.display_name.upper()}S", QColor(200, 210, 225), True))
+            for marker in markers:
                 identity = self._identity_registry.get(marker.id) if self._identity_registry is not None else None
-                color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[MarkerKind.EMITTER_AIRBORNE]
-                label = identity.label if identity is not None else "E?"
+                color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[kind]
+                label = identity.label if identity is not None else "?"
                 rows.append((f"{label} — {marker.name}", color, False))
         if self._has_aircraft:
             rows.append(("SUT", QColor(200, 210, 225), True))
