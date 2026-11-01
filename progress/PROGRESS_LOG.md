@@ -24,7 +24,13 @@ India - a real, justified "hi-res for Karnataka" improvement for
 standard/terrain (previously capped at 10 everywhere) without guessing
 an arbitrarily deeper number or re-downloading what satellite already
 had (the fetch script skips already-cached tiles, so imagery's own run
-mostly reported "already cached").
+mostly reported "already cached"). **Finished**: imagery 10 new (6,149
+already cached), standard 5,740 new (419 already cached), terrain 5,740
+new (419 already cached). Spot-checked afterward (x-directory counts per
+zoom level, same method that caught the earlier whole-world leftover
+bug) - all three layers' new tiles grow narrowly with zoom as expected
+for one state's bbox, not the full-width pattern a whole-world fetch
+would leave.
 
 **A real discovery before writing any new code**: the "no takeoff,
 start the scenario from a clicked point" capability the user asked for
