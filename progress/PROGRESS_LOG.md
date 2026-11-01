@@ -7,6 +7,83 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-01 (session 98) - Live/Simulation Mode toggle + "Start Scenario Here" teleport (first build slice)
+
+**User request (verbatim):** "let the india map be and only karnatak hi
+res for all the layers and start with the build one by one so you can
+fix them at the same time as u go building them" - i.e. fetch Karnataka
+specifically at higher zoom for all three map layers (not re-fetch India
+itself), and start implementing the remaining Live/Simulation Mode
+roadmap items one at a time rather than all at once.
+
+**Karnataka hi-res fetch (all three layers, zoom 4-12):** ran
+`scripts/fetch_map_tiles.py --region karnataka --min-zoom 4 --max-zoom
+12` for imagery/standard/terrain. Chose 12 (not deeper) because it
+exactly matches the satellite layer's own existing max depth over
+India - a real, justified "hi-res for Karnataka" improvement for
+standard/terrain (previously capped at 10 everywhere) without guessing
+an arbitrarily deeper number or re-downloading what satellite already
+had (the fetch script skips already-cached tiles, so imagery's own run
+mostly reported "already cached").
+
+**A real discovery before writing any new code**: the "no takeoff,
+start the scenario from a clicked point" capability the user asked for
+already exists, shipped, working - `MapPatternParamsDialog`'s "Teleport
+aircraft to start" checkbox (the SUT pattern teleport sub-project, see
+this log's earlier `8989b0ab` entry), reachable via the map's "Fly
+Pattern Here > Main Aircraft (SUT)" submenu, calls
+`AutopilotController.reposition_aircraft` to instantly place the SUT
+airborne wherever the pattern starts. It was just buried in a submenu +
+checkbox, not exposed as a deliberate "mode." This reframed the actual
+gap: not "build teleport-start," but "give it a clear home under a
+Simulation Mode banner, standalone (no pattern required)."
+
+**Built this session:**
+- A **Mode: Live Mode / Simulation Mode** toggle (`MainWindow.
+  _build_mode_toggle_row`), pinned below the connection bar, visible on
+  every tab - `self._app_mode`, default `"live"`. Live Mode is every
+  existing behavior, completely unchanged.
+- **Simulation Mode's first capability**: right-click the map, choose
+  **"Start Scenario Here (Teleport, No Takeoff)"** (only offered when
+  the mode is active - `MapView.set_simulation_mode_active`/
+  `_simulation_mode_active`, gating a new top-of-menu action in
+  `contextMenuEvent`). A new `MapView.simulation_start_requested(lat,
+  lon)` signal, relayed through `MapPanel` the same way
+  `pattern_context_requested` already is, reaches `MainWindow.
+  _on_simulation_start_requested`, which opens a small new
+  `SimulationStartDialog` (altitude/heading/speed - same "ask right
+  when it's needed, construction split from .exec()" pattern as
+  `AddEmitterDialog`/`MapPatternParamsDialog`) and calls the exact same
+  `reposition_aircraft` the pattern-teleport checkbox uses - genuinely
+  the same primitive, not a reimplementation, standalone so a scenario
+  can start from a point with no pattern attached at all. Requires
+  FlightGear connected either way (this app has no flight physics of
+  its own) - "no takeoff" means no manual positioning/taxi/runway roll,
+  not "no FlightGear."
+
+**Verification:** real offscreen `MainWindow()` construction - toggling
+the mode buttons both directions and confirming `_app_mode`/the map
+view's internal flag track correctly; calling
+`_on_simulation_start_requested` with no FlightGear connection
+(confirms the "Connect to FlightGear first" guard, no crash); then with
+a fake autopilot stub and `SimulationStartDialog.exec` monkeypatched to
+auto-accept known values (this project's established way to test a
+dialog-driven flow without a live Qt event loop), confirming
+`reposition_aircraft` is actually called with exactly the clicked lat/
+lon and the dialog's altitude/heading/speed. `py_compile` clean on
+every touched file.
+
+**Not yet visually confirmed live** - same caveat as every other
+feature in this log. **Please check once:** switch to Simulation Mode,
+right-click anywhere on the map, confirm "Start Scenario Here" appears
+(and doesn't in Live Mode), fill in the dialog, and confirm the real
+aircraft actually teleports there in FlightGear with no takeoff needed.
+
+**Still to come** (next build slices, not started): the emitter
+property-tree/drag-and-drop window, and the GUI visual redesign.
+
+---
+
 ## 2026-11-01 (session 97) - Per-kind emitter identity (A/S/M/SH) + number reuse; kicked off the Live/Simulation Mode roadmap's remaining pieces
 
 **User request (verbatim, bundled into one large message):** a "Live

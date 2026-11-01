@@ -32,6 +32,29 @@ Logging/Replay history is untouched, only the map's own markers reset. If
 you want a map layout to persist across restarts, there isn't a way to do
 that right now - it's an intentional trade for always starting clean.
 
+## Live Mode / Simulation Mode (session 97, first slice)
+
+A **Mode: Live Mode / Simulation Mode** toggle sits right below the
+connection bar, visible on every tab. **Live Mode** is this app's
+existing behavior, completely unchanged - connect, fly manually or via
+the autopilot, add emitters as you go.
+
+**Simulation Mode** adds one thing so far: right-click the map and
+choose **Start Scenario Here** (only offered in this mode) to set the
+SUT's starting altitude/heading/speed and teleport it there instantly -
+no takeoff, no taxiing, no manual positioning first. This is the exact
+same teleport mechanism the existing "Fly Pattern Here > Main Aircraft
+(SUT)" submenu's own "Teleport aircraft to start" checkbox already
+uses - it still needs FlightGear connected (this app has no flight
+physics of its own), it just skips the manual takeoff/positioning step
+before a scenario begins. Works for any kind of scenario afterward -
+add emitters, start a pattern, or just fly manually from that point.
+
+Still to come in later sessions (not built yet): a window showing every
+placed emitter in a property tree with drag-and-drop, and a visual
+redesign. This toggle and "Start Scenario Here" are the foundation they
+build on.
+
 ## Five tabs, not one long screen
 
 - **Flight** - FlightGear status plus the full 2D map (or FlightGear's own

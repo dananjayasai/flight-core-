@@ -89,6 +89,7 @@ from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.rwr_scope_panel import RadarBlip, RwrScopePanel
+from fgcore.gui.widgets.simulation_start_dialog import SimulationStartDialog
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
@@ -1016,6 +1017,12 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher = FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
         self._property_tree_panel = PropertyTreePanel()
+        # "live" (default) or "simulation" - see _build_mode_toggle_row.
+        # Set directly here, not left to _on_app_mode_toggled's first
+        # call, since the Live Mode button starts checked before its
+        # button group's buttonToggled signal is even connected (same
+        # ordering note as the View toggle buttons above).
+        self._app_mode = "live"
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
@@ -1348,6 +1355,7 @@ class MainWindow(QMainWindow):
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
         self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
         self._map_panel.scenario_load_requested.connect(self._on_scenario_load_requested)
+        self._map_panel.simulation_start_requested.connect(self._on_simulation_start_requested)
         self._map_panel.set_scenarios_dir(str(SCENARIOS_DIR))
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
@@ -1511,8 +1519,53 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(self._connection_bar, stretch=0)
+        layout.addWidget(self._build_mode_toggle_row(), stretch=0)
         layout.addWidget(tabs, stretch=1)
         return central
+
+    def _build_mode_toggle_row(self) -> QWidget:
+        """Live Mode / Simulation Mode - pinned above the tabs, same as
+        the connection bar, since which mode is active matters regardless
+        of which tab is showing. Live Mode is this app's existing
+        behavior, unchanged. Simulation Mode's only current effect is
+        enabling the map's "Start Scenario Here" right-click action (see
+        MapView.simulation_start_requested) - a thin front door onto
+        machinery that already exists (AutopilotController.
+        reposition_aircraft, the same primitive the "Fly Pattern Here"
+        teleport checkbox already uses) rather than a parallel engine.
+        More Simulation-Mode-only UI (the emitter property tree/drag-and-
+        drop) lands in later sessions; this toggle is the foundation they
+        attach to."""
+        self._live_mode_button = QPushButton("Live Mode")
+        self._live_mode_button.setCheckable(True)
+        self._live_mode_button.setChecked(True)
+        self._simulation_mode_button = QPushButton("Simulation Mode")
+        self._simulation_mode_button.setCheckable(True)
+        mode_group = QButtonGroup(self)
+        mode_group.setExclusive(True)
+        mode_group.addButton(self._live_mode_button)
+        mode_group.addButton(self._simulation_mode_button)
+        mode_group.buttonToggled.connect(self._on_app_mode_toggled)
+
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.addWidget(QLabel("Mode:"))
+        row_layout.addWidget(self._live_mode_button)
+        row_layout.addWidget(self._simulation_mode_button)
+        row_layout.addStretch(1)
+        return row
+
+    def _on_app_mode_toggled(self, button, checked: bool) -> None:
+        if not checked:
+            return
+        self._app_mode = "simulation" if button is self._simulation_mode_button else "live"
+        self._map_panel.set_simulation_mode_active(self._app_mode == "simulation")
+        self.statusBar().showMessage(
+            "Simulation Mode: right-click the map and choose \"Start Scenario Here\" to begin "
+            "without a takeoff." if self._app_mode == "simulation" else "Live Mode.",
+            6000,
+        )
 
     def _build_flight_tab(self) -> QWidget:
         # Map and the embedded FlightGear view can't both be visible at
@@ -3564,6 +3617,29 @@ class MainWindow(QMainWindow):
         # Durable start/stop record (see database.py's pattern_events
         # table docstring).
         self._logger.log_pattern_event(time.time(), marker.id, marker.name, kind_label, dims_text, "started")
+
+    def _on_simulation_start_requested(self, lat: float, lon: float) -> None:
+        """Simulation Mode's "Start Scenario Here" map action (see
+        MapView.simulation_start_requested) - asks for altitude/heading/
+        speed via SimulationStartDialog, then teleports the SUT straight
+        there via the exact same AutopilotController.reposition_aircraft
+        primitive _on_pattern_fly_with_sut_requested's own teleport
+        checkbox already drives below, just standalone (no pattern
+        attached) so a scenario can start from a clicked point without
+        a takeoff, whether or not a pattern gets added afterward."""
+        if self._autopilot is None:
+            self.statusBar().showMessage("Connect to FlightGear first.", 6000)
+            return
+        dialog = SimulationStartDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._on_clear_target()
+        self._autopilot.reposition_aircraft(
+            lat, lon, dialog.altitude_ft(), dialog.heading_deg(), dialog.speed_kt()
+        )
+        self.statusBar().showMessage(
+            f"Scenario started at {lat:.5f}, {lon:.5f} - aircraft teleported, no takeoff needed.", 8000
+        )
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
         """The main-aircraft equivalent of _on_pattern_start_requested

@@ -105,6 +105,9 @@ class MapPanel(QWidget):
     # MainWindow._on_scenario_save_requested.
     scenario_save_requested = Signal(str)  # scenario name, as typed
     scenario_load_requested = Signal(str)  # absolute path to the chosen .json file
+    # "Start Scenario Here" (Simulation Mode only) - passed straight
+    # through from MapView, see that signal's own docstring.
+    simulation_start_requested = Signal(float, float)  # lat, lon
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -134,6 +137,7 @@ class MapPanel(QWidget):
         self.map_view.emitter_waypoint_context_requested.connect(self.emitter_waypoint_context_requested)
         self.map_view.sut_pattern_stop_requested.connect(self.sut_pattern_stop_requested)
         self.map_view.emitter_pattern_stop_requested.connect(self.emitter_pattern_stop_requested)
+        self.map_view.simulation_start_requested.connect(self.simulation_start_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         self._hover_label = QLabel("lat --, lon --")
@@ -493,6 +497,9 @@ class MapPanel(QWidget):
 
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
+
+    def set_simulation_mode_active(self, active: bool) -> None:
+        self.map_view.set_simulation_mode_active(active)
 
     def set_layer_tile_cache_dir(self, layer: str, path: str | None) -> None:
         self.map_view.set_layer_tile_cache_dir(layer, path)
