@@ -1,113 +1,232 @@
-"""RwrScopePanel - a circular, cockpit-style RWR (Radar Warning Receiver)
-scope: 8 pie-slice wedges around a center aircraft glyph, nose-up
-(heading-relative - this widget never reads the SUT's actual compass
-heading, since fgcore.los.antenna_array's octant_index is already
-heading-relative). Shows only the SUT-RWR direction from sub-project B2
-(fgcore.los.rwr) - whether the SUT's own antenna array currently detects
-an emitter, and in which of its 8 octants. "Emitter RWR" (an emitter
-detecting the SUT) has no scope of its own - it stays a table column on
-the Emitters tab, since it's a different aircraft's own instrument for
-every different emitter, not a single glanceable dial. See
-docs/superpowers/specs/2026-09-30-rwr-scope-widget-design.md.
+"""RwrScopePanel - a circular, plan-position radar-style scope centered
+on the SUT: every placed emitter is plotted at its real compass bearing
+and slant range (nose-up, heading-relative), with concentric range rings
+and a dropdown to change how far out the scope reaches (up to 640 km).
+No rotating sweep line and no detection filtering - if an emitter is
+within the selected range, it's shown, the way a real radar's plan-
+position indicator just shows what's out there rather than simulating a
+particular receiver's detection physics.
+
+This replaces the earlier passive-RWR-only display from sub-project B3
+(docs/superpowers/specs/2026-09-30-rwr-scope-widget-design.md), which
+only showed the SUT's own 8-antenna array's binary yes/no detection per
+octant via fgcore.los.antenna_array/fgcore.los.rwr. That passive-RWR
+engine is untouched and still real - it still drives the Emitters tab's
+SUT RWR/Emitter RWR columns - it simply no longer has a scope of its
+own; this window shows true emitter positions instead, which is what was
+actually asked for.
 
 Plain QPainter rendering (paintEvent), matching
 fgcore/gui/widgets/map_view.py's own approach - no QtWebEngine, no
-compositor of its own, nothing to fight the way the 3D view's Chromium
-backend did.
+compositor of its own, nothing to fight the way the removed 3D view's
+Chromium backend did.
 """
 
 import math
+from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QToolTip, QVBoxLayout, QWidget
 
-from fgcore.los.antenna_array import NUM_OCTANTS, octant_is_dorsal, resolve_octant
+from fgcore.mapping.models import MarkerKind
 
-_OCTANT_WIDTH_DEG = 360.0 / NUM_OCTANTS
+# Classic radar doubling-range-ring presets, capped at the 640 km the
+# user asked for as the widest useful scope range for this app's scale
+# of scenario (beyond that, terrain/radio-horizon limits make most
+# emitters unreachable anyway).
+RANGE_PRESETS_KM: tuple[float, ...] = (10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0)
+DEFAULT_RANGE_KM = 80.0
+
+_NUM_RANGE_RINGS = 4
+
+_KIND_COLOR = {
+    MarkerKind.EMITTER_AIRBORNE: QColor(235, 90, 70),
+    MarkerKind.EMITTER_STATIC: QColor(90, 170, 235),
+    MarkerKind.EMITTER_MARINE: QColor(90, 220, 140),
+    MarkerKind.EMITTER_SHIP: QColor(220, 190, 70),
+}
+_DEFAULT_BLIP_COLOR = QColor(200, 200, 200)
 
 
-class RwrScopePanel(QWidget):
-    _DORSAL_COLOR = QColor(60, 90, 130)
-    _VENTRAL_COLOR = QColor(55, 55, 60)
-    _ACTIVE_COLOR = QColor(220, 60, 50)
-    _BORDER_COLOR = QColor(210, 210, 210)
+@dataclass
+class RadarBlip:
+    """One emitter's position as seen from the SUT, for this scope.
+    azimuth_deg is a true compass bearing (0 = north, clockwise) FROM
+    THE SUT TO the emitter - MainWindow._update_los_readings computes
+    this itself rather than reusing AccessReading.azimuth_deg, because
+    that field's direction convention flips depending on which LOS check
+    produced it (SUT-to-emitter for the airborne straight-line check,
+    emitter-to-SUT for the ground/marine/ship AzElMask check - see
+    fgcore/los/engine.py's check_access_straight_line vs.
+    check_access_from_mask) - a single independently-computed bearing
+    avoids that mismatch entirely instead of branching on emitter kind
+    here too."""
+
+    azimuth_deg: float
+    range_km: float
+    label: str
+    kind: MarkerKind
+
+
+class _RadarCanvas(QWidget):
+    """The actual circular plot (range rings + blips), split out from
+    RwrScopePanel so the range dropdown above it gets its own row in the
+    layout instead of competing with this widget's own paintEvent rect."""
+
+    _RING_COLOR = QColor(70, 100, 80)
+    _BACKGROUND_COLOR = QColor(12, 26, 18)
     _CENTER_COLOR = QColor(235, 235, 235)
+    _LABEL_COLOR = QColor(175, 200, 180)
+    _NOSE_COLOR = QColor(90, 120, 95)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.setMinimumSize(160, 160)
-        self._octant_labels: dict[int, list[str]] = {}
+        self._blips: dict[int, RadarBlip] = {}
+        self._range_km = DEFAULT_RANGE_KM
 
-    def set_active_octants(self, octant_labels: dict[int, list[str]]) -> None:
-        """octant_labels maps octant_index (0-7) -> the emitter label(s)
-        (e.g. ["E1", "E3"], from EmitterIdentityRegistry) currently
-        SUT-RWR-detected in that octant. An octant missing from this dict
-        means no detection there right now. Called once per tick from
-        MainWindow, the same way EmittersPanel.refresh() already is -
-        replaces whatever was there before rather than merging."""
-        self._octant_labels = octant_labels
+    def set_blips(self, blips: dict[int, RadarBlip]) -> None:
+        self._blips = blips
         self.update()
 
-    def _wedge_color(self, octant_index: int) -> QColor:
-        if octant_index in self._octant_labels:
-            return self._ACTIVE_COLOR
-        return self._DORSAL_COLOR if octant_is_dorsal(octant_index) else self._VENTRAL_COLOR
+    def set_range_km(self, range_km: float) -> None:
+        self._range_km = range_km
+        self.update()
 
     def _geometry(self) -> tuple[QPointF, float]:
         """Center point and ring radius for the widget's CURRENT size -
-        shared by paintEvent and the hover-geometry methods below so the
-        two never compute the circle differently."""
+        shared by paintEvent and the hover hit-test below so the two
+        never compute the circle differently."""
         side = min(self.width(), self.height())
-        radius = side / 2.0 - 8.0
+        radius = side / 2.0 - 10.0
         center = QPointF(self.width() / 2.0, self.height() / 2.0)
         return center, max(radius, 1.0)
 
-    def _octant_at_point(self, pos: QPoint) -> int | None:
-        """Which octant (if any) contains pos, in this widget's own
-        coordinates. Compass-style: 0 degrees is straight up (the nose),
-        increasing clockwise - matching antenna_coverage()'s own
-        convention exactly. Delegates the actual binning to
-        fgcore.los.antenna_array.resolve_octant (heading=0, since this
-        widget's own frame IS the nose-relative frame) instead of
-        reimplementing the same round-to-nearest-octant formula, so the
-        two can never silently drift apart."""
-        center, radius = self._geometry()
-        dx = pos.x() - center.x()
-        dy = pos.y() - center.y()
-        distance = math.hypot(dx, dy)
-        if distance > radius:
+    def _blip_point(self, center: QPointF, radius: float, blip: "RadarBlip") -> QPointF | None:
+        """Pixel position for one blip, or None if it's beyond the
+        currently selected range - dropped entirely (off-scope) rather
+        than clamped to the ring's edge, which would misleadingly show a
+        far emitter as if it were just outside the max range."""
+        if self._range_km <= 0 or blip.range_km > self._range_km:
             return None
-        compass_angle_deg = math.degrees(math.atan2(dx, -dy)) % 360.0
-        return resolve_octant(0.0, compass_angle_deg)
+        scale = radius * (blip.range_km / self._range_km)
+        angle_rad = math.radians(blip.azimuth_deg)
+        return QPointF(
+            center.x() + scale * math.sin(angle_rad),
+            center.y() - scale * math.cos(angle_rad),
+        )
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         center, radius = self._geometry()
-        rect = QPointF(center.x() - radius, center.y() - radius)
-        pen = QPen(self._BORDER_COLOR)
-        pen.setWidth(1)
-        painter.setPen(pen)
-        for octant_index in range(NUM_OCTANTS):
-            start_angle_deg = 112.5 - octant_index * _OCTANT_WIDTH_DEG
-            painter.setBrush(self._wedge_color(octant_index))
-            painter.drawPie(
-                int(rect.x()), int(rect.y()), int(radius * 2), int(radius * 2),
-                round(start_angle_deg * 16), round(-_OCTANT_WIDTH_DEG * 16),
-            )
-        painter.setBrush(self._CENTER_COLOR)
+
         painter.setPen(Qt.PenStyle.NoPen)
-        center_radius = max(radius * 0.08, 3.0)
+        painter.setBrush(self._BACKGROUND_COLOR)
+        painter.drawEllipse(center, radius, radius)
+
+        ring_pen = QPen(self._RING_COLOR)
+        ring_pen.setWidth(1)
+        painter.setPen(ring_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for ring in range(1, _NUM_RANGE_RINGS + 1):
+            ring_radius = radius * ring / _NUM_RANGE_RINGS
+            painter.drawEllipse(center, ring_radius, ring_radius)
+
+        nose_pen = QPen(self._NOSE_COLOR)
+        nose_pen.setWidth(1)
+        painter.setPen(nose_pen)
+        painter.drawLine(center, QPointF(center.x(), center.y() - radius))
+
+        painter.setPen(self._LABEL_COLOR)
+        for ring in range(1, _NUM_RANGE_RINGS + 1):
+            ring_radius = radius * ring / _NUM_RANGE_RINGS
+            ring_range_km = self._range_km * ring / _NUM_RANGE_RINGS
+            painter.drawText(QPointF(center.x() + 3, center.y() - ring_radius - 2), f"{ring_range_km:.0f}")
+
+        for blip in self._blips.values():
+            point = self._blip_point(center, radius, blip)
+            if point is None:
+                continue
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_KIND_COLOR.get(blip.kind, _DEFAULT_BLIP_COLOR))
+            painter.drawEllipse(point, 4.0, 4.0)
+            painter.setPen(self._LABEL_COLOR)
+            painter.drawText(QPointF(point.x() + 5, point.y() - 5), blip.label)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._CENTER_COLOR)
+        center_radius = max(radius * 0.05, 3.0)
         painter.drawEllipse(center, center_radius, center_radius)
         painter.end()
 
     def mouseMoveEvent(self, event) -> None:
-        octant_index = self._octant_at_point(event.position().toPoint())
-        labels = self._octant_labels.get(octant_index) if octant_index is not None else None
-        if labels:
-            QToolTip.showText(event.globalPosition().toPoint(), ", ".join(labels), self)
+        center, radius = self._geometry()
+        pos = event.position()
+        hit_text = None
+        for blip in self._blips.values():
+            point = self._blip_point(center, radius, blip)
+            if point is None:
+                continue
+            if math.hypot(pos.x() - point.x(), pos.y() - point.y()) <= 6.0:
+                hit_text = f"{blip.label} - {blip.range_km:.1f} km"
+                break
+        if hit_text:
+            QToolTip.showText(event.globalPosition().toPoint(), hit_text, self)
         else:
             QToolTip.hideText()
         super().mouseMoveEvent(event)
+
+
+class RwrScopePanel(QWidget):
+    """Range dropdown + the _RadarCanvas plot underneath it. MainWindow
+    only ever talks to this outer widget (set_blips/set_range_km), the
+    same way it always has - the split into a separate canvas widget is
+    an internal detail."""
+
+    def __init__(self, parent=None, on_range_changed=None):
+        super().__init__(parent)
+        self._on_range_changed = on_range_changed
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Range:"))
+        self._range_combo = QComboBox()
+        for preset_km in RANGE_PRESETS_KM:
+            self._range_combo.addItem(f"{preset_km:.0f} km", preset_km)
+        self._range_combo.setCurrentIndex(RANGE_PRESETS_KM.index(DEFAULT_RANGE_KM))
+        self._range_combo.currentIndexChanged.connect(self._on_combo_changed)
+        controls.addWidget(self._range_combo)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self._canvas = _RadarCanvas()
+        layout.addWidget(self._canvas, stretch=1)
+
+    def set_blips(self, blips: dict[int, RadarBlip]) -> None:
+        """Called once per telemetry tick from MainWindow - replaces
+        whatever was there before rather than merging, same convention
+        as the dock/float toggle's other per-tick panel updates."""
+        self._canvas.set_blips(blips)
+
+    def set_range_km(self, range_km: float) -> None:
+        """Programmatic set (MainWindow restoring a persisted setting at
+        startup) - updates the dropdown to match without re-firing
+        on_range_changed, since this is MainWindow telling the widget
+        its own prior state back, not a new user choice."""
+        self._range_combo.blockSignals(True)
+        if range_km in RANGE_PRESETS_KM:
+            self._range_combo.setCurrentIndex(RANGE_PRESETS_KM.index(range_km))
+        self._range_combo.blockSignals(False)
+        self._canvas.set_range_km(range_km)
+
+    def _on_combo_changed(self, _index: int) -> None:
+        range_km = self._range_combo.currentData()
+        self._canvas.set_range_km(range_km)
+        if self._on_range_changed is not None:
+            self._on_range_changed(range_km)

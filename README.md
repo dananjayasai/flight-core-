@@ -203,13 +203,13 @@ via the **Emitters** tab:
   airframe (alternating top-mounted/belly-mounted coverage, each with its
   own blind cone) - **SUT RWR** is whether the SUT's own array currently
   hears a given emitter; **Emitter RWR** is the reverse.
-- **RWR Scope window**: a small circular display, opening alongside the
-  Map window, that visualizes **SUT RWR** the way a real
-  cockpit RWR instrument does - 8 wedges around a center aircraft glyph,
-  nose always up, each wedge shaded by whether that direction is a top-
-  or belly-mounted antenna, lighting up when a threat is currently
-  detected from that direction. Hover a lit wedge to see which emitter(s)
-  it is.
+- **RWR Scope window**: a small circular, plan-position radar-style
+  display, opening alongside the Map window, that plots every placed
+  emitter at its real compass bearing and slant range from the SUT
+  (nose-up), with concentric range rings - no rotating sweep, no
+  detection filtering, just real positions. A dropdown above the scope
+  sets how far out it reaches, from 10 km up to 640 km. Hover a blip to
+  see which emitter it is and its exact range.
 
 See `PROGRESS_LOG.md` and `HOW_TO_USE.md` for the full build history and
 detailed usage notes on all three.

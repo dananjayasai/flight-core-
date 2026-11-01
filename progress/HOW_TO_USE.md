@@ -829,26 +829,23 @@ the SUT, and the planned-pattern-vs-actual-trail line styles.
     directly overhead/underneath), and confirm both new columns show
     **Yes** at close range and flip to **No** once you fly far enough
     away or the antenna geometry puts it in a blind octant.
-  **RWR Scope window** (session 78 - sub-project B3, the last piece of
-  the three-part RWR decomposition): a small circular display, like a
-  cockpit Radar Warning Receiver indicator, opens as its own window
-  alongside Map (see the dock/float window notes above). 8
-  wedges around a center aircraft dot, nose always pointing up (it's
-  heading-relative, so it turns with you automatically). Each wedge's
-  shading shows whether that direction is covered by a top-mounted or
-  belly-mounted antenna; a wedge lights up bright red only while **SUT
-  RWR** (above) is currently **Yes** for an emitter in that direction -
-  hover a lit wedge to see which emitter(s) ("E1", "E2", ...) are there.
-  Shows only the **SUT RWR** direction (your own aircraft's instrument) -
-  **Emitter RWR** has no scope of its own, since that's a different
-  aircraft's own receiver for every different emitter; it stays a table
-  column. **Not yet visually confirmed live** - same caveat as SUT
-  RWR/Emitter RWR above. **Please check once:** with an airborne emitter
-  detected (per the check above), confirm a wedge actually lights up on
-  the scope in roughly the right direction, and confirm it turns back off
-  once the emitter flies out of range or out of view - a wedge that stays
-  lit after the emitter is gone was a real bug found and fixed this
-  session, worth specifically watching for.
+  **RWR Scope window** (session 78 - sub-project B3 of the three-part
+  RWR decomposition; redone in session 96 into an actual radar-style
+  plot - see `PROGRESS_LOG.md`): a small circular display opens as its
+  own window alongside Map (see the dock/float window notes above).
+  Every placed emitter is plotted as a colored dot at its real compass
+  bearing and slant range from the SUT, nose always pointing up (it's
+  heading-relative, so it turns with you automatically), inside
+  concentric range rings labeled with their distance. No rotating sweep
+  line, and no detection filtering - an emitter shows up the moment it's
+  within the currently selected range, regardless of SUT RWR/Detection %/
+  EOIR %. A **Range** dropdown above the scope picks how far out it
+  reaches - 10/20/40/80/160/320/640 km presets, remembered across
+  restarts. Hover a dot to see which emitter it is and its exact range.
+  This no longer shows the earlier 8-wedge passive-antenna display - that
+  underlying SUT RWR/Emitter RWR physics (above) is unchanged and still
+  real, it just doesn't have its own scope anymore; only the Emitters tab
+  columns show it now.
   **EOIR %** (session 80 - first of three follow-on sub-projects, see
   `PROGRESS_LOG.md`): a new column, for **airborne emitters only** (same
   "--" rule as SUT RWR/Emitter RWR for Static/Marine/Ship). Yet another

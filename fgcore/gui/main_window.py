@@ -88,7 +88,7 @@ from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
-from fgcore.gui.widgets.rwr_scope_panel import RwrScopePanel
+from fgcore.gui.widgets.rwr_scope_panel import RadarBlip, RwrScopePanel
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
@@ -1141,7 +1141,10 @@ class MainWindow(QMainWindow):
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
         self._eoir_by_marker_id: dict[int, float | None] = {}
-        self._sut_rwr_octant_by_marker_id: dict[int, int] = {}
+        # One RadarBlip per emitter marker (true bearing/range from the
+        # SUT), rebuilt fresh every _update_los_readings tick - feeds the
+        # RWR Scope window's radar-style plot (see rwr_scope_panel.py).
+        self._radar_blips_by_marker_id: dict[int, RadarBlip] = {}
         # Coverage Figures of Merit (see docs/superpowers/specs/
         # 2026-10-07-coverage-figures-of-merit-design.md) - a live,
         # manually start/stop/reset-controlled stat, not persisted.
@@ -1578,7 +1581,8 @@ class MainWindow(QMainWindow):
         # larger rewrite. Only Map and RWR Scope remain on this same
         # dock/float mechanism.
         self._map_dockable = _DockablePanel("Map", self._map_panel, self._on_panel_toggle)
-        self._rwr_scope_panel = RwrScopePanel()
+        self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
+        self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
 
         self._map_float_window = _FloatingPanelWindow()
@@ -1588,7 +1592,7 @@ class MainWindow(QMainWindow):
         self._rwr_scope_float_window = _FloatingPanelWindow()
         self._rwr_scope_float_window.setWindowTitle("FlightCore - RWR Scope")
         self._rwr_scope_float_window.content_layout().addWidget(self._rwr_scope_dockable)
-        self._rwr_scope_float_window.resize(260, 260)
+        self._rwr_scope_float_window.resize(260, 300)
 
         self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
             self._map_dockable: self._map_float_window,
@@ -1855,7 +1859,8 @@ class MainWindow(QMainWindow):
         self._sut_rwr_by_marker_id.clear()
         self._emitter_rwr_by_marker_id.clear()
         self._eoir_by_marker_id.clear()
-        self._sut_rwr_octant_by_marker_id.clear()
+        self._radar_blips_by_marker_id.clear()
+        self._rwr_scope_panel.set_blips({})
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
         # session.
@@ -1913,7 +1918,7 @@ class MainWindow(QMainWindow):
                 self._emitter_rwr_by_marker_id,
                 self._eoir_by_marker_id,
             )
-        self._rwr_scope_panel.set_active_octants(self._build_rwr_octant_labels())
+        self._rwr_scope_panel.set_blips(self._radar_blips_by_marker_id)
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
@@ -2978,20 +2983,10 @@ class MainWindow(QMainWindow):
         rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
         return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
 
-    def _build_rwr_octant_labels(self) -> dict[int, list[str]]:
-        """Groups self._sut_rwr_octant_by_marker_id (Task 1) by octant,
-        resolving each marker id to its EmitterIdentityRegistry label -
-        exactly what RwrScopePanel.set_active_octants expects. A marker
-        with no assigned identity yet (shouldn't happen for anything with
-        a real RWR detection, since identity is assigned on creation, but
-        handled defensively) is skipped rather than crashing."""
-        octant_labels: dict[int, list[str]] = {}
-        for marker_id, octant_index in self._sut_rwr_octant_by_marker_id.items():
-            identity = self._emitter_identity_registry.get(marker_id)
-            if identity is None:
-                continue
-            octant_labels.setdefault(octant_index, []).append(identity.label)
-        return octant_labels
+    def _on_rwr_scope_range_changed(self, range_km: float) -> None:
+        """RwrScopePanel's range dropdown - persisted so the chosen scope
+        range survives a restart."""
+        self._settings_store.set_rwr_scope_range_km(range_km)
 
     def _label_for_marker(self, marker_id: int) -> str:
         """"E1"/"E2"/... for an airborne emitter (via the shared
@@ -3095,6 +3090,11 @@ class MainWindow(QMainWindow):
             sut_height_m = self._last_aircraft_altitude_ft * 0.3048
             sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
             sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
+            # Rebuilt from scratch every tick (not merged) - every current
+            # marker in self._emitter_markers gets exactly one entry below,
+            # so a removed marker naturally drops out with no separate
+            # cleanup needed, unlike the old octant-based dict this replaced.
+            radar_blips: dict[int, RadarBlip] = {}
             for marker in self._emitter_markers:
                 if marker.id is None:
                     continue
@@ -3114,10 +3114,6 @@ class MainWindow(QMainWindow):
                             lat, lon, height_m, emitter_radar_preset, elevation_grid,
                         )
                         self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
-                        if sut_rwr_result.detected:
-                            self._sut_rwr_octant_by_marker_id[marker.id] = sut_rwr_result.octant_index
-                        else:
-                            self._sut_rwr_octant_by_marker_id.pop(marker.id, None)
                     if sut_radar_preset is not None:
                         emitter_rwr_result = check_rwr_detection(
                             lat, lon, height_m, emitter_heading_deg,
@@ -3142,6 +3138,16 @@ class MainWindow(QMainWindow):
                 )
                 reading.detection_probability = detection_prob
                 self._sut_detection_by_marker_id[marker.id] = detection_prob
+                # True SUT-to-emitter bearing, computed independently of
+                # reading.azimuth_deg (see RadarBlip's own docstring for
+                # why that field can't be reused directly here).
+                radar_blips[marker.id] = RadarBlip(
+                    azimuth_deg=initial_bearing_deg(sut_lat, sut_lon, lat, lon),
+                    range_km=reading.slant_range_km,
+                    label=self._label_for_marker(marker.id),
+                    kind=marker.kind,
+                )
+            self._radar_blips_by_marker_id = radar_blips
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the three mechanisms

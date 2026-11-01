@@ -7,6 +7,87 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-01 (session 96) - RWR Scope window rebuilt into an actual radar-style plot
+
+**User request (verbatim):** "rwr scope can u change to an actually radar
+we dont need sweep and everything but should be able to show all emitters
+we should be able to set upto 640km make changable and give options for
+that", then "make it work like an actual radar".
+
+**What changed:** `fgcore/gui/widgets/rwr_scope_panel.py` was rewritten.
+The old display was an 8-pie-slice wedge indicator showing only **SUT
+RWR** (whether the SUT's own passive antenna array currently hears a
+given emitter's transmission, and in which octant) - a yes/no per
+direction, not a position. The new display is a plan-position radar
+plot: every placed emitter (airborne/static/marine/ship, all of them,
+not just ones currently RWR-detected) is drawn as a colored dot at its
+real compass bearing and slant range from the SUT, nose-up, inside
+concentric range rings. No rotating sweep line (explicitly not asked
+for). A new **Range** dropdown above the scope (10/20/40/80/160/320/640
+km presets) sets how far out it reaches, persisted via a new
+`AppSettingsStore.get/set_rwr_scope_range_km` (default 80 km) so the
+choice survives a restart. An emitter beyond the selected range is
+simply not drawn (off-scope), not clamped to the ring's edge.
+
+**Underlying physics, untouched:** the passive-RWR engine
+(`fgcore.los.antenna_array`, `fgcore.los.rwr`) and the Emitters tab's
+**SUT RWR**/**Emitter RWR** columns are completely unchanged - they're a
+different, real, still-shipped feature. Only the scope *window* stopped
+visualizing that one specific mechanism; `MainWindow._sut_rwr_by_marker_id`
+(the actual yes/no values) is still populated and still feeds those
+columns. The wedge/octant-specific tracking this scope used to need
+(`_sut_rwr_octant_by_marker_id`, `_build_rwr_octant_labels`,
+`RwrScopePanel.set_active_octants`) was deleted outright - it had no
+other consumer.
+
+**New data path:** `MainWindow._update_los_readings` already computes an
+`AccessReading` (azimuth/slant range) for every emitter marker each tick,
+for both the airborne-vs-SUT straight-line check and the ground/marine/
+ship AzElMask check - this already ran for every placed emitter
+regardless of detection status, so no new LOS computation was needed. A
+new `RadarBlip` dataclass (`fgcore/gui/widgets/rwr_scope_panel.py`) is
+built per marker from that same tick, added to a `MainWindow.
+_radar_blips_by_marker_id` dict rebuilt fresh every tick, and pushed to
+the scope from `_on_sample` (10 Hz) the same way the old octant dict was.
+
+**A real bug avoided by reading the code first, not reusing a field
+blindly:** `AccessReading.azimuth_deg` is NOT a consistent "SUT-to-
+emitter" bearing - `check_access_straight_line` (airborne emitters)
+computes it SUT-to-target, but `check_access_from_mask` (ground/marine/
+ship emitters, called as `check_access_from_mask(mask, sut_lat, sut_lon,
+...)`) computes it emitter-to-SUT, the opposite direction, because the
+mask is always the first argument's own position. Reusing that field
+directly for every emitter would have silently placed every ground/
+marine/ship emitter's blip exactly 180 degrees from its true bearing.
+`RadarBlip.azimuth_deg` is instead computed independently via
+`initial_bearing_deg(sut_lat, sut_lon, lat, lon)` for every emitter kind,
+sidestepping the mismatch entirely. Caught and verified via a throwaway
+script before shipping: a ground marker placed SW of a simulated SUT
+came back with a ~221 degree (SW) bearing from the real code path, not
+the ~41 degree (NE) bearing the raw `azimuth_deg` field would have given.
+
+**Verification:** real offscreen construction/tick tests (deleted after
+use, per convention) - `RwrScopePanel` standalone (range dropdown fires
+its callback only on a real user change, not on `set_range_km`'s
+programmatic restore; a blip beyond the selected range is correctly
+dropped, not clamped); a real `MainWindow._update_los_readings()` call
+with one airborne and one static emitter, confirming both produce a
+`RadarBlip` with a plausible bearing/range and that the SW-bearing check
+above passes; confirmed the old octant-specific attributes/methods no
+longer exist on `MainWindow`. `py_compile` clean on all three touched
+files (`rwr_scope_panel.py`, `main_window.py`, `settings_store.py`).
+
+**Not yet visually confirmed live** - same caveat as every other
+detection-UI feature in this log. **Please check once:** place a mix of
+airborne/static emitters at varying ranges, open the RWR Scope window,
+and confirm each one appears as a dot at roughly the right bearing/
+distance for the selected range, that changing the **Range** dropdown
+rescales the rings/dots and persists across an app restart, and that an
+emitter placed beyond the selected range disappears from the scope
+rather than showing at the wrong spot.
+
+---
+
 ## 2026-11-01 (session 95) - Removed the Cesium-based 3D View entirely (offline-first conflict)
 
 User request: "remove 3d view its notr useful for offline use need a

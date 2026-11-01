@@ -37,6 +37,7 @@ _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
 _SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
+_RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
@@ -64,6 +65,11 @@ DEFAULT_SUT_RADAR_PRESET_ID = "Fire-control radar"
 # cross-section) - three different physical properties, three different
 # settings.
 DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID = "Large aircraft"
+
+# fgcore.gui.widgets.rwr_scope_panel.RANGE_PRESETS_KM's own middle-ground
+# preset - the scope's max displayed range until the user picks a
+# different one from its dropdown.
+DEFAULT_RWR_SCOPE_RANGE_KM = 80.0
 
 
 class AppSettingsStore:
@@ -208,6 +214,21 @@ class AppSettingsStore:
 
     def set_sut_rcs_overrides(self, overrides: dict | None) -> None:
         self._set(_SUT_RCS_OVERRIDES_KEY, json.dumps(overrides) if overrides is not None else "")
+
+    def get_rwr_scope_range_km(self) -> float:
+        """Max range (km) the RWR Scope window's radar-style display
+        currently covers - restored at startup so the user's last choice
+        (up to the widget's own 640 km ceiling) sticks across restarts."""
+        raw = self._get(_RWR_SCOPE_RANGE_KM_KEY)
+        if raw is None:
+            return DEFAULT_RWR_SCOPE_RANGE_KM
+        try:
+            return float(raw)
+        except ValueError:
+            return DEFAULT_RWR_SCOPE_RANGE_KM
+
+    def set_rwr_scope_range_km(self, range_km: float) -> None:
+        self._set(_RWR_SCOPE_RANGE_KM_KEY, str(range_km))
 
     # -- generic key/value plumbing --------------------------------------------
 
