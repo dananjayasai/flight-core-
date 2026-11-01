@@ -287,12 +287,19 @@ selected** - a compact transport bar (only live once a session is loaded):
   replay running in the background while looking at something else, or
   compare a live flight against the map without the recorded one
   cluttering it).
-- **Real high-resolution world imagery** (session 13): run
+- **Real high-resolution imagery, India only** (session 13; narrowed to
+  India-only in session 97): run
   `python scripts\fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11`
-  (or `--region world`, or your own `--min-lat`/`--max-lat`/`--min-lon`/
-  `--max-lon` + zoom range) once, with internet - it prints an estimate and
-  asks for confirmation before downloading anything. FlightCore auto-uses
-  the cache (`fgcore/data/tile_cache/`) on startup if present, same
+  (or `--region karnataka` for sharper detail over just that state, or
+  your own `--min-lat`/`--max-lat`/`--min-lon`/`--max-lon` + zoom range)
+  once, with internet - it prints an estimate and asks for confirmation
+  before downloading anything. There's no `--region world` any more -
+  this app only supports India, and a stray whole-world leftover in the
+  satellite cache (zoom 0-7, from before the India-only fetch was the
+  norm) was found and deleted in session 97, which is also what was
+  causing the map to zoom all the way out to the whole planet instead of
+  stopping at India's own edge. FlightCore auto-uses the cache
+  (`fgcore/data/tile_cache/`) on startup if present, same
   zero-configuration pattern as the old India-only image. Missing tiles
   for an area just show blank with a hint to run the script for that
   region - not an error. **Load Map...**/**Clear Map** still let you load
@@ -429,10 +436,16 @@ selected** - a compact transport bar (only live once a session is loaded):
   view, instead of being able to zoom out indefinitely into a shrinking
   island of actual map surrounded by blank space. **Session 92**: the
   same "stop once real content fills the view" treatment now also
-  applies per basemap layer (Satellite/Standard/Terrain, below) - zoom
-  out on Satellite still reaches the whole planet (it was fetched at
-  world scope), but Standard/Terrain (fetched for India only so far)
-  floor out at India's own edge instead of growing blank margin past it.
+  applies per basemap layer (Satellite/Standard/Terrain, below).
+  **Session 97**: Satellite no longer reaches the whole planet either -
+  it was a real bug (a stray whole-world leftover in its tile cache from
+  before the India-only fetch was the norm, not an intentional "world
+  scope" fetch), now deleted, so all three basemap layers consistently
+  floor out at India's own edge. Zoom-IN is now bounded the same way:
+  each layer stops at its own deepest actually-fetched zoom level
+  (Satellite 12, Standard/Terrain 10 as of this session) instead of
+  letting you zoom in 7+ levels past any real tile into a blank "No
+  cached tiles" area.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

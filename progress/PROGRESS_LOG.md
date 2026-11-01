@@ -117,13 +117,70 @@ identity is correctly released (it never was before) and reused; a real
 assigned, confirming the loosened color gate and the per-kind legend
 don't raise. `py_compile` clean on every touched file.
 
-**Map data / zoom / "3 layers" reports - not yet started.** Flagged for
-the next piece of this session's work: dropping the `world` region
-option from `scripts/fetch_map_tiles.py`, pruning non-India tiles already
-on disk (`fgcore/data/tile_cache` alone is 2.3 GB; `tile_cache_standard`/
-`tile_cache_terrain` not yet measured), clamping the map's zoom range, a
-Karnataka high-zoom tile preset, and a bug check across the existing
-three tile layers (imagery/standard/terrain) the user asked for.
+**3. Map data cleanup, zoom clamp, and the "3 layers" bug check - all
+done, and a real root cause found.** Checked all three tile layers
+(`fgcore/data/tile_cache{,_standard,_terrain}/`, imagery/standard/
+terrain) for "non-India" content by directory-scanning each zoom level's
+actual x-tile breadth against the full possible count at that zoom
+(e.g. zoom 8 has 256 possible x-values total; India's own longitude span
+should only ever occupy ~22 of them, ~8.5%):
+- **Standard and terrain were already correct** - every zoom level on
+  both (4 through 10) only ever has the ~8.5% of x-values India's own
+  bbox accounts for. No bug there.
+- **Satellite (imagery) had a real, confirmed bug**: zoom levels 0
+  through 7 had EVERY possible x-directory present - genuine whole-
+  world coverage, not India-only - while zoom 8 and up were correctly
+  India-scoped like the other two layers. This explains the "zoom isn't
+  fixed" complaint directly: `MapView._min_zoom_for_content` (a real,
+  deliberately-designed mechanism from session 61 - scans the active
+  layer's own COARSEST present zoom level for its real content bounds,
+  and uses that as the zoom-out floor) was finding zoom 0's bounds,
+  which genuinely span the globe, and correctly concluding "this layer
+  has no real zoom-out floor" - exactly the behavior session 61 wanted
+  for a layer actually fetched at world scope, just not what anyone
+  wants for an India-only app. Root cause: a leftover from an earlier,
+  wider fetch invocation than the India-scoped one actually used,
+  predating the other two layers' consistently-scoped fetches.
+  - **Fix**: deleted the stray zoom 0-7 directories under
+    `fgcore/data/tile_cache/` (~21,845 files, ~200 MB) - the satellite
+    layer's own coarsest remaining level (8) now has the same correct
+    India-only bounds the other two layers already had, so
+    `_min_zoom_for_content`'s existing, unmodified mechanism now gives a
+    real India-fitted zoom-out floor for every layer, with no code
+    change needed for this half of the fix.
+  - Verified against the REAL on-disk cache (not a synthetic fixture):
+    before the delete, `_layer_content_bounds["satellite"]` really did
+    read back as `{min_lat: -85.05, max_lat: 85.05, ...}`; after, it
+    reads `{min_lat: 5.6, max_lat: 37.7, ...}` and the zoom-out floor
+    moved from the whole-planet minimum to a real value.
+- **New: a zoom-IN ceiling, mirroring the existing zoom-out floor.**
+  `_MAX_ZOOM` was a flat `19.0` regardless of what's actually cached
+  (satellite's own deepest real level is 12; standard/terrain's is 10) -
+  zooming in past real content just showed a "No cached tiles" message
+  rather than being stopped. Added `_scan_layer_max_zoom`/
+  `_layer_max_zoom`/`_max_zoom_for_content`, the exact same pattern as
+  the existing min-zoom mechanism, and wired it into `zoom_by`/
+  `wheelEvent`'s own clamps (background-image mode is unaffected - Qt
+  rescales a static image to any zoom, so there's no real ceiling to
+  enforce there). Verified per-layer independence directly: satellite's
+  ceiling reads 12.0, switching the active layer to standard reads 10.0.
+- **`scripts/fetch_map_tiles.py`**: removed the `world` named region
+  (this app is India-only now; the explicit `--min-lat`/etc. flags still
+  cover a genuine one-off need). Added a `karnataka` named region
+  (matching the scenario save/load design spec's own example bbox:
+  11.5-18.5N, 74.0-78.6E) for fetching sharper, higher-zoom detail over
+  one state specifically without re-fetching all of India at that depth.
+  **Not yet actually run** - estimated ~23,755 tiles / ~1 GB for zoom
+  4-13 over Karnataka alone, a real bandwidth/time/disk commitment the
+  user didn't size themselves when just checking a box for "sharper
+  tiles" - deferred back to the user to confirm a target zoom depth
+  before actually downloading anything that size.
+
+**Verification for this piece:** real scans against the actual on-disk
+tile caches (not fixtures) before and after the delete, confirming the
+bounds/floor/ceiling numbers directly; a real `zoom_by()` call with a
+deliberately-overshooting factor confirming the new ceiling holds in
+practice, not just in the helper function alone. `py_compile` clean.
 
 ---
 

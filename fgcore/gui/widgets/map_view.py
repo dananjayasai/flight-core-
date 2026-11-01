@@ -109,6 +109,20 @@ def _scan_layer_content_bounds(cache_dir: str) -> dict | None:
     lons = (lon_a, lon_b, lon_c, lon_d)
     lats = (lat_a, lat_b, lat_c, lat_d)
     return {"min_lon": min(lons), "max_lon": max(lons), "min_lat": min(lats), "max_lat": max(lats)}
+
+
+def _scan_layer_max_zoom(cache_dir: str) -> int | None:
+    """The FINEST zoom level actually present in a basemap layer's tile
+    cache dir - used as that layer's own zoom-in ceiling (see
+    MapView._max_zoom_for_content). None if the dir has no tiles at all.
+    Past this level every tile is a guaranteed cache miss, so there is
+    nothing to gain by letting the view zoom in any further."""
+    root = Path(cache_dir)
+    try:
+        zoom_levels = [int(p.name) for p in root.iterdir() if p.is_dir() and p.name.isdigit()]
+    except OSError:
+        return None
+    return max(zoom_levels) if zoom_levels else None
 # Cap on how many points _DecimatedTrail ever keeps for one trail
 # (the aircraft's own, or one per airborne emitter) - bounds both memory
 # and draw cost regardless of flight length. See _DecimatedTrail's own
@@ -432,6 +446,14 @@ class MapView(QWidget):
         # ends. None until scanned (or if the cache dir has no tiles at
         # all yet).
         self._layer_content_bounds: dict[str, dict | None] = {"satellite": None, "standard": None, "terrain": None}
+        # The finest zoom level each layer's cache actually has (scanned
+        # alongside _layer_content_bounds) - used as the active layer's
+        # own zoom-in ceiling in _max_zoom_for_content, so zooming in
+        # never goes past where that layer's real tiles stop existing
+        # (past it, every tile is a guaranteed "No cached tiles" miss -
+        # see _paint_tiles). None until scanned, or if the cache dir has
+        # no tiles at all yet.
+        self._layer_max_zoom: dict[str, int | None] = {"satellite": None, "standard": None, "terrain": None}
 
         # Optional second tile set (fgcore/data/label_tile_cache/{z}/{x}/{y}.png,
         # fetched via scripts/fetch_map_tiles.py --layer labels) drawn on top
@@ -498,6 +520,7 @@ class MapView(QWidget):
         self._layer_tile_dirs[layer] = path
         self._layer_tile_pixmap_caches[layer] = {}
         self._layer_content_bounds[layer] = None if path is None else _scan_layer_content_bounds(path)
+        self._layer_max_zoom[layer] = None if path is None else _scan_layer_max_zoom(path)
         if path is not None:
             self._background_pixmap = None
             self._background_bounds = None
@@ -727,15 +750,23 @@ class MapView(QWidget):
         covers a known, fixed rectangle). In tile mode, the ACTIVE
         layer's own real content bounds (see _scan_layer_content_bounds,
         cached in _layer_content_bounds whenever set_layer_tile_cache_dir
-        runs) serve the same role - this still naturally preserves
-        session 61's explicit "no floor, zoom out to the whole planet"
-        decision for a layer that really was fetched at world scope
-        (its own coarsest-level bounds already span the globe, so
+        runs) serve the same role - this gives a layer fetched only for
+        one region (today, all three layers, India-only) a real floor
+        where its tiles actually stop existing, instead of a blank
+        margin growing forever as you keep zooming out.
+
+        Session 61 originally wanted this to also preserve "no floor,
+        zoom out to the whole planet" for a layer fetched at world scope
+        (its coarsest level's own bounds would span the globe, so
         _fit_zoom_for_bounds on them comes out to essentially _MIN_ZOOM
-        anyway), while giving a layer fetched only for one region (e.g.
-        Standard/Terrain, India only so far) a real floor where its
-        tiles actually stop existing, instead of a blank margin growing
-        forever as you keep zooming out.
+        on its own, with no special-casing needed) - moot as of session
+        97, which deleted the satellite layer's own stray whole-world
+        zoom 0-7 tiles (a leftover from an earlier, wider fetch than the
+        India-scoped one actually wanted; this app is India-only now and
+        doesn't offer a "world" fetch option any more either, see
+        scripts/fetch_map_tiles.py). The mechanism itself is unchanged
+        and would still do the right thing if a world-scope cache ever
+        existed again.
 
         Computed fresh on every call (cheap - a handful of floating-point
         ops against already-cached bounds, no I/O) rather than cached
@@ -749,6 +780,22 @@ class MapView(QWidget):
             if bounds is not None:
                 return self._fit_zoom_for_bounds(bounds)
         return _MIN_ZOOM
+
+    def _max_zoom_for_content(self) -> float:
+        """The zoom-in ceiling: never zoom in past the point where the
+        active layer's own real tiles stop existing - past it, every
+        tile is a guaranteed cache miss (see _paint_tiles' own "No cached
+        tiles" message), never more real detail.
+
+        A custom background image has no such ceiling - Qt happily
+        rescales a static image to any zoom, so this only applies in
+        tile mode (see _scan_layer_max_zoom, cached in _layer_max_zoom
+        whenever set_layer_tile_cache_dir runs)."""
+        if self._background_bounds is None and self._tile_mode_active:
+            max_zoom = self._layer_max_zoom.get(self._active_layer)
+            if max_zoom is not None:
+                return float(max_zoom)
+        return _MAX_ZOOM
 
     def reset_view(self) -> None:
         b = self._background_bounds or _NEUTRAL_BOUNDS
@@ -824,7 +871,7 @@ class MapView(QWidget):
         log2, since Mercator's world size scales as 2**zoom."""
         if self._locked:
             return
-        self._zoom = max(self._min_zoom_for_content(), min(_MAX_ZOOM, self._zoom + math.log2(factor)))
+        self._zoom = max(self._min_zoom_for_content(), min(self._max_zoom_for_content(), self._zoom + math.log2(factor)))
         self._invalidate_static()
 
     # -- projection ---------------------------------------------------------
@@ -889,7 +936,7 @@ class MapView(QWidget):
             return
         anchor_lat, anchor_lon = self._to_latlon(event.position())
         factor = 1.15 if event.angleDelta().y() > 0 else (1 / 1.15)
-        self._zoom = max(self._min_zoom_for_content(), min(_MAX_ZOOM, self._zoom + math.log2(factor)))
+        self._zoom = max(self._min_zoom_for_content(), min(self._max_zoom_for_content(), self._zoom + math.log2(factor)))
         self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
         self._invalidate_static()
 

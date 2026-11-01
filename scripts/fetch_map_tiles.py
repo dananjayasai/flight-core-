@@ -36,6 +36,7 @@ Usage:
     python scripts/fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11
     python scripts/fetch_map_tiles.py --min-lat 18.8 --max-lat 19.3 --min-lon 72.7 --max-lon 73.1 --min-zoom 4 --max-zoom 16
     python scripts/fetch_map_tiles.py --region india --min-zoom 4 --max-zoom 11 --layer labels
+    python scripts/fetch_map_tiles.py --region karnataka --min-zoom 4 --max-zoom 14  # sharper detail for one state
 """
 
 import argparse
@@ -93,13 +94,20 @@ LAYERS = {
     },
 }
 
-# "india" matches fgcore/gui/widgets/map_view.py's INDIA_BOUNDS. "world" is
-# genuinely the whole globe (Web Mercator's own +-85.05 deg latitude
-# limit) - the confirmation prompt is what actually keeps that safe to
-# offer, not a scope restriction here.
+# "india" matches fgcore/gui/widgets/map_view.py's INDIA_BOUNDS.
+# "karnataka" is a sharper-detail sub-region within it (same bounds the
+# scenario save/load design spec's own example scenario uses) - meant to
+# be fetched at a HIGHER --max-zoom than the rest of India gets, for
+# closer-in clarity there specifically, not a replacement for the India
+# fetch.
+#
+# Session 97: dropped the former "world" named region (genuinely the
+# whole globe) - this app is India-only now, and the explicit --min-lat/
+# --max-lat/--min-lon/--max-lon flags below still cover any one-off
+# region someone might actually need outside these two shortcuts.
 NAMED_REGIONS = {
     "india": {"min_lat": 6.0, "max_lat": 37.5, "min_lon": 67.5, "max_lon": 98.0},
-    "world": {"min_lat": -85.0, "max_lat": 85.0, "min_lon": -180.0, "max_lon": 180.0},
+    "karnataka": {"min_lat": 11.5, "max_lat": 18.5, "min_lon": 74.0, "max_lon": 78.6},
 }
 
 
