@@ -84,6 +84,16 @@ class ScenarioOptionsTree(QTreeWidget):
             return  # a category root, not a leaf
         if item is self._armed_item:
             self._disarm_current()
+            if isinstance(payload, MarkerKind):
+                self.armed_kind_changed.emit(None)
+            else:
+                kind, _fly_with_sut = payload
+                if kind == "straight_line_run":
+                    self.armed_straight_line_run_changed.emit(None)
+                elif kind == "standoff_orbit":
+                    self.armed_standoff_orbit_changed.emit(None)
+                else:
+                    self.armed_pattern_changed.emit(None, False)
             return
         self._disarm_current()
         self._armed_item = item
