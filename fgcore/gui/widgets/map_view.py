@@ -340,6 +340,13 @@ class MapView(QWidget):
         # touching this field.
         self._armed_emitter_kind: MarkerKind | None = None
 
+        # (kind, fly_with_sut) while a Pattern tree leaf is armed - None
+        # means nothing armed. Mutually exclusive with
+        # _armed_emitter_kind (arming one disarms the other, same single-
+        # "thing you're about to place" rule the tree enforces visually
+        # by unchecking its own other items).
+        self._armed_pattern: tuple[str, bool] | None = None
+
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
         self._markers: list[MapMarker] = []
@@ -989,6 +996,13 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._armed_pattern is not None:
+            lat, lon = self._to_latlon(event.position())
+            kind, fly_with_sut = self._armed_pattern
+            self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
+            self.set_armed_pattern(None)
+            self.armed_kind_consumed.emit()
+            return
         if event.button() == Qt.LeftButton and self._armed_emitter_kind is not None:
             lat, lon = self._to_latlon(event.position())
             self.emitter_context_requested.emit(lat, lon, self._armed_emitter_kind)
@@ -1021,12 +1035,13 @@ class MapView(QWidget):
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape:
-            if self._armed_emitter_kind is not None:
+            if self._armed_emitter_kind is not None or self._armed_pattern is not None:
                 # Escape cancels an armed click-to-place without also
                 # exiting fullscreen (escape_pressed's other consumer) -
                 # the two are different "cancel" scopes and firing both
                 # would be surprising mid-placement.
                 self.set_armed_emitter_kind(None)
+                self.set_armed_pattern(None)
                 self.armed_kind_consumed.emit()
             else:
                 self.escape_pressed.emit()
@@ -1038,7 +1053,22 @@ class MapView(QWidget):
         _armed_emitter_kind's docstring. Called by MapPanel from
         EmitterPalettePanel.armed_kind_changed."""
         self._armed_emitter_kind = kind
-        self.setCursor(Qt.CrossCursor if kind is not None else Qt.ArrowCursor)
+        if kind is not None:
+            self._armed_pattern = None
+        self.setCursor(Qt.CrossCursor if (kind is not None or self._armed_pattern is not None) else Qt.ArrowCursor)
+
+    def set_armed_pattern(self, kind: str | None, fly_with_sut: bool = False) -> None:
+        """Arms/disarms click-to-place for one pattern kind - the tree's
+        equivalent of set_armed_emitter_kind, routed to the exact same
+        pattern_context_requested signal contextMenuEvent's "Fly Pattern
+        Here" submenu already emits, so MainWindow._on_pattern_context_
+        requested needs no changes to handle this new entry point."""
+        self._armed_pattern = (kind, fly_with_sut) if kind is not None else None
+        if kind is not None:
+            self._armed_emitter_kind = None
+            self.setCursor(Qt.CrossCursor)
+        elif self._armed_emitter_kind is None:
+            self.setCursor(Qt.ArrowCursor)
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasFormat(EMITTER_DRAG_MIME_TYPE):
