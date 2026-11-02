@@ -1356,7 +1356,6 @@ from fgcore.autopilot.controller import AutopilotController
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.main_window import DB_PATH, MainWindow
 from fgcore.gui.widgets.map_panel import MapPanel
-from fgcore.gui.widgets.scenario_options_tree import ScenarioOptionsTree
 from fgcore.launcher.flightgear_launcher import (
     DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT, FlightGearLauncher,
 )
@@ -1389,11 +1388,14 @@ class ScenarioSetupWindow(QMainWindow):
         mode_row.addWidget(self._simulation_mode_button)
         mode_row.addStretch(1)
 
-        self._scenario_options_tree = ScenarioOptionsTree()
         self._map_panel = MapPanel()
+        # Task 7 already made MapPanel construct and fully wire its OWN
+        # internal ScenarioOptionsTree (self._map_panel._scenario_options_
+        # tree) - alias to that one rather than constructing a second,
+        # separate, unwired tree here. Only MapPanel goes in the layout.
+        self._scenario_options_tree = self._map_panel._scenario_options_tree
 
         body_row = QHBoxLayout()
-        body_row.addWidget(self._scenario_options_tree, stretch=0)
         body_row.addWidget(self._map_panel, stretch=1)
 
         self._status_label = QLabel("Launching FlightGear...")
@@ -1475,6 +1477,12 @@ class ScenarioSetupWindow(QMainWindow):
                 lat, lon, DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT,
             )
             self._autopilot.set_full_freeze(False)
+            # Deliberately NOT stopped here (unlike _on_live_mode_clicked) -
+            # this connection stays alive so reopening this same setup
+            # window later (Task 10's "Scenario > Setup Window..." menu
+            # action, Simulation Mode only) can re-freeze FlightGear via
+            # the same self._autopilot without a fresh connection. Live
+            # Mode has no reopen path, so stopping there is correct.
         self._open_main_window("simulation")
 
     def _open_main_window(self, mode: str) -> None:
