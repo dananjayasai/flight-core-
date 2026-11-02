@@ -234,6 +234,16 @@ def _airborne_emitter_path(slot: int, field: str) -> str:
 # the whole aircraft, stops consumption without stopping flight - the real
 # "unlimited fuel" cheat every flight sim has.
 FUEL_FREEZE_PATH = "/sim/freeze/fuel"
+# Full simulation pause (position, physics, clock - everything), unlike
+# FUEL_FREEZE_PATH above (one subsystem only) or reposition_aircraft's own
+# transient /sim/freeze/position bracket (held only for the instant of a
+# teleport). Held open for the whole scenario-setup-window lifetime (see
+# docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md) so
+# the aircraft sits still in the air while the user builds a scenario,
+# instead of drifting away on whatever heading it launched at. Confirmed
+# unused anywhere else in this project before adopting it (grepped for
+# "freeze/master" project-wide) - nothing else will fight over this flag.
+FULL_FREEZE_PATH = "/sim/freeze/master"
 _FUEL_TANK_MAX_PROBED = 8  # generous - real GA aircraft have 1-4 tanks
 
 # Disabling all three of these is FlightGear's own documented way to take
@@ -729,6 +739,9 @@ class AutopilotController(QObject):
         self._submit(
             lambda client: client.set(FUEL_FREEZE_PATH, "1" if enabled else "0"), "unlimited_fuel"
         )
+
+    def set_full_freeze(self, frozen: bool) -> None:
+        self._submit(lambda client: client.set(FULL_FREEZE_PATH, frozen), "full_freeze")
 
     def refuel_all_tanks(self) -> None:
         """Tops off every fuel tank the aircraft actually has, to its own
