@@ -958,17 +958,13 @@ _WAYPOINT_MENU_KINDS = (
     ("Destination", MarkerKind.DESTINATION),
 )
 
-# (label, pattern kind) - every kind PATTERN_KIND_TITLES knows about,
-# in a fixed display order (dict iteration order is insertion order, but
-# this stays explicit rather than relying on that implicitly).
-_PATTERN_TREE_KINDS = (
-    ("Circle", "circle"),
-    ("Racetrack", "racetrack"),
-    ("Figure-8", "figure8"),
-    ("Straight-Line Run", "straight_line_run"),  # not a real pattern_kind - see _on_leaf_clicked
-    ("Standoff Orbit", "standoff_orbit"),
-    ("S-Turn", "s_turn"),
-)
+# (label, pattern kind) - every kind PATTERN_KIND_TITLES knows about (so
+# a label change there can't drift out of sync with the tree), in a fixed
+# display order, plus "straight_line_run" which isn't a real pattern_kind
+# at all (see _on_leaf_clicked) so it isn't in PATTERN_KIND_TITLES.
+_PATTERN_TREE_ORDER = ("circle", "racetrack", "figure8", "straight_line_run", "standoff_orbit", "s_turn")
+_PATTERN_TREE_LABELS = {**PATTERN_KIND_TITLES, "straight_line_run": "Straight-Line Run"}
+_PATTERN_TREE_KINDS = tuple((_PATTERN_TREE_LABELS[kind], kind) for kind in _PATTERN_TREE_ORDER)
 
 # Role used on every leaf item to recover what it places - either a
 # MarkerKind (emitter/waypoint leaves) or (pattern_kind: str, fly_with_sut: bool)
