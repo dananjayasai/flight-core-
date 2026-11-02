@@ -883,6 +883,14 @@ class MapView(QWidget):
         self._center_lat, self._center_lon = self._aircraft_pos
         self._invalidate_static()
 
+    def center_latlon(self) -> tuple[float, float]:
+        """Current map center (lat, lon) - used by ScenarioSetupWindow's
+        "Start Scenario" to reposition the aircraft wherever the user has
+        the map centered/panned to. Confirmed by grep (fgcore/gui/widgets/
+        scenario_setup_window.py's Task 9 brief) that no existing accessor
+        already returns this."""
+        return self._center_lat, self._center_lon
+
     def set_locked(self, locked: bool) -> None:
         self._locked = locked
 
