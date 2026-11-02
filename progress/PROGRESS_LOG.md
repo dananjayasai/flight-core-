@@ -124,6 +124,23 @@ Built from a spec plus an 11-task plan (`docs/superpowers/specs/2026-11-02-scena
    - Closed before picking a mode: stops its telnet controller and closes
      MainWindow, which stops the logger and force-stops FlightGear.
    - Closed while reopened: hands the map back and unfreezes.
+8. **The setup window's telnet controller outlived the app** (found in
+   review of the fix above, fixed this session).
+   - The setup window's own `AutopilotController` QThread is kept alive
+     through Start Scenario on purpose, for reopen-and-refreeze.
+   - But nothing ever stopped it when the session really ended, which is
+     closing the main window.
+   - A QThread destroyed while still running aborts the process at exit.
+     The reviewer reproduced this offscreen: exit 127 with the thread
+     alive, 0 once stopped. That likely explains at least some of this
+     project's long-standing "exit 127 after every success line" quirk.
+   - FlightGear itself was always force-stopped correctly, so this was not
+     an orphan-fgfs.exe bug.
+   - **Fix:** `MainWindow.closeEvent` now stops the setup window's
+     controller (and clears it, so it never gets stopped twice). It also
+     hides the setup window in case it was reopened and still on screen,
+     which would otherwise keep the app alive after everything was torn
+     down.
 
 **Verification:** no automated suite in this project, so there were
 throwaway offscreen Qt scripts per task, plus one final whole-flow trace
@@ -149,6 +166,18 @@ none ran). Dialogs were auto-accepted with their defaults so MainWindow's
 - Live Mode unfreezes, then stops the controller, then shows MainWindow
   in "live" with the menu action disabled.
 - Both new X-close paths behave as described in fix 7.
+
+A separate 14-check probe for fix 8 also passed (exit 0):
+- Closing the main window after Start Scenario stops the setup window's
+  controller exactly once.
+- The same holds while the setup window is reopened on screen; it gets
+  hidden too, and no visible windows remain.
+- X-closing the setup window before picking a mode still stops the
+  controller only once.
+- A bare `MainWindow()` still closes cleanly.
+- Every pre-existing `closeEvent` step still runs: MainWindow's own
+  controller, UDP receiver, logger thread, marker store, FlightGear
+  force-stop, floating windows.
 
 **Please check once** (needs your own hands-on FlightGear session -
 none of this is checkable offscreen):
@@ -181,8 +210,8 @@ none of this is checkable offscreen):
    - FlightGear un-pauses.
    - The main window opens already connected (telemetry updating, no
      Connect click).
-   - Opening the map (Flight tab **Map** / **Reopen Map Window**) shows
-     everything from steps 2-3.
+   - The map, docked in the Flight tab by default, shows everything from
+     steps 2-3.
 5. **Scenario > Setup Window...**: confirm the same map and items are
    still there and FlightGear really re-pauses. Then Start Scenario again
    and confirm only one main window exists.
@@ -191,6 +220,9 @@ none of this is checkable offscreen):
 7. Fresh launch, close the setup window with its X before picking a mode:
    confirm FlightCore exits cleanly and no `fgfs.exe` is left running
    (Task Manager's Details tab).
+8. After a normal Simulation session (Start Scenario, then later close
+   the main window), confirm FlightCore exits cleanly, with no crash
+   dialog and no lingering python/fgfs process (fix 8).
 
 **Open gap, not fixed yet: (Fly SUT) tree entries don't work during
 setup.** Found by the same final trace.

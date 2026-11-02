@@ -92,9 +92,10 @@ and a **Start Scenario** button at the bottom.
 - Closing the setup window with its title-bar X **before** picking a
   mode quits FlightCore and stops the FlightGear it launched.
 
-After either mode, the main map still lives in its own window by
-default, same as always - use the Flight tab's **Map** button or
-**Reopen Map Window** if it isn't on screen.
+After either mode, the main map is docked in the main window's Flight
+tab by default (its **Pop Out** button sends it to its own window, and
+the Flight tab's **Map** button brings the map view back if another
+view is showing).
 
 ### The scenario options tree
 

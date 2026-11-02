@@ -5862,6 +5862,26 @@ class MainWindow(QMainWindow):
         self._rwr_scope_float_window.force_close()
         self._object_browser_float_window.force_close()
         self._disconnect()
+        # The ScenarioSetupWindow that opened this window keeps its own
+        # telnet AutopilotController (a QThread) alive after Start
+        # Scenario on purpose, so "Scenario > Setup Window..." can
+        # re-freeze FlightGear through it later (see scenario_setup_
+        # window.py's _on_start_scenario_clicked). Closing this window is
+        # the real end of the session in that flow, so that thread is
+        # stopped here. Left running, the process aborts at exit because a
+        # QThread is destroyed while still running. Set to None so the
+        # setup window's own closeEvent (which can also reach here, via
+        # self.close()) never stops it twice. The setup window is also
+        # hidden (hide, not close, so its closeEvent doesn't call back in
+        # here) in case it was reopened and still on screen. Otherwise Qt
+        # would keep the app running on that one visible window after
+        # this one has already torn everything down. None for a bare
+        # MainWindow() with no setup window (e.g. a test script).
+        if self._setup_window is not None:
+            if self._setup_window._autopilot is not None:
+                self._setup_window._autopilot.stop()
+                self._setup_window._autopilot = None
+            self._setup_window.hide()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
         # lifetime instead of one per call (see its own module docstring)
