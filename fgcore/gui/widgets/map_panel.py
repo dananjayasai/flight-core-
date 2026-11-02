@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
-from fgcore.gui.widgets.emitter_palette_panel import EmitterPalettePanel
 from fgcore.gui.widgets.map_view import MapView
+from fgcore.gui.widgets.scenario_options_tree import ScenarioOptionsTree
 from fgcore.mapping.background import MapBackground
 from fgcore.mapping.geotiff_bounds import read_geographic_bounds
 from fgcore.mapping.models import MapMarker
@@ -152,13 +152,17 @@ class MapPanel(QWidget):
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         # Drag-onto-map / click-to-place alternative to the right-click
-        # "Add Emitter" submenu - see emitter_palette_panel.py's own
-        # module docstring. Both paths end up at the same
-        # _on_emitter_context below, so there's no separate placement
-        # logic to keep in sync.
-        self._emitter_palette_panel = EmitterPalettePanel()
-        self._emitter_palette_panel.armed_kind_changed.connect(self.map_view.set_armed_emitter_kind)
-        self.map_view.armed_kind_consumed.connect(self._emitter_palette_panel.clear_armed)
+        # "Add Emitter"/"Fly Pattern Here" submenus - see
+        # scenario_options_tree.py's own module docstring. All paths end
+        # up at the same _on_emitter_context (or MapView's own pattern/
+        # standoff-orbit/straight-line-run signals) below, so there's no
+        # separate placement logic to keep in sync.
+        self._scenario_options_tree = ScenarioOptionsTree()
+        self._scenario_options_tree.armed_kind_changed.connect(self.map_view.set_armed_emitter_kind)
+        self._scenario_options_tree.armed_pattern_changed.connect(self.map_view.set_armed_pattern)
+        self._scenario_options_tree.armed_standoff_orbit_changed.connect(self.map_view.set_armed_standoff_orbit)
+        self._scenario_options_tree.armed_straight_line_run_changed.connect(self.map_view.set_armed_straight_line_run)
+        self.map_view.armed_kind_consumed.connect(self._scenario_options_tree.clear_armed)
 
         self._hover_label = QLabel("lat --, lon --")
         self._hover_label.setObjectName("hoverReadout")
@@ -318,7 +322,7 @@ class MapPanel(QWidget):
         map_column = QVBoxLayout(self._map_column_widget)
         map_column.setContentsMargins(0, 0, 0, 0)
         map_column.addLayout(map_toolbar)
-        map_column.addWidget(self._emitter_palette_panel)
+        map_column.addWidget(self._scenario_options_tree)
         map_column.addLayout(map_display_toggles)
         map_column.addWidget(self._context_menu_hint)
         map_column.addWidget(self.map_view, stretch=1)
