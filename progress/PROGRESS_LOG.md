@@ -24,7 +24,10 @@ session 98). The user wanted:
 
 Built from a spec plus an 11-task plan (`docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md`,
 `docs/superpowers/plans/2026-11-02-scenario-setup-window.md`), commits
-`6eade98d`..`43b15841` plus this session's final fix commit.
+`6eade98d`..`43b15841`, then three commits from the final whole-flow
+trace (`0e259ef7` MapPanel-borrowing fix, `821f266a` docs, `eeec5a8e`
+thread-cleanup fix), then the final whole-branch review's fix commits
+(see "Final whole-branch review fixes" below).
 
 **What was built:**
 - **`ScenarioSetupWindow`** (`fgcore/gui/widgets/scenario_setup_window.py`),
@@ -58,7 +61,9 @@ Built from a spec plus an 11-task plan (`docs/superpowers/specs/2026-11-02-scena
   Both new kinds are added to `scenario.py`'s allow-list and get Patterns
   tab cards (now five cards: Circle, Racetrack, Figure-8, Standoff Orbit,
   S-Turn).
-- **Auto-launch + freeze + auto-connect:**
+- **Auto-launch + freeze + auto-connect** (as first built - the
+  final review replaced the separate controller and the "Running"
+  trigger, see "Final whole-branch review fixes" below):
   - On open, the setup window launches FlightGear with the persisted
     fgfs.exe/FG_ROOT/TerraSync/airport settings. If those aren't
     configured, it says so and stays usable.
@@ -181,10 +186,15 @@ A separate 14-check probe for fix 8 also passed (exit 0):
 
 **Please check once** (needs your own hands-on FlightGear session -
 none of this is checkable offscreen):
-1. Start FlightCore: confirm FlightGear's own window really appears, the
-   setup window's status reaches "FlightGear: Running", and the sim is
-   really paused (`/sim/freeze/master` reads `true` in FlightGear's
-   property browser, or the aircraft visibly hangs still in the air).
+1. Start FlightCore: confirm FlightGear's own window really appears (and
+   stays visible as its own window during setup), and the setup window's
+   status goes "waiting for it to finish loading..." and then "FlightGear
+   is ready and paused". Confirm the sim is really paused:
+   `/sim/freeze/master` reads `true` in FlightGear's property browser,
+   or the aircraft visibly hangs still in the air. See the freeze-value
+   concern below - this is the check that settles it. Also start
+   FlightGear yourself first, then FlightCore: no second fgfs.exe should
+   appear.
 2. In Simulation Mode, check that the real dialogs appear and accept:
    - Really drag an Emitter leaf onto the map; the Add Emitter dialog
      should appear and be clickable, and accepting it should put the
@@ -203,8 +213,8 @@ none of this is checkable offscreen):
      new airborne emitter really flies the line in FlightGear.
    - After Start Scenario, in the main window, arm "Standoff Orbit (Fly
      SUT)" and click the emitter. Confirm the SUT itself orbits it.
-     (Fly SUT does not work from the setup window yet - see open gap
-     below.)
+     (Since the review fixes, Fly SUT also works in the setup window
+     once FlightGear is ready.)
 4. Click **Start Scenario**. Confirm:
    - The aircraft really jumps to where the map was centered.
    - FlightGear un-pauses.
@@ -224,21 +234,137 @@ none of this is checkable offscreen):
    the main window), confirm FlightCore exits cleanly, with no crash
    dialog and no lingering python/fgfs process (fix 8).
 
-**Open gap, not fixed yet: (Fly SUT) tree entries don't work during
-setup.** Found by the same final trace.
-- `MainWindow._on_pattern_fly_with_sut_requested` refuses when
-  `self._autopilot is None` ("Connect to FlightGear first.").
-- MainWindow only connects at Start Scenario / Live Mode.
-- So arming any "(Fly SUT)" entry in the setup window and clicking the
-  map silently does nothing. The message lands on the still-hidden main
-  window's status bar.
-- The brief's own step 3 ("Standoff Orbit (Fly SUT)" during setup) hits
-  exactly this.
-- Workaround, documented in HOW_TO_USE.md: use the (New Emitter) entries
-  during setup, and Fly SUT from the main window after Start Scenario.
-- A real fix needs a decision, e.g. queue SUT patterns until connect, or
-  bring MainWindow's connection up at "Running" instead of keeping a
-  second setup-only telnet connection.
+### Final whole-branch review fixes
+
+The final whole-branch review (`a727ecea..eeec5a8e`) found 2 Critical
+and 6 Important issues. None of the per-task reviews or the offscreen
+trace could see the two Critical ones, because every stub replaced the
+real launcher/telnet timing. Fixed in one wave:
+
+1. **CRITICAL - the freeze/reposition/unfreeze never reached
+   FlightGear (C1).** `FlightGearLauncher` reports "Running" the instant
+   `QProcess` spawns fgfs.exe, not when FlightGear's telnet server is up
+   (seconds to minutes later). The setup window built its own
+   `AutopilotController` on "Running", and its one-shot connect failed
+   silently.
+2. **CRITICAL - relaunching FlightGear later built a second controller
+   (C2).** The setup window's "Running" handler stayed connected for the
+   app's whole lifetime. A relaunch from the Flight tab built another
+   controller without stopping the first, which can abort the process
+   (the same QThread-destroyed-while-running crash as fix 8 above).
+   - **Fix for both (redesign):** there is now **one**
+     `AutopilotController`, MainWindow's own. The setup window never
+     builds one. It uses `self._main_window._autopilot` for
+     freeze/reposition/unfreeze, guarded for `None`.
+   - Readiness is a real check. An async `QTcpSocket` probe of
+     FlightGear's telnet port, every second, waits for the server's
+     first bytes (FlightGear's banner). A plain TCP connect isn't
+     enough: FlightGear opens the port before it services it, and
+     `TelnetPropertyClient.connect()` only drains the banner for 0.3s,
+     so connecting too early would shift every reply by one. The probe
+     is async because a blocking connect to a closed localhost port on
+     Windows takes 1-2s to be refused, which would freeze the map every
+     second. The wait gives up after 120s.
+   - Once FlightGear answers, `MainWindow.auto_connect()` runs (even
+     though MainWindow is still hidden), then `set_full_freeze(True)`.
+   - This happens at most once per setup window. The setup window's
+     `status_changed` handler is now display-only.
+   - MainWindow's `closeEvent`, and the setup window's own early-exit
+     `closeEvent`, now cancel any pending wait instead of stopping a
+     setup-window controller (there isn't one anymore). MainWindow's
+     `_disconnect()` stops the only controller.
+   - Side effect: **(Fly SUT) entries now work during setup** once
+     FlightGear is ready, which closes most of the open gap this entry
+     used to list.
+3. **The auto-launch was a reduced copy of the Flight tab's Launch
+   (I1).** It skipped the aircraft, custom aircraft folder, chase view,
+   auto-start engine, emitter feed and the TerraSync error handling. It
+   now calls `MainWindow._on_flightgear_launch_requested` itself.
+4. **It could launch a second FlightGear (I2).** The startup probe now
+   runs first. If FlightGear already answers, nothing is launched.
+5. **Waypoint tree leaves went through the emitter path (I3).** They
+   opened the Add Emitter dialog, made an emitter-styled marker and
+   never joined the route. `MapView` now sends `MarkerKind.WAYPOINT`
+   drops/clicks to `waypoint_context_requested`, the right-click "Add
+   Waypoint Here" path (name prompt, `WaypointTargetDialog`, route
+   append and activate, Navigation target). The **Destination** leaf was
+   removed: nothing in the app creates a destination from a map point
+   (the only destination flow is the Route Manager's airport field).
+6. **S-Turn drifted sideways (I5).** The 4-arc cycle `[+s, -2s, +2s, -s]`
+   moved the aircraft 2R(1-cos s) to one side per cycle: a 5.1 deg track
+   error at the defaults (reproduced at 5.06 deg). It's now 3 arcs,
+   `[+s, -2s, +s]`. Hand-worked: with base 0, sweep 30 and R 5 km, the
+   arcs move 2.500/5.000/2.500 km forward and +0.670/0/-0.670 km
+   sideways. Net: 10 km forward, 0 sideways; measured track error now
+   0.03 deg.
+7. **S-Turn's Repeat teleported it back to the start (I4).** Repeat
+   loops back to the literal start point, which is tens of km behind an
+   S-Turn's end. S-Turn no longer offers Repeat (card and dialog), and it
+   defaults to off. **Weave cycles** is how you get more S-Turn.
+8. **FlightGear's window disappeared during setup (I6a).** It was
+   embedded into the still-hidden MainWindow. The embed now waits until
+   MainWindow is actually shown (`showEvent`).
+9. Small fixes:
+   - **M2:** Start Scenario is enabled only with Simulation Mode
+     selected and FlightGear's readiness settled. Clicking it with Live
+     still selected used to silently enter Simulation Mode.
+   - **M1:** Standoff Orbit no longer saves a `target_marker_id`. Marker
+     ids are regenerated each launch, so it could never be resolved;
+     `center_lat`/`center_lon` is what actually works.
+   - **M5:** doc wording fixes.
+   - **M6:** Simulation Mode's status message no longer says how to
+     begin (by then Start Scenario has already started it).
+
+**Verification:** four throwaway scripts (103 counted checks in the three
+Qt scripts, plus the S-Turn assertion script), all exit 0, with no
+fgfs.exe launched (`tasklist` checked before and after):
+- S-Turn: the hand-worked per-arc numbers above, zero drift after each
+  of 4 cycles at base 90, and the old formula's drift reproduced.
+- Widgets: 36 checks covering Repeat, Waypoint routing, the tree, the
+  render-window deferral and M6. Includes a real MainWindow taking a
+  Waypoint tree leaf, via a real mouse event, through `_on_point_added`.
+- Setup-window readiness: 59 checks against a real local TCP server on a
+  free port. Covers a silent port (not ready), a greeting port (ready),
+  already running, early X-close, Live while loading, not configured,
+  FlightGear dying while loading, give-up, a Flight-tab relaunch
+  (still one controller) and reposition-before-unfreeze.
+- Real threads: 8 checks with the real `AutopilotController` and UDP
+  receiver threads against `scripts/simulate_fg.py`. The freeze,
+  reposition and unfreeze writes really reached the telnet server, and
+  the process exited 0.
+
+**Concern needing a decision - the freeze value's spelling.**
+- `set_full_freeze` (Task 3, `controller.py`) passes a Python bool, so
+  FlightGear receives `set /sim/freeze/master True`.
+- As far as I know, FlightGear's property system turns text into a bool
+  as true only for exactly `true` (lowercase) or a non-zero number, so
+  `True` would set the freeze to **false**: no pause.
+- This project's own live session in NOTES.md set these properties to
+  lowercase `true`. `set_unlimited_fuel` already sends `"1"`/`"0"` for
+  exactly this kind of property.
+- The same applies to the existing `/sim/freeze/position` bracket in
+  `_reposition_sut_action` (older code, not from this plan).
+- Not changed here: this fix wave was told not to touch `controller.py`.
+- One-line fix if confirmed: send `"1" if frozen else "0"`.
+- Live check: after "ready and paused", `get /sim/freeze/master` should
+  read `true`.
+
+**Open question for you (I6b), not a bug and not changed:** airborne
+emitter patterns placed during setup start their pattern clock when they
+are placed. FlightGear's pause doesn't stop FlightCore's own pattern
+clocks, so by the time you click Start Scenario, an emitter placed five
+minutes earlier is already five minutes into its pattern. On the map it
+has moved the whole time, even though FlightGear itself was paused.
+Should those clocks instead restart (re-anchor) at Start Scenario, so
+every emitter begins its pattern the moment the scenario starts? Both
+are defensible. Tell me which you want.
+
+**Remaining gap - (Fly SUT) before FlightGear is ready.** Until the
+status line says FlightGear is ready, a (Fly SUT) entry is still
+refused, and the "Connect to FlightGear first" message lands on the
+hidden main window, so nothing on screen says why. Once ready, they
+work. Note that Start Scenario then moves the aircraft to the map's
+center, interrupting a (Fly SUT) pattern started during setup.
 
 Deferred minor items (no behavior effect):
 - The map's tooltip still says "drag an emitter button below onto the
