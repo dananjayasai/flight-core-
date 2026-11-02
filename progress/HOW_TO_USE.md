@@ -490,7 +490,17 @@ selected** - a compact transport bar (only live once a session is loaded):
   each layer stops at its own deepest actually-fetched zoom level
   (Satellite 12, Standard/Terrain 10 as of this session) instead of
   letting you zoom in 7+ levels past any real tile into a blank "No
-  cached tiles" area.
+  cached tiles" area. **Session 98**: Standard/Terrain were fetched
+  deeper (zoom 12) for Karnataka specifically, so their zoom-in ceiling
+  is now 12 everywhere - which on its own would have made the rest of
+  India (zoom 11-12 only exists for Karnataka on those two layers) go
+  blank once zoomed in past 10. Fixed by having the map fall back to the
+  nearest coarser zoom level's tile (cropped and scaled up to fill the
+  gap) wherever the exact zoom wasn't fetched - the same thing every
+  tiled-map viewer does while a sharper tile is still loading, except
+  here it's permanent for areas that were never fetched that deep. Only
+  genuinely unfetched areas (no tile at any zoom level) still show the
+  "No cached tiles" message.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

@@ -7,6 +7,64 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-02 (session 99) - Fixed: India map going blank at higher zoom outside Karnataka
+
+**User report (verbatim):** "fix the india map of diffrent zoom it goes
+blank."
+
+**Root cause:** session 98's Karnataka hi-res fetch gave Standard/
+Terrain real tiles down to zoom 12, but only for Karnataka's own narrow
+bbox - the rest of India on those two layers still only goes to zoom 10.
+`MapView._max_zoom_for_content` scans each layer's deepest zoom
+*directory* that exists at all, with no awareness of WHERE within that
+layer it's actually populated - so it now reports 12 for Standard/
+Terrain (true for Karnataka, not true elsewhere), letting the zoom-in
+ceiling go to 12 everywhere. `_paint_tiles` had no fallback for a missing
+exact-zoom tile - it just left that area unpainted, showing the "No
+cached tiles" message once zoomed in past 10 anywhere outside Karnataka.
+Confirmed via the same x-directory-count method used earlier in this
+project to catch the whole-world leftover bug: `tile_cache_standard`/
+`tile_cache_terrain`'s zoom 11/12 directories are ~28/54 x-dirs wide
+(Karnataka's own width), vs. `tile_cache` (Satellite, which really does
+have full-India zoom 11/12)'s 174/348.
+
+**Fix:** `MapView._tile_with_source_rect` (replaces `_load_tile_pixmap`,
+used only by `_paint_tiles`) - tries the exact (zoom, tile_x, tile_y)
+first, and if missing, walks zoom-1, zoom-2, ... down to 0 for the
+nearest ancestor tile that covers it (standard XYZ ancestry: the tile
+`delta` levels up is `(tile_x >> delta, tile_y >> delta)`), returning
+that ancestor's pixmap plus the specific sub-rect to crop and upscale
+into this tile's slot. This is exactly what Google Maps/Leaflet/every
+other tiled-map viewer shows while a sharper tile is still loading -
+here it's permanent for areas that were never fetched that deep, so
+"blank" only ever happens for areas with genuinely zero coverage at any
+zoom. Memoized per (zoom, tile_x, tile_y) in a new
+`_layer_tile_fallback_caches` dict (cleared alongside the existing
+pixmap cache on `set_layer_tile_cache_dir`), since the ancestor walk
+costs a few stats and the same tile gets re-requested every static-layer
+rebuild while parked at one spot.
+
+**Verification:** a real throwaway test against a fake tile cache
+directory with only a zoom-10 tile - confirmed a zoom-12 descendant
+falls back to the correct cropped sub-rect of that zoom-10 ancestor,
+confirmed a different descendant of the same ancestor maps to a
+different cell, confirmed the fallback result is memoized (identity-
+equal on a second call), confirmed an exact-zoom tile (when later added
+at the same coordinates) wins over the ancestor rather than the fallback
+sticking around stale, and confirmed a tile with zero coverage at every
+zoom level still correctly returns `None`. Also a full offscreen
+`MainWindow()` construction to confirm nothing else broke. `py_compile`
+clean.
+
+**Not yet visually confirmed live** - same caveat as every other feature
+in this log. **Please check once:** on the Standard or Terrain layer,
+zoom in well past where it used to go blank (zoom 11-12) somewhere
+outside Karnataka (e.g. over Delhi or Mumbai) and confirm you now see a
+blurrier-but-present version of the map instead of a blank "No cached
+tiles" message.
+
+---
+
 ## 2026-11-01 (session 98) - Live/Simulation Mode toggle + "Start Scenario Here" teleport (first build slice)
 
 **User request (verbatim):** "let the india map be and only karnatak hi

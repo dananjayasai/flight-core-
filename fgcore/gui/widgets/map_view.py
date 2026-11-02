@@ -466,6 +466,15 @@ class MapView(QWidget):
         self._layer_tile_pixmap_caches: dict[str, dict[tuple[int, int, int], QPixmap | None]] = {
             "satellite": {}, "standard": {}, "terrain": {},
         }
+        # Memoizes _tile_with_source_rect's ancestor search (see its own
+        # docstring) per (zoom, tile_x, tile_y) - a coarser-zoom fallback
+        # walks potentially several directory stats per miss, and the same
+        # tile is re-requested on every static-layer rebuild while panned/
+        # zoomed to the same spot. Cleared alongside the pixmap cache
+        # whenever that layer's cache dir changes.
+        self._layer_tile_fallback_caches: dict[str, dict[tuple[int, int, int], tuple[QPixmap, QRectF] | None]] = {
+            "satellite": {}, "standard": {}, "terrain": {},
+        }
         self._active_layer = "satellite"
         self._tile_mode_active = False
         # The real geographic extent each layer's cache was actually
@@ -549,6 +558,7 @@ class MapView(QWidget):
             raise ValueError(f"unknown map layer {layer!r}")
         self._layer_tile_dirs[layer] = path
         self._layer_tile_pixmap_caches[layer] = {}
+        self._layer_tile_fallback_caches[layer] = {}
         self._layer_content_bounds[layer] = None if path is None else _scan_layer_content_bounds(path)
         self._layer_max_zoom[layer] = None if path is None else _scan_layer_max_zoom(path)
         if path is not None:
@@ -1272,11 +1282,16 @@ class MapView(QWidget):
         """Draws whichever basemap layer is active (see set_map_layer)
         from its own on-disk tile cache (fgcore/data/tile_cache*/, fetched
         offline by scripts/fetch_map_tiles.py) covering the current
-        viewport - missing tiles just leave that area blank (with a hint
-        message if NONE of the visible area has been fetched for THIS
-        layer) rather than erroring, since each layer's cache is expected
-        to only cover whatever area/zoom range the user actually ran the
-        fetch script for. If a label tile cache is also set (--layer
+        viewport. A tile missing at the exact zoom falls back to a
+        coarser ancestor tile, cropped and upscaled (see
+        _tile_with_source_rect) - this is what every tiled-map viewer
+        does while a finer tile is still loading, and here it's what
+        keeps areas with shallower coverage (e.g. all of India outside
+        Karnataka on the standard/terrain layers, fetched only to zoom 10
+        vs. Karnataka's zoom 12) from going blank once zoomed in past
+        their own depth. Only truly unfetched areas (nothing at any zoom
+        from 0 up) show the "no map" hint message below. If a label tile
+        cache is also set (--layer
         labels) AND the satellite layer is active, draws the matching
         place-names/borders tile directly on top of each imagery tile -
         purely cosmetic, so a missing label tile just leaves that one
@@ -1295,15 +1310,16 @@ class MapView(QWidget):
         found_any = False
         for tx in range(x0, x1 + 1):
             for ty in range(y0, y1 + 1):
-                pixmap = self._load_tile_pixmap(zoom, tx, ty)
-                if pixmap is None:
+                hit = self._tile_with_source_rect(zoom, tx, ty)
+                if hit is None:
                     continue
+                pixmap, source_rect = hit
                 found_any = True
                 min_lon, min_lat, max_lon, max_lat = web_mercator.tile_bounds(tx, ty, zoom)
                 top_left = self._to_pixel(max_lat, min_lon)
                 bottom_right = self._to_pixel(min_lat, max_lon)
                 target = QRectF(top_left, bottom_right)
-                painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+                painter.drawPixmap(target, pixmap, source_rect)
 
                 if self._active_layer == "satellite" and self._label_tile_cache_dir is not None:
                     label_pixmap = self._load_label_tile_pixmap(zoom, tx, ty)
@@ -1318,19 +1334,50 @@ class MapView(QWidget):
                 f"Run scripts\\fetch_map_tiles.py --layer {fetch_flag} to download this region.",
             )
 
-    def _load_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
-        # _tile_mode_active only means "at least one of the three layers
-        # has a cache dir" - it says nothing about the SPECIFIC layer
-        # that's currently active, which is exactly what's being read
-        # here. Satellite having tiles fetched does not mean Terrain
-        # does too - an unfetched active layer must behave exactly like
-        # any other missing tile (None, not a crash on Path(None)).
+    def _tile_with_source_rect(self, zoom: int, tile_x: int, tile_y: int) -> tuple[QPixmap, QRectF] | None:
+        """Finds a pixmap to draw for (zoom, tile_x, tile_y) on the active
+        layer, falling back to a coarser zoom level's tile when the exact
+        one wasn't fetched - e.g. Karnataka has standard/terrain tiles
+        down to zoom 12, but the rest of India on those two layers only
+        goes to zoom 10 (see scripts/fetch_map_tiles.py), so without this,
+        zooming in past 10 outside Karnataka painted nothing at all
+        ("goes blank") instead of the coarser imagery every other map
+        viewer (Google Maps, Leaflet, etc.) shows while waiting for finer
+        tiles. Walks zoom, zoom-1, zoom-2, ... down to 0 looking for the
+        ancestor tile that covers this one, then returns the sub-rect of
+        that ancestor's pixmap to crop+upscale into this tile's slot -
+        standard XYZ ancestry: the tile 'delta' levels up is
+        (tile_x >> delta, tile_y >> delta), and this tile occupies the
+        (tile_x % 2**delta, tile_y % 2**delta) cell of its NxN grid of
+        descendants. Memoized per (zoom, tile_x, tile_y) in
+        _layer_tile_fallback_caches - the ancestor walk is only worth
+        doing once per tile per layer, not on every static-layer rebuild.
+        """
+        cache = self._layer_tile_fallback_caches[self._active_layer]
+        key = (zoom, tile_x, tile_y)
+        if key in cache:
+            return cache[key]
         cache_dir = self._layer_tile_dirs[self._active_layer]
-        if cache_dir is None:
-            return None
-        return self._load_cached_pixmap(
-            self._layer_tile_pixmap_caches[self._active_layer], cache_dir, "jpg", zoom, tile_x, tile_y,
-        )
+        result: tuple[QPixmap, QRectF] | None = None
+        if cache_dir is not None:
+            pixmap_cache = self._layer_tile_pixmap_caches[self._active_layer]
+            delta = 0
+            while zoom - delta >= 0:
+                ancestor_zoom = zoom - delta
+                ancestor_x = tile_x >> delta
+                ancestor_y = tile_y >> delta
+                pixmap = self._load_cached_pixmap(pixmap_cache, cache_dir, "jpg", ancestor_zoom, ancestor_x, ancestor_y)
+                if pixmap is not None:
+                    n = 1 << delta
+                    pw, ph = pixmap.width(), pixmap.height()
+                    frac_x = tile_x - (ancestor_x << delta)
+                    frac_y = tile_y - (ancestor_y << delta)
+                    source_rect = QRectF(frac_x * pw / n, frac_y * ph / n, pw / n, ph / n)
+                    result = (pixmap, source_rect)
+                    break
+                delta += 1
+        cache[key] = result
+        return result
 
     def _load_label_tile_pixmap(self, zoom: int, tile_x: int, tile_y: int) -> QPixmap | None:
         return self._load_cached_pixmap(
