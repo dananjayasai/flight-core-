@@ -75,11 +75,6 @@ and a **Start Scenario** button at the bottom.
   - If FlightGear hasn't answered after 2 minutes, FlightCore stops
     waiting and says so. Start Scenario (or Live Mode) still tries to
     connect once more when you click it.
-  - **Known issue being confirmed:** the pause is sent as the text
-    `True`, and FlightGear may only accept lowercase `true`/`1` for this
-    setting. If the aircraft keeps flying instead of hanging still once
-    the status line says "ready and paused", that's this issue (see the
-    progress log's session 102 entry).
   - FlightGear's own window stays a separate window during setup. It
     moves into the main window's Flight tab when the main window opens.
 - **Live Mode**: un-pauses FlightGear and goes straight to the main

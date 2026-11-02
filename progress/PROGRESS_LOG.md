@@ -191,8 +191,8 @@ none of this is checkable offscreen):
    status goes "waiting for it to finish loading..." and then "FlightGear
    is ready and paused". Confirm the sim is really paused:
    `/sim/freeze/master` reads `true` in FlightGear's property browser,
-   or the aircraft visibly hangs still in the air. See the freeze-value
-   concern below - this is the check that settles it. Also start
+   or the aircraft visibly hangs still in the air (this confirms review
+   fix 10 below live). Also start
    FlightGear yourself first, then FlightCore: no second fgfs.exe should
    appear.
 2. In Simulation Mode, check that the real dialogs appear and accept:
@@ -333,21 +333,23 @@ fgfs.exe launched (`tasklist` checked before and after):
   reposition and unfreeze writes really reached the telnet server, and
   the process exited 0.
 
-**Concern needing a decision - the freeze value's spelling.**
-- `set_full_freeze` (Task 3, `controller.py`) passes a Python bool, so
-  FlightGear receives `set /sim/freeze/master True`.
-- As far as I know, FlightGear's property system turns text into a bool
-  as true only for exactly `true` (lowercase) or a non-zero number, so
-  `True` would set the freeze to **false**: no pause.
-- This project's own live session in NOTES.md set these properties to
-  lowercase `true`. `set_unlimited_fuel` already sends `"1"`/`"0"` for
-  exactly this kind of property.
-- The same applies to the existing `/sim/freeze/position` bracket in
-  `_reposition_sut_action` (older code, not from this plan).
-- Not changed here: this fix wave was told not to touch `controller.py`.
-- One-line fix if confirmed: send `"1" if frozen else "0"`.
-- Live check: after "ready and paused", `get /sim/freeze/master` should
-  read `true`.
+10. **The pause was sent as `True`/`False` (found while verifying this
+    wave, fixed).**
+    - `set_full_freeze` (Task 3, `controller.py`) passed a Python bool,
+      and `TelnetPropertyClient.set` formats values with an f-string, so
+      FlightGear received `set /sim/freeze/master True`.
+    - FlightGear turns text into a bool property as true only for exactly
+      `true` or a non-zero number, so `True` would have set the freeze to
+      false: no pause, even with fix 1.
+    - It now sends `"1"`/`"0"`, the same as `set_unlimited_fuel` already
+      does for `/sim/freeze/fuel`. A throwaway check confirmed the wire
+      commands are `set /sim/freeze/master 1` / `... 0`.
+    - **Separate finding, not fixed here:** the older
+      `_reposition_sut_action` (not from this plan) still sends
+      `/sim/freeze/position` as `True`/`False`, so that teleport's freeze
+      bracket probably never engages either.
+    - Live check: after "ready and paused", `get /sim/freeze/master`
+      should read `true`.
 
 **Open question for you (I6b), not a bug and not changed:** airborne
 emitter patterns placed during setup start their pattern clock when they

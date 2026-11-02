@@ -741,7 +741,13 @@ class AutopilotController(QObject):
         )
 
     def set_full_freeze(self, frozen: bool) -> None:
-        self._submit(lambda client: client.set(FULL_FREEZE_PATH, frozen), "full_freeze")
+        # Sent as "1"/"0", same as set_unlimited_fuel above, never as a
+        # Python bool. TelnetPropertyClient.set formats the value with an
+        # f-string, so a bool would go out as "True"/"False". FlightGear
+        # turns text into a bool property as true only for exactly "true"
+        # or a non-zero number, so "True" would set the freeze to false
+        # and FlightGear would never pause.
+        self._submit(lambda client: client.set(FULL_FREEZE_PATH, "1" if frozen else "0"), "full_freeze")
 
     def refuel_all_tanks(self) -> None:
         """Tops off every fuel tank the aircraft actually has, to its own
