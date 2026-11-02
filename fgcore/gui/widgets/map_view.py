@@ -340,13 +340,14 @@ class MapView(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(True)
-        # Set by EmitterPalettePanel's click-to-arm buttons (via
-        # set_armed_emitter_kind) - the next plain left-click places this
-        # kind at the clicked point instead of starting a pan-drag, then
-        # disarms itself (one placement per arm, same as a single drag-
-        # drop). Dragging a palette button onto the map (dropEvent below)
-        # reaches the same emitter_context_requested signal without ever
-        # touching this field.
+        # Set by ScenarioOptionsTree's click-to-arm Emitter/Waypoint leaves
+        # (via set_armed_emitter_kind) - the next plain left-click places
+        # this kind at the clicked point instead of starting a pan-drag,
+        # then disarms itself (one placement per arm, same as a single
+        # drag-drop). Holds an emitter kind or MarkerKind.WAYPOINT; see
+        # _request_marker_kind_placement for where each one goes. Dragging
+        # a leaf onto the map (dropEvent below) goes through that same
+        # helper without ever touching this field.
         self._armed_emitter_kind: MarkerKind | None = None
 
         # (kind, fly_with_sut) while a Pattern tree leaf is armed - None
@@ -1049,7 +1050,7 @@ class MapView(QWidget):
             return
         if event.button() == Qt.LeftButton and self._armed_emitter_kind is not None:
             lat, lon = self._to_latlon(event.position())
-            self.emitter_context_requested.emit(lat, lon, self._armed_emitter_kind)
+            self._request_marker_kind_placement(lat, lon, self._armed_emitter_kind)
             self.set_armed_emitter_kind(None)
             self.armed_kind_consumed.emit()
             return
@@ -1103,9 +1104,9 @@ class MapView(QWidget):
         )
 
     def set_armed_emitter_kind(self, kind: MarkerKind | None) -> None:
-        """Arms/disarms click-to-place for one emitter kind - see
-        _armed_emitter_kind's docstring. Called by MapPanel from
-        EmitterPalettePanel.armed_kind_changed."""
+        """Arms/disarms click-to-place for one emitter kind or
+        MarkerKind.WAYPOINT - see _armed_emitter_kind's docstring. Called
+        by MapPanel from ScenarioOptionsTree.armed_kind_changed."""
         self._armed_emitter_kind = kind
         if kind is not None:
             self._armed_pattern = None
@@ -1177,8 +1178,33 @@ class MapView(QWidget):
         except KeyError:
             return
         lat, lon = self._to_latlon(event.position())
-        self.emitter_context_requested.emit(lat, lon, kind)
+        if not self._request_marker_kind_placement(lat, lon, kind):
+            return
         event.acceptProposedAction()
+
+    def _request_marker_kind_placement(self, lat: float, lon: float, kind: MarkerKind) -> bool:
+        """Shared by the drag-drop (dropEvent) and click-to-arm
+        (mousePressEvent) placement paths. Sends kind down the same signal
+        the matching right-click menu item already uses, so a tree leaf
+        and the right-click menu always place things the same way:
+        - MarkerKind.WAYPOINT -> waypoint_context_requested, the right-
+          click "Add Waypoint Here" path (MapPanel's name prompt, then
+          MainWindow._on_point_added: the altitude/speed dialog, Route
+          Manager append + activate, Navigation target/queue).
+        - an emitter kind (MarkerKind.is_emitter) ->
+          emitter_context_requested, the right-click "Add Emitter" path.
+        Before this split every kind went to emitter_context_requested,
+        so a Waypoint leaf produced an emitter-styled marker that never
+        joined the route. Any other kind (e.g. AIRPORT/DESTINATION, which
+        nothing offers as a placeable leaf) is ignored. Returns whether a
+        signal was sent."""
+        if kind is MarkerKind.WAYPOINT:
+            self.waypoint_context_requested.emit(lat, lon)
+            return True
+        if kind.is_emitter:
+            self.emitter_context_requested.emit(lat, lon, kind)
+            return True
+        return False
 
     def _marker_at(self, pos: QPointF) -> MapMarker | None:
         """Closest marker to pos within _MARKER_HIT_RADIUS_PX, if any -

@@ -75,6 +75,20 @@ PATTERN_KIND_TITLES = {
     "standoff_orbit": "Standoff Orbit", "s_turn": "S-Turn",
 }
 
+# Pattern kinds whose generated path does NOT end where it started, so
+# the generic "Repeat" toggle is not offered for them. Repeat works by
+# flying the whole path, then jumping back to its literal start point and
+# flying it again. That is seamless for Circle/Racetrack/Figure-8/Standoff
+# Orbit, which all end where they began. An S-Turn ends repeat_count
+# weave cycles ahead of its start (see emitters.s_turn_flight_path), so
+# Repeat would teleport the aircraft tens of km back to the start at the
+# end of every run. Its own "Weave cycles" field is how you get more
+# S-Turn. For these kinds _PatternCard hides its Repeat row,
+# MapPatternParamsDialog hides its Repeat checkbox, both always report
+# "repeat": False, and main_window.py's _DEFAULT_PATTERN_PARAMS defaults
+# "repeat" to False.
+NON_REPEATABLE_PATTERN_KINDS = frozenset({"s_turn"})
+
 # (params_key, label, min, max, decimals) per kind - shared by the
 # Patterns tab's own cards AND MapPatternParamsDialog (the map's
 # "Fly Pattern Here" shortcut), so field ranges/precision can't drift
@@ -162,7 +176,14 @@ class _PatternCard(QGroupBox):
         for _key, label, spin in dimension_fields:
             form.addRow(label, spin)
         form.addRow("Speed (kt):", self.speed_spin)
-        form.addRow("Repeat:", self.repeat_spin)
+        # Not added to the form at all for a kind that doesn't end where it
+        # started (see NON_REPEATABLE_PATTERN_KINDS) - its value is set to
+        # 0 and _collect_params reports "repeat": False regardless.
+        if kind in NON_REPEATABLE_PATTERN_KINDS:
+            self.repeat_spin.setValue(0)
+            self.repeat_spin.setEnabled(False)
+        else:
+            form.addRow("Repeat:", self.repeat_spin)
 
         start_btn = QPushButton(f"Start {title} Pattern Here (New Emitter)")
         start_btn.setObjectName("primaryButton")
@@ -203,7 +224,7 @@ class _PatternCard(QGroupBox):
             "center_lon": self.center_lon_spin.value(),
             "altitude_ft": self.altitude_spin.value(),
             "speed_kt": self.speed_spin.value(),
-            "repeat": bool(self.repeat_spin.value()),
+            "repeat": bool(self.repeat_spin.value()) and self._kind not in NON_REPEATABLE_PATTERN_KINDS,
         }
         for key, _label, spin in self._dimension_fields:
             params[key] = spin.value()
@@ -355,6 +376,14 @@ class MapPatternParamsDialog(QDialog):
         self.repeat_checkbox = QCheckBox("Repeat")
         self.repeat_checkbox.setChecked(bool(initial.get("repeat", True)))
         self.repeat_checkbox.setToolTip("Repeat the pattern indefinitely, or fly it once and stop.")
+        # Hidden (never added to the form below) for a kind whose path
+        # doesn't end where it started - see NON_REPEATABLE_PATTERN_KINDS.
+        # Forced unchecked and disabled so dimensions() can only ever
+        # report "repeat": False for it.
+        self._repeat_offered = kind not in NON_REPEATABLE_PATTERN_KINDS
+        if not self._repeat_offered:
+            self.repeat_checkbox.setChecked(False)
+            self.repeat_checkbox.setEnabled(False)
 
         # Only meaningful for the main aircraft (SUT) - a new airborne
         # emitter has no real flight dynamics to teleport in the first
@@ -378,7 +407,8 @@ class MapPatternParamsDialog(QDialog):
             form.addRow(label, spin)
         form.addRow("Height / altitude (ft):", self.altitude_spin)
         form.addRow("Speed (kt):", self.speed_spin)
-        form.addRow("Repeat:", self.repeat_checkbox)
+        if self._repeat_offered:
+            form.addRow("Repeat:", self.repeat_checkbox)
         if self.teleport_checkbox is not None:
             form.addRow("", self.teleport_checkbox)
 
@@ -398,7 +428,7 @@ class MapPatternParamsDialog(QDialog):
             **{key: spin.value() for key, _label, spin in self._dimension_fields},
             "altitude_ft": self.altitude_spin.value(),
             "speed_kt": self.speed_spin.value(),
-            "repeat": self.repeat_checkbox.isChecked(),
+            "repeat": self.repeat_checkbox.isChecked() and self._repeat_offered,
             "teleport": self.teleport_checkbox.isChecked() if self.teleport_checkbox is not None else False,
         }
 

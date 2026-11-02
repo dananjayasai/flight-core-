@@ -20,6 +20,42 @@ __init__'s flightgear_launcher/settings_store params) rather than each
 constructing its own, so there is exactly one running FlightGear process
 and one settings connection, never two independently-launched ones.
 
+One AutopilotController, MainWindow's: this window never builds its own
+telnet controller. Every freeze/reposition/unfreeze goes through
+self._main_window._autopilot, which MainWindow.auto_connect() builds.
+That is None until FlightGear is actually answering, so every use is
+guarded with `is not None`. An earlier version built a second controller
+here as soon as FlightGearLauncher reported "Running". That status fires
+the instant QProcess spawns fgfs.exe, not when FlightGear's telnet server
+is up (seconds to minutes later). So that controller's one-shot connect
+failed silently and the freeze/reposition never reached FlightGear. Its
+status_changed handler also stayed connected for the app's lifetime, so a
+later relaunch from the Flight tab built yet another controller without
+stopping the first.
+
+When FlightGear is "ready": see _start_telnet_probe. A probe connects to
+FlightGear's telnet port and waits for the server to send its first bytes
+(real FlightGear's "Hello, this is the FlightGear property server..."
+banner, or scripts/simulate_fg.py's opening IAC bytes). A TCP connect
+alone isn't enough: FlightGear opens its telnet listen socket during
+subsystem init, before its main loop services it. TelnetPropertyClient.
+connect() only drains the banner for 0.3s, so a client that connected
+then would get the late banner as its first command reply, and every
+reply after that would be off by one. The probe is asynchronous
+(QTcpSocket) because a blocking connect to a closed localhost port on
+Windows takes about 1-2 seconds before it is refused. Polling that every
+second would freeze this window's map for most of the wait. The probe
+runs:
+- once at startup, before launching anything, so an already-running
+  FlightGear (started by hand or by a script) is used instead of
+  launching a second fgfs.exe;
+- then every _READINESS_POLL_INTERVAL_MS after a launch, until it
+  answers or _READINESS_GIVE_UP_SEC passes.
+Once it answers (_on_flightgear_ready): MainWindow.auto_connect(), then
+set_full_freeze(True). This happens at most once per ScenarioSetupWindow
+instance. A later relaunch from the Flight tab goes through MainWindow's
+own, unchanged launch/connect flow.
+
 One MapPanel, borrowed: MainWindow is constructed right here in
 __init__, hidden, and this window shows MainWindow's own MapPanel
 (reparented out of MainWindow's "Map" _DockablePanel) instead of
@@ -39,19 +75,39 @@ main_window/reclaim_map_panel_into_setup_window move the one MapPanel
 back and forth between the two windows.
 """
 
+import time
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
+from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
     QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
 )
 
-from fgcore.autopilot.controller import AutopilotController
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.main_window import DB_PATH, MainWindow
 from fgcore.launcher.flightgear_launcher import (
     DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT, FlightGearLauncher,
 )
 from fgcore.settings_store import AppSettingsStore
+
+# How often the telnet-readiness probe retries after a launch, and when it
+# gives up. 120s rather than a tighter limit: a first FlightGear launch on
+# this project's real setup (TerraSync scenery, a large airport) can take
+# well over a minute before its telnet server starts answering. Giving up
+# isn't fatal: Start Scenario / Live Mode still call auto_connect() once
+# more at hand-off.
+_READINESS_POLL_INTERVAL_MS = 1000
+_READINESS_GIVE_UP_SEC = 120.0
+# How long a probe that got a TCP connection waits for the server's first
+# bytes (see the module docstring's "When FlightGear is ready") before
+# counting that attempt as "not ready yet". Real FlightGear sends its
+# banner immediately once its main loop services the port.
+_PROBE_GREETING_TIMEOUT_MS = 2000
+
+# Statuses FlightGearLauncher.status_changed reports once the process is
+# gone - the readiness wait for that process can never succeed after one.
+_FLIGHTGEAR_GONE_STATUSES = ("Error", "Not Running", "Stopped")
 
 
 class ScenarioSetupWindow(QMainWindow):
@@ -61,7 +117,6 @@ class ScenarioSetupWindow(QMainWindow):
 
         self._flightgear_launcher = FlightGearLauncher(self)
         self._settings_store = AppSettingsStore(DB_PATH)
-        self._autopilot: AutopilotController | None = None
         # Constructed now, hidden (never .show()n until _open_main_window),
         # so its MapPanel - with every placement signal already wired to
         # MainWindow's own handlers - can be borrowed into this window
@@ -69,6 +124,8 @@ class ScenarioSetupWindow(QMainWindow):
         # _open_main_window only shows this same instance, it never
         # constructs another (a second Start Scenario after reopening this
         # window via "Scenario > Setup Window..." just shows it again).
+        # Its self._autopilot is also the app's only AutopilotController -
+        # see this module's "One AutopilotController" docstring section.
         self._main_window = MainWindow(
             flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store, setup_window=self,
         )
@@ -76,6 +133,29 @@ class ScenarioSetupWindow(QMainWindow):
         # closeEvent can tell "handing off to MainWindow" apart from the
         # user closing this window via its title-bar X - see closeEvent.
         self._handing_off = False
+
+        # -- FlightGear readiness state (see _start_telnet_probe) --------
+        # True once the readiness question has an answer: FlightGear
+        # answered (_flightgear_ready also True), or it never will this
+        # time (not configured, didn't start, stopped, or gave up). Start
+        # Scenario needs this AND Simulation Mode - see
+        # _update_start_button_enabled.
+        self._flightgear_settled = False
+        self._flightgear_ready = False
+        # True only during the one startup probe that decides whether
+        # FlightGear is already running (skip launching) or not (launch).
+        self._checking_for_running_flightgear = False
+        # The one probe connection in flight, or None. A poll tick is
+        # skipped while one is still pending, so attempts never overlap.
+        self._probe_socket: QTcpSocket | None = None
+        self._probe_greeting_timer = QTimer(self)
+        self._probe_greeting_timer.setSingleShot(True)
+        self._probe_greeting_timer.setInterval(_PROBE_GREETING_TIMEOUT_MS)
+        self._probe_greeting_timer.timeout.connect(self._on_probe_failed)
+        self._readiness_timer = QTimer(self)
+        self._readiness_timer.setInterval(_READINESS_POLL_INTERVAL_MS)
+        self._readiness_timer.timeout.connect(self._on_readiness_tick)
+        self._readiness_deadline = 0.0
 
         self._live_mode_button = QPushButton("Live Mode")
         self._live_mode_button.setCheckable(True)
@@ -132,7 +212,9 @@ class ScenarioSetupWindow(QMainWindow):
         self._start_button.clicked.connect(self._on_start_scenario_clicked)
 
         self._live_mode_button.clicked.connect(self._on_live_mode_clicked)
-        self._simulation_mode_button.clicked.connect(self._on_simulation_mode_clicked)
+        # toggled (not clicked) so the Start button follows the checked
+        # mode however it changes - see _update_start_button_enabled.
+        self._simulation_mode_button.toggled.connect(self._update_start_button_enabled)
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -147,85 +229,242 @@ class ScenarioSetupWindow(QMainWindow):
         # widget tree (rather than onto a layout with no parent widget yet).
         self.reclaim_map_panel_into_setup_window()
 
+        # Display only - updates the status line and ends a readiness wait
+        # whose FlightGear process has died. It never builds or starts a
+        # controller (see the module docstring's "One AutopilotController").
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
         self._auto_launch_flightgear()
 
-    # -- FlightGear auto-launch + freeze ---------------------------------
+    # -- FlightGear auto-launch, readiness wait, freeze --------------------
 
     def _auto_launch_flightgear(self) -> None:
-        # Exact same four persisted settings MainWindow._on_flightgear_
-        # launch_requested already reads from the real, visible
-        # FlightGearLauncherPanel (whose own fields are themselves just a
-        # read/write mirror of these same AppSettingsStore getters/
-        # setters - see MainWindow.__init__'s fgfs_path_changed/
-        # fg_root_path_changed/terrasync_dir_path_changed wiring) - read
-        # directly here instead of needing a second, hidden
-        # FlightGearLauncherPanel just to get at them.
-        fgfs_path = self._settings_store.get_fgfs_exe_path()
-        fg_root = self._settings_store.get_fg_root_path()
-        terrasync_dir = self._settings_store.get_terrasync_dir_path()
-        airport = self._settings_store.get_default_airport()
+        """Startup: probe once for an already-running FlightGear. The
+        launch decision happens in _on_probe_result once that probe
+        answers."""
+        self._status_label.setText("Checking whether FlightGear is already running...")
+        self._checking_for_running_flightgear = True
+        self._start_telnet_probe()
+
+    def _launch_flightgear_via_main_window(self) -> None:
+        """Launches FlightGear through MainWindow._on_flightgear_launch_
+        requested, the Flight tab's own Launch handler, so the launch is
+        exactly the Flight tab's: aircraft, custom aircraft folder,
+        chase-view config, auto-start engine, emitter feed, TerraSync
+        folder creation with its own error dialog. That panel's fields
+        were filled from AppSettingsStore when MainWindow was built.
+
+        The one check made here first (fgfs.exe/FG_ROOT set and existing,
+        read from that same panel) only decides between launching and the
+        inline "not configured" status line. Without it, an unconfigured
+        first run would get the handler's own warning dialog at startup."""
+        panel = self._main_window._flightgear_launcher_panel
+        fgfs_path = panel.fgfs_path()
+        fg_root = panel.fg_root_path()
         if not fgfs_path or not fg_root or not Path(fgfs_path).is_file() or not Path(fg_root).is_dir():
             self._status_label.setText(
                 "FlightGear isn't configured yet (fgfs.exe/FG_ROOT) - you can still build a scenario "
                 "and launch it later from the Flight tab."
             )
-            self._start_button.setEnabled(True)
+            self._settle_flightgear(ready=False)
             return
-        if terrasync_dir:
-            Path(terrasync_dir).mkdir(parents=True, exist_ok=True)
-        self._flightgear_launcher.launch(fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS)
+        self._main_window._on_flightgear_launch_requested()
+        if not self._flightgear_launcher.is_running:
+            # The handler returned before launching (e.g. it couldn't
+            # create the TerraSync folder, and showed its own error
+            # dialog), or the process failed to start at once.
+            self._status_label.setText(
+                "FlightGear didn't start - you can still build a scenario here, and launch it later "
+                "from the Flight tab."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        self._start_readiness_wait()
+
+    def _start_readiness_wait(self) -> None:
+        self._readiness_deadline = time.monotonic() + _READINESS_GIVE_UP_SEC
+        self._readiness_timer.start()
+        self._status_label.setText("FlightGear is starting - waiting for it to finish loading...")
+
+    def _on_readiness_tick(self) -> None:
+        if time.monotonic() > self._readiness_deadline:
+            self.cancel_flightgear_readiness_wait()
+            self._status_label.setText(
+                f"FlightGear didn't answer on its telnet port within {_READINESS_GIVE_UP_SEC:.0f}s - it may "
+                "still be loading. You can keep building; Start Scenario will try to connect again."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        self._start_telnet_probe()
+
+    def _start_telnet_probe(self) -> None:
+        """One readiness attempt: an async TCP connect to FlightGear's
+        telnet port (DEFAULT_SETTINGS' host/port, the same values the
+        auto-launch passes to FlightGear and MainWindow's connection bar
+        defaults to). Answers through _on_probe_result. See the module
+        docstring's "When FlightGear is ready" for why it waits for the
+        server's first bytes and why it is asynchronous. No-op while an
+        earlier attempt is still pending."""
+        if self._probe_socket is not None:
+            return
+        probe = QTcpSocket(self)
+        probe.connected.connect(self._on_probe_connected)
+        probe.readyRead.connect(self._on_probe_greeting)
+        probe.errorOccurred.connect(self._on_probe_failed)
+        self._probe_socket = probe
+        host, port = self._telnet_probe_address()
+        probe.connectToHost(host, port)
+
+    def _telnet_probe_address(self) -> tuple[str, int]:
+        return DEFAULT_SETTINGS.fg_host, DEFAULT_SETTINGS.telnet_port
+
+    def _on_probe_connected(self) -> None:
+        # TCP is up; now give the server _PROBE_GREETING_TIMEOUT_MS to
+        # send its first bytes (readyRead -> _on_probe_greeting) before
+        # this attempt counts as "not ready yet" (_on_probe_failed).
+        self._probe_greeting_timer.start()
+
+    def _on_probe_greeting(self) -> None:
+        if self._end_probe():
+            self._on_probe_result(True)
+
+    def _on_probe_failed(self, *_args) -> None:
+        if self._end_probe():
+            self._on_probe_result(False)
+
+    def _end_probe(self) -> bool:
+        """Closes the in-flight probe connection. Returns whether one was
+        open, so a probe only ever reports one result. Its signals are
+        blocked before abort(), so nothing from it arrives later."""
+        self._probe_greeting_timer.stop()
+        probe = self._probe_socket
+        if probe is None:
+            return False
+        self._probe_socket = None
+        probe.blockSignals(True)
+        probe.abort()
+        probe.deleteLater()
+        return True
+
+    def _on_probe_result(self, answering: bool) -> None:
+        if self._checking_for_running_flightgear:
+            self._checking_for_running_flightgear = False
+            if answering:
+                # Already running (started by hand or by a script) - don't
+                # spawn a second fgfs.exe, just connect to this one.
+                self._status_label.setText("FlightGear is already running - connecting to it...")
+                self._on_flightgear_ready()
+            else:
+                self._launch_flightgear_via_main_window()
+            return
+        if answering and self._readiness_timer.isActive():
+            self._readiness_timer.stop()
+            self._on_flightgear_ready()
+
+    def _on_flightgear_ready(self) -> None:
+        """FlightGear's telnet server is answering. Builds the app's one
+        AutopilotController (MainWindow.auto_connect - its connect now
+        succeeds because the port is really being served), then pauses
+        FlightGear for setup. The pause is only sent while this window is
+        on screen: if the user already picked Live Mode while FlightGear
+        was still loading, this window is closed and nothing should
+        pause. showEvent sends it when this window is shown (startup,
+        reopen)."""
+        self._main_window.auto_connect()
+        autopilot = self._main_window._autopilot
+        if self.isVisible():
+            if autopilot is not None:
+                autopilot.set_full_freeze(True)
+            self._status_label.setText(
+                "FlightGear is ready and paused - build your scenario, then pick a mode."
+            )
+        else:
+            self._status_label.setText("FlightGear is ready.")
+        self._settle_flightgear(ready=True)
+
+    def _settle_flightgear(self, ready: bool) -> None:
+        self._flightgear_settled = True
+        self._flightgear_ready = ready
+        self._update_start_button_enabled()
+
+    def cancel_flightgear_readiness_wait(self) -> None:
+        """Stops the startup probe/readiness poll, if one is running, and
+        closes any probe connection in flight. Called on every app-exit
+        path (this window's own early closeEvent, MainWindow.closeEvent):
+        if the poll fired after teardown it would call auto_connect() and
+        build a fresh AutopilotController QThread, and a QThread destroyed
+        while still running aborts the process at exit."""
+        self._readiness_timer.stop()
+        self._checking_for_running_flightgear = False
+        self._end_probe()
 
     def _on_flightgear_status_changed(self, status: str) -> None:
-        self._status_label.setText(f"FlightGear: {status}")
-        if status == "Running":
-            self._autopilot = AutopilotController(
-                DEFAULT_SETTINGS.fg_host, DEFAULT_SETTINGS.telnet_port, DEFAULT_SETTINGS.telnet_timeout_sec
+        """FlightGearLauncher.status_changed - display only (see __init__).
+        The one other effect: if the launched process dies while the
+        readiness wait is still running, the wait ends with a message
+        instead of polling a FlightGear that is gone until the give-up
+        timeout."""
+        waiting = self._readiness_timer.isActive()
+        if waiting and status in _FLIGHTGEAR_GONE_STATUSES:
+            self.cancel_flightgear_readiness_wait()
+            self._status_label.setText(
+                f"FlightGear stopped before it was ready ({status}) - you can still build a scenario "
+                "here, and launch it later from the Flight tab."
             )
-            self._autopilot.start()
-            self._autopilot.set_full_freeze(True)
-            self._start_button.setEnabled(True)
-        elif status == "Error":
-            self._status_label.setText("FlightGear failed to launch - you can still build a scenario here.")
-            self._start_button.setEnabled(True)
+            self._settle_flightgear(ready=False)
+            return
+        if waiting:
+            self._status_label.setText(f"FlightGear: {status} - waiting for it to finish loading...")
+        else:
+            self._status_label.setText(f"FlightGear: {status}")
+
+    def _update_start_button_enabled(self, *_args) -> None:
+        """Start Scenario is enabled only when Simulation Mode is the
+        checked mode AND the FlightGear readiness question is settled.
+        Before, it was enabled by readiness alone, and clicking it with
+        the default Live Mode still checked silently entered Simulation
+        Mode. "Settled" includes "FlightGear won't be available" (not
+        configured, didn't start, gave up): the spec lets the user build
+        and start a scenario without FlightGear. Only the still-waiting
+        state keeps it disabled, so a click can't race the freeze."""
+        self._start_button.setEnabled(self._flightgear_settled and self._simulation_mode_button.isChecked())
 
     # -- mode selection ---------------------------------------------------
 
     def _on_live_mode_clicked(self) -> None:
-        if self._autopilot is not None:
-            self._autopilot.set_full_freeze(False)
-            self._autopilot.stop()
+        # MainWindow keeps this same controller for Live Mode - unfreeze
+        # only, never stop it here (MainWindow._disconnect owns stopping).
+        autopilot = self._main_window._autopilot
+        if autopilot is not None:
+            autopilot.set_full_freeze(False)
         self._open_main_window("live")
 
-    def _on_simulation_mode_clicked(self) -> None:
-        pass  # window stays open - Start Scenario (below) is the only way forward from here
-
     def _on_start_scenario_clicked(self) -> None:
-        if self._autopilot is not None:
+        autopilot = self._main_window._autopilot
+        if autopilot is not None:
+            # Same controller, same worker queue: reposition is queued
+            # before the unfreeze, so it is sent first.
             lat, lon = self._map_panel.map_view.center_latlon()
-            self._autopilot.reposition_aircraft(
+            autopilot.reposition_aircraft(
                 lat, lon, DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT,
             )
-            self._autopilot.set_full_freeze(False)
-            # Deliberately NOT stopped here (unlike _on_live_mode_clicked) -
-            # this telnet connection stays alive after MainWindow opens so
-            # that reopening this SAME ScenarioSetupWindow instance later
-            # (a later task's "Scenario > Setup Window..." menu action,
-            # Simulation Mode only) can re-freeze FlightGear again via this
-            # same self._autopilot, rather than needing a fresh connection.
-            # Live Mode has no reopen path at all, so stopping there is
-            # correct - this asymmetry is intentional, not a leaked thread.
+            autopilot.set_full_freeze(False)
         self._open_main_window("simulation")
 
     def _open_main_window(self, mode: str) -> None:
         # Shows the one MainWindow built in __init__ - never constructs a
         # new one, so a second Start Scenario after reopening this window
-        # just re-shows the same, already-connected instance (auto_connect
-        # is itself a no-op when already connected).
+        # just re-shows the same, already-connected instance.
         self._reclaim_map_panel_into_main_window()
         self._main_window.set_app_mode(mode)
         self._main_window.show()
-        self._main_window.auto_connect()
+        # While the readiness wait is still running (only reachable via
+        # Live Mode - Start Scenario is disabled until it settles), the
+        # poll itself calls auto_connect() once FlightGear answers.
+        # Connecting now would only fail against a FlightGear that isn't
+        # serving telnet yet. Once settled, this is either a no-op
+        # (already connected) or one last try (the wait gave up / failed).
+        if self._flightgear_settled:
+            self._main_window.auto_connect()
         self._handing_off = True
         self.close()
         self._handing_off = False
@@ -268,9 +507,14 @@ class ScenarioSetupWindow(QMainWindow):
         self._map_panel_borrowed = False
 
     def showEvent(self, event) -> None:
+        """Pauses FlightGear whenever this window is shown with a live
+        connection - the reopen case ("Scenario > Setup Window..."), or
+        startup if FlightGear answered before the first show. A repeated
+        freeze is a harmless, idempotent property write."""
         super().showEvent(event)
-        if self._autopilot is not None:
-            self._autopilot.set_full_freeze(True)
+        autopilot = self._main_window._autopilot
+        if autopilot is not None:
+            autopilot.set_full_freeze(True)
 
     def closeEvent(self, event) -> None:
         """Handles this window being closed WITHOUT a mode hand-off (the
@@ -283,20 +527,23 @@ class ScenarioSetupWindow(QMainWindow):
           without moving the aircraft.
         - MainWindow never shown (closed at startup before picking a
           mode): MainWindow exists (built hidden in __init__) with a
-          running FlightLogger thread and the shared FlightGearLauncher,
-          and Qt would quit the app as soon as this last visible window
-          closes without ever running MainWindow.closeEvent's cleanup. So
-          that cleanup is run explicitly here by closing MainWindow (which
-          also force-stops FlightGear), and this window's own telnet
-          connection is stopped too."""
+          running FlightLogger thread, possibly the app's one
+          AutopilotController (if FlightGear already answered), and the
+          shared FlightGearLauncher. Qt would quit the app as soon as this
+          last visible window closes without ever running MainWindow.
+          closeEvent's cleanup. So the readiness wait is cancelled first
+          (a late poll would build a new controller thread during exit),
+          then MainWindow is closed explicitly. Its closeEvent's
+          _disconnect() stops the controller and its force_stop() stops
+          FlightGear. This window no longer owns a controller of its own,
+          so there is nothing else to stop here."""
         if not self._handing_off:
             if self._main_window.isVisible():
                 self._reclaim_map_panel_into_main_window()
-                if self._autopilot is not None:
-                    self._autopilot.set_full_freeze(False)
+                autopilot = self._main_window._autopilot
+                if autopilot is not None:
+                    autopilot.set_full_freeze(False)
             else:
-                if self._autopilot is not None:
-                    self._autopilot.stop()
-                    self._autopilot = None
+                self.cancel_flightgear_readiness_wait()
                 self._main_window.close()
         super().closeEvent(event)

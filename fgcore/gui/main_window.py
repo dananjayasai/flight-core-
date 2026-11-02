@@ -82,6 +82,7 @@ from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
     DEFAULT_PATTERN_DIMENSIONS,
     DEFAULT_PATTERN_SPEED_KT,
+    NON_REPEATABLE_PATTERN_KINDS,
     MapPatternParamsDialog,
     PatternsPanel,
 )
@@ -605,9 +606,14 @@ def _segment_remaining_distance_km(
 # shared with the Patterns tab's own spin-box defaults, so the map's "Fly
 # Pattern Here" shortcut can never silently drift out of sync with the
 # tab. Edit patterns_panel.py's defaults (not this dict directly) to
-# change the out-of-the-box pattern size.
+# change the out-of-the-box pattern size. "repeat" defaults to True except
+# for NON_REPEATABLE_PATTERN_KINDS (S-Turn), whose path doesn't end where
+# it started - see that constant's own comment in patterns_panel.py.
 _DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
-    kind: {"altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT, "speed_kt": DEFAULT_PATTERN_SPEED_KT, "repeat": True, **dims}
+    kind: {
+        "altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT, "speed_kt": DEFAULT_PATTERN_SPEED_KT,
+        "repeat": kind not in NON_REPEATABLE_PATTERN_KINDS, **dims,
+    }
     for kind, dims in DEFAULT_PATTERN_DIMENSIONS.items()
 }
 
@@ -1045,6 +1051,15 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._flightgear_launcher = flightgear_launcher if flightgear_launcher is not None else FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
+        # FlightGear's render-window HWND, held here when render_window_
+        # found fires while this window is still hidden (the whole setup
+        # phase: ScenarioSetupWindow builds this window hidden at startup).
+        # Embedding it then would reparent FlightGear's window into a
+        # hidden window, and it would vanish from the screen for the whole
+        # setup phase. showEvent embeds it once this window is actually
+        # shown. Cleared if FlightGear stops first. See
+        # _on_flightgear_render_window_found.
+        self._pending_render_window_hwnd: int | None = None
         self._property_tree_panel = PropertyTreePanel()
         # "live" (default) or "simulation" - see set_app_mode, called
         # externally by ScenarioSetupWindow before this window is shown.
@@ -1503,9 +1518,10 @@ class MainWindow(QMainWindow):
         # "Scenario > Setup Window..." reopens the SAME ScenarioSetupWindow
         # instance this MainWindow was opened from (see
         # _on_reopen_setup_window) - only meaningful in Simulation Mode,
-        # where that window is still alive and holding the live autopilot
-        # connection (Live Mode closes its setup window immediately on
-        # handoff, so there is nothing to reopen there).
+        # where reopening it pauses FlightGear again for more scenario
+        # building (through this window's own self._autopilot - the app has
+        # only one AutopilotController, and it lives here). Live Mode has
+        # no scenario-building step to go back to.
         scenario_menu = self.menuBar().addMenu("Scenario")
         self._reopen_setup_action = scenario_menu.addAction("Setup Window...")
         self._reopen_setup_action.triggered.connect(self._on_reopen_setup_window)
@@ -1579,13 +1595,18 @@ class MainWindow(QMainWindow):
         the setup window - see docs/superpowers/specs/2026-11-02-
         scenario-setup-window-design.md). Same effect the old row's
         _on_app_mode_toggled had: enables the map's "Start Scenario Here"
-        right-click action in Simulation Mode."""
+        right-click action in Simulation Mode.
+
+        The status message only names the mode (plus where to reopen the
+        setup window in Simulation Mode). It does not tell you how to
+        begin, because ScenarioSetupWindow calls this right after its own
+        Start Scenario has already started the scenario."""
         self._app_mode = mode
         self._map_panel.set_simulation_mode_active(mode == "simulation")
         self._reopen_setup_action.setEnabled(mode == "simulation")
         self.statusBar().showMessage(
-            "Simulation Mode: right-click the map and choose \"Start Scenario Here\" to begin "
-            "without a takeoff." if mode == "simulation" else "Live Mode.",
+            "Simulation Mode. Scenario > Setup Window... reopens the scenario setup window."
+            if mode == "simulation" else "Live Mode.",
             6000,
         )
 
@@ -1853,12 +1874,16 @@ class MainWindow(QMainWindow):
     def auto_connect(self) -> None:
         """Connects using whatever host/ports the connection bar already
         shows (DEFAULT_SETTINGS' own defaults, unless the user edits the
-        fields first) without requiring a manual Connect click - called
-        once by ScenarioSetupWindow right after this window is shown, so
-        FlightGear launched by the setup window is immediately live
-        instead of needing a second manual step (user ask: "it should
-        auto connect to flight gear we don't have to do it all time").
-        No-op if already connected."""
+        fields first) without requiring a manual Connect click (user ask:
+        "it should auto connect to flight gear we don't have to do it all
+        time"). Called by ScenarioSetupWindow as soon as FlightGear's
+        telnet server is actually answering (its readiness poll), even
+        while this window is still hidden during setup. That builds this
+        window's self._autopilot, the app's one AutopilotController, which
+        the setup window then uses for its freeze/reposition/unfreeze.
+        Also called again at hand-off (Start Scenario / Live Mode) if that
+        poll had given up, as a last try. No-op if already connected, so
+        it never builds a second controller."""
         if self._telemetry_receiver is None:
             self._connect()
 
@@ -4367,13 +4392,14 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.Accepted:
             return
         params = dialog.dimensions()
+        # The orbit is saved and reloaded by these two fields alone (scenario
+        # save/load, _pattern_flight_path, _pattern_waypoints all read
+        # center_lat/center_lon). The target's marker id is deliberately
+        # NOT saved: marker ids are regenerated every launch (the map is
+        # wiped at startup), so a saved id could never be resolved back to
+        # the same emitter on a later load.
         params["center_lat"] = target.lat
         params["center_lon"] = target.lon
-        # Carried along for scenario save/load fidelity only (see
-        # docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md's
-        # "New pattern math" section) - not read by _pattern_flight_path/
-        # _pattern_waypoints, which only need center_lat/center_lon above.
-        params["target_marker_id"] = marker_id
         if fly_with_sut:
             self._on_pattern_fly_with_sut_requested("standoff_orbit", params)
         else:
@@ -5286,6 +5312,19 @@ class MainWindow(QMainWindow):
         )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
+        """FlightGearLauncher.render_window_found - embeds FlightGear's
+        render window into the Flight tab. If this window is still hidden
+        (ScenarioSetupWindow builds it hidden at startup and only shows it
+        at Start Scenario / Live Mode), the embed is deferred instead:
+        the HWND is stored in _pending_render_window_hwnd and showEvent
+        embeds it once this window is shown. Until then FlightGear stays in
+        its own top-level window, visible during setup."""
+        if not self.isVisible():
+            self._pending_render_window_hwnd = hwnd
+            return
+        self._embed_flightgear_render_window(hwnd)
+
+    def _embed_flightgear_render_window(self, hwnd: int) -> None:
         self._flightgear_view_container.set_render_window(hwnd)
         # Switches to the FlightGear view automatically once it's ready,
         # rather than requiring a manual extra click - setChecked(True)
@@ -5293,9 +5332,31 @@ class MainWindow(QMainWindow):
         # (connected to the button group, not this button specifically).
         self._flightgear_view_button.setChecked(True)
 
+    def _embed_pending_render_window(self) -> None:
+        """Runs the embed _on_flightgear_render_window_found deferred, if
+        one is still pending. Queued by showEvent with a zero-delay timer,
+        so it runs after the show has finished. Re-reads the pending HWND
+        at that point (rather than capturing it earlier), so a FlightGear
+        stop in between (which clears it in _on_flightgear_status_changed)
+        cancels the embed."""
+        hwnd = self._pending_render_window_hwnd
+        if hwnd is None or not self.isVisible():
+            return  # nothing pending, or hidden again - the next showEvent retries
+        self._pending_render_window_hwnd = None
+        self._embed_flightgear_render_window(hwnd)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._pending_render_window_hwnd is not None:
+            QTimer.singleShot(0, self._embed_pending_render_window)
+
     def _on_flightgear_status_changed(self, status: str) -> None:
         if status not in ("Running", "Starting"):
             self._flightgear_view_container.clear()
+            # A render window found before this window was shown (see
+            # _on_flightgear_render_window_found) belongs to a FlightGear
+            # process that has now stopped - nothing left to embed.
+            self._pending_render_window_hwnd = None
         # Keeps the Flight tab's own launch bar in sync with the same
         # status FlightGearLauncherPanel's own label already shows - two
         # displays of one status_changed signal, not two independent
@@ -5861,27 +5922,24 @@ class MainWindow(QMainWindow):
         self._map_float_window.force_close()
         self._rwr_scope_float_window.force_close()
         self._object_browser_float_window.force_close()
-        self._disconnect()
-        # The ScenarioSetupWindow that opened this window keeps its own
-        # telnet AutopilotController (a QThread) alive after Start
-        # Scenario on purpose, so "Scenario > Setup Window..." can
-        # re-freeze FlightGear through it later (see scenario_setup_
-        # window.py's _on_start_scenario_clicked). Closing this window is
-        # the real end of the session in that flow, so that thread is
-        # stopped here. Left running, the process aborts at exit because a
-        # QThread is destroyed while still running. Set to None so the
-        # setup window's own closeEvent (which can also reach here, via
-        # self.close()) never stops it twice. The setup window is also
-        # hidden (hide, not close, so its closeEvent doesn't call back in
-        # here) in case it was reopened and still on screen. Otherwise Qt
-        # would keep the app running on that one visible window after
-        # this one has already torn everything down. None for a bare
-        # MainWindow() with no setup window (e.g. a test script).
+        # The ScenarioSetupWindow that opened this window may still be
+        # waiting for FlightGear's telnet server to come up (see its
+        # _start_flightgear_readiness_wait). Its poll timer would call
+        # auto_connect() on this window the moment FlightGear answers,
+        # which would build a fresh AutopilotController QThread after this
+        # teardown. A QThread destroyed while still running aborts the
+        # process at exit, so the wait is cancelled first, before
+        # _disconnect() below stops this window's own (and the app's only)
+        # AutopilotController. The setup window is also hidden (hide, not
+        # close, so its closeEvent doesn't call back in here) in case it
+        # was reopened and still on screen. Otherwise Qt would keep the
+        # app running on that one visible window after this one has
+        # already torn everything down. None for a bare MainWindow() with
+        # no setup window (e.g. a test script).
         if self._setup_window is not None:
-            if self._setup_window._autopilot is not None:
-                self._setup_window._autopilot.stop()
-                self._setup_window._autopilot = None
+            self._setup_window.cancel_flightgear_readiness_wait()
             self._setup_window.hide()
+        self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole
         # lifetime instead of one per call (see its own module docstring)

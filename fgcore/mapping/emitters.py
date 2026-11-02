@@ -1203,19 +1203,54 @@ def s_turn_flight_path(
     start_lat: float, start_lon: float, base_heading_deg: float,
     sweep_deg: float, radius_km: float, repeat_count: int,
 ) -> tuple[float, float, float, list[Segment]]:
-    """Weaves left and right of base_heading_deg by +/-sweep_deg and back,
+    """Weaves right and left of base_heading_deg by +/-sweep_deg and back,
     repeat_count times - a continuous aspect-angle sweep against a target,
     unlike Circle/Racetrack/Figure-8 which all return to one fixed
-    geometric center. Each cycle is 4 equal-radius arcs that start and end
-    exactly at base_heading_deg, so repeat_count cycles chain with zero
-    net heading drift between them: base -> base+sweep -> base-sweep ->
-    base+sweep -> base (one cycle's turn_deg sequence is
-    [+sweep, -2*sweep, +2*sweep, -sweep]).
+    geometric center. Each cycle is 3 equal-radius arcs whose turn_deg
+    sequence is [+sweep, -2*sweep, +sweep], so the heading goes
+    base -> base+sweep -> base-sweep -> base. Each cycle ends back on the
+    base track line at exactly base_heading_deg. So repeat_count cycles
+    chain with no heading drift and no sideways drift. Every cycle moves
+    the aircraft 4 * radius_km * sin(sweep) straight ahead along
+    base_heading_deg.
 
-    Verified by hand (base=0, sweep=30): turn_deg sequence [+30, -60,
-    +60, -30], heading trace 0 -> 30 -> -30 -> 30 -> 0 - back to exactly
-    0, so N cycles chain without drift, same "verify by hand" standard
-    compute_aoa_deg/circle_flight_path already document.
+    How the sideways offset cancels: an arc of radius R that starts at
+    heading a and turns by t degrees (t > 0 = right) moves the aircraft
+    sideways from the base track line (positive = right) by
+    sign(t) * R * (cos(a) - cos(a + t)), with headings measured relative
+    to base. Per arc:
+      - arc 1, 0 -> +s (t = +s): +R * (1 - cos s), to the right
+      - arc 2, +s -> -s (t = -2s): -R * (cos s - cos s) = 0
+      - arc 3, -s -> 0 (t = +s): +R * (cos s - 1), the same amount back
+        to the left (it turns right, but while still pointing left of
+        the base heading, so it moves left)
+    Net sideways offset per cycle: 0. The weave sits on the right of the
+    base track line for a positive sweep, peaks at 2R(1 - cos s) from it
+    in the middle of arc 2, and touches it again at every cycle boundary.
+
+    An earlier 4-arc cycle [+s, -2s, +2s, -s] also returned to the base
+    heading, but its first and last arcs both moved the aircraft to the
+    right. That added 2R(1 - cos s) of sideways drift every cycle, so the
+    real track ran at an angle to base_heading_deg instead of along it.
+    Measured at a 5.1 deg mean track error for a 30 deg sweep with the
+    default dimensions.
+
+    Verified by hand (base=0, sweep=30, radius=5 km, 1 cycle):
+      - turn_deg sequence: [+30, -60, +30]
+      - heading at the start of each arc: 0 -> 30 -> -30, ending at 0
+      - arc 1: forward 5*sin30 = 2.500 km, right 5*(1-cos30) = 0.670 km
+      - arc 2: forward 5*(sin30 + sin30) = 5.000 km, sideways 0
+      - arc 3: forward 2.500 km, left 0.670 km
+      - net: 10.000 km forward along heading 0, 0.000 km sideways
+    The same "verify by hand" standard compute_aoa_deg/circle_flight_path
+    already document.
+
+    The path does not return to its start point. It ends repeat_count *
+    4R*sin(sweep) km ahead of it. That is why the generic "Repeat" toggle
+    (loop back to the literal start and fly again) is not offered for
+    "s_turn" in the Patterns tab or the map's pattern dialog. Looping
+    would teleport the aircraft back to the start. repeat_count is how
+    you get more weave.
 
     Satisfies: new pattern kind "s_turn" (docs/superpowers/specs/
     2026-11-02-scenario-setup-window-design.md).
@@ -1223,7 +1258,7 @@ def s_turn_flight_path(
     segments: list[Segment] = []
     heading = base_heading_deg
     for _ in range(repeat_count):
-        for turn_deg in (sweep_deg, -2 * sweep_deg, 2 * sweep_deg, -sweep_deg):
+        for turn_deg in (sweep_deg, -2 * sweep_deg, sweep_deg):
             segments.append(Segment(kind="arc", heading_deg=heading, radius_km=radius_km, turn_deg=turn_deg))
             heading += turn_deg
     return start_lat, start_lon, base_heading_deg, segments

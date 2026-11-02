@@ -26,9 +26,20 @@ from fgcore.gui.widgets.map_view import EMITTER_DRAG_MIME_TYPE, EMITTER_MENU_KIN
 from fgcore.gui.widgets.patterns_panel import PATTERN_KIND_TITLES
 from fgcore.mapping.models import MarkerKind
 
+# Placed through MapView._request_marker_kind_placement, which sends
+# WAYPOINT down the right-click "Add Waypoint Here" path (name prompt,
+# altitude/speed dialog, Route Manager append + activate, Navigation
+# target), not the emitter path.
+#
+# There is no "Destination" leaf. MarkerKind.DESTINATION exists, but
+# nothing in the app creates a destination from a map point: the only
+# destination flow is the Route Manager's airport-ICAO Destination field.
+# An earlier version of this tree offered a Destination leaf. It went
+# through the emitter dialog and made an emitter-styled marker that did
+# nothing a destination should, so it was removed rather than shipped
+# broken.
 _WAYPOINT_MENU_KINDS = (
     ("Waypoint", MarkerKind.WAYPOINT),
-    ("Destination", MarkerKind.DESTINATION),
 )
 
 # (label, pattern kind) - every kind PATTERN_KIND_TITLES knows about (so
@@ -64,7 +75,7 @@ class ScenarioOptionsTree(QTreeWidget):
             item = QTreeWidgetItem(emitters_root, [label])
             item.setData(0, _PAYLOAD_ROLE, kind)
 
-        waypoints_root = QTreeWidgetItem(self, ["Waypoints / Destinations"])
+        waypoints_root = QTreeWidgetItem(self, ["Waypoints"])
         for label, kind in _WAYPOINT_MENU_KINDS:
             item = QTreeWidgetItem(waypoints_root, [label])
             item.setData(0, _PAYLOAD_ROLE, kind)
