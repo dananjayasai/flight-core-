@@ -7,18 +7,36 @@ mode/building a scenario, then hands off to MainWindow:
 - Live Mode: closes immediately, MainWindow opens exactly as before
   (unfrozen first - Live Mode was never meant to sit paused).
 - Simulation Mode: stays open. The user builds a scenario using the
-  ScenarioOptionsTree (embedded inside the reused MapPanel below, see
-  _scenario_options_tree's own comment) next to the real MapPanel
-  (reused wholesale - not a copy, so whatever gets placed here is
-  already on the exact map MainWindow will show). "Start Scenario"
-  repositions the aircraft to the chosen point, unfreezes, and opens
-  MainWindow with the scenario already live.
+  ScenarioOptionsTree (embedded inside the MapPanel below, see
+  _scenario_options_tree's own comment) on MainWindow's own real
+  MapPanel - borrowed into this window for the setup phase, not a copy
+  (see "One MapPanel, borrowed" below). "Start Scenario" repositions the
+  aircraft to the chosen point, unfreezes, hands the MapPanel back, and
+  shows MainWindow with the scenario already live.
 
 This window owns the FlightGearLauncher/AppSettingsStore instances for
 the whole app's lifetime - MainWindow is handed them (see MainWindow.
 __init__'s flightgear_launcher/settings_store params) rather than each
 constructing its own, so there is exactly one running FlightGear process
 and one settings connection, never two independently-launched ones.
+
+One MapPanel, borrowed: MainWindow is constructed right here in
+__init__, hidden, and this window shows MainWindow's own MapPanel
+(reparented out of MainWindow's "Map" _DockablePanel) instead of
+building a second MapPanel of its own. Every placement signal that
+MapPanel emits (emitter_added_requested, pattern_context_requested,
+standoff_orbit_target_requested, straight_line_run_requested, ...) is
+already wired to MainWindow's handlers by MainWindow.__init__ itself, so
+anything placed during setup goes straight into MainWindow's real
+marker store/emitter state - the same offline-placement path MainWindow
+already supports before a connection exists (MainWindow._on_autopilot_
+connected re-pushes every registered airborne emitter to FlightGear once
+auto_connect brings the connection up). An earlier version built its own
+separate MapPanel here with none of those signals connected to anything,
+so every placement made in this window was silently dropped and
+MainWindow opened on a different, empty map. _reclaim_map_panel_into_
+main_window/reclaim_map_panel_into_setup_window move the one MapPanel
+back and forth between the two windows.
 """
 
 from pathlib import Path
@@ -30,7 +48,6 @@ from PySide6.QtWidgets import (
 from fgcore.autopilot.controller import AutopilotController
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.main_window import DB_PATH, MainWindow
-from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.launcher.flightgear_launcher import (
     DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT, FlightGearLauncher,
 )
@@ -45,7 +62,20 @@ class ScenarioSetupWindow(QMainWindow):
         self._flightgear_launcher = FlightGearLauncher(self)
         self._settings_store = AppSettingsStore(DB_PATH)
         self._autopilot: AutopilotController | None = None
-        self._main_window: MainWindow | None = None
+        # Constructed now, hidden (never .show()n until _open_main_window),
+        # so its MapPanel - with every placement signal already wired to
+        # MainWindow's own handlers - can be borrowed into this window
+        # below. Exactly one MainWindow for the whole app's lifetime:
+        # _open_main_window only shows this same instance, it never
+        # constructs another (a second Start Scenario after reopening this
+        # window via "Scenario > Setup Window..." just shows it again).
+        self._main_window = MainWindow(
+            flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store, setup_window=self,
+        )
+        # Set by _open_main_window right before its own self.close(), so
+        # closeEvent can tell "handing off to MainWindow" apart from the
+        # user closing this window via its title-bar X - see closeEvent.
+        self._handing_off = False
 
         self._live_mode_button = QPushButton("Live Mode")
         self._live_mode_button.setCheckable(True)
@@ -63,7 +93,9 @@ class ScenarioSetupWindow(QMainWindow):
         mode_row.addWidget(self._simulation_mode_button)
         mode_row.addStretch(1)
 
-        self._map_panel = MapPanel()
+        # MainWindow's own MapPanel, not a new one - see this module's
+        # "One MapPanel, borrowed" docstring section.
+        self._map_panel = self._main_window._map_panel
         # MapPanel (Task 7, commit 675e546a) already constructs and wires
         # its own ScenarioOptionsTree internally - it sits directly above
         # map_view inside MapPanel's own column layout (replacing the old
@@ -84,8 +116,13 @@ class ScenarioSetupWindow(QMainWindow):
         # anything (including tests) that wants to reach it directly.
         self._scenario_options_tree = self._map_panel._scenario_options_tree
 
-        body_row = QHBoxLayout()
-        body_row.addWidget(self._map_panel, stretch=1)
+        # Where the borrowed MapPanel sits while this window has it. Kept
+        # as an attribute so reclaim_map_panel_into_setup_window can put
+        # it back here after a reopen. _map_panel_borrowed tracks which
+        # window currently holds it, so each reclaim method is a safe
+        # no-op if the panel is already where it's being asked to go.
+        self._body_row = QHBoxLayout()
+        self._map_panel_borrowed = False
 
         self._status_label = QLabel("Launching FlightGear...")
 
@@ -100,11 +137,15 @@ class ScenarioSetupWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(mode_row)
-        layout.addLayout(body_row, stretch=1)
+        layout.addLayout(self._body_row, stretch=1)
         layout.addWidget(self._status_label)
         layout.addWidget(self._start_button)
         self.setCentralWidget(central)
         self.resize(1100, 750)
+        # Borrowed only once _body_row is installed under central, so
+        # addWidget reparents the MapPanel straight onto this window's own
+        # widget tree (rather than onto a layout with no parent widget yet).
+        self.reclaim_map_panel_into_setup_window()
 
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
         self._auto_launch_flightgear()
@@ -177,15 +218,85 @@ class ScenarioSetupWindow(QMainWindow):
         self._open_main_window("simulation")
 
     def _open_main_window(self, mode: str) -> None:
-        self._main_window = MainWindow(
-            flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store, setup_window=self,
-        )
+        # Shows the one MainWindow built in __init__ - never constructs a
+        # new one, so a second Start Scenario after reopening this window
+        # just re-shows the same, already-connected instance (auto_connect
+        # is itself a no-op when already connected).
+        self._reclaim_map_panel_into_main_window()
         self._main_window.set_app_mode(mode)
         self._main_window.show()
         self._main_window.auto_connect()
+        self._handing_off = True
         self.close()
+        self._handing_off = False
+
+    # -- borrowing MainWindow's MapPanel ----------------------------------
+    #
+    # MainWindow's MapPanel normally lives inside MainWindow's "Map"
+    # _DockablePanel, appended to that panel's own QVBoxLayout right after
+    # its header row (see _DockablePanel.__init__: header layout first,
+    # then `layout.addWidget(panel, stretch=1)`). The _DockablePanel itself
+    # is what moves between MainWindow's floating map window and its docked
+    # splitter - the MapPanel never leaves it - so the dockable's layout is
+    # the one fixed "home" to borrow from and return to, whichever of those
+    # two places the dockable happens to be in. It is not inside any
+    # QStackedWidget directly (MainWindow's _flight_view_stack holds the
+    # map *page*, which holds the docked splitter, not the MapPanel), so
+    # there is no stack index bookkeeping to fix up here.
+
+    def reclaim_map_panel_into_setup_window(self) -> None:
+        """Moves MainWindow's MapPanel out of MainWindow's "Map"
+        _DockablePanel and into this window's body row. Called once from
+        __init__, and again by MainWindow._on_reopen_setup_window before
+        re-showing this window. No-op if this window already holds it."""
+        if self._map_panel_borrowed:
+            return
+        self._main_window._map_dockable.layout().removeWidget(self._map_panel)
+        self._body_row.addWidget(self._map_panel, stretch=1)
+        self._map_panel_borrowed = True
+
+    def _reclaim_map_panel_into_main_window(self) -> None:
+        """Reverse of reclaim_map_panel_into_setup_window: puts the
+        MapPanel back at the end of MainWindow's "Map" _DockablePanel
+        layout (its original slot, right after the header row), with the
+        same stretch=1 _DockablePanel.__init__ originally gave it. No-op if
+        MainWindow already holds it."""
+        if not self._map_panel_borrowed:
+            return
+        self._body_row.removeWidget(self._map_panel)
+        self._main_window._map_dockable.layout().addWidget(self._map_panel, stretch=1)
+        self._map_panel_borrowed = False
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if self._autopilot is not None:
             self._autopilot.set_full_freeze(True)
+
+    def closeEvent(self, event) -> None:
+        """Handles this window being closed WITHOUT a mode hand-off (the
+        title-bar X) - _open_main_window's own self.close() sets
+        _handing_off first and is passed straight through.
+
+        - MainWindow already visible (this window was reopened via
+          "Scenario > Setup Window..."): hand the MapPanel back and
+          unfreeze, i.e. the same as returning to the running scenario
+          without moving the aircraft.
+        - MainWindow never shown (closed at startup before picking a
+          mode): MainWindow exists (built hidden in __init__) with a
+          running FlightLogger thread and the shared FlightGearLauncher,
+          and Qt would quit the app as soon as this last visible window
+          closes without ever running MainWindow.closeEvent's cleanup. So
+          that cleanup is run explicitly here by closing MainWindow (which
+          also force-stops FlightGear), and this window's own telnet
+          connection is stopped too."""
+        if not self._handing_off:
+            if self._main_window.isVisible():
+                self._reclaim_map_panel_into_main_window()
+                if self._autopilot is not None:
+                    self._autopilot.set_full_freeze(False)
+            else:
+                if self._autopilot is not None:
+                    self._autopilot.stop()
+                    self._autopilot = None
+                self._main_window.close()
+        super().closeEvent(event)

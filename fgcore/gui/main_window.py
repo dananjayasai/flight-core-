@@ -1595,6 +1595,12 @@ class MainWindow(QMainWindow):
         2026-11-02-scenario-setup-window-design.md's "Reopening later"
         section), passed in once at construction time."""
         if self._setup_window is not None:
+            # Moves this window's own MapPanel back into the setup window
+            # (it was only borrowed back here on Start Scenario - see
+            # scenario_setup_window.py's "One MapPanel, borrowed"
+            # docstring), so the setup window shows the same live map,
+            # every marker/pattern on it intact.
+            self._setup_window.reclaim_map_panel_into_setup_window()
             self._setup_window.show()
             self._setup_window.raise_()
 
