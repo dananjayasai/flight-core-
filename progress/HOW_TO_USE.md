@@ -7,17 +7,25 @@ installed in the first place, see `INSTALL.md`.
 
 ## Connecting
 
-1. Launch FlightGear first - either `.\scripts\Launch-FlightGear-India.ps1`
+1. Launch FlightCore (`python main.py`). It opens the **Scenario Setup**
+   window first (see "Startup: the Scenario Setup window" below), which
+   launches FlightGear for you automatically if fgfs.exe/FG_ROOT are
+   already set (Flight tab's FlightGear launch section - set them there
+   once; they're remembered). If they aren't set yet, or you'd rather
+   start FlightGear yourself, use `.\scripts\Launch-FlightGear-India.ps1`
    (starts you over India with real scenery downloading and every flag
    FlightCore needs already set) or your own setup with the flags from
    `README.md`'s "Launching FlightGear" section.
-2. Launch FlightCore (`python main.py`).
-3. In the top bar (visible on both tabs), check Host/Telemetry UDP
-   port/Telnet port match how FlightGear was launched (defaults -
-   `127.0.0.1`, `5500`, `5501` - match `Launch-FlightGear-India.ps1` and
-   the README flags out of the box), then click **Connect**.
-4. Live Telemetry should start updating within a second or two. If
-   nothing happens: check the **Console** section (Panels tab) for the
+2. Pick **Live Mode** or **Simulation Mode** (then **Start Scenario**) in
+   the setup window. The main window opens and **connects automatically**
+   using the top bar's Host/Telemetry UDP port/Telnet port (defaults -
+   `127.0.0.1`, `5500`, `5501` - match the auto-launch,
+   `Launch-FlightGear-India.ps1` and the README flags out of the box), no
+   Connect click needed. If you change those fields, use
+   **Disconnect**/**Connect** in the top bar to reconnect with the new
+   values.
+3. Live Telemetry should start updating within a second or two. If
+   nothing happens: check the **Console** section (System tab) for the
    actual error, and confirm the sim isn't paused.
 
 Click **Disconnect** to cleanly close both the telemetry and telnet
@@ -32,15 +40,102 @@ Logging/Replay history is untouched, only the map's own markers reset. If
 you want a map layout to persist across restarts, there isn't a way to do
 that right now - it's an intentional trade for always starting clean.
 
-## Live Mode / Simulation Mode (session 97, first slice)
+## Startup: the Scenario Setup window
 
-A **Mode: Live Mode / Simulation Mode** toggle sits right below the
-connection bar, visible on every tab. **Live Mode** is this app's
-existing behavior, completely unchanged - connect, fly manually or via
-the autopilot, add emitters as you go.
+FlightCore opens on a separate **FlightCore - Scenario Setup** window
+instead of going straight to the main window. It has a **Mode: Live Mode
+/ Simulation Mode** pair of buttons at the top, the map in the middle
+(with the scenario options tree above it - see below), a status line,
+and a **Start Scenario** button at the bottom.
 
-**Simulation Mode** adds one thing so far: right-click the map and
-choose **Start Scenario Here** (only offered in this mode) to set the
+- **FlightGear starts on its own.** As soon as the window opens, it
+  launches FlightGear with the same settings the Flight tab's own Launch
+  button uses (fgfs.exe, FG_ROOT, TerraSync folder, default airport),
+  already airborne at the usual default altitude/heading/speed. The
+  status line shows FlightGear's progress ("FlightGear: Starting",
+  "FlightGear: Running"). Once it's running, FlightCore **pauses the
+  whole simulation** (`/sim/freeze/master`) so the aircraft sits still
+  in the air while you set things up. If fgfs.exe/FG_ROOT aren't set yet,
+  or the launch fails, the status line says so and the window stays
+  fully usable - you can still build a scenario and launch FlightGear
+  later from the Flight tab.
+- **Live Mode**: un-pauses FlightGear and goes straight to the main
+  window, connected. Nothing to set up - fly manually or via the
+  autopilot and add emitters as you go.
+- **Simulation Mode**: the setup window stays open so you can build a
+  scenario on the map first - place emitters, waypoints and patterns
+  with the scenario options tree (below), the right-click menu, or
+  **Load Scenario...**. This is the main window's own map, borrowed into
+  the setup window, so everything you place here is already live on the
+  main window's map afterward - nothing gets copied or lost. Any
+  airborne emitters placed here are pushed to FlightGear as soon as the
+  main window connects. **Known gap: the (Fly SUT) pattern entries don't
+  work yet while you're in the setup window.** Flying your own aircraft
+  needs the main window's FlightGear connection, which only comes up at
+  Start Scenario, so the pattern is refused - and the "Connect to
+  FlightGear first" message goes to the still-hidden main window, so
+  nothing on screen tells you. Use the **(New Emitter)** entries during
+  setup, and start any (Fly SUT) pattern from the main window after
+  Start Scenario.
+- **Start Scenario** (Simulation Mode): moves the aircraft to wherever
+  the map is currently **centered** (pan the map there first), at the
+  default start altitude/heading/speed, un-pauses FlightGear, and opens
+  the main window - connected, with everything you placed already on
+  its map.
+- **Scenario > Setup Window...** (main window menu bar, Simulation Mode
+  only - greyed out in Live Mode): reopens the same setup window, with
+  the same map and everything on it, and pauses FlightGear again while
+  it's open. Clicking **Start Scenario** again repositions the aircraft
+  to the map's center again and un-pauses; closing the setup window with
+  its title-bar X instead just un-pauses and returns you to the main
+  window without moving the aircraft.
+- Closing the setup window with its title-bar X **before** picking a
+  mode quits FlightCore and stops the FlightGear it launched.
+
+After either mode, the main map still lives in its own window by
+default, same as always - use the Flight tab's **Map** button or
+**Reopen Map Window** if it isn't on screen.
+
+### The scenario options tree
+
+Sits directly above the map (in the setup window and on the main
+window's map alike). Three collapsible groups:
+
+- **Emitters** - Static Emitter, Airborne Emitter, Marine Emitter, Ship
+  Emitter.
+- **Waypoints / Destinations** - Waypoint, Destination.
+- **Patterns** - two entries per pattern, **(New Emitter)** (a brand-new
+  airborne emitter flies it) and **(Fly SUT)** (your own aircraft flies
+  it): Circle, Racetrack, Figure-8, Straight-Line Run, Standoff Orbit,
+  S-Turn.
+
+Two ways to use an Emitter or Waypoint entry: **drag** it onto the map
+and drop it where you want it, or **click** it (it stays highlighted
+while armed) and then click the map. Pattern entries are click-only
+(they need a settings dialog, not a drop). Either way, one placement per
+arm - it disarms itself afterward. Clicking a highlighted entry again
+disarms it; **Escape** (with the map focused) cancels an armed entry
+without placing anything.
+
+What each entry does once armed and the map is clicked:
+- **Emitters**: the same name/range/mast-height/preset dialog the
+  right-click **Add Emitter** submenu uses.
+- **Circle / Racetrack / Figure-8 / S-Turn**: the same small
+  dimensions/altitude/speed/repeat dialog as right-click **Fly Pattern
+  Here**, centered on where you clicked. Cancel starts nothing.
+- **Standoff Orbit**: click directly **on an existing emitter's marker**
+  (clicking empty map does nothing and keeps it armed, so you can try
+  again) - the dialog asks for the standoff radius/altitude/speed and
+  the orbit is centered on that emitter's position at that moment (it
+  doesn't follow the emitter if it moves afterward).
+- **Straight-Line Run**: click point **A**, then point **B** - no
+  dialog. The run starts immediately from A to B at the default pattern
+  altitude/speed (3000 ft, 80 kt) and is flown once, not repeated.
+
+### Simulation Mode's "Start Scenario Here" right-click
+
+In Simulation Mode the main window's map also offers right-click
+**Start Scenario Here** (not offered in Live Mode) to set the
 SUT's starting altitude/heading/speed and teleport it there instantly -
 no takeoff, no taxiing, no manual positioning first. This is the exact
 same teleport mechanism the existing "Fly Pattern Here > Main Aircraft
@@ -62,17 +157,6 @@ right now," useful regardless of mode. Double-click an airborne emitter
 to open its control dialog, same as double-clicking its row in the
 Emitters/Patterns tabs. Still read-only itself - dragging a marker
 within the tree to move it isn't built.
-
-**Drag-and-drop / click-to-place emitters (session 98, next slice)**: a
-row of emitter buttons (Static/Airborne/Marine/Ship) sits right above
-the map in both modes. Either **drag** one onto the map and drop it
-where you want the emitter, or **click** one (it stays highlighted while
-armed) then click anywhere on the map to place it there - Escape cancels
-an armed click without placing anything. Both ways open the exact same
-name/range/mast-height/preset dialog the right-click "Add Emitter"
-submenu already uses, so there's nothing new to learn about the dialog
-itself, just two faster ways to reach it than right-click > Add Emitter
-> pick a kind.
 
 Still to come in later sessions (not built yet): a visual/color redesign
 for a more professional look.
@@ -299,6 +383,10 @@ selected** - a compact transport bar (only live once a session is loaded):
 
 ### The map
 
+- **Scenario options tree** (directly above the map, in both modes):
+  drag or click-to-arm Emitters, Waypoints/Destinations and Patterns
+  onto the map - see "The scenario options tree" under "Startup: the
+  Scenario Setup window" near the top of this file.
 - **Compass** (session 89): a small "N"/"E" indicator in the map's
   top-left corner, always on - the map never rotates (only aircraft/
   emitter icons spin to show heading), so this is a fixed reference, not
@@ -420,7 +508,9 @@ selected** - a compact transport bar (only live once a session is loaded):
     line-of-sight calculations to use. Set range to 0 for no ring.
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
     (SUT)) - Circle/Racetrack/Figure-8, right here, no trip to the
-    Patterns tab needed. Picking one pops a small dialog (session 36,
+    Patterns tab needed. (Straight-Line Run, Standoff Orbit and S-Turn
+    aren't in this right-click submenu - use the scenario options tree
+    above the map, or the Patterns tab, for those.) Picking one pops a small dialog (session 36,
     user ask: "make an option where can set how big the pattern should
     be") to set dimensions/altitude/speed/repeat before it starts,
     pre-filled with sensible defaults - Cancel starts nothing. For the
@@ -1092,7 +1182,8 @@ actual-trail line styles.
     actual flown path was always correct either way, only the visible
     bank/displayed number lagged.
   - **Live**: position/heading/speed and, while a route is active, which
-    waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8 pattern -
+    waypoint (or leg/turn phase, for a Circle/Racetrack/Figure-8/Standoff
+    Orbit/S-Turn pattern -
     those fly an exact continuous arc now, not a polygon of waypoints) it's
     on and the distance remaining - updates every second the dialog stays
     open. While actually turning, also shows a **Bank** angle and derived
@@ -1133,16 +1224,39 @@ actual-trail line styles.
 
 ### Patterns
 
-A dedicated way to fly Circle/Racetrack/Figure-8 (or a hand-built Custom
+A dedicated way to fly a generated pattern (or a hand-built Custom
 Waypoints route) without first placing an emitter, opening its dialog, and
-clicking Generate - each card shows exactly the dimensions that define its
-shape (diameter, or length/diameter, or loop diameter, plus orientation
-where relevant), a center lat/lon (**Use Aircraft Position** fills it from
+clicking Generate. Five pattern cards, top to bottom: **Circle**,
+**Racetrack**, **Figure-8**, **Standoff Orbit**, **S-Turn** (then the
+Custom Waypoints card). Each card shows exactly the dimensions that define
+its shape, a center lat/lon (**Use Aircraft Position** fills it from
 where you currently are, if connected), altitude, speed, and whether to
-**Repeat** forever or fly it once. Default dimensions were raised session
-33 (circle 10km diameter, racetrack 15km x 8km, figure-8 8km loop
-diameter) - room enough for a fast aircraft's real turn radius at typical
-pattern speeds. Two buttons per card:
+**Repeat** forever or fly it once. Defaults (room enough for a fast
+aircraft's real turn radius at typical pattern speeds):
+
+- **Circle** - diameter (10 km).
+- **Racetrack** - length x diameter (15 km x 8 km), plus orientation.
+- **Figure-8** - loop diameter (8 km), plus orientation.
+- **Standoff Orbit** - a circle of a set **standoff radius** (10 km)
+  around a target, for stand-off ESM/RWR orbits. On this card the
+  center lat/lon *is* the target - type the target emitter's position.
+  The easier way is the scenario options tree's **Standoff Orbit**
+  entry: arm it and click an emitter's marker on the map, and the
+  center is filled from that emitter for you. The orbit is fixed where
+  the target was when it started - it doesn't follow a moving target.
+- **S-Turn** - weaves left and right of a **base heading** (0 deg) by
+  +/- the **sweep** angle (30 deg) using constant-radius turns (**turn
+  radius**, 5 km), making net forward progress each cycle, for a
+  continuous aspect-angle sweep against a target. **Weave cycles** (4)
+  sets how many full left-right cycles it flies. Here the lat/lon is
+  where the weave **starts**, not a center it returns to.
+
+Straight-Line Run (point A to point B) has no card of its own - it's the
+same thing as a 2-waypoint Custom Waypoints route, and the scenario
+options tree's **Straight-Line Run** entry builds one from two map
+clicks.
+
+Two buttons per card:
 
 - **Start [X] Pattern Here (New Emitter)** - creates a brand-new airborne
   emitter and flies it immediately.

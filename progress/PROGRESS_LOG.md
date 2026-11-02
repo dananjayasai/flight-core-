@@ -7,6 +7,218 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-02 (session 102) - Scenario Setup window at startup, scenario options tree, three new patterns
+
+**User report (verbatim):** "all of it feels so cluttered in one screen."
+
+Before this, `app.py` opened `MainWindow` directly: one window with a
+pinned Live/Simulation mode row (`_build_mode_toggle_row`), five tabs, and
+a flat row of emitter buttons above the map (`EmitterPalettePanel`,
+session 98). The user wanted:
+- the mode choice in its own startup window,
+- a categorized drag-and-drop tree of everything placeable, instead of
+  the flat row,
+- FlightGear already running and paused in the air by the time setup is
+  done,
+- three new EW/RWR-relevant patterns.
+
+Built from a spec plus an 11-task plan (`docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md`,
+`docs/superpowers/plans/2026-11-02-scenario-setup-window.md`), commits
+`6eade98d`..`43b15841` plus this session's final fix commit.
+
+**What was built:**
+- **`ScenarioSetupWindow`** (`fgcore/gui/widgets/scenario_setup_window.py`),
+  shown by `app.py` at startup:
+  - Live Mode / Simulation Mode buttons (moved out of MainWindow, whose
+    `_build_mode_toggle_row` is gone; `MainWindow.set_app_mode` replaces it).
+  - The map, with a **Start Scenario** button and a status line.
+  - Owns the one `FlightGearLauncher`/`AppSettingsStore`, which MainWindow
+    is handed via new constructor params rather than building its own.
+- **`ScenarioOptionsTree`** (`fgcore/gui/widgets/scenario_options_tree.py`)
+  replaces `EmitterPalettePanel` inside `MapPanel`. Three collapsible
+  groups:
+  - Emitters
+  - Waypoints / Destinations
+  - Patterns: each pattern listed twice, "(New Emitter)" and "(Fly SUT)"
+
+  Drag-to-drop and click-to-arm both work. `MapView` gained armed-pattern,
+  armed-Standoff-Orbit and armed-Straight-Line-Run states alongside the
+  old armed-emitter one, all mutually exclusive.
+- **Three new patterns:**
+  - **Straight-Line Run**: two map clicks, A then B. No dialog and no new
+    pattern kind - it builds the same 2-waypoint "custom" route as the
+    Custom Waypoints card.
+  - **Standoff Orbit**: arm it, then click an existing emitter's marker.
+    It runs the existing `circle_flight_path` around that emitter's
+    position. New `"standoff_orbit"` kind.
+  - **S-Turn**: a new `s_turn_flight_path` generator that weaves +/-sweep
+    around a base heading with constant-radius arcs, verified against
+    hand-worked headings. New `"s_turn"` kind.
+
+  Both new kinds are added to `scenario.py`'s allow-list and get Patterns
+  tab cards (now five cards: Circle, Racetrack, Figure-8, Standoff Orbit,
+  S-Turn).
+- **Auto-launch + freeze + auto-connect:**
+  - On open, the setup window launches FlightGear with the persisted
+    fgfs.exe/FG_ROOT/TerraSync/airport settings. If those aren't
+    configured, it says so and stays usable.
+  - On "Running" it opens its own telnet `AutopilotController` and calls
+    the new `set_full_freeze(True)` (`/sim/freeze/master`).
+  - Live Mode: unfreezes, stops that controller, then shows MainWindow.
+  - Start Scenario: `reposition_aircraft` to the map's center, then
+    unfreezes, then shows MainWindow.
+  - Either way MainWindow's new `auto_connect()` connects it, with no
+    Connect click.
+  - New **Scenario > Setup Window...** menu action (Simulation Mode only)
+    reopens the same setup window and re-freezes.
+
+**Real bugs found and fixed during this plan's own reviews:**
+1. **Reclicking an armed tree leaf left MapView silently armed** (Task 7,
+   fixed `ea7d1d45`). The tree deselected the leaf but never sent the
+   matching "disarm" signal, so the next map click still placed
+   something. It now emits the right `armed_*_changed(None)` for whichever
+   kind was armed.
+2. **Signal-forwarding inconsistency** (Task 6, fixed `a93b7fe1`). The two
+   new Standoff Orbit / Straight-Line Run signals were connected straight
+   to `MapPanel.map_view`, unlike every other map signal, which MapPanel
+   re-declares and forwards. They now get the same forwarding.
+3. **A dead duplicate tree avoided** (Task 9). An early draft of the setup
+   window built its own second `ScenarioOptionsTree` next to the map. It
+   would have been wired to nothing, an inert copy beside the real one
+   inside MapPanel. The window now aliases MapPanel's own tree.
+4. **Intentional but undocumented autopilot-stop asymmetry** (Task 9,
+   documented `5f183786`). Live Mode stops the setup window's telnet
+   controller, but Start Scenario deliberately doesn't, so a later reopen
+   can re-freeze on the same connection. A reviewer flagged it as a leaked
+   thread; the real gap was that the reasoning wasn't written down, so it
+   now has a comment instead of a `.stop()` that would break reopen.
+5. **CRITICAL - nothing placed in the setup window ever took effect**
+   (found by this session's final whole-flow trace, fixed this session).
+   - The setup window built its *own* `MapPanel()`, separate from
+     MainWindow's.
+   - Its placement signals were connected to nothing, because the
+     handlers (`_on_emitter_added`, `_on_pattern_context_requested`, the
+     Standoff Orbit / Straight-Line Run handlers) all live on MainWindow,
+     which didn't exist yet. Measured with `QObject.receivers`: 0 handlers
+     on the setup window's MapPanel, 1 each on a MainWindow's.
+   - So accepting an Add Emitter or pattern dialog during setup silently
+     did nothing, and MainWindow then opened on a different, empty map.
+     That is the opposite of what the spec requires.
+   - No per-task test could see across both windows.
+   - **Fix:** the setup window now builds the one MainWindow up front,
+     hidden, and *borrows* MainWindow's real MapPanel. That panel
+     normally lives inside MainWindow's "Map" `_DockablePanel` layout, not
+     in a `QStackedWidget`, so there's no stack index to fix up. The panel
+     is moved back on Start Scenario / Live Mode, and lent again by
+     **Scenario > Setup Window...**.
+6. **A second Start Scenario after reopening built a duplicate MainWindow**
+   (same trace, fixed by the same change). `_open_main_window` used to
+   construct a new MainWindow every time, so there were two open, with two
+   loggers, two UDP receivers on the same port and two telnet connections.
+   It now only re-shows the one instance.
+7. **New, caused by fix 5: closing the setup window with its title-bar X
+   would have left MainWindow's logger thread and FlightGear running.**
+   With MainWindow now built hidden at startup, Qt quits when the last
+   visible window closes, without ever running `MainWindow.closeEvent`'s
+   cleanup. The setup window now has its own `closeEvent`:
+   - Closed before picking a mode: stops its telnet controller and closes
+     MainWindow, which stops the logger and force-stops FlightGear.
+   - Closed while reopened: hands the map back and unfreezes.
+
+**Verification:** no automated suite in this project, so there were
+throwaway offscreen Qt scripts per task, plus one final whole-flow trace
+against a real `ScenarioSetupWindow`. It replaced FlightGear launch, every
+telnet `AutopilotController` call and UDP start/stop with recorders, so no
+fgfs.exe and no real sockets (`tasklist` was checked before and after;
+none ran). Dialogs were auto-accepted with their defaults so MainWindow's
+**real** handlers ran end to end. **43/43 checks passed**, including:
+- Placements in the setup window create real emitters and patterns in
+  MainWindow, each traced from tree arm through a real `QMouseEvent` to a
+  new marker or airborne emitter in MainWindow's own state:
+  - a static emitter, via the Add Emitter dialog
+  - a Standoff Orbit on that emitter's marker
+  - a Straight-Line Run, from two clicks
+  - a Circle
+- Auto-disarm, and reclick-to-disarm.
+- Start Scenario calls `reposition_aircraft` (map center) before
+  `set_full_freeze(False)`.
+- The MapPanel is back in MainWindow's dock with all four markers still
+  on it.
+- Reopen shows the same window and map and re-freezes.
+- A second Start reuses the same MainWindow; exactly one exists.
+- Live Mode unfreezes, then stops the controller, then shows MainWindow
+  in "live" with the menu action disabled.
+- Both new X-close paths behave as described in fix 7.
+
+**Please check once** (needs your own hands-on FlightGear session -
+none of this is checkable offscreen):
+1. Start FlightCore: confirm FlightGear's own window really appears, the
+   setup window's status reaches "FlightGear: Running", and the sim is
+   really paused (`/sim/freeze/master` reads `true` in FlightGear's
+   property browser, or the aircraft visibly hangs still in the air).
+2. In Simulation Mode, check that the real dialogs appear and accept:
+   - Really drag an Emitter leaf onto the map; the Add Emitter dialog
+     should appear and be clickable, and accepting it should put the
+     marker on the map.
+   - Arm "Circle (New Emitter)" and click the map; the pattern dialog
+     should open pre-filled, and accepting it should start a circling
+     airborne emitter.
+   - Dialogs started from a pattern leaf belong to the (still hidden)
+     main window. Check they appear in a sensible place on screen and
+     not behind the setup window.
+3. Check the three new patterns in FlightGear:
+   - Place a Static Emitter, then arm "Standoff Orbit (New Emitter)" and
+     click right on its marker. Confirm the dialog opens and a new
+     airborne emitter orbits it.
+   - Arm "Straight-Line Run (New Emitter)" and click A then B. Confirm a
+     new airborne emitter really flies the line in FlightGear.
+   - After Start Scenario, in the main window, arm "Standoff Orbit (Fly
+     SUT)" and click the emitter. Confirm the SUT itself orbits it.
+     (Fly SUT does not work from the setup window yet - see open gap
+     below.)
+4. Click **Start Scenario**. Confirm:
+   - The aircraft really jumps to where the map was centered.
+   - FlightGear un-pauses.
+   - The main window opens already connected (telemetry updating, no
+     Connect click).
+   - Opening the map (Flight tab **Map** / **Reopen Map Window**) shows
+     everything from steps 2-3.
+5. **Scenario > Setup Window...**: confirm the same map and items are
+   still there and FlightGear really re-pauses. Then Start Scenario again
+   and confirm only one main window exists.
+6. Fresh launch, **Live Mode**: confirm it goes straight to an unchanged,
+   un-paused, connected main window.
+7. Fresh launch, close the setup window with its X before picking a mode:
+   confirm FlightCore exits cleanly and no `fgfs.exe` is left running
+   (Task Manager's Details tab).
+
+**Open gap, not fixed yet: (Fly SUT) tree entries don't work during
+setup.** Found by the same final trace.
+- `MainWindow._on_pattern_fly_with_sut_requested` refuses when
+  `self._autopilot is None` ("Connect to FlightGear first.").
+- MainWindow only connects at Start Scenario / Live Mode.
+- So arming any "(Fly SUT)" entry in the setup window and clicking the
+  map silently does nothing. The message lands on the still-hidden main
+  window's status bar.
+- The brief's own step 3 ("Standoff Orbit (Fly SUT)" during setup) hits
+  exactly this.
+- Workaround, documented in HOW_TO_USE.md: use the (New Emitter) entries
+  during setup, and Fly SUT from the main window after Start Scenario.
+- A real fix needs a decision, e.g. queue SUT patterns until connect, or
+  bring MainWindow's connection up at "Running" instead of keeping a
+  second setup-only telnet connection.
+
+Deferred minor items (no behavior effect):
+- The map's tooltip still says "drag an emitter button below onto the
+  map"; the tree is now above the map and covers more than emitters.
+- `object_browser_panel.py`'s docstring still names the deleted
+  `_build_mode_toggle_row`.
+- `MapPanel` builds the tree, so the main window's map shows it in Live
+  Mode too. That matches where the old palette row was, but is worth
+  confirming you want it there.
+
+---
+
 ## 2026-11-02 (session 101) - Fixed: satellite view missing most of India at zoomed-out levels
 
 **User report (verbatim):** "still cant see the map half map not rendering in satellite view"
