@@ -166,6 +166,14 @@ class ScenarioSetupWindow(QMainWindow):
                 lat, lon, DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT,
             )
             self._autopilot.set_full_freeze(False)
+            # Deliberately NOT stopped here (unlike _on_live_mode_clicked) -
+            # this telnet connection stays alive after MainWindow opens so
+            # that reopening this SAME ScenarioSetupWindow instance later
+            # (a later task's "Scenario > Setup Window..." menu action,
+            # Simulation Mode only) can re-freeze FlightGear again via this
+            # same self._autopilot, rather than needing a fresh connection.
+            # Live Mode has no reopen path at all, so stopping there is
+            # correct - this asymmetry is intentional, not a leaked thread.
         self._open_main_window("simulation")
 
     def _open_main_window(self, mode: str) -> None:
