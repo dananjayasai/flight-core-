@@ -1379,6 +1379,8 @@ class MainWindow(QMainWindow):
         self._map_panel.emitter_pattern_stop_requested.connect(self._on_airborne_route_stop)
         self._map_panel.background_changed.connect(self._on_background_changed)
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
+        self._map_panel.map_view.standoff_orbit_target_requested.connect(self._on_standoff_orbit_target_requested)
+        self._map_panel.map_view.straight_line_run_requested.connect(self._on_straight_line_run_requested)
         self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
         self._map_panel.scenario_load_requested.connect(self._on_scenario_load_requested)
         self._map_panel.simulation_start_requested.connect(self._on_simulation_start_requested)
@@ -4328,6 +4330,53 @@ class MainWindow(QMainWindow):
             self._on_pattern_fly_with_sut_requested(kind, params)
         else:
             self._on_pattern_start_requested(kind, params)
+
+    def _on_standoff_orbit_target_requested(self, marker_id: int, fly_with_sut: bool) -> None:
+        """Standoff Orbit's target-click (MapView.standoff_orbit_target_
+        requested) - resolves the clicked marker's own live position as
+        the orbit center, then pops the exact same MapPatternParamsDialog
+        every other pattern kind's map-shortcut uses (see
+        _on_pattern_context_requested), just with the center already
+        fixed to this emitter instead of asking for a fresh click."""
+        target = next((m for m in self._emitter_markers if m.id == marker_id), None)
+        if target is None:
+            self.statusBar().showMessage("That emitter is gone - pick another to orbit.", 5000)
+            return
+        default_params = dict(_DEFAULT_PATTERN_PARAMS["standoff_orbit"])
+        dialog = MapPatternParamsDialog("standoff_orbit", default_params, self, fly_with_sut=fly_with_sut)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        params = dialog.dimensions()
+        params["center_lat"] = target.lat
+        params["center_lon"] = target.lon
+        # Carried along for scenario save/load fidelity only (see
+        # docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md's
+        # "New pattern math" section) - not read by _pattern_flight_path/
+        # _pattern_waypoints, which only need center_lat/center_lon above.
+        params["target_marker_id"] = marker_id
+        if fly_with_sut:
+            self._on_pattern_fly_with_sut_requested("standoff_orbit", params)
+        else:
+            self._on_pattern_start_requested("standoff_orbit", params)
+
+    def _on_straight_line_run_requested(
+        self, lat_a: float, lon_a: float, lat_b: float, lon_b: float, fly_with_sut: bool
+    ) -> None:
+        """Straight-Line Run's two-click capture (MapView.straight_line_
+        run_requested) - no dialog, no new pattern_kind: builds the exact
+        2-waypoint "custom" route _CustomWaypointsCard already produces by
+        hand, just from two map clicks instead of typed lat/lon rows (see
+        the design spec's "Straight-Line Run interaction" section)."""
+        params = {
+            "waypoints": [(lat_a, lon_a), (lat_b, lon_b)],
+            "altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT,
+            "speed_kt": DEFAULT_PATTERN_SPEED_KT,
+            "repeat": False,
+        }
+        if fly_with_sut:
+            self._on_pattern_fly_with_sut_requested("custom", params)
+        else:
+            self._on_pattern_start_requested("custom", params)
 
     def _on_airborne_emitter_edited(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
