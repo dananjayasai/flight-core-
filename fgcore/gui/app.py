@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from fgcore.gui.main_window import MainWindow
+from fgcore.gui.widgets.scenario_setup_window import ScenarioSetupWindow
 
 _STYLE_PATH = Path(__file__).resolve().parent / "style.qss"
 _ICONS_DIR = Path(__file__).resolve().parent / "icons"
@@ -25,8 +25,8 @@ def main() -> int:
         "{ICONS_DIR}", _ICONS_DIR.as_posix()
     )
     app.setStyleSheet(stylesheet)
-    window = MainWindow()
-    window.show()
+    setup_window = ScenarioSetupWindow()
+    setup_window.show()
     return app.exec()
 
 

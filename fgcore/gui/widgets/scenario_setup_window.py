@@ -177,8 +177,15 @@ class ScenarioSetupWindow(QMainWindow):
         self._open_main_window("simulation")
 
     def _open_main_window(self, mode: str) -> None:
-        self._main_window = MainWindow(flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store)
+        self._main_window = MainWindow(
+            flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store, setup_window=self,
+        )
         self._main_window.set_app_mode(mode)
         self._main_window.show()
         self._main_window.auto_connect()
         self.close()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._autopilot is not None:
+            self._autopilot.set_full_freeze(True)

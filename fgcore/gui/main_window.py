@@ -970,7 +970,7 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 class MainWindow(QMainWindow):
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
-        settings_store: AppSettingsStore | None = None,
+        settings_store: AppSettingsStore | None = None, setup_window=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("FlightCore")
@@ -1068,6 +1068,14 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = settings_store if settings_store is not None else AppSettingsStore(DB_PATH)
+        # The ScenarioSetupWindow instance that opened this MainWindow (or
+        # None for a bare MainWindow() with no setup window in front of it,
+        # e.g. a throwaway test script) - kept so _on_reopen_setup_window
+        # can re-show the SAME instance later rather than constructing a
+        # fresh one. Deliberately untyped (no "ScenarioSetupWindow | None"
+        # annotation) to avoid a circular import: scenario_setup_window.py
+        # already imports MainWindow from this module.
+        self._setup_window = setup_window
         # marker_id -> {"slot": int, "lat": float, "lon": float,
         # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
         # live state for airborne emitters (not persisted in MapMarker,
@@ -1492,6 +1500,17 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(self._build_central_widget())
 
+        # "Scenario > Setup Window..." reopens the SAME ScenarioSetupWindow
+        # instance this MainWindow was opened from (see
+        # _on_reopen_setup_window) - only meaningful in Simulation Mode,
+        # where that window is still alive and holding the live autopilot
+        # connection (Live Mode closes its setup window immediately on
+        # handoff, so there is nothing to reopen there).
+        scenario_menu = self.menuBar().addMenu("Scenario")
+        self._reopen_setup_action = scenario_menu.addAction("Setup Window...")
+        self._reopen_setup_action.triggered.connect(self._on_reopen_setup_window)
+        self._reopen_setup_action.setEnabled(self._app_mode == "simulation")
+
         screenshot_button = QPushButton("Screenshot")
         screenshot_button.setToolTip("Save a screenshot of the whole window")
         screenshot_button.clicked.connect(self._on_screenshot_clicked)
@@ -1563,11 +1582,21 @@ class MainWindow(QMainWindow):
         right-click action in Simulation Mode."""
         self._app_mode = mode
         self._map_panel.set_simulation_mode_active(mode == "simulation")
+        self._reopen_setup_action.setEnabled(mode == "simulation")
         self.statusBar().showMessage(
             "Simulation Mode: right-click the map and choose \"Start Scenario Here\" to begin "
             "without a takeoff." if mode == "simulation" else "Live Mode.",
             6000,
         )
+
+    def _on_reopen_setup_window(self) -> None:
+        """Re-shows the SAME ScenarioSetupWindow instance this MainWindow
+        was opened from (not a fresh one - see docs/superpowers/specs/
+        2026-11-02-scenario-setup-window-design.md's "Reopening later"
+        section), passed in once at construction time."""
+        if self._setup_window is not None:
+            self._setup_window.show()
+            self._setup_window.raise_()
 
     def _build_flight_tab(self) -> QWidget:
         # Map and the embedded FlightGear view can't both be visible at
