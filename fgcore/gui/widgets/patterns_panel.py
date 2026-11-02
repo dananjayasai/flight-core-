@@ -65,10 +65,15 @@ DEFAULT_PATTERN_DIMENSIONS: dict[str, dict[str, float]] = {
     "circle": {"diameter_km": 10.0},
     "racetrack": {"length_km": 15.0, "diameter_km": 8.0, "orientation_deg": 0.0},
     "figure8": {"loop_diameter_km": 8.0, "orientation_deg": 0.0},
+    "standoff_orbit": {"radius_km": 10.0},
+    "s_turn": {"base_heading_deg": 0.0, "sweep_deg": 30.0, "radius_km": 5.0, "repeat_count": 4.0},
 }
 DEFAULT_PATTERN_ALTITUDE_FT = 3000.0
 DEFAULT_PATTERN_SPEED_KT = 80.0
-PATTERN_KIND_TITLES = {"circle": "Circle", "racetrack": "Racetrack", "figure8": "Figure-8"}
+PATTERN_KIND_TITLES = {
+    "circle": "Circle", "racetrack": "Racetrack", "figure8": "Figure-8",
+    "standoff_orbit": "Standoff Orbit", "s_turn": "S-Turn",
+}
 
 # (params_key, label, min, max, decimals) per kind - shared by the
 # Patterns tab's own cards AND MapPatternParamsDialog (the map's
@@ -84,6 +89,13 @@ DIMENSION_FIELD_SPECS: dict[str, list[tuple[str, str, float, float, int]]] = {
     "figure8": [
         ("loop_diameter_km", "Loop diameter (km):", 0.1, 200.0, 2),
         ("orientation_deg", "Orientation (deg):", 0.0, 359.9, 1),
+    ],
+    "standoff_orbit": [("radius_km", "Standoff radius (km):", 0.1, 500.0, 2)],
+    "s_turn": [
+        ("base_heading_deg", "Base heading (deg):", 0.0, 359.9, 1),
+        ("sweep_deg", "Sweep (deg):", 1.0, 90.0, 1),
+        ("radius_km", "Turn radius (km):", 0.1, 200.0, 2),
+        ("repeat_count", "Weave cycles:", 1.0, 50.0, 0),
     ],
 }
 
@@ -428,10 +440,12 @@ class PatternsPanel(QWidget):
         circle_card = _PatternCard("Circle", "circle", _dimension_fields_for("circle"))
         racetrack_card = _PatternCard("Racetrack", "racetrack", _dimension_fields_for("racetrack"))
         figure8_card = _PatternCard("Figure-8", "figure8", _dimension_fields_for("figure8"))
+        standoff_orbit_card = _PatternCard("Standoff Orbit", "standoff_orbit", _dimension_fields_for("standoff_orbit"))
+        s_turn_card = _PatternCard("S-Turn", "s_turn", _dimension_fields_for("s_turn"))
 
         self._custom_card = _CustomWaypointsCard()
 
-        self._cards = (circle_card, racetrack_card, figure8_card)
+        self._cards = (circle_card, racetrack_card, figure8_card, standoff_orbit_card, s_turn_card)
         for card in self._cards:
             card.start_requested.connect(self.pattern_start_requested)
             card.fly_with_sut_requested.connect(self.pattern_fly_with_sut_requested)

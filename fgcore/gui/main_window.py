@@ -128,6 +128,7 @@ from fgcore.mapping.emitters import (
     project_onto_path_tracked_km,
     racetrack_flight_path,
     roll_lead_time_sec,
+    s_turn_flight_path,
     sample_flight_path,
     segment_duration_sec,
     segment_length_km,
@@ -443,9 +444,26 @@ def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float
             center_lat, center_lon, params["orientation_deg"], length_km, diameter_km
         )
         return waypoints, center_lat, center_lon, "Racetrack", f"Length {length_km:.2f} km x Diameter {diameter_km:.2f} km"
-    loop_diameter_km = params["loop_diameter_km"]
-    waypoints = generate_figure8_waypoints(center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0)
-    return waypoints, center_lat, center_lon, "Figure-8", f"Loop diameter {loop_diameter_km:.2f} km"
+    if kind == "figure8":
+        loop_diameter_km = params["loop_diameter_km"]
+        waypoints = generate_figure8_waypoints(center_lat, center_lon, params["orientation_deg"], loop_diameter_km / 2.0)
+        return waypoints, center_lat, center_lon, "Figure-8", f"Loop diameter {loop_diameter_km:.2f} km"
+    if kind == "standoff_orbit":
+        radius_km = params["radius_km"]
+        waypoints = generate_circle_waypoints(center_lat, center_lon, radius_km)
+        return waypoints, center_lat, center_lon, "Standoff Orbit", f"Standoff radius {radius_km:.2f} km"
+    # s_turn: no legacy polygon-approximation generator exists for this
+    # kind (it's new, not a replacement of an older one) - derive the
+    # display waypoints directly from the same real flight path
+    # _pattern_flight_path below would build, rather than writing a
+    # second, separately-approximated shape generator that could drift
+    # out of sync with the real one.
+    start_lat, start_lon, start_heading, segments = s_turn_flight_path(
+        center_lat, center_lon, params["base_heading_deg"], params["sweep_deg"],
+        params["radius_km"], int(params["repeat_count"]),
+    )
+    waypoints = sample_flight_path(start_lat, start_lon, start_heading, segments)
+    return waypoints, center_lat, center_lon, "S-Turn", f"Sweep {params['sweep_deg']:.1f} deg x {int(params['repeat_count'])} cycles"
 
 
 def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:
@@ -481,7 +499,14 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
         return racetrack_flight_path(
             center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"]
         )
-    return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
+    if kind == "figure8":
+        return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
+    if kind == "standoff_orbit":
+        return circle_flight_path(center_lat, center_lon, params["radius_km"])
+    return s_turn_flight_path(
+        center_lat, center_lon, params["base_heading_deg"], params["sweep_deg"],
+        params["radius_km"], int(params["repeat_count"]),
+    )
 
 
 
