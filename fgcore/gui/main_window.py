@@ -968,8 +968,11 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
+    def __init__(
+        self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
+        settings_store: AppSettingsStore | None = None,
+    ) -> None:
+        super().__init__(parent)
         self.setWindowTitle("FlightCore")
         self.resize(1000, 860)
 
@@ -1040,14 +1043,13 @@ class MainWindow(QMainWindow):
         self._patterns_panel = PatternsPanel()
         self._environment_panel = EnvironmentPanel()
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
-        self._flightgear_launcher = FlightGearLauncher(self)
+        self._flightgear_launcher = flightgear_launcher if flightgear_launcher is not None else FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
         self._property_tree_panel = PropertyTreePanel()
-        # "live" (default) or "simulation" - see _build_mode_toggle_row.
-        # Set directly here, not left to _on_app_mode_toggled's first
-        # call, since the Live Mode button starts checked before its
-        # button group's buttonToggled signal is even connected (same
-        # ordering note as the View toggle buttons above).
+        # "live" (default) or "simulation" - see set_app_mode, called
+        # externally by ScenarioSetupWindow before this window is shown.
+        # Defaults to "live" here for a bare MainWindow() with no setup
+        # window in front of it (e.g. a throwaway test script).
         self._app_mode = "live"
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
@@ -1065,7 +1067,7 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.set_identity_registry(self._emitter_identity_registry)
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
-        self._settings_store = AppSettingsStore(DB_PATH)
+        self._settings_store = settings_store if settings_store is not None else AppSettingsStore(DB_PATH)
         # marker_id -> {"slot": int, "lat": float, "lon": float,
         # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
         # live state for airborne emitters (not persisted in MapMarker,
@@ -1548,51 +1550,22 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(self._connection_bar, stretch=0)
-        layout.addWidget(self._build_mode_toggle_row(), stretch=0)
         layout.addWidget(tabs, stretch=1)
         return central
 
-    def _build_mode_toggle_row(self) -> QWidget:
-        """Live Mode / Simulation Mode - pinned above the tabs, same as
-        the connection bar, since which mode is active matters regardless
-        of which tab is showing. Live Mode is this app's existing
-        behavior, unchanged. Simulation Mode's only current effect is
-        enabling the map's "Start Scenario Here" right-click action (see
-        MapView.simulation_start_requested) - a thin front door onto
-        machinery that already exists (AutopilotController.
-        reposition_aircraft, the same primitive the "Fly Pattern Here"
-        teleport checkbox already uses) rather than a parallel engine.
-        More Simulation-Mode-only UI (the emitter property tree/drag-and-
-        drop) lands in later sessions; this toggle is the foundation they
-        attach to."""
-        self._live_mode_button = QPushButton("Live Mode")
-        self._live_mode_button.setCheckable(True)
-        self._live_mode_button.setChecked(True)
-        self._simulation_mode_button = QPushButton("Simulation Mode")
-        self._simulation_mode_button.setCheckable(True)
-        mode_group = QButtonGroup(self)
-        mode_group.setExclusive(True)
-        mode_group.addButton(self._live_mode_button)
-        mode_group.addButton(self._simulation_mode_button)
-        mode_group.buttonToggled.connect(self._on_app_mode_toggled)
-
-        row = QWidget()
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.addWidget(QLabel("Mode:"))
-        row_layout.addWidget(self._live_mode_button)
-        row_layout.addWidget(self._simulation_mode_button)
-        row_layout.addStretch(1)
-        return row
-
-    def _on_app_mode_toggled(self, button, checked: bool) -> None:
-        if not checked:
-            return
-        self._app_mode = "simulation" if button is self._simulation_mode_button else "live"
-        self._map_panel.set_simulation_mode_active(self._app_mode == "simulation")
+    def set_app_mode(self, mode: str) -> None:
+        """Sets live/simulation mode from outside - called once by
+        ScenarioSetupWindow right before showing this window, replacing
+        the old pinned Live Mode/Simulation Mode button row (moved into
+        the setup window - see docs/superpowers/specs/2026-11-02-
+        scenario-setup-window-design.md). Same effect the old row's
+        _on_app_mode_toggled had: enables the map's "Start Scenario Here"
+        right-click action in Simulation Mode."""
+        self._app_mode = mode
+        self._map_panel.set_simulation_mode_active(mode == "simulation")
         self.statusBar().showMessage(
             "Simulation Mode: right-click the map and choose \"Start Scenario Here\" to begin "
-            "without a takeoff." if self._app_mode == "simulation" else "Live Mode.",
+            "without a takeoff." if mode == "simulation" else "Live Mode.",
             6000,
         )
 
@@ -1666,7 +1639,7 @@ class MainWindow(QMainWindow):
         self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
         # Live in both Live Mode and Simulation Mode (unlike "Start
-        # Scenario Here" - see _build_mode_toggle_row) - see
+        # Scenario Here" - see set_app_mode) - see
         # object_browser_panel.py's own module docstring for why.
         self._object_browser_panel = ObjectBrowserPanel()
         self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
@@ -1840,6 +1813,18 @@ class MainWindow(QMainWindow):
         if self._telemetry_receiver is not None:
             self._disconnect()
         else:
+            self._connect()
+
+    def auto_connect(self) -> None:
+        """Connects using whatever host/ports the connection bar already
+        shows (DEFAULT_SETTINGS' own defaults, unless the user edits the
+        fields first) without requiring a manual Connect click - called
+        once by ScenarioSetupWindow right after this window is shown, so
+        FlightGear launched by the setup window is immediately live
+        instead of needing a second manual step (user ask: "it should
+        auto connect to flight gear we don't have to do it all time").
+        No-op if already connected."""
+        if self._telemetry_receiver is None:
             self._connect()
 
     def _connect(self) -> None:
