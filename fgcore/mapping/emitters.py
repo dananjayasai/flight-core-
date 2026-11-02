@@ -1199,6 +1199,36 @@ def figure8_flight_path(
     return center_lat, center_lon, start_heading, segments
 
 
+def s_turn_flight_path(
+    start_lat: float, start_lon: float, base_heading_deg: float,
+    sweep_deg: float, radius_km: float, repeat_count: int,
+) -> tuple[float, float, float, list[Segment]]:
+    """Weaves left and right of base_heading_deg by +/-sweep_deg and back,
+    repeat_count times - a continuous aspect-angle sweep against a target,
+    unlike Circle/Racetrack/Figure-8 which all return to one fixed
+    geometric center. Each cycle is 4 equal-radius arcs that start and end
+    exactly at base_heading_deg, so repeat_count cycles chain with zero
+    net heading drift between them: base -> base+sweep -> base-sweep ->
+    base+sweep -> base (one cycle's turn_deg sequence is
+    [+sweep, -2*sweep, +2*sweep, -sweep]).
+
+    Verified by hand (base=0, sweep=30): turn_deg sequence [+30, -60,
+    +60, -30], heading trace 0 -> 30 -> -30 -> 30 -> 0 - back to exactly
+    0, so N cycles chain without drift, same "verify by hand" standard
+    compute_aoa_deg/circle_flight_path already document.
+
+    Satisfies: new pattern kind "s_turn" (docs/superpowers/specs/
+    2026-11-02-scenario-setup-window-design.md).
+    """
+    segments: list[Segment] = []
+    heading = base_heading_deg
+    for _ in range(repeat_count):
+        for turn_deg in (sweep_deg, -2 * sweep_deg, 2 * sweep_deg, -sweep_deg):
+            segments.append(Segment(kind="arc", heading_deg=heading, radius_km=radius_km, turn_deg=turn_deg))
+            heading += turn_deg
+    return start_lat, start_lon, base_heading_deg, segments
+
+
 def waypoints_to_segments(
     waypoints: list[tuple[float, float]],
     speed_kt: float = 0.0,

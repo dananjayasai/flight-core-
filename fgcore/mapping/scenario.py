@@ -32,7 +32,7 @@ _VALID_KINDS = {kind.value for kind in MarkerKind if kind.is_emitter}
 # through their if/elif chain into the figure8 branch and KeyErrors on a
 # missing loop_diameter_km, which must be caught here, before any live
 # map mutation, rather than there.
-_VALID_PATTERN_KINDS = {"circle", "racetrack", "figure8", "custom"}
+_VALID_PATTERN_KINDS = {"circle", "racetrack", "figure8", "custom", "standoff_orbit", "s_turn"}
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
 
