@@ -323,6 +323,15 @@ class MapView(QWidget):
     # placement (see mousePressEvent) and needs to visually un-check
     # itself - MapPanel wires this to EmitterPalettePanel.clear_armed().
     armed_kind_consumed = Signal()
+    # Standoff Orbit needs an existing emitter MARKER as its center, not
+    # an arbitrary click point - MainWindow resolves marker_id to a live
+    # position and opens the same MapPatternParamsDialog every other
+    # pattern kind uses (see _on_standoff_orbit_target_requested).
+    standoff_orbit_target_requested = Signal(int, bool)  # marker_id, fly_with_sut
+    # Straight-Line Run needs two points, not one - MainWindow builds a
+    # 2-waypoint "custom" route directly, no dialog (see spec: "no new
+    # pattern_kind needed").
+    straight_line_run_requested = Signal(float, float, float, float, bool)  # lat_a, lon_a, lat_b, lon_b, fly_with_sut
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -346,6 +355,14 @@ class MapView(QWidget):
         # "thing you're about to place" rule the tree enforces visually
         # by unchecking its own other items).
         self._armed_pattern: tuple[str, bool] | None = None
+
+        # bool (fly_with_sut) while armed, None otherwise - see
+        # set_armed_standoff_orbit.
+        self._armed_standoff_orbit: bool | None = None
+        # (lat_a, lon_a, fly_with_sut) once the first of the two clicks has
+        # landed; None before the first click or once disarmed/completed.
+        self._straight_line_run_fly_with_sut: bool | None = None
+        self._straight_line_run_first_point: tuple[float, float] | None = None
 
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
@@ -996,6 +1013,25 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._armed_standoff_orbit is not None:
+            marker = self._marker_at(event.position())
+            if marker is None or marker.id is None or not marker.kind.is_emitter:
+                self.hover_position_changed.emit(*self._to_latlon(event.position()))
+                return  # stays armed - nudge the user to click an actual emitter marker
+            self.standoff_orbit_target_requested.emit(marker.id, self._armed_standoff_orbit)
+            self.set_armed_standoff_orbit(None)
+            self.armed_kind_consumed.emit()
+            return
+        if event.button() == Qt.LeftButton and self._straight_line_run_fly_with_sut is not None:
+            lat, lon = self._to_latlon(event.position())
+            if self._straight_line_run_first_point is None:
+                self._straight_line_run_first_point = (lat, lon)
+                return  # stays armed - waiting for the second click
+            lat_a, lon_a = self._straight_line_run_first_point
+            self.straight_line_run_requested.emit(lat_a, lon_a, lat, lon, self._straight_line_run_fly_with_sut)
+            self.set_armed_straight_line_run(None)
+            self.armed_kind_consumed.emit()
+            return
         if event.button() == Qt.LeftButton and self._armed_pattern is not None:
             lat, lon = self._to_latlon(event.position())
             kind, fly_with_sut = self._armed_pattern
@@ -1035,18 +1071,28 @@ class MapView(QWidget):
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_Escape:
-            if self._armed_emitter_kind is not None or self._armed_pattern is not None:
+            if self._any_armed():
                 # Escape cancels an armed click-to-place without also
                 # exiting fullscreen (escape_pressed's other consumer) -
                 # the two are different "cancel" scopes and firing both
                 # would be surprising mid-placement.
                 self.set_armed_emitter_kind(None)
                 self.set_armed_pattern(None)
+                self.set_armed_standoff_orbit(None)
+                self.set_armed_straight_line_run(None)
                 self.armed_kind_consumed.emit()
             else:
                 self.escape_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def _any_armed(self) -> bool:
+        return (
+            self._armed_emitter_kind is not None
+            or self._armed_pattern is not None
+            or self._armed_standoff_orbit is not None
+            or self._straight_line_run_fly_with_sut is not None
+        )
 
     def set_armed_emitter_kind(self, kind: MarkerKind | None) -> None:
         """Arms/disarms click-to-place for one emitter kind - see
@@ -1055,7 +1101,12 @@ class MapView(QWidget):
         self._armed_emitter_kind = kind
         if kind is not None:
             self._armed_pattern = None
-        self.setCursor(Qt.CrossCursor if (kind is not None or self._armed_pattern is not None) else Qt.ArrowCursor)
+            self._armed_standoff_orbit = None
+            self._straight_line_run_fly_with_sut = None
+            self._straight_line_run_first_point = None
+            self.setCursor(Qt.CrossCursor)
+        elif not self._any_armed():
+            self.setCursor(Qt.ArrowCursor)
 
     def set_armed_pattern(self, kind: str | None, fly_with_sut: bool = False) -> None:
         """Arms/disarms click-to-place for one pattern kind - the tree's
@@ -1066,8 +1117,38 @@ class MapView(QWidget):
         self._armed_pattern = (kind, fly_with_sut) if kind is not None else None
         if kind is not None:
             self._armed_emitter_kind = None
+            self._armed_standoff_orbit = None
+            self._straight_line_run_fly_with_sut = None
+            self._straight_line_run_first_point = None
             self.setCursor(Qt.CrossCursor)
-        elif self._armed_emitter_kind is None:
+        elif not self._any_armed():
+            self.setCursor(Qt.ArrowCursor)
+
+    def set_armed_standoff_orbit(self, fly_with_sut: bool | None) -> None:
+        """Arms "click an existing emitter marker to orbit it" mode -
+        None disarms. Mutually exclusive with every other armed state,
+        same rule set_armed_pattern already follows."""
+        self._armed_standoff_orbit = fly_with_sut
+        if fly_with_sut is not None:
+            self._armed_emitter_kind = None
+            self._armed_pattern = None
+            self._straight_line_run_fly_with_sut = None
+            self._straight_line_run_first_point = None
+            self.setCursor(Qt.CrossCursor)
+        elif not self._any_armed():
+            self.setCursor(Qt.ArrowCursor)
+
+    def set_armed_straight_line_run(self, fly_with_sut: bool | None) -> None:
+        """Arms "click point A, then click point B" mode - None disarms
+        and discards any already-captured first point."""
+        self._straight_line_run_fly_with_sut = fly_with_sut
+        self._straight_line_run_first_point = None
+        if fly_with_sut is not None:
+            self._armed_emitter_kind = None
+            self._armed_pattern = None
+            self._armed_standoff_orbit = None
+            self.setCursor(Qt.CrossCursor)
+        elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
 
     def dragEnterEvent(self, event) -> None:
