@@ -1011,6 +1011,22 @@ class ScenarioOptionsTree(QTreeWidget):
             return  # a category root, not a leaf
         if item is self._armed_item:
             self._disarm_current()
+            # Must also tell MapView, not just the tree - every
+            # MapView.set_armed_* setter only clears its own field when
+            # actually called with None, so without this, re-clicking an
+            # armed leaf would deselect it here while MapView stayed
+            # armed, and the next plain map click would silently place
+            # whatever was "cancelled".
+            if isinstance(payload, MarkerKind):
+                self.armed_kind_changed.emit(None)
+            else:
+                kind, _fly_with_sut = payload
+                if kind == "straight_line_run":
+                    self.armed_straight_line_run_changed.emit(None)
+                elif kind == "standoff_orbit":
+                    self.armed_standoff_orbit_changed.emit(None)
+                else:
+                    self.armed_pattern_changed.emit(None, False)
             return
         self._disarm_current()
         self._armed_item = item
@@ -1103,8 +1119,8 @@ armed = []
 tree.armed_kind_changed.connect(lambda k: armed.append(k))
 tree._on_leaf_clicked(static_item, 0)
 assert armed == [MarkerKind.EMITTER_STATIC], armed
-tree._on_leaf_clicked(static_item, 0)  # click again disarms
-assert armed[-1] is MarkerKind.EMITTER_STATIC  # no second emit expected for the disarm path below
+tree._on_leaf_clicked(static_item, 0)  # click again must ALSO tell MapView to disarm
+assert armed == [MarkerKind.EMITTER_STATIC, None], armed
 assert tree._armed_item is None
 
 # Pattern leaf: "Standoff Orbit (Fly SUT)"
