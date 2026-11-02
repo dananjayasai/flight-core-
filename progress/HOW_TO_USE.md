@@ -500,7 +500,13 @@ selected** - a compact transport bar (only live once a session is loaded):
   tiled-map viewer does while a sharper tile is still loading, except
   here it's permanent for areas that were never fetched that deep. Only
   genuinely unfetched areas (no tile at any zoom level) still show the
-  "No cached tiles" message.
+  "No cached tiles" message. **Session 100**: tiles on all three layers
+  looked blocky/pixelated when zoomed in - not a data-depth problem (the
+  zoom-in ceiling above was already working correctly), but a missing
+  render hint: every tile gets scaled when drawn (fractional zoom levels,
+  the coarser-tile fallback above), and without `SmoothPixmapTransform`
+  set on the painter, Qt scaled it with nearest-neighbor instead of smooth
+  interpolation. Fixed by enabling that hint; no tile data changed.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

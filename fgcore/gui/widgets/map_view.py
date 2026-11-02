@@ -1160,6 +1160,7 @@ class MapView(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
 
         needs_rebuild = (
             self._static_dirty
@@ -1199,6 +1200,7 @@ class MapView(QWidget):
         pixmap = QPixmap(self.size())
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
         self._paint_background(painter)
         if self._tile_mode_active:
             self._paint_tiles(painter)

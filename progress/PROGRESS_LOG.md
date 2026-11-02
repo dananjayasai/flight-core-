@@ -7,6 +7,61 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-02 (session 100) - Fixed: satellite/standard/terrain map looked pixelated when zoomed in
+
+**User report (verbatim):** "satellite view isnt showing up correctly can u increase and make the zoom even better for all 3 tell me first how much space it will take"
+
+Investigated with the systematic-debugging process. First checked whether
+this was a zoom-ceiling/data-depth problem (same family as session 99's
+blank-map bug) - it wasn't: `_max_zoom_for_content()` already clamps each
+layer's zoom to the deepest level actually cached (12 for all three), and
+both places that change `self._zoom` (`zoom_by`, `wheelEvent`) already
+clamp through it, so the view can't zoom past real data. Asked the user to
+confirm the exact symptom; they said "blurry/pixelated when zoomed in" and
+chose to fix the display bug now rather than fetch deeper tiles.
+
+**Root cause:** `fgcore/gui/widgets/map_view.py`'s tile-drawing painter
+(`paintEvent`, `_rebuild_static_layer`) only ever enabled
+`QPainter.Antialiasing`, never `QPainter.SmoothPixmapTransform`. Every map
+tile gets drawn into a target rect sized by the *continuous* zoom level
+(fractional zoom, device-pixel-ratio scaling, and the coarser-ancestor-tile
+fallback from session 99 all scale a 256px tile pixmap up or down), and
+without that render hint Qt's `drawPixmap` uses nearest-neighbor scaling -
+visibly blocky/pixelated - instead of smooth interpolation. This affects
+all three layers equally; it was never actually about zoom depth.
+
+**Fix:** added `painter.setRenderHint(QPainter.SmoothPixmapTransform)`
+alongside the existing `Antialiasing` hint in both places. No tile data
+changed, no new fetches, no space cost.
+
+**Verification:** a throwaway offscreen script confirmed the hint actually
+changes rendered output (nearest-neighbor upscaling of a 2x2 test pattern
+produces hard block edges; with the hint, the same upscale produces
+interpolated boundary pixels) - proving this wasn't a no-op flag. A second
+throwaway script constructed a real `MapView`, pointed it at all three real
+tile caches, switched through satellite/standard/terrain, and repainted
+each without error.
+
+**Space estimate given to the user before this fix** (the other half of
+their request, dry-run via `scripts/fetch_map_tiles.py` with no download
+confirmed): Standard and Terrain currently only cover all of India to zoom
+10, with zoom 11-12 fetched for Karnataka only; Satellite already covers
+all of India to zoom 12. Bringing Standard/Terrain up to Satellite's
+existing zoom-12 depth nationwide would cost roughly 1.6-13 GB total (both
+layers); one more level deeper (zoom 13) for all three layers nationwide
+would cost roughly 13-85 GB; zoom 14 nationwide would run into the hundreds
+of GB and isn't practical - deeper-than-12 nationwide should wait for the
+user to decide it's worth the space, same reasoning that made the earlier
+Karnataka fetch a targeted region instead of a national one.
+
+**Please check once:** zoom in on any of the three layers and confirm tiles
+now look smoothly scaled instead of blocky/pixelated. If it still looks
+pixelated at the deepest zoom level specifically (not elsewhere), that's
+likely the genuine resolution ceiling of the cached data, not this bug -
+say so and we can revisit the space-cost tradeoff above.
+
+---
+
 ## 2026-11-02 (session 99) - Fixed: India map going blank at higher zoom outside Karnataka
 
 **User report (verbatim):** "fix the india map of diffrent zoom it goes
