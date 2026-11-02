@@ -7,6 +7,50 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-02 (session 101) - Fixed: satellite view missing most of India at zoomed-out levels
+
+**User report (verbatim):** "still cant see the map half map not rendering in satellite view"
+
+Came right after this same session's `SmoothPixmapTransform` fix (below) -
+that fix didn't address this; asked the user where the blank area was and
+they said it was a geographic half (not tied to screen position), which
+pointed away from a rendering-code bug and toward missing data.
+
+**Root cause:** a genuine gap in `fgcore/data/tile_cache` (the satellite/
+imagery layer only) - zoom levels 4-7 were missing nearly every tile
+across India's width, leaving only a thin central strip actually cached
+(e.g. zoom 5 had just 1 of the 3 x-columns needed to cover India; zoom 6
+had just 1 of 6; zoom 7 had 2 of 11). Confirmed by computing the exact
+expected tile x/y ranges for `INDIA_BOUNDS` at each zoom from
+`web_mercator.lonlat_to_tile` and diffing against what's actually on disk.
+Standard and Terrain had full, gapless coverage at the same zoom levels -
+this was satellite-only. Matches `map_view.py`'s own existing comment
+about session 97 deleting the satellite cache's old "stray whole-world
+zoom 0-7 tiles" (leftover from before this app went India-only) - the
+proper India-scoped backfill at that depth evidently never happened for
+imagery specifically, even though it did for the other two layers. Since
+the default/reset view sits right in this zoom 4-7 range to fit all of
+India on screen, this is exactly what a user opening the app in satellite
+view would see: most of the country missing, i.e. "half the map."
+
+**Fix:** backfilled the gap - `python scripts\fetch_map_tiles.py --region
+india --min-zoom 4 --max-zoom 7 --layer imagery --yes` (191 tiles
+downloaded, 0 failed, ~3-16 MB as estimated beforehand). Nothing in the
+Python code changed for this one - purely a missing-tiles problem.
+
+**Verification:** re-listed every x-directory and y-file at zoom 4-7 and
+confirmed they now exactly match the expected tile ranges computed from
+`INDIA_BOUNDS` (same method used to find the gap). A throwaway script then
+built a real `MapView`, pointed it at the real satellite cache, called
+`reset_view()` (the same whole-India fit the app uses on startup), and
+probed every tile in the viewport at that zoom - all hit, zero misses.
+
+**Please check once:** open satellite view at the default/reset zoom and
+confirm the whole country renders now, not just a strip through the
+middle.
+
+---
+
 ## 2026-11-02 (session 100) - Fixed: satellite/standard/terrain map looked pixelated when zoomed in
 
 **User report (verbatim):** "satellite view isnt showing up correctly can u increase and make the zoom even better for all 3 tell me first how much space it will take"

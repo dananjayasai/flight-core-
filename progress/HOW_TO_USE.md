@@ -507,6 +507,13 @@ selected** - a compact transport bar (only live once a session is loaded):
   the coarser-tile fallback above), and without `SmoothPixmapTransform`
   set on the painter, Qt scaled it with nearest-neighbor instead of smooth
   interpolation. Fixed by enabling that hint; no tile data changed.
+  **Session 101**: Satellite specifically was missing most of its zoom
+  4-7 tiles across India (only a thin central strip was cached) - a real
+  gap in `fgcore/data/tile_cache` left over from session 97's cleanup,
+  not a code bug. Since the default/reset view sits in that zoom range to
+  fit all of India on screen, this looked like "half the map not
+  rendering" in satellite view specifically (Standard/Terrain already had
+  full zoom 4-7 coverage). Fixed by backfilling the missing tiles.
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.
