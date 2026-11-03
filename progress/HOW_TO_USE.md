@@ -176,13 +176,25 @@ What each entry does once armed and the map is clicked:
   Navigation target, or queues behind the current one.
 - **Circle / Racetrack / Figure-8 / S-Turn**: the same small
   dimensions/altitude/speed/repeat dialog as right-click **Fly Pattern
-  Here**, centered on where you clicked. Cancel starts nothing. S-Turn's
-  dialog has no Repeat box - see S-Turn under the Patterns tab below.
+  Here**. The pattern's own real flight **start point** lands exactly
+  on where you clicked - previously the click was used directly as the
+  pattern's *center*, so the actual start could end up offset by the
+  pattern's own radius/half-length, far from the click for a large
+  pattern (a confirmed bug fix, applying to every pattern kind placed
+  this way). Cancel starts nothing. S-Turn's dialog has no Repeat box -
+  see S-Turn under the Patterns tab below. The dialog also has a
+  **Direction: Clockwise** checkbox for Circle/Racetrack/Figure-8
+  (checked by default, matching every pattern's existing behavior if
+  left alone) or, for S-Turn, a **Sweep left first** checkbox instead
+  (flips which side its weave starts on).
 - **Standoff Orbit**: click directly **on an existing emitter's marker**
   (clicking empty map does nothing and keeps it armed, so you can try
-  again) - the dialog asks for the standoff radius/altitude/speed and
-  the orbit is centered on that emitter's position at that moment (it
-  doesn't follow the emitter if it moves afterward).
+  again) - the dialog asks for the standoff radius/altitude/speed, has
+  its own **Direction: Clockwise** checkbox too, and the orbit is
+  centered on that emitter's position at that moment (it doesn't follow
+  the emitter if it moves afterward). Standoff Orbit was never affected
+  by the start-point bug above - its center was always the real clicked
+  emitter's position, not a raw click point.
 - **Straight-Line Run**: click point **A**, then point **B** - no
   dialog. The run starts immediately from A to B at the default pattern
   altitude/speed (3000 ft, 80 kt) and is flown once, not repeated.
@@ -566,13 +578,20 @@ selected** - a compact transport bar (only live once a session is loaded):
     emitter, and nothing had a real height for
     line-of-sight calculations to use. Set range to 0 for no ring.
   - **Fly Pattern Here** submenu (New Airborne Emitter / Main Aircraft
-    (SUT)) - Circle/Racetrack/Figure-8, right here, no trip to the
-    Patterns tab needed. (Straight-Line Run, Standoff Orbit and S-Turn
-    aren't in this right-click submenu - use the scenario options tree
-    above the map, or the Patterns tab, for those.) Picking one pops a small dialog (session 36,
+    (SUT)) - Circle/Racetrack/Figure-8/S-Turn, right here, no trip to
+    the Patterns tab needed. Picking one pops a small dialog (session 36,
     user ask: "make an option where can set how big the pattern should
     be") to set dimensions/altitude/speed/repeat before it starts,
-    pre-filled with sensible defaults - Cancel starts nothing. For the
+    pre-filled with sensible defaults - Cancel starts nothing. The
+    pattern's own real flight **start point** lands exactly on where
+    you right-clicked - previously the click was used directly as the
+    pattern's *center*, offsetting the real start by the pattern's own
+    radius/half-length for a large pattern (a confirmed bug fix,
+    applying here the same as it does to the tree's own click-to-place
+    above). The dialog also has a **Direction: Clockwise** checkbox
+    (Circle/Racetrack/Figure-8 - checked by default) or, for S-Turn, a
+    **Sweep left first** checkbox instead - see the scenario options
+    tree section above for the full description of both. For the
     Main Aircraft (SUT) branch only (session 83), this dialog also
     offers a **Teleport aircraft to start** checkbox - instead of
     flying/taxiing over to the pattern's own start point and letting
@@ -595,6 +614,22 @@ selected** - a compact transport bar (only live once a session is loaded):
     (the explicit **Stop SUT Pattern** button, a non-repeating pattern
     finishing its one pass naturally, or starting a plain Fly-To
     waypoint target instead) - not only the explicit Stop button.
+  - **Straight-Line Run From Here** submenu (New Airborne Emitter /
+    Main Aircraft (SUT)) - arms the same two-click mechanism the
+    scenario options tree's own **Straight-Line Run** entry already
+    uses (see above), just started from the right-click menu instead:
+    this click is point **A**, the next left-click on the map is point
+    **B**, no dialog.
+  - **Start Multi-Point Route Here** submenu (New Airborne Emitter /
+    Main Aircraft (SUT)) - a new multi-point version of Straight-Line
+    Run. This click is point **1**; left-click anywhere else on the map
+    to add more points, with a live dashed yellow line and numbered
+    dots previewing the route as you build it. Right-click again for
+    **Finish Route (*N* points)** (offered once you have 2 or more
+    points) or **Cancel Route**; **Escape** also cancels at any time.
+    No dialog step - like Straight-Line Run, it flies the route once
+    (not repeated) at the same default pattern altitude/speed. Works
+    the same way in both Live Mode and Simulation Mode.
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to
@@ -610,6 +645,11 @@ selected** - a compact transport bar (only live once a session is loaded):
   it from the map immediately (no confirmation prompt). For an airborne
   emitter, this also frees its FlightGear slot and closes its control
   dialog if one's open, so nothing keeps controlling a marker that's gone.
+- **Right-click directly on an existing emitter's marker** also offers a
+  **Standoff Orbit Around This** submenu (New Airborne Emitter / Main
+  Aircraft (SUT)) - the same Standoff Orbit dialog the scenario options
+  tree's own **Standoff Orbit** entry already uses (see above), without
+  a trip to the tree.
 - **Stop a pattern from the map** (session 35) - right-clicking anywhere
   offers **Stop SUT Pattern** whenever the main aircraft is flying one;
   right-clicking directly on an airborne emitter that's flying one offers

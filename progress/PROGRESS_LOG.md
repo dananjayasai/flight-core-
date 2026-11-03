@@ -7,6 +7,72 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-03 (session 103) - Pattern click-to-place start-point fix, direction controls, and the multi-point route builder
+
+Four related changes to `fgcore/gui/widgets/map_view.py`,
+`fgcore/gui/main_window.py`, and `fgcore/gui/widgets/patterns_panel.py`,
+from the spec `docs/superpowers/specs/2026-11-03-pattern-ux-and-route-
+builder-design.md` and plan `docs/superpowers/plans/2026-11-03-pattern-
+ux-and-route-builder.md`.
+
+**Confirmed bug fix: click placed the pattern's center, not its start.**
+Clicking the map to start a Circle/Racetrack/Figure-8/S-Turn pattern
+(right-click **Fly Pattern Here**, or an armed scenario-options-tree
+leaf) set `center_lat`/`center_lon` directly to the click - but the
+pattern's own real flight start is offset from its center by the
+pattern's own radius/half-length, so for a large pattern the aircraft
+or new emitter could actually start flying far from where you clicked,
+with no visual cue why. New `_center_for_click_as_start`
+(`main_window.py`) fixes this generically for every center-based kind:
+it builds the path once with the click as a trial center, measures how
+far that lands the real start from the click, and shifts the trial
+center by the opposite of that gap - rather than hand-inverting each
+kind's own center-to-start formula. Standoff Orbit was never affected -
+its center was always the real target emitter's own position, not a
+raw click point, so there was nothing to invert there. "custom" routes
+(Straight-Line Run, the new multi-point builder below) have no center
+concept either; their start is just their first waypoint.
+
+**Direction exposed in the map's pattern dialog.** `circle_flight_path`/
+`racetrack_flight_path`/`figure8_flight_path` already took a real
+`clockwise` parameter and S-Turn's `sweep_deg` was already signed, but
+nothing in the UI ever set either to anything but the default. The map's
+`MapPatternParamsDialog` (`patterns_panel.py`) now has a **Direction:
+Clockwise** checkbox for Circle/Racetrack/Figure-8/Standoff Orbit
+(checked by default, so leaving it alone reproduces every existing
+scenario's old behavior exactly) and, for S-Turn, a **Sweep left first**
+checkbox instead (S-Turn's own direction is the sign of `sweep_deg`, not
+a separate parameter - the spinbox only ever holds a positive magnitude,
+so the checkbox supplies the sign in `dimensions()`).
+
+**Three new right-click menu entries on `MapView.contextMenuEvent`:**
+S-Turn joins Circle/Racetrack/Figure-8 in the **Fly Pattern Here**
+submenu; a new **Standoff Orbit Around This** submenu appears when
+right-clicking directly on an existing emitter marker, orbiting that
+emitter without a trip to the scenario options tree; and a new
+**Straight-Line Run From Here** submenu arms the existing two-click A/B
+mechanism the tree's own Straight-Line Run entry already used, just
+started from the right-click menu instead.
+
+**New: Multi-Point Route builder.** Right-click empty map ->
+**Start Multi-Point Route Here** (New Airborne Emitter / Main Aircraft
+(SUT)) - that click is point 1. Left-click anywhere adds another point,
+with a live dashed yellow line and numbered dots (new
+`MapView._paint_route_builder_preview`) previewing the route as it's
+built. Right-clicking again opens a small menu with **Finish Route (N
+points)** (shown once 2+ points exist) or **Cancel Route**; Escape also
+cancels at any point, same as every other armed placement mode. New
+`MainWindow._on_multi_point_route_requested` needed zero new flight-path
+logic: it builds the exact same "custom" waypoint-list route
+`_on_straight_line_run_requested` already builds from 2 clicks, just
+generalized to accept any list of 2+ points - same default altitude/
+speed, flown once, not repeated. Reachable and behaves identically in
+both Live Mode and Simulation Mode, since nothing about it is gated on
+`_app_mode`.
+
+Docs: `progress/HOW_TO_USE.md`'s scenario-options-tree and right-click-
+menu sections updated to describe all four changes above.
+
 ## 2026-11-03 (session 103) - Scenario Plan dialog before the builder, unlimited fuel default, live-mode parity
 
 **User report (verbatim):** "i mean also need telemetry and emitter stuff
