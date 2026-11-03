@@ -5860,6 +5860,7 @@ class MainWindow(QMainWindow):
                 "kind": marker.kind.value, "name": marker.name, "lat": lat, "lon": lon,
                 "range_km": marker.range_km, "mast_height_agl_m": marker.mast_height_agl_m,
                 "radar_preset_id": marker.radar_preset_id, "eoir_sensor_preset_id": marker.eoir_sensor_preset_id,
+                "facing_deg": marker.facing_deg, "sector_width_deg": marker.sector_width_deg,
                 "route": route,
             })
 
@@ -5995,6 +5996,7 @@ class MainWindow(QMainWindow):
                     emitter["lat"], emitter["lon"], kind, emitter["name"],
                     emitter.get("range_km"), emitter.get("mast_height_agl_m"),
                     radar_preset_id, eoir_sensor_preset_id,
+                    emitter.get("facing_deg"), emitter.get("sector_width_deg"),
                 )
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:

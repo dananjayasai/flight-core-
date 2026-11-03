@@ -119,6 +119,14 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
     if not isinstance(emitter.get("name"), str):
         errors.append(f"{prefix}: missing or non-string 'name'")
     errors.extend(_validate_latlon(emitter, prefix))
+    # facing_deg/sector_width_deg are optional (None/absent means
+    # omnidirectional, same backward-compatible convention as every
+    # other optional emitter field below) - present and numeric, or
+    # simply absent, is all that's required.
+    for optional_numeric_field in ("facing_deg", "sector_width_deg"):
+        value = emitter.get(optional_numeric_field)
+        if value is not None and not isinstance(value, (int, float)):
+            errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
     route = emitter.get("route")
     if route is not None:
         # Only an airborne emitter can actually fly a route/pattern live
