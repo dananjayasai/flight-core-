@@ -470,29 +470,41 @@ def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float
 def _center_for_click_as_start(kind: str, click_lat: float, click_lon: float, params: dict) -> tuple[float, float]:
     """Given the point the user actually clicked and the params a pattern
     needs (minus center_lat/center_lon, which this computes), returns the
-    center value that makes the pattern's own real start point land
-    exactly on click_lat/click_lon - the fix for a confirmed bug where
-    center_lat/center_lon were set directly to the click, so the actual
-    flight start ended up offset by the pattern's own radius/half-length
+    center value that makes the pattern's own real start point land on
+    click_lat/click_lon - the fix for a confirmed bug where center_lat/
+    center_lon were set directly to the click, so the actual flight
+    start ended up offset by the pattern's own radius/half-length
     instead of landing where the user clicked.
 
     Works generically for every center-based kind (circle/racetrack/
     figure8/standoff_orbit/s_turn all translate rigidly with their
     center - shifting the center by some delta shifts the computed start
-    point by the exact same delta, since none of their geometry depends
-    on absolute position, only on the offset from center) by computing
-    the path ONCE with the click used as a trial center, measuring how
-    far that lands the start point from the actual click, and shifting
-    the trial center by the opposite of that gap - rather than inverting
-    each kind's own center-to-start formula by hand. "custom" (a plain
-    waypoint list, used by Straight-Line Run and the multi-point route
-    builder) has no center concept at all and never calls this - its
-    start is just waypoints[0] directly."""
-    trial_params = dict(params)
-    trial_params["center_lat"] = click_lat
-    trial_params["center_lon"] = click_lon
-    trial_start_lat, trial_start_lon, _start_heading, _segments = _pattern_flight_path(kind, trial_params)
-    return click_lat + (click_lat - trial_start_lat), click_lon + (click_lon - trial_start_lon)
+    point by very nearly the same delta) by computing the path with the
+    current best-guess center, measuring how far that lands the start
+    point from the actual click, and shifting the guess by the opposite
+    of that gap - rather than inverting each kind's own center-to-start
+    formula by hand. Iterated a few times rather than once: Circle/
+    Figure-8/S-Turn converge after the very first shift (their offset
+    from center is purely latitudinal or zero, so it doesn't depend on
+    which latitude the shift was computed at), but Racetrack's offset
+    has an east-west component, and degrees of longitude per km shrink
+    at higher latitudes - so a single shift computed at the click's own
+    latitude slightly undershoots once the center actually moves. A few
+    more iterations closes that gap to well under a meter; the extra
+    cost is a few more cheap calls to _pattern_flight_path, not
+    measurable against a single map click. "custom" (a plain waypoint
+    list, used by Straight-Line Run and the multi-point route builder)
+    has no center concept at all and never calls this - its start is
+    just waypoints[0] directly."""
+    center_lat, center_lon = click_lat, click_lon
+    for _ in range(3):
+        trial_params = dict(params)
+        trial_params["center_lat"] = center_lat
+        trial_params["center_lon"] = center_lon
+        trial_start_lat, trial_start_lon, _start_heading, _segments = _pattern_flight_path(kind, trial_params)
+        center_lat += click_lat - trial_start_lat
+        center_lon += click_lon - trial_start_lon
+    return center_lat, center_lon
 
 
 def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:

@@ -16,13 +16,14 @@ builder-design.md` and plan `docs/superpowers/plans/2026-11-03-pattern-
 ux-and-route-builder.md`.
 
 **Confirmed bug fix: click placed the pattern's center, not its start.**
-Clicking the map to start a Circle/Racetrack/Figure-8/S-Turn pattern
-(right-click **Fly Pattern Here**, or an armed scenario-options-tree
-leaf) set `center_lat`/`center_lon` directly to the click - but the
-pattern's own real flight start is offset from its center by the
-pattern's own radius/half-length, so for a large pattern the aircraft
-or new emitter could actually start flying far from where you clicked,
-with no visual cue why. New `_center_for_click_as_start`
+Clicking the map to start a pattern (right-click **Fly Pattern Here**,
+or an armed scenario-options-tree leaf) set `center_lat`/`center_lon`
+directly to the click - but for Circle and Racetrack, the real flight
+start is offset from the center by the pattern's own radius/half-length,
+so for a large one the aircraft or new emitter could actually start
+flying far from where you clicked, with no visual cue why. Figure-8 and
+S-Turn already started exactly at their center, so the fix is a no-op
+for those two. New `_center_for_click_as_start`
 (`main_window.py`) fixes this generically for every center-based kind:
 it builds the path once with the click as a trial center, measures how
 far that lands the real start from the click, and shifts the trial

@@ -1068,7 +1068,21 @@ class MapView(QWidget):
             self.armed_kind_consumed.emit()
             return
         if event.button() == Qt.LeftButton and self._route_builder_fly_with_sut is not None:
-            lat, lon = self._to_latlon(event.position())
+            pos = event.position()
+            if self._route_builder_points:
+                last_px = self._to_pixel(*self._route_builder_points[-1])
+                if math.hypot(pos.x() - last_px.x(), pos.y() - last_px.y()) < _MARKER_HIT_RADIUS_PX:
+                    # A double-click (or two clicks on the same spot)
+                    # Qt sends through mousePressEvent again - silently
+                    # duplicating the last point would corrupt the
+                    # resulting flight path (a zero-radius instant-
+                    # heading-snap at that corner, or a wrong start
+                    # heading if it's the very first point). Reuses the
+                    # same hit-radius this file already uses for marker
+                    # click detection (_marker_at), in pixel space so the
+                    # threshold means the same thing at any zoom level.
+                    return
+            lat, lon = self._to_latlon(pos)
             self._route_builder_points.append((lat, lon))
             self._invalidate_static()
             return
@@ -1147,7 +1161,7 @@ class MapView(QWidget):
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
             self._route_builder_fly_with_sut = None
-            self._route_builder_points = []
+            self._clear_route_builder_points()
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1165,7 +1179,7 @@ class MapView(QWidget):
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
             self._route_builder_fly_with_sut = None
-            self._route_builder_points = []
+            self._clear_route_builder_points()
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1181,7 +1195,7 @@ class MapView(QWidget):
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
             self._route_builder_fly_with_sut = None
-            self._route_builder_points = []
+            self._clear_route_builder_points()
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1196,10 +1210,27 @@ class MapView(QWidget):
             self._armed_pattern = None
             self._armed_standoff_orbit = None
             self._route_builder_fly_with_sut = None
-            self._route_builder_points = []
+            self._clear_route_builder_points()
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
+
+    def _clear_route_builder_points(self) -> None:
+        """Empties self._route_builder_points, invalidating the cached
+        static layer ONLY if there was something to actually clear away.
+        The route-builder's dashed preview is baked into _rebuild_static_
+        layer's cached pixmap (see _paint_route_builder_preview) - a bare
+        `self._route_builder_points = []` leaves that stale preview
+        visible on screen until something unrelated (a pan, a zoom, a
+        new marker) happens to force a real repaint. Every place that
+        clears this list (every set_armed_* method's mutual-exclusion
+        clearing, and this mode's own disarm) must go through this
+        method instead of assigning directly, or the same bug recurs."""
+        if self._route_builder_points:
+            self._route_builder_points = []
+            self._invalidate_static()
+        else:
+            self._route_builder_points = []
 
     def set_armed_route_builder(self, fly_with_sut: bool | None) -> None:
         """Arms "click to add a point, right-click to finish" multi-point
@@ -1211,7 +1242,7 @@ class MapView(QWidget):
         contextMenuEvent, which is where this mode actually finishes or
         cancels."""
         self._route_builder_fly_with_sut = fly_with_sut
-        self._route_builder_points = []
+        self._clear_route_builder_points()
         if fly_with_sut is not None:
             self._armed_emitter_kind = None
             self._armed_pattern = None
@@ -1397,11 +1428,13 @@ class MapView(QWidget):
             fly_with_sut = chosen is straight_line_fly_sut_action
             self.set_armed_straight_line_run(fly_with_sut)
             self._straight_line_run_first_point = (lat, lon)
+            self.armed_kind_consumed.emit()
         elif chosen is route_builder_new_emitter_action or chosen is route_builder_fly_sut_action:
             fly_with_sut = chosen is route_builder_fly_sut_action
             self.set_armed_route_builder(fly_with_sut)
             self._route_builder_points = [(lat, lon)]
             self._invalidate_static()
+            self.armed_kind_consumed.emit()
         elif standoff_new_emitter_action is not None and (chosen is standoff_new_emitter_action or chosen is standoff_fly_sut_action):
             self.standoff_orbit_target_requested.emit(marker.id, chosen is standoff_fly_sut_action)
 
@@ -1860,8 +1893,10 @@ class MapView(QWidget):
         """Dashed polyline + small numbered dots for the multi-point
         route currently being built (self._route_builder_points) - the
         live feedback this feature depends on, since the user clicks
-        several points before confirming anything. A no-op with 0 or 1
-        points (nothing to connect yet)."""
+        several points before confirming anything. A no-op only with 0
+        points; with exactly 1 point it still draws that single
+        numbered dot (no line yet, since there's nothing to connect
+        to), showing the user where their first click landed."""
         if len(self._route_builder_points) < 1:
             return
         pen = QPen(QColor(255, 210, 90), 2, Qt.DashLine)

@@ -180,8 +180,9 @@ What each entry does once armed and the map is clicked:
   on where you clicked - previously the click was used directly as the
   pattern's *center*, so the actual start could end up offset by the
   pattern's own radius/half-length, far from the click for a large
-  pattern (a confirmed bug fix, applying to every pattern kind placed
-  this way). Cancel starts nothing. S-Turn's dialog has no Repeat box -
+  Circle or Racetrack (Figure-8 and S-Turn already started exactly at
+  their center, so the fix is a no-op for those two). Cancel starts
+  nothing. S-Turn's dialog has no Repeat box -
   see S-Turn under the Patterns tab below. The dialog also has a
   **Direction: Clockwise** checkbox for Circle/Racetrack/Figure-8
   (checked by default, matching every pattern's existing behavior if
@@ -586,10 +587,11 @@ selected** - a compact transport bar (only live once a session is loaded):
     pattern's own real flight **start point** lands exactly on where
     you right-clicked - previously the click was used directly as the
     pattern's *center*, offsetting the real start by the pattern's own
-    radius/half-length for a large pattern (a confirmed bug fix,
-    applying here the same as it does to the tree's own click-to-place
-    above). The dialog also has a **Direction: Clockwise** checkbox
-    (Circle/Racetrack/Figure-8 - checked by default) or, for S-Turn, a
+    radius/half-length for a large Circle or Racetrack (Figure-8 and
+    S-Turn already started exactly at their center, so the fix is a
+    no-op for those two - same as it is for the tree's own
+    click-to-place above). The dialog also has a **Direction: Clockwise**
+    checkbox (Circle/Racetrack/Figure-8 - checked by default) or, for S-Turn, a
     **Sweep left first** checkbox instead - see the scenario options
     tree section above for the full description of both. For the
     Main Aircraft (SUT) branch only (session 83), this dialog also
@@ -629,7 +631,10 @@ selected** - a compact transport bar (only live once a session is loaded):
     points) or **Cancel Route**; **Escape** also cancels at any time.
     No dialog step - like Straight-Line Run, it flies the route once
     (not repeated) at the same default pattern altitude/speed. Works
-    the same way in both Live Mode and Simulation Mode.
+    the same way in both Live Mode and Simulation Mode. Panning while
+    building a route only works via the scroll wheel (zoom) - a
+    click-drag adds a point instead of panning the view, so reposition
+    the map by zooming or finish/cancel first if you need to pan.
   - **Add Route Waypoint To** -> *[emitter name]* - listed for every
     currently-placed airborne emitter, whether or not its control dialog
     happens to be open (a real gap fixed after user report - it used to
