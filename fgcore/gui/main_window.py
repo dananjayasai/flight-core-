@@ -1449,6 +1449,7 @@ class MainWindow(QMainWindow):
         self._map_panel.pattern_context_requested.connect(self._on_pattern_context_requested)
         self._map_panel.standoff_orbit_target_requested.connect(self._on_standoff_orbit_target_requested)
         self._map_panel.straight_line_run_requested.connect(self._on_straight_line_run_requested)
+        self._map_panel.multi_point_route_requested.connect(self._on_multi_point_route_requested)
         self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
         self._map_panel.scenario_load_requested.connect(self._on_scenario_load_requested)
         self._map_panel.simulation_start_requested.connect(self._on_simulation_start_requested)
@@ -4477,6 +4478,25 @@ class MainWindow(QMainWindow):
         the design spec's "Straight-Line Run interaction" section)."""
         params = {
             "waypoints": [(lat_a, lon_a), (lat_b, lon_b)],
+            "altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT,
+            "speed_kt": DEFAULT_PATTERN_SPEED_KT,
+            "repeat": False,
+        }
+        if fly_with_sut:
+            self._on_pattern_fly_with_sut_requested("custom", params)
+        else:
+            self._on_pattern_start_requested("custom", params)
+
+    def _on_multi_point_route_requested(self, points: list[tuple[float, float]], fly_with_sut: bool) -> None:
+        """Multi-Point Route's click-to-build capture (MapView.multi_
+        point_route_requested) - the same "custom" route _on_straight_
+        line_run_requested already builds from exactly 2 clicks,
+        generalized to any number >= 2 (enforced by MapView.
+        contextMenuEvent's own route-builder branch, which only offers
+        "Finish Route" at 2+ points, so this method is never reached
+        with fewer)."""
+        params = {
+            "waypoints": points,
             "altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT,
             "speed_kt": DEFAULT_PATTERN_SPEED_KT,
             "repeat": False,

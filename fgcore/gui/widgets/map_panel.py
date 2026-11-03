@@ -99,6 +99,7 @@ class MapPanel(QWidget):
     # _on_straight_line_run_requested.
     standoff_orbit_target_requested = Signal(int, bool)  # marker_id, fly_with_sut
     straight_line_run_requested = Signal(float, float, float, float, bool)  # lat_a, lon_a, lat_b, lon_b, fly_with_sut
+    multi_point_route_requested = Signal(list, bool)  # [(lat, lon), ...], fly_with_sut
     # "Add Route Waypoint To" - passed straight through from MapView, same
     # shape as pattern_context_requested above. See MainWindow's wiring to
     # EmittersPanel.add_route_waypoint.
@@ -148,6 +149,7 @@ class MapPanel(QWidget):
         self.map_view.pattern_context_requested.connect(self.pattern_context_requested)
         self.map_view.standoff_orbit_target_requested.connect(self.standoff_orbit_target_requested)
         self.map_view.straight_line_run_requested.connect(self.straight_line_run_requested)
+        self.map_view.multi_point_route_requested.connect(self.multi_point_route_requested)
         self.map_view.emitter_waypoint_context_requested.connect(self.emitter_waypoint_context_requested)
         self.map_view.sut_pattern_stop_requested.connect(self.sut_pattern_stop_requested)
         self.map_view.emitter_pattern_stop_requested.connect(self.emitter_pattern_stop_requested)
