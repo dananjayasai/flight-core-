@@ -2662,6 +2662,16 @@ class MainWindow(QMainWindow):
     def _on_autopilot_connected(self) -> None:
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         self._ap_poll_timer.start()
+        # Unlimited fuel is the app's default from here on, resent on
+        # every connect (not only when the checkbox is toggled) for the
+        # same reason the airborne-emitter/replay/route resync just below
+        # runs on every connect: a toggle made while disconnected, or
+        # FlightGear's own fuel state after a relaunch, must not silently
+        # diverge from what the checkbox shows. The user can still
+        # uncheck it manually afterwards - this only changes the
+        # default, not the existing manual control.
+        self._autopilot.set_unlimited_fuel(True)
+        self._environment_panel.set_unlimited_fuel_checked(True)
         # Airborne emitters registered (or moved) while disconnected must
         # be pushed to FlightGear once a connection exists, since
         # _on_airborne_emitter_tick only pushes emitters with speed_kt > 0
