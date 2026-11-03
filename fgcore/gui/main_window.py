@@ -3537,6 +3537,8 @@ class MainWindow(QMainWindow):
         mast_height_agl_m: float,
         radar_preset_id: str | None,
         eoir_sensor_preset_id: str | None,
+        facing_deg: float | None = None,
+        sector_width_deg: float | None = None,
     ) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
         right-click "Add Emitter" submenu (MapPanel.emitter_added_requested,
@@ -3551,12 +3553,20 @@ class MainWindow(QMainWindow):
         moved via the Emitters tab's double-click edit dialog - see
         AutopilotController.set_airborne_emitter_position's docstring for
         the FlightGear-side requirement (flightcore_emitters.nas installed
-        in $FG_HOME/Nasal/) this depends on."""
+        in $FG_HOME/Nasal/) this depends on.
+
+        facing_deg/sector_width_deg default to None (defaulted, not
+        required) so the scenario-load path - which calls this method
+        directly, not through the Qt signal - keeps working unchanged if
+        it's ever updated in a separate commit than this one; the real
+        AddEmitterDialog-driven path (MapPanel.emitter_added_requested)
+        always supplies both explicitly via its own widened signal."""
         marker = self._marker_store.add(
             MapMarker(
                 kind=kind, name=name, lat=lat, lon=lon, range_km=range_km,
                 mast_height_agl_m=mast_height_agl_m, radar_preset_id=radar_preset_id,
                 eoir_sensor_preset_id=eoir_sensor_preset_id,
+                facing_deg=facing_deg, sector_width_deg=sector_width_deg,
             )
         )
         # Non-airborne kinds have no "_register_*" entry point of their

@@ -80,8 +80,11 @@ class MapPanel(QWidget):
     # that path" (see MainWindow._on_point_added).
     point_added_requested = Signal(float, float, str)  # lat, lon, name
     # An emitter was placed via the map's right-click "Add Emitter" submenu
-    # - see MainWindow._on_emitter_added.
-    emitter_added_requested = Signal(float, float, object, str, object, float, object, object)
+    # - see MainWindow._on_emitter_added. Args: lat, lon, kind, name,
+    # range_km (float or None), mast_height_agl_m, radar_preset_id (str or
+    # None), eoir_sensor_preset_id (str or None), facing_deg (float or
+    # None), sector_width_deg (float or None).
+    emitter_added_requested = Signal(float, float, object, str, object, float, object, object, object, object)
     # lat, lon, MarkerKind, name, range_km (float or None), mast_height_agl_m,
     # radar_preset_id (str or None), eoir_sensor_preset_id (str or None)
     background_changed = Signal(object)  # MapBackground, or None when cleared
@@ -357,13 +360,14 @@ class MapPanel(QWidget):
         self.point_added_requested.emit(lat, lon, name)
 
     def _on_emitter_context(self, lat: float, lon: float, kind) -> None:
-        dialog = AddEmitterDialog(kind.display_name, self)
+        dialog = AddEmitterDialog(kind, self)
         if dialog.exec() != QDialog.Accepted:
             return
         name = dialog.name() or kind.display_name
         self.emitter_added_requested.emit(
             lat, lon, kind, name, dialog.range_km(), dialog.mast_height_agl_m(),
             dialog.radar_preset_id(), dialog.eoir_sensor_preset_id(),
+            dialog.facing_deg(), dialog.sector_width_deg(),
         )
 
     def _on_fullscreen_toggled(self, checked: bool) -> None:
