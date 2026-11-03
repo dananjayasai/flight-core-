@@ -52,6 +52,7 @@ _PATTERN_MENU_KINDS = (
     ("Circle", "circle"),
     ("Racetrack", "racetrack"),
     ("Figure-8", "figure8"),
+    ("S-Turn", "s_turn"),
 )
 
 # Continuous zoom level (see fgcore/mapping/web_mercator.py) - not "pixels
@@ -332,6 +333,7 @@ class MapView(QWidget):
     # 2-waypoint "custom" route directly, no dialog (see spec: "no new
     # pattern_kind needed").
     straight_line_run_requested = Signal(float, float, float, float, bool)  # lat_a, lon_a, lat_b, lon_b, fly_with_sut
+    multi_point_route_requested = Signal(list, bool)  # [(lat, lon), ...], fly_with_sut
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -364,6 +366,8 @@ class MapView(QWidget):
         # landed; None before the first click or once disarmed/completed.
         self._straight_line_run_fly_with_sut: bool | None = None
         self._straight_line_run_first_point: tuple[float, float] | None = None
+        self._route_builder_fly_with_sut: bool | None = None
+        self._route_builder_points: list[tuple[float, float]] = []
 
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
@@ -1063,6 +1067,11 @@ class MapView(QWidget):
             self.set_armed_straight_line_run(None)
             self.armed_kind_consumed.emit()
             return
+        if event.button() == Qt.LeftButton and self._route_builder_fly_with_sut is not None:
+            lat, lon = self._to_latlon(event.position())
+            self._route_builder_points.append((lat, lon))
+            self._invalidate_static()
+            return
         if event.button() == Qt.LeftButton and self._armed_pattern is not None:
             lat, lon = self._to_latlon(event.position())
             kind, fly_with_sut = self._armed_pattern
@@ -1111,6 +1120,7 @@ class MapView(QWidget):
                 self.set_armed_pattern(None)
                 self.set_armed_standoff_orbit(None)
                 self.set_armed_straight_line_run(None)
+                self.set_armed_route_builder(None)
                 self.armed_kind_consumed.emit()
             else:
                 self.escape_pressed.emit()
@@ -1123,6 +1133,7 @@ class MapView(QWidget):
             or self._armed_pattern is not None
             or self._armed_standoff_orbit is not None
             or self._straight_line_run_fly_with_sut is not None
+            or self._route_builder_fly_with_sut is not None
         )
 
     def set_armed_emitter_kind(self, kind: MarkerKind | None) -> None:
@@ -1135,6 +1146,8 @@ class MapView(QWidget):
             self._armed_standoff_orbit = None
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
+            self._route_builder_fly_with_sut = None
+            self._route_builder_points = []
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1151,6 +1164,8 @@ class MapView(QWidget):
             self._armed_standoff_orbit = None
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
+            self._route_builder_fly_with_sut = None
+            self._route_builder_points = []
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1165,6 +1180,8 @@ class MapView(QWidget):
             self._armed_pattern = None
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
+            self._route_builder_fly_with_sut = None
+            self._route_builder_points = []
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1178,6 +1195,29 @@ class MapView(QWidget):
             self._armed_emitter_kind = None
             self._armed_pattern = None
             self._armed_standoff_orbit = None
+            self._route_builder_fly_with_sut = None
+            self._route_builder_points = []
+            self.setCursor(Qt.CrossCursor)
+        elif not self._any_armed():
+            self.setCursor(Qt.ArrowCursor)
+
+    def set_armed_route_builder(self, fly_with_sut: bool | None) -> None:
+        """Arms "click to add a point, right-click to finish" multi-point
+        route mode - None disarms and discards any points captured so
+        far. Mutually exclusive with every other armed state, same rule
+        every other set_armed_* method already follows. Unlike every
+        other armed mode, a left-click while this is armed does NOT
+        disarm or emit anything by itself - see mousePressEvent and
+        contextMenuEvent, which is where this mode actually finishes or
+        cancels."""
+        self._route_builder_fly_with_sut = fly_with_sut
+        self._route_builder_points = []
+        if fly_with_sut is not None:
+            self._armed_emitter_kind = None
+            self._armed_pattern = None
+            self._armed_standoff_orbit = None
+            self._straight_line_run_fly_with_sut = None
+            self._straight_line_run_first_point = None
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
@@ -1245,6 +1285,23 @@ class MapView(QWidget):
     def contextMenuEvent(self, event) -> None:
         lat, lon = self._to_latlon(event.pos())
         marker = self._marker_at(event.pos())
+
+        if self._route_builder_fly_with_sut is not None:
+            builder_menu = QMenu(self)
+            finish_action = None
+            if len(self._route_builder_points) >= 2:
+                finish_action = builder_menu.addAction(f"Finish Route ({len(self._route_builder_points)} points)")
+            cancel_action = builder_menu.addAction("Cancel Route")
+            chosen = builder_menu.exec(event.globalPos())
+            if chosen is finish_action:
+                self.multi_point_route_requested.emit(list(self._route_builder_points), self._route_builder_fly_with_sut)
+                self.set_armed_route_builder(None)
+                self.armed_kind_consumed.emit()
+            elif chosen is cancel_action:
+                self.set_armed_route_builder(None)
+                self.armed_kind_consumed.emit()
+            return
+
         menu = QMenu(self)
 
         # Simulation Mode's own entry point - offered first, and only in
@@ -1263,6 +1320,13 @@ class MapView(QWidget):
             if marker.id in self._emitter_pattern_previews:
                 stop_emitter_pattern_action = menu.addAction(f'Stop "{marker.name}"\'s Pattern')
             menu.addSeparator()
+
+        standoff_new_emitter_action = None
+        standoff_fly_sut_action = None
+        if marker is not None and marker.id is not None and marker.kind.is_emitter:
+            standoff_menu = menu.addMenu("Standoff Orbit Around This")
+            standoff_new_emitter_action = standoff_menu.addAction("New Airborne Emitter")
+            standoff_fly_sut_action = standoff_menu.addAction("Main Aircraft (SUT)")
 
         stop_sut_pattern_action = None
         if self._sut_pattern_preview:
@@ -1286,6 +1350,14 @@ class MapView(QWidget):
         for label, kind in _PATTERN_MENU_KINDS:
             pattern_actions[new_emitter_menu.addAction(label)] = (kind, False)
             pattern_actions[fly_sut_menu.addAction(label)] = (kind, True)
+
+        straight_line_menu = menu.addMenu("Straight-Line Run From Here")
+        straight_line_new_emitter_action = straight_line_menu.addAction("New Airborne Emitter")
+        straight_line_fly_sut_action = straight_line_menu.addAction("Main Aircraft (SUT)")
+
+        route_builder_menu = menu.addMenu("Start Multi-Point Route Here")
+        route_builder_new_emitter_action = route_builder_menu.addAction("New Airborne Emitter")
+        route_builder_fly_sut_action = route_builder_menu.addAction("Main Aircraft (SUT)")
 
         # "Add Route Waypoint To" - offered for every airborne emitter
         # regardless of dialog state, see
@@ -1321,6 +1393,17 @@ class MapView(QWidget):
             self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
         elif chosen in waypoint_target_actions:
             self.emitter_waypoint_context_requested.emit(waypoint_target_actions[chosen], lat, lon)
+        elif chosen is straight_line_new_emitter_action or chosen is straight_line_fly_sut_action:
+            fly_with_sut = chosen is straight_line_fly_sut_action
+            self.set_armed_straight_line_run(fly_with_sut)
+            self._straight_line_run_first_point = (lat, lon)
+        elif chosen is route_builder_new_emitter_action or chosen is route_builder_fly_sut_action:
+            fly_with_sut = chosen is route_builder_fly_sut_action
+            self.set_armed_route_builder(fly_with_sut)
+            self._route_builder_points = [(lat, lon)]
+            self._invalidate_static()
+        elif standoff_new_emitter_action is not None and (chosen is standoff_new_emitter_action or chosen is standoff_fly_sut_action):
+            self.standoff_orbit_target_requested.emit(marker.id, chosen is standoff_fly_sut_action)
 
     # -- painting -------------------------------------------------------------
 
@@ -1376,6 +1459,7 @@ class MapView(QWidget):
         self._paint_graticule(painter)
         if self._show_pattern_previews:
             self._paint_pattern_previews(painter)
+            self._paint_route_builder_preview(painter)
         self._paint_markers(painter)
         painter.end()
 
@@ -1771,6 +1855,24 @@ class MapView(QWidget):
         # (_emitter_color) instead of reusing it exactly.
         for marker_id, points in self._emitter_pattern_previews.items():
             self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id))
+
+    def _paint_route_builder_preview(self, painter: QPainter) -> None:
+        """Dashed polyline + small numbered dots for the multi-point
+        route currently being built (self._route_builder_points) - the
+        live feedback this feature depends on, since the user clicks
+        several points before confirming anything. A no-op with 0 or 1
+        points (nothing to connect yet)."""
+        if len(self._route_builder_points) < 1:
+            return
+        pen = QPen(QColor(255, 210, 90), 2, Qt.DashLine)
+        painter.setPen(pen)
+        points_px = [self._to_pixel(lat, lon) for lat, lon in self._route_builder_points]
+        for a, b in zip(points_px, points_px[1:]):
+            painter.drawLine(a, b)
+        painter.setBrush(QBrush(QColor(255, 210, 90)))
+        for i, pos in enumerate(points_px, start=1):
+            painter.drawEllipse(pos, 4, 4)
+            painter.drawText(pos + QPointF(6, -6), str(i))
 
     def _paint_sut_pattern_start(self, painter: QPainter) -> None:
         """A small flag glyph at the SUT pattern's own fixed start
