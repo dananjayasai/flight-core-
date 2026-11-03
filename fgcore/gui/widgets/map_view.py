@@ -717,6 +717,16 @@ class MapView(QWidget):
         self.update()
 
     def set_show_markers(self, enabled: bool) -> None:
+        """"Points on Map" toggle - see _paint_markers' own comment for
+        why this only ever hides non-emitter markers (Waypoint/
+        Destination/Airport), never an emitter. Named for what it's
+        meant to control; it used to blanket-hide every marker kind
+        including emitters, which both contradicted the name and had no
+        separate way to bring emitters back - unlike "Emitter Trails",
+        which already was emitter-specific, this one wasn't, and a user
+        unchecking it to declutter waypoints could lose track of an
+        emitter they'd placed (never deleted, just invisible) with no
+        obvious way to tell the two apart on screen."""
         self._show_markers = enabled
         self._invalidate_static()
 
@@ -1366,8 +1376,7 @@ class MapView(QWidget):
         self._paint_graticule(painter)
         if self._show_pattern_previews:
             self._paint_pattern_previews(painter)
-        if self._show_markers:
-            self._paint_markers(painter)
+        self._paint_markers(painter)
         painter.end()
 
         self._static_pixmap = pixmap
@@ -1809,6 +1818,16 @@ class MapView(QWidget):
         # emitter placed at a major airport) always paints on top instead
         # of being visually hidden underneath it.
         for marker in chain(self._reference_markers, self._markers):
+            # "Points on Map" (self._show_markers) only ever hides
+            # non-emitter markers - a waypoint/destination/airport is
+            # purely a map annotation with no life of its own, but an
+            # emitter has live FlightGear state, a trail, pattern
+            # previews - hiding it here would make it look removed
+            # (see set_show_markers' own docstring) while everything
+            # about it kept running underneath, invisible and easy to
+            # lose track of. Always drawn regardless of this toggle.
+            if not marker.kind.is_emitter and not self._show_markers:
+                continue
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue

@@ -468,8 +468,12 @@ selected** - a compact transport bar (only live once a session is loaded):
   map is left untouched, never half-replaced.
 - **Show: toggles** (top of the map, session 19; two more added session
   54) - independently show/hide **Aircraft & Trail**, **Emitter Trails**,
-  **Points on Map**, **Planned Patterns** (the dashed outlines showing
-  each pattern's true shape), and **Replay** (hides the loaded session's
+  **Points on Map** (session 103 fix: this only ever hides
+  Waypoint/Destination/Airport markers now - an emitter you've placed
+  always stays visible here, since it's never removed, just previously
+  looked that way with this unchecked), **Planned Patterns** (the dashed
+  outlines showing each pattern's true shape), and **Replay** (hides the
+  loaded session's
   route/position/replayed-emitters as one group - unchecking it does NOT
   pause or stop playback, only what's drawn on the map, so you can keep a
   replay running in the background while looking at something else, or
