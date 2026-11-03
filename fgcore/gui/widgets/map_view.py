@@ -841,18 +841,30 @@ class MapView(QWidget):
         and would still do the right thing if a world-scope cache ever
         existed again.
 
+        Session 104 added one more outer bound on top of the above: never
+        return looser than the zoom that fits the whole of INDIA_BOUNDS -
+        the same framing reset_view's own default view already uses, so
+        "zoom out as far as this allows" always means "whole-country
+        view," never a blank-margin crawl toward the whole planet, on any
+        of the three tile layers or a custom background. A layer/
+        background whose own real content is smaller than a country
+        still gets the tighter of the two (max(...) below), so the
+        original "stop at real content" behavior is unchanged for that
+        case - this only raises the floor, never lowers it.
+
         Computed fresh on every call (cheap - a handful of floating-point
         ops against already-cached bounds, no I/O) rather than cached
         itself, so it automatically tracks window resizes and
         background/layer changes with no separate invalidation to
         maintain."""
+        country_view_floor = self._fit_zoom_for_bounds(INDIA_BOUNDS)
         if self._background_bounds is not None:
-            return self._fit_zoom_for_bounds(self._background_bounds)
+            return max(country_view_floor, self._fit_zoom_for_bounds(self._background_bounds))
         if self._tile_mode_active:
             bounds = self._layer_content_bounds.get(self._active_layer)
             if bounds is not None:
-                return self._fit_zoom_for_bounds(bounds)
-        return _MIN_ZOOM
+                return max(country_view_floor, self._fit_zoom_for_bounds(bounds))
+        return country_view_floor
 
     def _max_zoom_for_content(self) -> float:
         """The zoom-in ceiling: never zoom in past the point where the
