@@ -7,6 +7,78 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-04 (session 104) - Emitter facing/sector detection: real AOA and gated detection for Static/Marine/Ship, RWR Scope now filters by actual detection
+
+**User report (verbatim):** "all emitters shld have its own AOA like for
+airborne emitter is the nose of its aircraft" / "radar... has to be
+accurate" / "SUT shld have its own AOA and shld be realistic as a real
+flight"
+
+Five related changes across `fgcore/mapping/models.py`,
+`fgcore/mapping/geo.py`, `fgcore/flightlog/database.py`,
+`fgcore/mapping/marker_store.py`, `fgcore/gui/widgets/add_emitter_dialog.py`,
+`fgcore/gui/widgets/map_panel.py`, and `fgcore/gui/main_window.py` (plus
+`fgcore/mapping/scenario.py` for save/load), from the spec
+`docs/superpowers/specs/2026-11-03-emitter-facing-and-sector-detection-design.md`.
+
+**New `MapMarker.facing_deg`/`sector_width_deg` fields.** Optional,
+`None` = omnidirectional (today's existing behavior, unchanged unless
+narrowed) - **Static/Marine/Ship only**; Airborne already has its own
+tracked flight heading and never gets these two fields at all.
+Persisted through a new SQLite migration (`map_markers` gains two more
+nullable columns via `_migrate`'s existing idempotent `ALTER TABLE ...
+ADD COLUMN` pattern - the same shape as every earlier marker-field
+addition, e.g. `mast_height_agl_m`/`radar_preset_id`) and round-trips
+through saved `.json` scenario files; a scenario file saved before this
+feature existed still loads fine, with both fields simply absent and
+defaulting to `None` - identical to today's existing omnidirectional
+behavior.
+
+**New Facing (deg)/Sector width (deg) fields in the Add Emitter
+dialog**, right-click **Add Emitter** on the map - shown only for
+Static/Marine/Ship, defaulting to 0°/360° (omnidirectional, i.e. no
+behavior change at all unless you narrow it).
+
+**Facing/sector now actually gates detection** for those three kinds:
+narrowing Sector width makes `_compute_sut_detection_probability`'s
+**Detection %** AND the RWR passive-intercept check's **Emitter RWR**
+("this emitter detects the SUT" direction) both read a hard 0%/No once
+the SUT's true bearing from the emitter falls outside the sector - the
+same "hard no" category as terrain occlusion, regardless of range or
+line-of-sight. Airborne is never gated this way - it has no
+`facing_deg` at all.
+
+**The SUT's own realistic perception now applies to every emitter kind,
+not just Airborne.** The already-shipped 8-octant antenna-array RWR
+model (the **SUT RWR** column) never actually used the transmitting
+side's own heading, so it already worked correctly for any emitter kind
+- it had just silently never been run for Static/Marine/Ship before
+this. Widening `_update_los_readings`'s non-airborne branch to call it
+needed zero new geometry or data, only running the existing check for
+three more kinds.
+
+**RWR Scope widget now only shows a blip once RWR has genuinely
+detected it** - for every emitter kind, **including Airborne**. This is
+a real, confirmed behavior change, not just new coverage for the three
+new kinds: previously `set_blips` was handed every emitter's raw
+geometric position unconditionally, regardless of whether anything was
+actually detected; it now only receives blips for markers where
+`_sut_rwr_by_marker_id` reads `True`.
+
+**Cross-Reference AOA gap closed.** Static/Marine/Ship now show a real
+AOA in the Emitter Cross-Reference table once that emitter's own Facing
+direction has been set - previously always "--" for those three kinds,
+since nothing but Airborne ever had a tracked heading for
+`compute_emitter_cross_readings` to use.
+
+Together, this closes both the original "every emitter should have its
+own AOA" request and the long-standing "radar has to be accurate"
+request, both tracked from earlier user feedback.
+
+Docs: `progress/HOW_TO_USE.md`'s Add Emitter dialog, SUT RWR/Emitter
+RWR, RWR Scope window, EOIR %, and Emitter Cross-Reference sections
+updated to describe all of the above.
+
 ## 2026-11-03 (session 103) - Pattern click-to-place start-point fix, direction controls, and the multi-point route builder
 
 Four related changes to `fgcore/gui/widgets/map_view.py`,

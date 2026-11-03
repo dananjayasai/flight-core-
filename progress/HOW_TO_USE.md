@@ -1046,6 +1046,20 @@ actual-trail line styles.
     **None (geometric LOS only)**, which keeps every existing LOS/range-
     ring behavior completely unchanged (no Detection % computed for that
     emitter - always "--").
+  - **Facing (deg)** / **Sector width (deg)** (Add Emitter dialog,
+    session 104): two new fields shown only for **Static**, **Marine**,
+    and **Ship** emitters - **Airborne** already has its own tracked
+    flight heading and never offers these two fields at all. Facing is
+    the compass bearing this emitter's own sensor points, 0 = north;
+    Sector width is the full field-of-regard centered on Facing, and
+    defaults to **360°**, which reproduces today's existing
+    omnidirectional behavior exactly if left untouched. Narrowing Sector
+    width gates BOTH of this emitter's detection mechanisms at once: the
+    **Detection %** column above, and the **Emitter RWR** passive-
+    intercept check below (that emitter's own "detects the SUT"
+    direction) - once the SUT's true bearing from the emitter falls
+    outside the sector, both read a hard "no" (0% / No) regardless of
+    range or line-of-sight, exactly as if terrain were blocking it.
   - **Radar profile** (session 76): a new combo next to **Aircraft** on
     the FlightGear launcher panel on the **Aircraft (SUT) tab** sets the
     SUT's own radar-cross-section preset - **Small fighter**, **Large
@@ -1093,20 +1107,37 @@ actual-trail line styles.
        **Large aircraft** at the same range/aspect.
   **SUT RWR / Emitter RWR** (session 78 - sub-project B2 of the 3-part
   RWR-style detection decomposition, see `PROGRESS_LOG.md`): two new
-  columns right after **Detection %**, for **airborne emitters only**
-  (always "--" for Static/Marine/Ship - they have no antenna array).
-  This is a *different physical mechanism* from **Detection %**: it
-  models a Radar Warning Receiver passively picking up a transmission
-  directly, not a radar detecting a reflection - so it's a plain
-  **Yes/No**, not a percentage, and it depends on the 8-antenna array
-  geometry from the earlier antenna-array-geometry work (which side of
-  the aircraft the signal comes from, and whether that side's antenna
-  is blind at that elevation) as well as each side's own preset range.
+  columns right after **Detection %**. Originally **airborne emitters
+  only** (always "--" for Static/Marine/Ship); as of **session 104**
+  both columns are computed for every emitter kind - "--" now means no
+  SUT telemetry has arrived yet, or the relevant side's own preset
+  (**Radar type**/**Transmit profile**) is "None," not "this kind has
+  no antenna array." This is a *different physical mechanism* from
+  **Detection %**: it models a Radar Warning Receiver passively picking
+  up a transmission directly, not a radar detecting a reflection - so
+  it's a plain **Yes/No**, not a percentage, and it depends on the
+  8-antenna array geometry from the earlier antenna-array-geometry work
+  (which side of the aircraft the signal comes from, and whether that
+  side's antenna is blind at that elevation) as well as each side's own
+  preset range.
   - **SUT RWR**: does the SUT's own antenna array detect this emitter's
-    transmission (uses the emitter's own **Radar type** preset).
-  - **Emitter RWR**: does this emitter's own antenna array detect the
-    SUT's transmission (uses the SUT's new **Transmit profile** preset,
-    below) - i.e. can the emitter "hear" the SUT coming.
+    transmission (uses the emitter's own **Radar type** preset) - this
+    mechanism already worked correctly for any transmitting emitter
+    regardless of kind, so widening it to Static/Marine/Ship in session
+    104 needed no new geometry, just running the existing check for
+    those three kinds too.
+  - **Emitter RWR**: does this emitter detect the SUT's transmission
+    (uses the SUT's new **Transmit profile** preset, below) - i.e. can
+    the emitter "hear" the SUT coming. For an **airborne** emitter this
+    uses the same antenna-array mechanism as SUT RWR, just the other
+    direction. For **Static/Marine/Ship**, the antenna array's blind-
+    cone geometry is aircraft-mount-shaped and doesn't fit a ground/sea
+    radar, so this instead checks real terrain line-of-sight, slant
+    range against the SUT's own intercept range, AND whether the SUT's
+    true bearing from the emitter falls inside that emitter's own
+    **Facing**/**Sector width** (see above) - outside the sector, this
+    reads a hard **No** regardless of range or line-of-sight, the same
+    "hard no" as Detection % above.
   - **Transmit profile** (Aircraft (SUT) tab, FlightGear launcher panel,
     next to the existing **Radar profile** combo): which preset
     describes what the SUT itself transmits, for the **Emitter RWR**
@@ -1124,13 +1155,20 @@ actual-trail line styles.
   RWR decomposition; redone in session 96 into an actual radar-style
   plot - see `PROGRESS_LOG.md`): a small circular display opens as its
   own window alongside Map (see the dock/float window notes above).
-  Every placed emitter is plotted as a colored dot at its real compass
-  bearing and slant range from the SUT, nose always pointing up (it's
-  heading-relative, so it turns with you automatically), inside
-  concentric range rings labeled with their distance. No rotating sweep
-  line, and no detection filtering - an emitter shows up the moment it's
-  within the currently selected range, regardless of SUT RWR/Detection %/
-  EOIR %. A **Range** dropdown above the scope picks how far out it
+  Every emitter the SUT's own **SUT RWR** check (above) has actually
+  detected is plotted as a colored dot at its real compass bearing and
+  slant range from the SUT, nose always pointing up (it's heading-
+  relative, so it turns with you automatically), inside concentric range
+  rings labeled with their distance. No rotating sweep line. **Session
+  104**: a blip now only appears once genuinely detected this way -
+  previously every placed emitter within the selected range showed up
+  unconditionally, regardless of SUT RWR/Detection %/EOIR %. This is a
+  real behavior change for **Airborne** emitters too (not only new
+  coverage for the other three kinds, which never fed the scope at all
+  before this) - an emitter with no **Radar type** set, or outside its
+  own Facing/Sector width if narrowed, simply never lights up here
+  anymore, the same hard "No" as the Emitters tab's own SUT RWR column.
+  A **Range** dropdown above the scope picks how far out it
   reaches - 10/20/40/80/160/320/640 km presets, remembered across
   restarts. Hover a dot to see which emitter it is and its exact range.
   This no longer shows the earlier 8-wedge passive-antenna display - that
@@ -1138,9 +1176,11 @@ actual-trail line styles.
   real, it just doesn't have its own scope anymore; only the Emitters tab
   columns show it now.
   **EOIR %** (session 80 - first of three follow-on sub-projects, see
-  `PROGRESS_LOG.md`): a new column, for **airborne emitters only** (same
-  "--" rule as SUT RWR/Emitter RWR for Static/Marine/Ship). Yet another
-  *different* physical mechanism from both Detection % (radar
+  `PROGRESS_LOG.md`): a new column, for **airborne emitters only** -
+  "--" for Static/Marine/Ship, which have no EOIR sensor concept at all
+  (unlike SUT RWR/Emitter RWR just above, which as of session 104 also
+  work for those three kinds). Yet another *different* physical
+  mechanism from both Detection % (radar
   reflection) and SUT RWR/Emitter RWR (radio reception): this models an
   electro-optical/infrared sensor seeing the SUT's own physical
   visibility/thermal signature directly - no transmission involved at
@@ -1321,10 +1361,15 @@ actual-trail line styles.
   open/raise that emitter's dialog.
 - **Emitter Cross-Reference**: range/bearing/AOA between every *pair* of
   emitters (not involving your own aircraft - the table above already
-  covers that) - AOA is blank on a side with no heading (Static/Marine/
-  Ship have none). Its own **Detection %** column (session 76) always
-  shows "--" - emitter-vs-emitter detection probability is out of scope
-  for this sub-project (see the Detection % entry above).
+  covers that) - AOA is blank on a side with no heading. Airborne always
+  has one (its own tracked flight heading); as of **session 104**,
+  Static/Marine/Ship now get a real AOA too, once that emitter's own
+  **Facing (deg)** has been set in the Add Emitter dialog - previously
+  always blank for those three kinds, since nothing but Airborne ever
+  had a tracked heading before this. Its own **Detection %** column
+  (session 76) always shows "--" - emitter-vs-emitter detection
+  probability is out of scope for this sub-project (see the Detection %
+  entry above).
 
 ### Patterns
 
