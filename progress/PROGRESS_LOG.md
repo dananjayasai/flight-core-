@@ -7,6 +7,65 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-03 (session 103) - Scenario Plan dialog before the builder, unlimited fuel default, live-mode parity
+
+**User report (verbatim):** "i mean also need telemetry and emitter stuff
+to be shown in both" / "i wanted a setup window to come up for live and
+simulation mode if its live its gets in to oyr built app what we did and
+simulation is where another setup window should open and ask basic
+things showing us how many emitters we wanna use etc."
+
+Investigated first and found two of the four asks were already true, no
+code needed:
+- Telemetry/Emitters tabs are built unconditionally in `MainWindow`
+  regardless of Live/Simulation mode (`_app_mode` only gates the map's
+  "Start Scenario Here" menu item and the Scenario menu's "Setup
+  Window..." entry) - already shown in both.
+- Live Mode already goes straight into the fully built app, unchanged.
+
+What's new this session:
+
+**Scenario Plan dialog.** Simulation Mode now asks a one-time planning
+question before the map/tree builder appears: how many of each of the
+four real emitter types (Static/Airborne/Marine/Ship) this scenario will
+use. New `ScenarioPlanDialog`
+(`fgcore/gui/widgets/scenario_plan_dialog.py`) - repeatable type+count
+rows, Add/Remove Row, OK/Cancel. `ScenarioSetupWindow` asks it once per
+session on the first Simulation Mode click; Cancel reverts to Live Mode;
+Accept reveals the builder plus a small "Scenario Plan" checklist above
+it that counts down as each planned emitter is placed
+(`MapPanel.emitter_added_requested`), purely informational - never
+enforced, Start Scenario works regardless of the counts.
+
+**Unlimited fuel default.** `MainWindow._on_autopilot_connected` now
+also forces unlimited fuel on every time the connection comes up
+(joining the existing airborne-emitter/replay/route resync-on-connect
+list already there) - no more remembering to toggle it. The manual
+toggle still works in between connects.
+
+**Review fixes:**
+1. (Important, plan-mandated) The plan's own text literally said to hide
+   the *shared* `MapPanel` widget itself while the builder isn't shown
+   yet - but that same widget gets reparented into `MainWindow`'s Map
+   dock on the Live Mode path, and `setVisible(False)` survives that
+   reparenting. Every default Live Mode session (Live Mode is the
+   default-checked button) would have opened to a permanently blank map.
+   Caught by the task reviewer with an isolated Qt repro before this
+   ever reached a real session. Fixed by hiding a new dedicated
+   `_body_host` container instead, never the shared widget itself -
+   matching this project's existing `_DockablePanel` convention of only
+   ever hiding containers, never the panel widgets they hold.
+2. (Important) This session's own plan omitted a documentation task
+   entirely. Caught by the Task 3 review. This log entry and the
+   `HOW_TO_USE.md` updates above are that fix.
+
+Also fixed a self-inconsistency in the plan's own text: the literal
+checklist-label code it specified only listed *planned* emitter kinds,
+contradicting its own docstring and its own test - both of which
+expected a placed-but-unplanned kind (e.g. an unplanned Ship Emitter) to
+still show up informationally. Extended the label to cover that case
+too.
+
 ## 2026-11-02 (session 102) - Scenario Setup window at startup, scenario options tree, three new patterns
 
 **User report (verbatim):** "all of it feels so cluttered in one screen."

@@ -82,31 +82,40 @@ and a **Start Scenario** button at the bottom.
   autopilot and add emitters as you go. If FlightGear is still loading
   when you pick Live Mode, the main window connects by itself as soon as
   FlightGear answers (and doesn't pause it).
-- **Simulation Mode**: the setup window stays open so you can build a
-  scenario on the map first - place emitters, waypoints and patterns
-  with the scenario options tree (below), the right-click menu, or
-  **Load Scenario...**. This is the main window's own map, borrowed into
-  the setup window, so everything you place here is already live on the
-  main window's map afterward - nothing gets copied or lost. Any
-  airborne emitters placed here are pushed to FlightGear as soon as the
-  connection comes up. The **(Fly SUT)** pattern entries need that
-  connection (they fly your own aircraft), so they only work once the
-  status line says FlightGear is ready. Before that they're refused, and
-  the "Connect to FlightGear first" message goes to the still-hidden
-  main window, so nothing on screen tells you. Note that **Start
-  Scenario** still moves your aircraft to the map's center afterwards,
-  so a (Fly SUT) pattern started during setup gets interrupted by that
-  move. It's usually simpler to start (Fly SUT) patterns from the main
-  window after Start Scenario.
+- **Simulation Mode**: first asks a quick **Scenario Plan** (session
+  103) - how many of each emitter type (Static, Airborne, Marine, Ship)
+  this scenario will use. **Add Row**/**Remove Row**, then **OK** to
+  continue, or **Cancel** to go back to Live Mode (the map never
+  appears). This is a planning aid only - it's never enforced. Placing
+  more, fewer, or a type that was never planned always works fine; a
+  small **Scenario Plan** line above the map counts down as you place
+  each one (e.g. "Static Emitter 1/2 placed"), purely for reference.
+- Once the plan is confirmed, the map and scenario options tree appear
+  and the setup window stays open so you can build the scenario - place
+  emitters, waypoints and patterns with the scenario options tree
+  (below), the right-click menu, or **Load Scenario...**. This is the
+  main window's own map, borrowed into the setup window, so everything
+  you place here is already live on the main window's map afterward -
+  nothing gets copied or lost. Any airborne emitters placed here are
+  pushed to FlightGear as soon as the connection comes up. The **(Fly
+  SUT)** pattern entries need that connection (they fly your own
+  aircraft), so they only work once the status line says FlightGear is
+  ready. Before that they're refused, and the "Connect to FlightGear
+  first" message goes to the still-hidden main window, so nothing on
+  screen tells you. Note that **Start Scenario** still moves your
+  aircraft to the map's center afterwards, so a (Fly SUT) pattern
+  started during setup gets interrupted by that move. It's usually
+  simpler to start (Fly SUT) patterns from the main window after Start
+  Scenario.
 - **Start Scenario** (Simulation Mode only - greyed out while **Live
-  Mode** is selected, and while FlightGear is still loading): moves the
-  aircraft to wherever the map is currently **centered** (pan the map
-  there first), at the default start altitude/heading/speed, un-pauses
-  FlightGear, and opens the main window - connected, with everything you
-  placed already on its map. If FlightGear isn't available (not set up,
-  didn't start, or gave up waiting), it's enabled as soon as Simulation
-  Mode is selected, so you can still build and start a scenario without
-  it.
+  Mode** is selected, while the Scenario Plan hasn't been confirmed yet,
+  and while FlightGear is still loading): moves the aircraft to wherever
+  the map is currently **centered** (pan the map there first), at the
+  default start altitude/heading/speed, un-pauses FlightGear, and opens
+  the main window - connected, with everything you placed already on its
+  map. If FlightGear isn't available (not set up, didn't start, or gave
+  up waiting), it's enabled as soon as the Scenario Plan is confirmed, so
+  you can still build and start a scenario without it.
 - **Scenario > Setup Window...** (main window menu bar, Simulation Mode
   only - greyed out in Live Mode): reopens the same setup window, with
   the same map and everything on it, and pauses FlightGear again while
@@ -1548,8 +1557,12 @@ FlightGear first." in the status bar if you click it before connecting
 inside FlightGear itself to tell), plus a real confirmation message
 once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
 
-- **Fuel**: **Unlimited Fuel** toggle (freezes fuel burn), **Refuel All
-  Tanks** (one-click, works whether or not unlimited fuel is on).
+- **Fuel**: **Unlimited Fuel** is on by default as soon as the autopilot
+  connects (session 103) - no need to toggle it yourself. The
+  **Unlimited Fuel** toggle (freezes fuel burn) still works manually too
+  - check/uncheck it anytime - but it's forced back on the next time the
+  connection comes up (e.g. after a reconnect). **Refuel All Tanks**
+  (one-click, works whether or not unlimited fuel is on).
 - **Manual Weather Control**: check this *first* - it disables FlightGear's
   own live-METAR/weather-scenario interpolation, which otherwise silently
   drifts your manual values back within seconds (a real bug found and
