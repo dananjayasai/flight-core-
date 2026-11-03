@@ -203,7 +203,8 @@ class ScenarioSetupWindow(QMainWindow):
         # it back here after a reopen. _map_panel_borrowed tracks which
         # window currently holds it, so each reclaim method is a safe
         # no-op if the panel is already where it's being asked to go.
-        self._body_row = QHBoxLayout()
+        self._body_host = QWidget()
+        self._body_row = QHBoxLayout(self._body_host)
         # Scenario Plan state - see this module's "Scenario Plan" section
         # below and docs/superpowers/specs/2026-11-03-scenario-plan-and-
         # live-parity-design.md. Never persisted to scenario.py's JSON -
@@ -237,7 +238,7 @@ class ScenarioSetupWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.addLayout(mode_row)
         layout.addWidget(self._scenario_plan_label)
-        layout.addLayout(self._body_row, stretch=1)
+        layout.addWidget(self._body_host, stretch=1)
         layout.addWidget(self._status_label)
         layout.addWidget(self._start_button)
         self.setCentralWidget(central)
@@ -253,7 +254,17 @@ class ScenarioSetupWindow(QMainWindow):
         # answered. reclaim_map_panel_into_setup_window above still runs
         # unconditionally at startup: it's what makes self._map_panel a
         # child of this window at all, regardless of whether it's shown.
-        self._map_panel.setVisible(False)
+        # This hides _body_host - this window's own body container -
+        # never self._map_panel itself. self._map_panel is the one
+        # MapPanel shared with MainWindow (see this module's "One
+        # MapPanel, borrowed" docstring section); hiding it directly here
+        # would stay hidden even after _reclaim_map_panel_into_main_window
+        # reparents it into MainWindow's own, shown "Map" dock, since a
+        # widget explicitly setVisible(False) stays hidden across a
+        # reparent. Hiding the container instead leaves self._map_panel's
+        # own visibility alone - it simply inherits whatever its current
+        # parent window shows, in either window.
+        self._body_host.setVisible(False)
 
         # Display only - updates the status line and ends a readiness wait
         # whose FlightGear process has died. It never builds or starts a
@@ -479,7 +490,7 @@ class ScenarioSetupWindow(QMainWindow):
         self._scenario_plan_confirmed = True
         self._refresh_scenario_plan_label()
         self._scenario_plan_label.setVisible(True)
-        self._map_panel.setVisible(True)
+        self._body_host.setVisible(True)
         self._update_start_button_enabled()
 
     def _on_emitter_placed_for_plan(
