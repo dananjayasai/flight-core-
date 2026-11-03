@@ -2121,7 +2121,9 @@ class MainWindow(QMainWindow):
                 self._emitter_rwr_by_marker_id,
                 self._eoir_by_marker_id,
             )
-        self._rwr_scope_panel.set_blips(self._radar_blips_by_marker_id)
+        self._rwr_scope_panel.set_blips(
+            {mid: blip for mid, blip in self._radar_blips_by_marker_id.items() if self._sut_rwr_by_marker_id.get(mid)}
+        )
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
@@ -5082,9 +5084,12 @@ class MainWindow(QMainWindow):
         # app reads this table's data (it's a display-only cross-check,
         # not fed into any live logic).
         if now - self._last_cross_reference_refresh_time >= _CROSS_REFERENCE_REFRESH_INTERVAL_SEC:
-            airborne_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
+            emitter_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
+            for marker in self._emitter_markers:
+                if marker.id is not None and marker.facing_deg is not None:
+                    emitter_headings[marker.id] = marker.facing_deg
             self._emitters_panel.refresh_cross_readings(
-                compute_emitter_cross_readings(self._emitter_markers, airborne_headings)
+                compute_emitter_cross_readings(self._emitter_markers, emitter_headings)
             )
             self._last_cross_reference_refresh_time = now
         # SUT-vs-each-emitter line-of-sight (fgcore.los.engine) - same
