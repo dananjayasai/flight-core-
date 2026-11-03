@@ -402,6 +402,31 @@ class MapPatternParamsDialog(QDialog):
         else:
             self.teleport_checkbox = None
 
+        # Direction - circle/racetrack/figure8/standoff_orbit already
+        # support a real clockwise/clockwise_first parameter in
+        # fgcore/mapping/emitters.py; this is the first UI that exposes
+        # it (see docs/superpowers/specs/2026-11-03-pattern-ux-and-route-
+        # builder-design.md). Checked (clockwise) by default, matching
+        # every existing saved scenario's implicit behavior.
+        if kind in ("circle", "racetrack", "figure8", "standoff_orbit"):
+            self.clockwise_checkbox = QCheckBox("Clockwise")
+            self.clockwise_checkbox.setChecked(bool(initial.get("clockwise", True)))
+        else:
+            self.clockwise_checkbox = None
+
+        # S-Turn's own direction is the SIGN of sweep_deg (see
+        # fgcore.mapping.emitters.s_turn_flight_path's own docstring: a
+        # positive sweep bends right-then-left-then-right, negative is
+        # the mirror image) - DIMENSION_FIELD_SPECS' sweep_deg spinbox
+        # only ever holds a positive magnitude (range 1.0-90.0), so this
+        # checkbox is what actually supplies the sign in dimensions()
+        # below, not a separate stored key.
+        if kind == "s_turn":
+            self.sweep_left_first_checkbox = QCheckBox("Sweep left first")
+            self.sweep_left_first_checkbox.setChecked(float(initial.get("sweep_deg", 1.0)) < 0.0)
+        else:
+            self.sweep_left_first_checkbox = None
+
         form = QFormLayout()
         for _key, label, spin in self._dimension_fields:
             form.addRow(label, spin)
@@ -411,6 +436,10 @@ class MapPatternParamsDialog(QDialog):
             form.addRow("Repeat:", self.repeat_checkbox)
         if self.teleport_checkbox is not None:
             form.addRow("", self.teleport_checkbox)
+        if self.clockwise_checkbox is not None:
+            form.addRow("Direction:", self.clockwise_checkbox)
+        if self.sweep_left_first_checkbox is not None:
+            form.addRow("", self.sweep_left_first_checkbox)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -423,13 +452,20 @@ class MapPatternParamsDialog(QDialog):
     def dimensions(self) -> dict:
         """Just the size/shape fields (params still needs center_lat/lon
         merged in by the caller, same as DEFAULT_PATTERN_DIMENSIONS[kind]
-        already required) plus altitude/speed/repeat/teleport."""
+        already required) plus altitude/speed/repeat/teleport/clockwise.
+        For s_turn, sweep_deg's sign is set here from the "Sweep left
+        first" checkbox rather than stored as its own key - the spinbox
+        itself only ever holds a positive magnitude."""
+        dims = {key: spin.value() for key, _label, spin in self._dimension_fields}
+        if self.sweep_left_first_checkbox is not None:
+            dims["sweep_deg"] = -abs(dims["sweep_deg"]) if self.sweep_left_first_checkbox.isChecked() else abs(dims["sweep_deg"])
         return {
-            **{key: spin.value() for key, _label, spin in self._dimension_fields},
+            **dims,
             "altitude_ft": self.altitude_spin.value(),
             "speed_kt": self.speed_spin.value(),
             "repeat": self.repeat_checkbox.isChecked() and self._repeat_offered,
             "teleport": self.teleport_checkbox.isChecked() if self.teleport_checkbox is not None else False,
+            "clockwise": self.clockwise_checkbox.isChecked() if self.clockwise_checkbox is not None else True,
         }
 
 
