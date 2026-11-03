@@ -205,6 +205,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # above.
     if "eoir_sensor_preset_id" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN eoir_sensor_preset_id TEXT")
+    # facing_deg/sector_width_deg: a Static/Marine/Ship emitter's own
+    # facing direction and field-of-regard width (fgcore.mapping.geo.
+    # bearing_within_sector) - None/omnidirectional is the same
+    # backward-compatible default as every field above. Airborne never
+    # sets either (it uses its own tracked heading_deg instead, carried
+    # in MainWindow._airborne_emitter_state, not this table at all).
+    if "facing_deg" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN facing_deg REAL")
+    if "sector_width_deg" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN sector_width_deg REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -358,12 +368,18 @@ def insert_marker(
     radar_preset_id: str | None = None,
     radar_preset_overrides: dict | None = None,
     eoir_sensor_preset_id: str | None = None,
+    facing_deg: float | None = None,
+    sector_width_deg: float | None = None,
 ) -> int:
     overrides_json = json.dumps(radar_preset_overrides) if radar_preset_overrides is not None else None
     cur = conn.execute(
         "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json, eoir_sensor_preset_id),
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json,
+            eoir_sensor_preset_id, facing_deg, sector_width_deg,
+        ),
     )
     conn.commit()
     return cur.lastrowid
@@ -425,7 +441,8 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id FROM map_markers ORDER BY id"
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg "
+        "FROM map_markers ORDER BY id"
     ).fetchall()
 
 

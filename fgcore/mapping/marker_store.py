@@ -46,6 +46,8 @@ class MarkerStore:
                 radar_preset_id=row["radar_preset_id"],
                 radar_preset_overrides=json.loads(row["radar_preset_overrides"]) if row["radar_preset_overrides"] else None,
                 eoir_sensor_preset_id=row["eoir_sensor_preset_id"],
+                facing_deg=row["facing_deg"],
+                sector_width_deg=row["sector_width_deg"],
             )
             for row in rows
         ]
@@ -56,6 +58,7 @@ class MarkerStore:
             marker.range_km, marker.mast_height_agl_m,
             marker.radar_preset_id, marker.radar_preset_overrides,
             marker.eoir_sensor_preset_id,
+            marker.facing_deg, marker.sector_width_deg,
         )
         marker.id = marker_id
         return marker

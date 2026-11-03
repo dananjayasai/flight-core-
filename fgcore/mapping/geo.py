@@ -196,3 +196,26 @@ def angle_diff_deg(from_deg: float, to_deg: float) -> float:
     from_deg=0, to_deg=270 (west) -> -90 (left turn).
     """
     return ((to_deg - from_deg + 180) % 360) - 180
+
+
+def bearing_within_sector(facing_deg: float, sector_width_deg: float, bearing_deg: float) -> bool:
+    """True if bearing_deg falls within sector_width_deg (the FULL
+    width, centered on facing_deg) of the facing direction - e.g.
+    facing_deg=90, sector_width_deg=120 covers bearings 30..150.
+    sector_width_deg >= 360 always returns True (omnidirectional)
+    regardless of the other two arguments - the explicit short-circuit
+    avoids relying on angle_diff_deg's exact behavior at the 180-degree
+    boundary for the one case that's supposed to mean "everywhere."
+    Uses the same shared angle_diff_deg this module's own AOA/heading-
+    error math already uses, for the identical reason: one shared
+    wraparound implementation, not a second one that could silently
+    disagree.
+
+    Worked examples: facing_deg=0, sector_width_deg=120, bearing_deg=50
+    -> True (|angle_diff_deg(0, 50)| = 50 <= 60); bearing_deg=70 ->
+    False (|angle_diff_deg(0, 70)| = 70 > 60); facing_deg=350,
+    sector_width_deg=40, bearing_deg=5 -> True (angle_diff_deg(350, 5)
+    = 15, correctly wraps across the 0/360 boundary, 15 <= 20)."""
+    if sector_width_deg >= 360.0:
+        return True
+    return abs(angle_diff_deg(facing_deg, bearing_deg)) <= sector_width_deg / 2.0

@@ -69,4 +69,18 @@ class MapMarker:
     placed before this field existed). Independent of radar_preset_id -
     an emitter can have a radar preset, an EOIR sensor preset, both, or
     neither."""
+    facing_deg: float | None = None
+    """Compass bearing this emitter's own sensor faces, 0=north -
+    Static/Marine/Ship only (Airborne uses its own tracked heading_deg
+    instead, see MainWindow._airborne_emitter_state; this field is
+    always None for an Airborne marker). None means omnidirectional -
+    the default, for backward compatibility with every emitter placed
+    before this field existed, and for any emitter whose sector was
+    never narrowed."""
+    sector_width_deg: float | None = None
+    """Full angular width of this emitter's field of regard, centered
+    on facing_deg - e.g. 120 covers 60 degrees either side. None (or a
+    missing facing_deg) means omnidirectional, matching today's
+    existing behavior exactly. Static/Marine/Ship only, same convention
+    as facing_deg above."""
     id: int | None = None
