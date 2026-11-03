@@ -370,7 +370,15 @@ class MapPatternParamsDialog(QDialog):
         self.setWindowTitle(f"Fly {title} Pattern Here - set size")
         initial = initial or {}
 
-        self._dimension_fields = _dimension_fields_for(kind, initial)
+        # S-Turn's sweep_deg is signed in `initial` (negative = left first),
+        # but the spinbox only holds a positive magnitude in [1.0, 90.0];
+        # passing the signed value would make Qt clamp it to 1.0. Feed the
+        # spinbox the magnitude only - the sign is read separately from the
+        # real `initial` by sweep_left_first_checkbox below.
+        dimension_initial = initial
+        if kind == "s_turn" and "sweep_deg" in initial:
+            dimension_initial = {**initial, "sweep_deg": abs(initial["sweep_deg"])}
+        self._dimension_fields = _dimension_fields_for(kind, dimension_initial)
         self.altitude_spin = _spin(0.0, 60000.0, 0, initial.get("altitude_ft", DEFAULT_PATTERN_ALTITUDE_FT))
         self.speed_spin = _spin(0.0, 2000.0, 0, initial.get("speed_kt", DEFAULT_PATTERN_SPEED_KT))
         self.repeat_checkbox = QCheckBox("Repeat")
