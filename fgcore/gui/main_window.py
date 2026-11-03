@@ -467,6 +467,34 @@ def _pattern_waypoints(kind: str, params: dict) -> tuple[list[tuple[float, float
     return waypoints, center_lat, center_lon, "S-Turn", f"Sweep {params['sweep_deg']:.1f} deg x {int(params['repeat_count'])} cycles"
 
 
+def _center_for_click_as_start(kind: str, click_lat: float, click_lon: float, params: dict) -> tuple[float, float]:
+    """Given the point the user actually clicked and the params a pattern
+    needs (minus center_lat/center_lon, which this computes), returns the
+    center value that makes the pattern's own real start point land
+    exactly on click_lat/click_lon - the fix for a confirmed bug where
+    center_lat/center_lon were set directly to the click, so the actual
+    flight start ended up offset by the pattern's own radius/half-length
+    instead of landing where the user clicked.
+
+    Works generically for every center-based kind (circle/racetrack/
+    figure8/standoff_orbit/s_turn all translate rigidly with their
+    center - shifting the center by some delta shifts the computed start
+    point by the exact same delta, since none of their geometry depends
+    on absolute position, only on the offset from center) by computing
+    the path ONCE with the click used as a trial center, measuring how
+    far that lands the start point from the actual click, and shifting
+    the trial center by the opposite of that gap - rather than inverting
+    each kind's own center-to-start formula by hand. "custom" (a plain
+    waypoint list, used by Straight-Line Run and the multi-point route
+    builder) has no center concept at all and never calls this - its
+    start is just waypoints[0] directly."""
+    trial_params = dict(params)
+    trial_params["center_lat"] = click_lat
+    trial_params["center_lon"] = click_lon
+    trial_start_lat, trial_start_lon, _start_heading, _segments = _pattern_flight_path(kind, trial_params)
+    return click_lat + (click_lat - trial_start_lat), click_lon + (click_lon - trial_start_lon)
+
+
 def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:
     """The airborne-emitter equivalent of _pattern_waypoints - turns a
     PatternsPanel params dict into (start_lat, start_lon, start_heading_deg,
@@ -495,15 +523,19 @@ def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, 
     center_lat = params["center_lat"]
     center_lon = params["center_lon"]
     if kind == "circle":
-        return circle_flight_path(center_lat, center_lon, params["diameter_km"] / 2.0)
+        return circle_flight_path(center_lat, center_lon, params["diameter_km"] / 2.0, clockwise=params.get("clockwise", True))
     if kind == "racetrack":
         return racetrack_flight_path(
-            center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"]
+            center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"],
+            clockwise=params.get("clockwise", True),
         )
     if kind == "figure8":
-        return figure8_flight_path(center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0)
+        return figure8_flight_path(
+            center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0,
+            clockwise_first=params.get("clockwise", True),
+        )
     if kind == "standoff_orbit":
-        return circle_flight_path(center_lat, center_lon, params["radius_km"])
+        return circle_flight_path(center_lat, center_lon, params["radius_km"], clockwise=params.get("clockwise", True))
     return s_turn_flight_path(
         center_lat, center_lon, params["base_heading_deg"], params["sweep_deg"],
         params["radius_km"], int(params["repeat_count"]),
@@ -4398,8 +4430,9 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.Accepted:
             return
         params = dialog.dimensions()
-        params["center_lat"] = lat
-        params["center_lon"] = lon
+        center_lat, center_lon = _center_for_click_as_start(kind, lat, lon, params)
+        params["center_lat"] = center_lat
+        params["center_lon"] = center_lon
         if fly_with_sut:
             self._on_pattern_fly_with_sut_requested(kind, params)
         else:
