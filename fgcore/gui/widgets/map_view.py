@@ -1293,7 +1293,7 @@ class MapView(QWidget):
                 finish_action = builder_menu.addAction(f"Finish Route ({len(self._route_builder_points)} points)")
             cancel_action = builder_menu.addAction("Cancel Route")
             chosen = builder_menu.exec(event.globalPos())
-            if chosen is finish_action:
+            if finish_action is not None and chosen is finish_action:
                 self.multi_point_route_requested.emit(list(self._route_builder_points), self._route_builder_fly_with_sut)
                 self.set_armed_route_builder(None)
                 self.armed_kind_consumed.emit()
