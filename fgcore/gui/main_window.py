@@ -1528,15 +1528,15 @@ class MainWindow(QMainWindow):
 
         # "Scenario > Setup Window..." reopens the SAME ScenarioSetupWindow
         # instance this MainWindow was opened from (see
-        # _on_reopen_setup_window) - only meaningful in Simulation Mode,
-        # where reopening it pauses FlightGear again for more scenario
-        # building (through this window's own self._autopilot - the app has
-        # only one AutopilotController, and it lives here). Live Mode has
-        # no scenario-building step to go back to.
+        # _on_reopen_setup_window), from either mode - "go back to
+        # selection" - always showing the Live/Simulation choice again
+        # (ScenarioSetupWindow.show_mode_selection), not whatever builder
+        # stage was last left visible. Pauses FlightGear again while open
+        # (through this window's own self._autopilot - the app has only
+        # one AutopilotController, and it lives here), same as before.
         scenario_menu = self.menuBar().addMenu("Scenario")
         self._reopen_setup_action = scenario_menu.addAction("Setup Window...")
         self._reopen_setup_action.triggered.connect(self._on_reopen_setup_window)
-        self._reopen_setup_action.setEnabled(self._app_mode == "simulation")
 
         screenshot_button = QPushButton("Screenshot")
         screenshot_button.setToolTip("Save a screenshot of the whole window")
@@ -1608,16 +1608,16 @@ class MainWindow(QMainWindow):
         _on_app_mode_toggled had: enables the map's "Start Scenario Here"
         right-click action in Simulation Mode.
 
-        The status message only names the mode (plus where to reopen the
-        setup window in Simulation Mode). It does not tell you how to
-        begin, because ScenarioSetupWindow calls this right after its own
-        Start Scenario has already started the scenario."""
+        The status message only names the mode (plus that Scenario >
+        Setup Window... goes back to mode selection, from either mode).
+        It does not tell you how to begin, because ScenarioSetupWindow
+        calls this right after its own Start Scenario has already
+        started the scenario."""
         self._app_mode = mode
         self._map_panel.set_simulation_mode_active(mode == "simulation")
-        self._reopen_setup_action.setEnabled(mode == "simulation")
         self.statusBar().showMessage(
-            "Simulation Mode. Scenario > Setup Window... reopens the scenario setup window."
-            if mode == "simulation" else "Live Mode.",
+            f"{'Simulation' if mode == 'simulation' else 'Live'} Mode. "
+            "Scenario > Setup Window... goes back to mode selection.",
             6000,
         )
 
@@ -1625,7 +1625,11 @@ class MainWindow(QMainWindow):
         """Re-shows the SAME ScenarioSetupWindow instance this MainWindow
         was opened from (not a fresh one - see docs/superpowers/specs/
         2026-11-02-scenario-setup-window-design.md's "Reopening later"
-        section), passed in once at construction time."""
+        section), passed in once at construction time. "Go back to
+        selection" from either mode: always shows the Live/Simulation
+        choice again (show_mode_selection), not whichever builder stage
+        was last visible - see that method's own docstring for why this
+        loses nothing already built."""
         if self._setup_window is not None:
             # Moves this window's own MapPanel back into the setup window
             # (it was only borrowed back here on Start Scenario - see
@@ -1633,6 +1637,7 @@ class MainWindow(QMainWindow):
             # docstring), so the setup window shows the same live map,
             # every marker/pattern on it intact.
             self._setup_window.reclaim_map_panel_into_setup_window()
+            self._setup_window.show_mode_selection()
             self._setup_window.show()
             self._setup_window.raise_()
 

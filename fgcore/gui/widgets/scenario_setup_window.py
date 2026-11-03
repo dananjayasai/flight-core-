@@ -89,6 +89,7 @@ from PySide6.QtWidgets import (
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.main_window import DB_PATH, MainWindow
 from fgcore.gui.widgets.scenario_plan_dialog import ScenarioPlanDialog
+from fgcore.launcher import window_embed
 from fgcore.launcher.flightgear_launcher import (
     DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT, FlightGearLauncher,
 )
@@ -171,11 +172,25 @@ class ScenarioSetupWindow(QMainWindow):
         mode_group.addButton(self._live_mode_button)
         mode_group.addButton(self._simulation_mode_button)
 
+        # "Show FlightGear" - brings FlightGear's own, still-separate
+        # window (not yet embedded into MainWindow - see this module's
+        # own module docstring's "FlightGear's own window stays a
+        # separate window during setup") to the front, so it can be
+        # checked on without alt-tabbing while building a scenario here.
+        # See _on_show_flightgear_clicked.
+        self._show_flightgear_button = QPushButton("Show FlightGear")
+        self._show_flightgear_button.setToolTip(
+            "Brings FlightGear's own window to the front, so you can check on the\n"
+            "paused aircraft while building a scenario here."
+        )
+        self._show_flightgear_button.clicked.connect(self._on_show_flightgear_clicked)
+
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Mode:"))
         mode_row.addWidget(self._live_mode_button)
         mode_row.addWidget(self._simulation_mode_button)
         mode_row.addStretch(1)
+        mode_row.addWidget(self._show_flightgear_button)
 
         # MainWindow's own MapPanel, not a new one - see this module's
         # "One MapPanel, borrowed" docstring section.
@@ -426,6 +441,28 @@ class ScenarioSetupWindow(QMainWindow):
         self._flightgear_ready = ready
         self._update_start_button_enabled()
 
+    def _on_show_flightgear_clicked(self) -> None:
+        """Brings FlightGear's own, still-separate window to the front -
+        see window_embed.bring_window_to_front's own docstring. Reads
+        MainWindow's own _pending_render_window_hwnd rather than tracking
+        a second copy of the hwnd here: that attribute holds exactly
+        FlightGear's render-window handle for as long as it's still a
+        separate window waiting to be embedded (see MainWindow._on_
+        flightgear_render_window_found's own docstring) - precisely the
+        window this button exists to help with. It goes back to None
+        once MainWindow actually shows and embeds it, at which point
+        there's no longer a separate window to raise - handled below as
+        an informational status message, not an error, since nothing
+        is actually wrong at that point."""
+        hwnd = self._main_window._pending_render_window_hwnd
+        if hwnd is not None:
+            window_embed.bring_window_to_front(hwnd)
+            return
+        if self._main_window._flightgear_view_container.is_embedded:
+            self._status_label.setText("FlightGear's view is already shown inside the main window.")
+        else:
+            self._status_label.setText("FlightGear isn't ready to show yet.")
+
     def cancel_flightgear_readiness_wait(self) -> None:
         """Stops the startup probe/readiness poll, if one is running, and
         closes any probe connection in flight. Called on every app-exit
@@ -474,6 +511,25 @@ class ScenarioSetupWindow(QMainWindow):
             and self._simulation_mode_button.isChecked()
             and self._scenario_plan_confirmed
         )
+
+    def show_mode_selection(self) -> None:
+        """"Go back to selection" - hides the builder (whatever stage it
+        was showing) and shows just the Live/Simulation choice again.
+        Called by MainWindow._on_reopen_setup_window before showing this
+        window, from either mode (Live or Simulation) - reopening used
+        to only make sense from Simulation Mode and always jumped
+        straight back to the builder; this makes "Setup Window..." mean
+        the same thing from both modes: let the user pick a mode again,
+        not just resume where they left off.
+
+        Confirmed plan state (_scenario_plan/_scenario_plan_confirmed/
+        _scenario_plan_placed) is untouched - picking Simulation Mode
+        again immediately re-reveals the exact same builder state via
+        _on_simulation_mode_clicked's early return when a plan is already
+        confirmed, so nothing already built is lost. This only toggles
+        which part of this window is visible."""
+        self._body_host.setVisible(False)
+        self._scenario_plan_label.setVisible(False)
 
     def _on_simulation_mode_clicked(self) -> None:
         """Simulation Mode's click handler. Asks for a Scenario Plan once
