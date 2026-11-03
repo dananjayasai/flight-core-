@@ -135,8 +135,11 @@ class MapPanel(QWidget):
             "click the map.\n"
             "An emitter added this way is stationary - for one that flies a pattern, "
             "use the Fly Pattern Here submenu or the Patterns tab.\n"
-            'With an airborne emitter\'s control dialog open (double-click it), right-click '
-            'anywhere and choose "Add Route Waypoint To" to build its route by clicking.'
+            'Any existing airborne emitter can fly a multi-point route too: right-click '
+            'anywhere and choose "Add Route Waypoint To" -> that emitter, repeated for '
+            "each point. Its control dialog isn't required first - opens on its own.\n"
+            'The main aircraft (SUT) can do the same with repeated "Add Waypoint Here" - '
+            "each one queues behind the last, building a multi-waypoint route too."
         )
         self.map_view.hover_position_changed.connect(self._on_hover)
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
