@@ -1165,9 +1165,12 @@ actual-trail line styles.
   unconditionally, regardless of SUT RWR/Detection %/EOIR %. This is a
   real behavior change for **Airborne** emitters too (not only new
   coverage for the other three kinds, which never fed the scope at all
-  before this) - an emitter with no **Radar type** set, or outside its
-  own Facing/Sector width if narrowed, simply never lights up here
-  anymore, the same hard "No" as the Emitters tab's own SUT RWR column.
+  before this) - an emitter with no **Radar type** set simply never
+  lights up here, the same as a missing/"No" entry in the Emitters
+  tab's own SUT RWR column. Narrowing an emitter's **Facing**/**Sector
+  width** (see above) has **no effect** on this check or on the Scope -
+  the one-way SUT RWR mechanism never reads facing/sector at all; that
+  gate only affects **Detection %** and **Emitter RWR** (below).
   A **Range** dropdown above the scope picks how far out it
   reaches - 10/20/40/80/160/320/640 km presets, remembered across
   restarts. Hover a dot to see which emitter it is and its exact range.
