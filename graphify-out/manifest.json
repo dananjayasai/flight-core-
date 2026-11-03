@@ -18,9 +18,9 @@
     "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
   },
   "fgcore/autopilot/controller.py": {
-    "mtime": 1793635436.2522395,
-    "seen": 1793648248.1639712,
-    "ast_hash": "169620f4cd89c4b6a0507ee4018128b8",
+    "mtime": 1793648306.3597448,
+    "seen": 1793675628.7357929,
+    "ast_hash": "7144a3c2e404e4a041c5ebf2611d1bd7",
     "semantic_hash": ""
   },
   "fgcore/config.py": {
@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/main_window.py": {
-    "mtime": 1793647296.7345986,
-    "seen": 1793648248.1639712,
-    "ast_hash": "c47658b30d5e866a5f1821e2851d2b8a",
+    "mtime": 1793675113.249983,
+    "seen": 1793675628.7357929,
+    "ast_hash": "a89375315cb8a0a0fda25b238b212689",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/__init__.py": {
@@ -444,9 +444,9 @@
     "semantic_hash": ""
   },
   "progress/HOW_TO_USE.md": {
-    "mtime": 1793647982.5518918,
-    "seen": 1793648248.1639712,
-    "ast_hash": "f4b88b50de992e010aa098abf078df3d",
+    "mtime": 1793675156.2291493,
+    "seen": 1793675628.7357929,
+    "ast_hash": "f21156e810a28c8adfee1fc495c6ddb9",
     "semantic_hash": ""
   },
   "progress/INSTALL.md": {
@@ -468,9 +468,9 @@
     "semantic_hash": ""
   },
   "progress/PROGRESS_LOG.md": {
-    "mtime": 1793648050.4814627,
-    "seen": 1793648248.1639712,
-    "ast_hash": "fe21f0c0529f589e03d29757778dcba7",
+    "mtime": 1793675157.1366599,
+    "seen": 1793675628.7357929,
+    "ast_hash": "e19c43e051b1b23e111c67a46e2222d9",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -648,9 +648,9 @@
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/scenario_setup_window.py": {
-    "mtime": 1793647449.2023482,
-    "seen": 1793648248.1639712,
-    "ast_hash": "5f39caed958538b7c7c2023f3b579d6a",
+    "mtime": 1793675139.9198346,
+    "seen": 1793675628.7357929,
+    "ast_hash": "fb7ccf69e2f925607ed0a44af1d1ddb6",
     "semantic_hash": ""
   },
   "fgcore/gui/widgets/simulation_start_dialog.py": {
@@ -208419,6 +208419,24 @@
     "mtime": 1792523940.452055,
     "seen": 1793648248.1994028,
     "ast_hash": "1ba24d98077bd05cd74c73e8edf8b0c0",
+    "semantic_hash": ""
+  },
+  "fgcore/gui/widgets/scenario_plan_dialog.py": {
+    "mtime": 1793672878.7138715,
+    "seen": 1793675628.7357929,
+    "ast_hash": "424ae2866043bed2f8eb53d7254e43a3",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-11-03-scenario-plan-and-live-parity.md": {
+    "mtime": 1793672779.0043533,
+    "seen": 1793675628.7357929,
+    "ast_hash": "9bb78f4394a0d0adb9892aea0edf2924",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-11-03-scenario-plan-and-live-parity-design.md": {
+    "mtime": 1793672504.274611,
+    "seen": 1793675628.7357929,
+    "ast_hash": "00f135aa4ff6112201ee5439d87f147c",
     "semantic_hash": ""
   }
 }
