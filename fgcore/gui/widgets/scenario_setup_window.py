@@ -81,14 +81,16 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
+    QButtonGroup, QDialog, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
 )
 
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.main_window import DB_PATH, MainWindow
+from fgcore.gui.widgets.scenario_plan_dialog import ScenarioPlanDialog
 from fgcore.launcher.flightgear_launcher import (
     DEFAULT_START_ALTITUDE_FT, DEFAULT_START_HEADING_DEG, DEFAULT_START_SPEED_KT, FlightGearLauncher,
 )
+from fgcore.mapping.models import MarkerKind
 from fgcore.settings_store import AppSettingsStore
 
 # How often the telnet-readiness probe retries after a launch, and when it
@@ -202,6 +204,16 @@ class ScenarioSetupWindow(QMainWindow):
         # window currently holds it, so each reclaim method is a safe
         # no-op if the panel is already where it's being asked to go.
         self._body_row = QHBoxLayout()
+        # Scenario Plan state - see this module's "Scenario Plan" section
+        # below and docs/superpowers/specs/2026-11-03-scenario-plan-and-
+        # live-parity-design.md. Never persisted to scenario.py's JSON -
+        # this is a session-only planning aid, same lifetime as the rest
+        # of this window's setup-phase state.
+        self._scenario_plan: dict[MarkerKind, int] = {}
+        self._scenario_plan_placed: dict[MarkerKind, int] = {}
+        self._scenario_plan_confirmed = False
+        self._scenario_plan_label = QLabel("")
+        self._scenario_plan_label.setVisible(False)
         self._map_panel_borrowed = False
 
         self._status_label = QLabel("Launching FlightGear...")
@@ -215,10 +227,16 @@ class ScenarioSetupWindow(QMainWindow):
         # toggled (not clicked) so the Start button follows the checked
         # mode however it changes - see _update_start_button_enabled.
         self._simulation_mode_button.toggled.connect(self._update_start_button_enabled)
+        # clicked (in addition to the toggled connection above) - opens
+        # the Scenario Plan dialog the first time Simulation Mode is
+        # picked. See _on_simulation_mode_clicked.
+        self._simulation_mode_button.clicked.connect(self._on_simulation_mode_clicked)
+        self._map_panel.emitter_added_requested.connect(self._on_emitter_placed_for_plan)
 
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(mode_row)
+        layout.addWidget(self._scenario_plan_label)
         layout.addLayout(self._body_row, stretch=1)
         layout.addWidget(self._status_label)
         layout.addWidget(self._start_button)
@@ -228,6 +246,14 @@ class ScenarioSetupWindow(QMainWindow):
         # addWidget reparents the MapPanel straight onto this window's own
         # widget tree (rather than onto a layout with no parent widget yet).
         self.reclaim_map_panel_into_setup_window()
+        # The map/tree builder only appears once Simulation Mode's
+        # Scenario Plan dialog has been accepted (see
+        # _on_simulation_mode_clicked) - Live Mode never needs it, and
+        # Simulation Mode shouldn't show it before the plan question is
+        # answered. reclaim_map_panel_into_setup_window above still runs
+        # unconditionally at startup: it's what makes self._map_panel a
+        # child of this window at all, regardless of whether it's shown.
+        self._map_panel.setVisible(False)
 
         # Display only - updates the status line and ends a readiness wait
         # whose FlightGear process has died. It never builds or starts a
@@ -419,14 +445,72 @@ class ScenarioSetupWindow(QMainWindow):
 
     def _update_start_button_enabled(self, *_args) -> None:
         """Start Scenario is enabled only when Simulation Mode is the
-        checked mode AND the FlightGear readiness question is settled.
-        Before, it was enabled by readiness alone, and clicking it with
-        the default Live Mode still checked silently entered Simulation
-        Mode. "Settled" includes "FlightGear won't be available" (not
-        configured, didn't start, gave up): the spec lets the user build
-        and start a scenario without FlightGear. Only the still-waiting
-        state keeps it disabled, so a click can't race the freeze."""
-        self._start_button.setEnabled(self._flightgear_settled and self._simulation_mode_button.isChecked())
+        checked mode, the FlightGear readiness question is settled, AND
+        a Scenario Plan has been confirmed (see _on_simulation_mode_
+        clicked) - without the third condition, Start Scenario could be
+        clicked while the plan dialog is still open or was cancelled,
+        since the dialog is modal but this method can still be invoked
+        by the toggled signal while it's up. "Settled" includes
+        "FlightGear won't be available" (not configured, didn't start,
+        gave up): the spec lets the user build and start a scenario
+        without FlightGear. Only the still-waiting state keeps it
+        disabled, so a click can't race the freeze."""
+        self._start_button.setEnabled(
+            self._flightgear_settled
+            and self._simulation_mode_button.isChecked()
+            and self._scenario_plan_confirmed
+        )
+
+    def _on_simulation_mode_clicked(self) -> None:
+        """Simulation Mode's click handler. Asks for a Scenario Plan once
+        per session: if one was already confirmed (this click, or an
+        earlier one before the user switched back to Live Mode and
+        returned here), the builder is already visible and there's
+        nothing more to ask."""
+        if self._scenario_plan_confirmed:
+            return
+        dialog = ScenarioPlanDialog(self)
+        if dialog.exec() != QDialog.Accepted:
+            # Leaves the window in an unambiguous state rather than
+            # "Simulation Mode selected, builder still hidden".
+            self._live_mode_button.setChecked(True)
+            return
+        self._scenario_plan = dialog.plan()
+        self._scenario_plan_confirmed = True
+        self._refresh_scenario_plan_label()
+        self._scenario_plan_label.setVisible(True)
+        self._map_panel.setVisible(True)
+        self._update_start_button_enabled()
+
+    def _on_emitter_placed_for_plan(
+        self, lat, lon, kind, name, range_km, mast_height_agl_m, radar_preset_id, eoir_sensor_preset_id,
+    ) -> None:
+        """MapPanel.emitter_added_requested fires once per completed
+        placement - map_panel.py's _on_emitter_context only emits it
+        after its AddEmitterDialog is accepted - for every placement
+        path (right-click, drag from the tree, arm-then-click), since
+        all of them funnel through MapView._request_marker_kind_
+        placement's single emitter_context_requested signal. This is
+        purely an informational counter: an emitter placed beyond, or
+        outside, the plan is never blocked, just reflected in the label."""
+        self._scenario_plan_placed[kind] = self._scenario_plan_placed.get(kind, 0) + 1
+        self._refresh_scenario_plan_label()
+
+    def _refresh_scenario_plan_label(self) -> None:
+        if not self._scenario_plan:
+            self._scenario_plan_label.setText("Scenario Plan: (none planned)")
+            return
+        # Planned kinds first (in plan order), then any kind placed
+        # beyond the plan (see _on_emitter_placed_for_plan's docstring -
+        # those placements are reflected here too, with a 0 plan count,
+        # rather than silently dropped from the label).
+        kinds = list(self._scenario_plan)
+        kinds += [kind for kind in self._scenario_plan_placed if kind not in self._scenario_plan]
+        parts = [
+            f"{kind.display_name} {self._scenario_plan_placed.get(kind, 0)}/{self._scenario_plan.get(kind, 0)} placed"
+            for kind in kinds
+        ]
+        self._scenario_plan_label.setText("Scenario Plan: " + " · ".join(parts))
 
     # -- mode selection ---------------------------------------------------
 
