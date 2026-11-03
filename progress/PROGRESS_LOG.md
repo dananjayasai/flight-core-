@@ -67,6 +67,11 @@ expected a placed-but-unplanned kind (e.g. an unplanned Ship Emitter) to
 still show up informationally. Extended the label to cover that case
 too.
 
+**Also this session:** three smaller follow-ups.
+- **Zoom-out cap, all three map layers.** `map_view.py`'s `_min_zoom_for_content` now never returns looser than the zoom that fits the whole of `INDIA_BOUNDS` (the same framing `reset_view`'s own default view already uses) - "zoom out as far as this allows" means "whole-country view," not a crawl toward the whole planet (session 61 had deliberately removed the old fixed floor; this reintroduces one, but tied to a real, already-used country framing rather than an arbitrary constant). A layer/background whose own real content is smaller than a country still gets the tighter of the two floors, so the original "stop at real content" behavior is unchanged for that case.
+- **Show FlightGear button.** The setup window has a new button that brings FlightGear's still-separate window to the front on demand (new `window_embed.bring_window_to_front`, the ordinary `ShowWindow(SW_RESTORE)` + `SetForegroundWindow` pair - a different mechanism from the thread-input-attach dance `set_window_focus` already used for handing focus to the *embedded* view). Lets you check on the paused aircraft while building a scenario without alt-tabbing.
+- **"Scenario > Setup Window..." now works from Live Mode too**, and always goes back to the Live/Simulation choice (`ScenarioSetupWindow.show_mode_selection`) instead of jumping straight back to whatever builder stage was last visible - previously this was Simulation-Mode-only and always reopened straight into the builder. Confirmed plan state is untouched, so picking Simulation Mode again immediately shows the exact same map/items.
+
 ## 2026-11-02 (session 102) - Scenario Setup window at startup, scenario options tree, three new patterns
 
 **User report (verbatim):** "all of it feels so cluttered in one screen."

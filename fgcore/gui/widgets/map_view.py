@@ -841,7 +841,7 @@ class MapView(QWidget):
         and would still do the right thing if a world-scope cache ever
         existed again.
 
-        Session 104 added one more outer bound on top of the above: never
+        Session 103 added one more outer bound on top of the above: never
         return looser than the zoom that fits the whole of INDIA_BOUNDS -
         the same framing reset_view's own default view already uses, so
         "zoom out as far as this allows" always means "whole-country

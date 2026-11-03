@@ -80,6 +80,11 @@ Simulation Mode's **Scenario Plan** has been confirmed - see below.
     connect once more when you click it.
   - FlightGear's own window stays a separate window during setup. It
     moves into the main window's Flight tab when the main window opens.
+    **Show FlightGear** (session 103) brings that separate window to the
+    front on demand, so you can glance at the paused aircraft without
+    alt-tabbing. It's a no-op once FlightGear is already embedded in the
+    main window (nothing left to bring forward) or before FlightGear is
+    ready yet - the status line explains which.
 - **Live Mode**: un-pauses FlightGear and goes straight to the main
   window, connected. Nothing to set up - fly manually or via the
   autopilot and add emitters as you go. If FlightGear is still loading
@@ -120,13 +125,16 @@ Simulation Mode's **Scenario Plan** has been confirmed - see below.
   map. If FlightGear isn't available (not set up, didn't start, or gave
   up waiting), it's enabled as soon as the Scenario Plan is confirmed, so
   you can still build and start a scenario without it.
-- **Scenario > Setup Window...** (main window menu bar, Simulation Mode
-  only - greyed out in Live Mode): reopens the same setup window, with
-  the same map and everything on it, and pauses FlightGear again while
-  it's open. Clicking **Start Scenario** again repositions the aircraft
-  to the map's center again and un-pauses; closing the setup window with
-  its title-bar X instead just un-pauses and returns you to the main
-  window without moving the aircraft.
+- **Scenario > Setup Window...** (main window menu bar, available in
+  **either** mode as of session 103): "go back to selection" - reopens
+  the setup window showing the Live/Simulation choice again (not
+  whatever builder stage was last visible), and pauses FlightGear again
+  while it's open. Anything already built in Simulation Mode is kept -
+  picking Simulation Mode again immediately shows the same map/items,
+  nothing is lost. Clicking **Start Scenario** again repositions the
+  aircraft to the map's center again and un-pauses; closing the setup
+  window with its title-bar X instead just un-pauses and returns you to
+  the main window without moving the aircraft.
 - Closing the setup window with its title-bar X **before** picking a
   mode quits FlightCore and stops the FlightGear it launched (a
   FlightGear you started yourself is left running).
