@@ -125,8 +125,15 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
     # simply absent, is all that's required.
     for optional_numeric_field in ("facing_deg", "sector_width_deg"):
         value = emitter.get(optional_numeric_field)
-        if value is not None and not isinstance(value, (int, float)):
+        if value is None:
+            continue
+        # bool is a subclass of int, so isinstance(value, (int, float))
+        # is True for True/False too - reject it explicitly before the
+        # numeric check below would otherwise let it through.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
+        elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
+            errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
     route = emitter.get("route")
     if route is not None:
         # Only an airborne emitter can actually fly a route/pattern live

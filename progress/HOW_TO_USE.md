@@ -1216,6 +1216,15 @@ actual-trail line styles.
   **Detection %** >= 50%, **SUT RWR** = Yes, or **EOIR %** >= 50% (any
   one of the three columns above counts). Not persisted - it's
   per-session, in-memory only.
+  - **Facing/sector note (session 104)**: since **SUT RWR** is
+    deliberately never gated by an emitter's own **Facing**/**Sector
+    width** (see the SUT RWR / Emitter RWR entry above), a
+    Static/Marine/Ship emitter can count as "covering" the SUT through
+    the SUT RWR column alone even while that emitter's own sector is
+    pointed away from the SUT - that's intentional, not a bug, since
+    SUT RWR models the SUT's own passive intercept, not the emitter's
+    instantaneous facing. Only **Detection %**/**Emitter RWR** respect
+    that emitter's sector.
   - **Start/Reset button**: click **Start** to begin accumulating;
     click it again (now reading **Stop**) to pause - pausing freezes
     the numbers but does NOT zero them, so **Start** again resumes
@@ -1255,6 +1264,10 @@ actual-trail line styles.
     still ongoing - its Duration keeps counting up live), and how
     long it lasted. A static/marine/ship emitter shows its plain name
     here (it has no "E#" label, but can still cover you via radar).
+    Same facing/sector note as Coverage Figures of Merit above applies:
+    a Static/Marine/Ship emitter can custody/cover you via the
+    sector-independent **SUT RWR** column even when its own
+    Facing/Sector width points elsewhere - intentional, not a bug.
   - **Export Chain Log...** button: saves the current log to Excel or
     CSV (pick the file type in the save dialog) for offline review.
     **Session 93**: Excel now gives each emitter its own worksheet (GAP
@@ -1366,10 +1379,14 @@ actual-trail line styles.
   emitters (not involving your own aircraft - the table above already
   covers that) - AOA is blank on a side with no heading. Airborne always
   has one (its own tracked flight heading); as of **session 104**,
-  Static/Marine/Ship now get a real AOA too, once that emitter's own
-  **Facing (deg)** has been set in the Add Emitter dialog - previously
-  always blank for those three kinds, since nothing but Airborne ever
-  had a tracked heading before this. Its own **Detection %** column
+  Static/Marine/Ship now get a real AOA too, since the Add Emitter
+  dialog always supplies a real **Facing (deg)**/**Sector width (deg)**
+  default (0.0/360.0) for those three kinds - every newly-placed
+  Static/Marine/Ship emitter has a heading immediately, no extra step
+  needed. Only emitters placed **before** this feature shipped (whose
+  saved `facing_deg` is `None` from before the field existed) still show
+  a blank AOA here, since nothing but Airborne had a tracked heading
+  before this. Its own **Detection %** column
   (session 76) always shows "--" - emitter-vs-emitter detection
   probability is out of scope for this sub-project (see the Detection %
   entry above).

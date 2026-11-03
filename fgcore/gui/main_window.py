@@ -5086,7 +5086,17 @@ class MainWindow(QMainWindow):
         if now - self._last_cross_reference_refresh_time >= _CROSS_REFERENCE_REFRESH_INTERVAL_SEC:
             emitter_headings = {marker_id: state["heading_deg"] for marker_id, state in self._airborne_emitter_state.items()}
             for marker in self._emitter_markers:
-                if marker.id is not None and marker.facing_deg is not None:
+                # Only Static/Marine/Ship ever have a real facing_deg -
+                # Airborne's real tracked heading already came from
+                # _airborne_emitter_state above. Guard against a stray
+                # facing_deg on an Airborne marker too (not currently
+                # rejected by the scenario validator for hand-edited/
+                # foreign scenario files) overwriting that real heading.
+                if (
+                    marker.id is not None
+                    and marker.facing_deg is not None
+                    and marker.kind is not MarkerKind.EMITTER_AIRBORNE
+                ):
                     emitter_headings[marker.id] = marker.facing_deg
             self._emitters_panel.refresh_cross_readings(
                 compute_emitter_cross_readings(self._emitter_markers, emitter_headings)

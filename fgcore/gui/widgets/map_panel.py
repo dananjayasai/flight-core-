@@ -85,8 +85,6 @@ class MapPanel(QWidget):
     # None), eoir_sensor_preset_id (str or None), facing_deg (float or
     # None), sector_width_deg (float or None).
     emitter_added_requested = Signal(float, float, object, str, object, float, object, object, object, object)
-    # lat, lon, MarkerKind, name, range_km (float or None), mast_height_agl_m,
-    # radar_preset_id (str or None), eoir_sensor_preset_id (str or None)
     background_changed = Signal(object)  # MapBackground, or None when cleared
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.

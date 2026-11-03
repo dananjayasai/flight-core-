@@ -161,12 +161,15 @@ def compute_emitter_cross_readings(
     both directions' numbers are already in that one row
     (bearing_b_to_a_deg/aoa_from_b_deg are the reverse-direction values).
 
-    airborne_headings maps marker.id -> heading_deg for markers whose
-    heading is actually known (only EMITTER_AIRBORNE ones currently - see
-    MainWindow._airborne_emitter_state, the only place a heading is
-    tracked for a non-aircraft entity). A marker not present in this dict
-    (or any non-airborne emitter, which never has an entry) gets None for
-    its AOA columns rather than a guessed value.
+    airborne_headings maps marker.id -> heading_deg for whichever markers
+    have a known heading - this function itself doesn't care which kind a
+    marker is, it just uses whatever's in the dict. The caller
+    (MainWindow) currently populates an entry for any EMITTER_AIRBORNE
+    marker (its real tracked flight heading, from
+    MainWindow._airborne_emitter_state) and, as of session 104, any
+    Static/Marine/Ship marker with a configured facing_deg too. A marker
+    not present in this dict at all gets None for its AOA columns rather
+    than a guessed value.
 
     Satisfies: REQ-EM-030, REQ-EM-040 (same requirements as
     compute_emitter_readings - this is the same range/AOA computation,

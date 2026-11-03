@@ -79,6 +79,22 @@ Docs: `progress/HOW_TO_USE.md`'s Add Emitter dialog, SUT RWR/Emitter
 RWR, RWR Scope window, EOIR %, and Emitter Cross-Reference sections
 updated to describe all of the above.
 
+**Final whole-branch review follow-up (same day):** since SUT RWR widened
+to every emitter kind and is intentionally never gated by
+facing/sector, Static/Marine/Ship emitters can now count as "covering"
+or in-custody-of the SUT in Coverage Figures of Merit/Chain Log via the
+SUT RWR column alone, regardless of that emitter's own facing - documented
+in `HOW_TO_USE.md`'s Coverage Figures of Merit and Chain Log sections
+(intentional behavior, not a bug). Also fixed stale SUT RWR/Emitter RWR
+tooltip wording in `emitters_panel.py`, guarded the Cross-Reference
+heading loop against a stray `facing_deg` on an Airborne marker,
+rejected `bool`/out-of-range `sector_width_deg` in `scenario.py`
+validation, corrected the Cross-Reference AOA docs (new placements
+always get a heading; only pre-feature legacy emitters show "--"),
+updated `compute_emitter_cross_readings`'s docstring, and removed a
+stale 8-argument comment left over in `map_panel.py`'s
+`emitter_added_requested` signal.
+
 ## 2026-11-03 (session 103) - Pattern click-to-place start-point fix, direction controls, and the multi-point route builder
 
 Four related changes to `fgcore/gui/widgets/map_view.py`,

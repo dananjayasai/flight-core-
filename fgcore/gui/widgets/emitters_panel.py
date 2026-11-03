@@ -91,10 +91,12 @@ _TABLE_COLUMNS = (
     # docs/superpowers/specs/2026-09-30-rwr-link-physics-design.md.
     # Binary "Yes"/"No"/"--" rather than a percentage, deliberately
     # visually distinct from Detection % so the two mechanisms aren't
-    # confused for the same number. "--" for a static/marine/ship row
-    # (no antenna array) or any row RWR hasn't been computed for yet.
-    "SUT RWR",       # does the SUT's own antenna array passively detect this emitter
-    "Emitter RWR",   # does this emitter's own antenna array passively detect the SUT
+    # confused for the same number. "--" means no SUT telemetry has
+    # arrived yet, or the relevant side's own preset (Radar type/
+    # Transmit profile) is "None" - as of session 104 both columns are
+    # computed for every emitter kind, not just Airborne.
+    "SUT RWR",       # does the SUT's own antenna array passively detect this emitter's radar, for every emitter kind - never gated by that emitter's own facing/sector
+    "Emitter RWR",   # does this emitter detect the SUT's radar - Airborne via its own antenna array, Static/Marine/Ship via a facing/sector + range + LOS gate instead
     # One-way-signature EOIR detection (fgcore.los.eoir) - a third,
     # physically distinct detection mechanism (resolution + radiometric/
     # atmospheric, no transmission involved at all) from both Detection %
@@ -125,9 +127,13 @@ _TABLE_COLUMN_TOOLTIPS = {
     "Detection %": "Probability the SUT's own radar would detect THIS emitter right now (monostatic/reflection-based, "
     "accounts for terrain occlusion, range, and the SUT's RCS). \"--\" if either side has no detection configuration.",
     "SUT RWR": "Does the SUT's own antenna array passively detect this emitter's radar? (One-way RF, a different "
-    "mechanism from Detection % above - not the same number.) \"--\" for a static/marine/ship emitter with no antenna array.",
-    "Emitter RWR": "Does THIS emitter's own antenna array passively detect the SUT's radar? Same one-way RF mechanism as SUT RWR, "
-    "just the other direction.",
+    "mechanism from Detection % above - not the same number.) Works for every emitter kind, including static/marine/ship, "
+    "and is never affected by that emitter's own Facing/Sector width - a scanning intercept doesn't depend on the emitter's "
+    "instantaneous facing. \"--\" means no SUT telemetry yet, or this emitter's own Radar type preset is \"None\".",
+    "Emitter RWR": "Does THIS emitter detect the SUT's radar? For an airborne emitter, same one-way antenna-array mechanism "
+    "as SUT RWR, just the other direction. For a static/marine/ship emitter (whose antenna array would be aircraft-mount-"
+    "shaped and doesn't apply), this is instead a terrain line-of-sight + range check gated by that emitter's own "
+    "Facing/Sector width - outside the sector this reads a hard \"No\" regardless of range or line-of-sight.",
     "EOIR %": "Electro-optical/infrared detection probability - a third, physically distinct mechanism from both Detection % "
     "(radar) and SUT/Emitter RWR (passive RF): resolution and atmospheric/radiometric, no radio transmission involved at all. "
     "Airborne-only; \"--\" for Static/Marine/Ship.",
@@ -906,10 +912,16 @@ class EmittersPanel(QWidget):
         the same as None - "--".
 
         sut_rwr_by_marker_id/emitter_rwr_by_marker_id map marker id ->
-        whether that direction's one-way RWR link
-        (fgcore.los.rwr.check_rwr_detection) is currently detected; a
-        marker missing from either dict - e.g. a static/marine/ship
-        emitter, which has no antenna array - renders "--" the same as
+        whether that direction's one-way RWR link is currently detected;
+        as of session 104 both are computed for every emitter kind, not
+        just Airborne - sut_rwr_by_marker_id via the SUT's own antenna-
+        array check (fgcore.los.rwr.check_rwr_detection), never affected
+        by that emitter's own facing/sector, and emitter_rwr_by_marker_id
+        via the same antenna-array check for Airborne or, for Static/
+        Marine/Ship, a facing/sector + range + line-of-sight gate
+        instead (see MainWindow._update_los_readings). A marker missing
+        from either dict - e.g. no SUT telemetry yet, or the relevant
+        side's own preset is "None" - renders "--" the same as
         detection_by_marker_id's missing-key case.
 
         eoir_by_marker_id maps marker id -> the EOIR detection probability
