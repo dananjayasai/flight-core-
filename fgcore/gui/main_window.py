@@ -138,7 +138,7 @@ from fgcore.mapping.emitters import (
     time_remaining_in_current_segment_sec,
     waypoints_to_segments,
 )
-from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import angle_diff_deg, bearing_within_sector, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.scenario import (
@@ -3179,11 +3179,21 @@ class MainWindow(QMainWindow):
         from AppSettingsStore.get_sut_rcs_preset_id()). An occluded
         (visible=False) reading is a real computed 0.0, not None - see
         AccessReading.detection_probability's own docstring for why (this
-        is fgcore/los/engine.py:39-50's newest field)."""
+        is fgcore/los/engine.py:39-50's newest field). A Static/Marine/
+        Ship emitter with the SUT outside its own facing/sector_width is
+        ALSO a real computed 0.0, the same "hard no" category as
+        occlusion - this emitter's own radar simply isn't pointed at the
+        SUT right now, regardless of range/RCS/line-of-sight. Airborne is
+        never gated this way (it has no facing_deg at all - see MapMarker's
+        own docstring)."""
         if marker.radar_preset_id is None:
             return None
         if not reading.visible:
             return 0.0
+        if marker.kind is not MarkerKind.EMITTER_AIRBORNE and marker.facing_deg is not None and marker.sector_width_deg is not None:
+            bearing_emitter_to_sut = initial_bearing_deg(emitter_lat, emitter_lon, sut_lat, sut_lon)
+            if not bearing_within_sector(marker.facing_deg, marker.sector_width_deg, bearing_emitter_to_sut):
+                return 0.0
         rcs_preset_id = self._settings_store.get_sut_rcs_preset_id()
         rcs_preset = RCS_PRESETS.get(rcs_preset_id)
         if rcs_preset is None:
@@ -3304,6 +3314,11 @@ class MainWindow(QMainWindow):
             sut_height_m = self._last_aircraft_altitude_ft * 0.3048
             sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
             sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
+            # Hoisted out of the loop below - doesn't depend on which
+            # marker is being processed, and used by BOTH branches now
+            # (previously computed redundantly, once per marker, inside
+            # only the Airborne branch).
+            sut_heading_deg = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else 0.0
             # Rebuilt from scratch every tick (not merged) - every current
             # marker in self._emitter_markers gets exactly one entry below,
             # so a removed marker naturally drops out with no separate
@@ -3320,7 +3335,6 @@ class MainWindow(QMainWindow):
                     reading = check_access_straight_line(sut_lat, sut_lon, sut_height_m, lat, lon, height_m, elevation_grid)
                     emitter_state = self._airborne_emitter_state.get(marker.id)
                     emitter_heading_deg = emitter_state["heading_deg"] if emitter_state else 0.0
-                    sut_heading_deg = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else 0.0
                     emitter_radar_preset = RADAR_PRESETS.get(marker.radar_preset_id) if marker.radar_preset_id else None
                     if emitter_radar_preset is not None:
                         sut_rwr_result = check_rwr_detection(
@@ -3347,6 +3361,41 @@ class MainWindow(QMainWindow):
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
                     reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+                    # "SUT detects emitter": the SUT's own already-shipped
+                    # antenna-array RWR check (fgcore.los.rwr/antenna_array)
+                    # already works correctly for ANY receiver/transmitter
+                    # pair - it never used the TRANSMITTING side's own
+                    # heading at all (confirmed by reading check_rwr_
+                    # detection's real signature). Running it here, for
+                    # Static/Marine/Ship too, is the ONLY change needed to
+                    # make the SUT's existing realistic perception apply to
+                    # every emitter kind, not just Airborne.
+                    emitter_radar_preset = RADAR_PRESETS.get(marker.radar_preset_id) if marker.radar_preset_id else None
+                    if emitter_radar_preset is not None:
+                        sut_rwr_result = check_rwr_detection(
+                            sut_lat, sut_lon, sut_height_m, sut_heading_deg,
+                            lat, lon, height_m, emitter_radar_preset, elevation_grid,
+                        )
+                        self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
+                    # "emitter detects SUT": deliberately NOT routed
+                    # through check_rwr_detection/antenna_array - that
+                    # geometry is aircraft-mount-shaped (dorsal/ventral
+                    # elevation blind cones) and doesn't fit a ground/sea
+                    # radar. Instead: terrain LOS (already computed above
+                    # as `reading`) AND this emitter's own facing/sector
+                    # (omnidirectional if either is unset) AND slant range
+                    # within the SUT's own preset's intercept_range_km -
+                    # the same physical mechanism check_rwr_detection uses,
+                    # minus the one geometry term that doesn't apply here.
+                    if marker.facing_deg is not None and marker.sector_width_deg is not None:
+                        bearing_emitter_to_sut = initial_bearing_deg(lat, lon, sut_lat, sut_lon)
+                        in_sector = bearing_within_sector(marker.facing_deg, marker.sector_width_deg, bearing_emitter_to_sut)
+                    else:
+                        in_sector = True
+                    if sut_radar_preset is not None:
+                        self._emitter_rwr_by_marker_id[marker.id] = (
+                            reading.visible and in_sector and reading.slant_range_km <= sut_radar_preset.intercept_range_km
+                        )
                 detection_prob = self._compute_sut_detection_probability(
                     marker, reading, sut_lat, sut_lon, lat, lon
                 )
