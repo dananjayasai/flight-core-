@@ -10,7 +10,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -974,6 +974,17 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 
 
 class MainWindow(QMainWindow):
+    # Fires once per brand-new emitter marker actually created, from
+    # whichever of the two places that happens (_on_emitter_added,
+    # _on_pattern_start_requested) - see ScenarioSetupWindow's
+    # _on_emitter_placed_for_plan, the one listener today. Carries only
+    # the MarkerKind, since that's all that listener needs; deliberately
+    # NOT reused for edits/moves of an existing emitter (e.g. the
+    # Emitters tab's double-click edit dialog, or _register_airborne_
+    # emitter's own re-registration call for an existing marker) - this
+    # signal means "a new one now exists", never "one changed".
+    emitter_marker_created = Signal(object)  # MarkerKind
+
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
         settings_store: AppSettingsStore | None = None, setup_window=None,
@@ -2663,13 +2674,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         self._ap_poll_timer.start()
         # Unlimited fuel is the app's default from here on, resent on
-        # every connect (not only when the checkbox is toggled) for the
-        # same reason the airborne-emitter/replay/route resync just below
-        # runs on every connect: a toggle made while disconnected, or
-        # FlightGear's own fuel state after a relaunch, must not silently
-        # diverge from what the checkbox shows. The user can still
-        # uncheck it manually afterwards - this only changes the
-        # default, not the existing manual control.
+        # every connect (not only when the checkbox is toggled): a
+        # manual uncheck made while disconnected, or FlightGear's own
+        # fuel state after a relaunch, is overridden back to on the
+        # moment a connection comes up - the same "resync, don't merely
+        # remember" rule the airborne-emitter/replay/route resync just
+        # below already follows. The user can still uncheck it manually
+        # in between connects - this only changes the default at connect
+        # time, not the existing manual control.
         self._autopilot.set_unlimited_fuel(True)
         self._environment_panel.set_unlimited_fuel_checked(True)
         # Airborne emitters registered (or moved) while disconnected must
@@ -3510,6 +3522,7 @@ class MainWindow(QMainWindow):
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
+        self.emitter_marker_created.emit(kind)
 
     def _register_airborne_emitter(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
@@ -3718,6 +3731,7 @@ class MainWindow(QMainWindow):
         # Durable start/stop record (see database.py's pattern_events
         # table docstring).
         self._logger.log_pattern_event(time.time(), marker.id, marker.name, kind_label, dims_text, "started")
+        self.emitter_marker_created.emit(MarkerKind.EMITTER_AIRBORNE)
 
     def _on_simulation_start_requested(self, lat: float, lon: float) -> None:
         """Simulation Mode's "Start Scenario Here" map action (see

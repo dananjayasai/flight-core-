@@ -44,9 +44,10 @@ that right now - it's an intentional trade for always starting clean.
 
 FlightCore opens on a separate **FlightCore - Scenario Setup** window
 instead of going straight to the main window. It has a **Mode: Live Mode
-/ Simulation Mode** pair of buttons at the top, the map in the middle
-(with the scenario options tree above it - see below), a status line,
-and a **Start Scenario** button at the bottom.
+/ Simulation Mode** pair of buttons at the top, a status line, and a
+**Start Scenario** button at the bottom. The map (with the scenario
+options tree above it - see below) only appears in the middle once
+Simulation Mode's **Scenario Plan** has been confirmed - see below.
 
 - **FlightGear starts on its own.** As soon as the window opens it
   checks whether FlightGear is **already running** (something answering
@@ -67,7 +68,9 @@ and a **Start Scenario** button at the bottom.
   connect step) and **pauses the whole simulation**
   (`/sim/freeze/master`), so the aircraft sits still in the air while you
   set things up. The status line then reads "FlightGear is ready and
-  paused". You can place things on the map the whole time.
+  paused - pick a mode to continue." Once Simulation Mode's Scenario Plan
+  is confirmed, you can place things on the map for as long as this
+  window stays open.
   - If fgfs.exe/FG_ROOT aren't set yet, FlightGear doesn't start, or it
     stops while loading, the status line says so. The window stays fully
     usable: you can still build a scenario and launch FlightGear later
@@ -85,11 +88,12 @@ and a **Start Scenario** button at the bottom.
 - **Simulation Mode**: first asks a quick **Scenario Plan** (session
   103) - how many of each emitter type (Static, Airborne, Marine, Ship)
   this scenario will use. **Add Row**/**Remove Row**, then **OK** to
-  continue, or **Cancel** to go back to Live Mode (the map never
-  appears). This is a planning aid only - it's never enforced. Placing
+  continue, or **Cancel** to re-select Live Mode without leaving this
+  window (the map never appears). This is a planning aid only - it's never enforced. Placing
   more, fewer, or a type that was never planned always works fine; a
-  small **Scenario Plan** line above the map counts down as you place
-  each one (e.g. "Static Emitter 1/2 placed"), purely for reference.
+  small **Scenario Plan** line above the map counts *up* toward each
+  planned total as you place one (e.g. "Static Emitter 1/2 placed"),
+  purely for reference.
 - Once the plan is confirmed, the map and scenario options tree appear
   and the setup window stays open so you can build the scenario - place
   emitters, waypoints and patterns with the scenario options tree

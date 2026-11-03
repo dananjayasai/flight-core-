@@ -17,10 +17,11 @@ things showing us how many emitters we wanna use etc."
 
 Investigated first and found two of the four asks were already true, no
 code needed:
-- Telemetry/Emitters tabs are built unconditionally in `MainWindow`
-  regardless of Live/Simulation mode (`_app_mode` only gates the map's
-  "Start Scenario Here" menu item and the Scenario menu's "Setup
-  Window..." entry) - already shown in both.
+- Telemetry (a section of the "Aircraft (SUT)" tab) and the "Emitters"
+  tab are built unconditionally in `MainWindow` regardless of
+  Live/Simulation mode (`_app_mode` only gates the map's "Start Scenario
+  Here" menu item and the Scenario menu's "Setup Window..." entry) -
+  already shown in both.
 - Live Mode already goes straight into the fully built app, unchanged.
 
 What's new this session:

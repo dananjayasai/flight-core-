@@ -6,7 +6,9 @@ mode/building a scenario, then hands off to MainWindow:
 
 - Live Mode: closes immediately, MainWindow opens exactly as before
   (unfrozen first - Live Mode was never meant to sit paused).
-- Simulation Mode: stays open. The user builds a scenario using the
+- Simulation Mode: first asks a one-time Scenario Plan (how many of each
+  emitter type - see _on_simulation_mode_clicked), then stays open. The
+  user builds a scenario using the
   ScenarioOptionsTree (embedded inside the MapPanel below, see
   _scenario_options_tree's own comment) on MainWindow's own real
   MapPanel - borrowed into this window for the setup phase, not a copy
@@ -205,11 +207,12 @@ class ScenarioSetupWindow(QMainWindow):
         # no-op if the panel is already where it's being asked to go.
         self._body_host = QWidget()
         self._body_row = QHBoxLayout(self._body_host)
-        # Scenario Plan state - see this module's "Scenario Plan" section
-        # below and docs/superpowers/specs/2026-11-03-scenario-plan-and-
-        # live-parity-design.md. Never persisted to scenario.py's JSON -
-        # this is a session-only planning aid, same lifetime as the rest
-        # of this window's setup-phase state.
+        # Scenario Plan state - see docs/superpowers/specs/2026-11-03-
+        # scenario-plan-and-live-parity-design.md, and _on_simulation_
+        # mode_clicked/_on_emitter_placed_for_plan/_refresh_scenario_plan_
+        # label below for the actual logic. Never persisted to
+        # scenario.py's JSON - this is a session-only planning aid, same
+        # lifetime as the rest of this window's setup-phase state.
         self._scenario_plan: dict[MarkerKind, int] = {}
         self._scenario_plan_placed: dict[MarkerKind, int] = {}
         self._scenario_plan_confirmed = False
@@ -232,7 +235,7 @@ class ScenarioSetupWindow(QMainWindow):
         # the Scenario Plan dialog the first time Simulation Mode is
         # picked. See _on_simulation_mode_clicked.
         self._simulation_mode_button.clicked.connect(self._on_simulation_mode_clicked)
-        self._map_panel.emitter_added_requested.connect(self._on_emitter_placed_for_plan)
+        self._main_window.emitter_marker_created.connect(self._on_emitter_placed_for_plan)
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -412,7 +415,7 @@ class ScenarioSetupWindow(QMainWindow):
             if autopilot is not None:
                 autopilot.set_full_freeze(True)
             self._status_label.setText(
-                "FlightGear is ready and paused - build your scenario, then pick a mode."
+                "FlightGear is ready and paused - pick a mode to continue."
             )
         else:
             self._status_label.setText("FlightGear is ready.")
@@ -474,10 +477,9 @@ class ScenarioSetupWindow(QMainWindow):
 
     def _on_simulation_mode_clicked(self) -> None:
         """Simulation Mode's click handler. Asks for a Scenario Plan once
-        per session: if one was already confirmed (this click, or an
-        earlier one before the user switched back to Live Mode and
-        returned here), the builder is already visible and there's
-        nothing more to ask."""
+        per session: if one was already confirmed (this click, or on a
+        reopen via "Scenario > Setup Window..."), the builder is already
+        visible and there's nothing more to ask."""
         if self._scenario_plan_confirmed:
             return
         dialog = ScenarioPlanDialog(self)
@@ -493,22 +495,29 @@ class ScenarioSetupWindow(QMainWindow):
         self._body_host.setVisible(True)
         self._update_start_button_enabled()
 
-    def _on_emitter_placed_for_plan(
-        self, lat, lon, kind, name, range_km, mast_height_agl_m, radar_preset_id, eoir_sensor_preset_id,
-    ) -> None:
-        """MapPanel.emitter_added_requested fires once per completed
-        placement - map_panel.py's _on_emitter_context only emits it
-        after its AddEmitterDialog is accepted - for every placement
-        path (right-click, drag from the tree, arm-then-click), since
-        all of them funnel through MapView._request_marker_kind_
-        placement's single emitter_context_requested signal. This is
-        purely an informational counter: an emitter placed beyond, or
-        outside, the plan is never blocked, just reflected in the label."""
+    def _on_emitter_placed_for_plan(self, kind) -> None:
+        """MainWindow.emitter_marker_created fires once per brand-new
+        emitter marker actually created, from whichever of the two real
+        creation points that happens: MainWindow._on_emitter_added (the
+        right-click/tree-drag/arm-then-click path, and Load Scenario's
+        non-pattern restore, which calls that method directly) or
+        MainWindow._on_pattern_start_requested (the Patterns tab, the
+        tree's pattern entries, and Load Scenario's pattern-tagged route
+        reconstruction, all of which create a new airborne emitter marker
+        directly rather than going through MapPanel.emitter_added_
+        requested at all - an earlier version of this checklist listened
+        to that signal instead and silently never counted any
+        pattern-created or loaded emitter). This is purely an
+        informational counter: an emitter placed beyond, or outside, the
+        plan is never blocked, just reflected in the label. It never
+        decrements - removing a marker later (in either window, including
+        after Live Mode hand-off) doesn't un-count it, since this is a
+        session-only planning aid, not a live inventory."""
         self._scenario_plan_placed[kind] = self._scenario_plan_placed.get(kind, 0) + 1
         self._refresh_scenario_plan_label()
 
     def _refresh_scenario_plan_label(self) -> None:
-        if not self._scenario_plan:
+        if not self._scenario_plan and not self._scenario_plan_placed:
             self._scenario_plan_label.setText("Scenario Plan: (none planned)")
             return
         # Planned kinds first (in plan order), then any kind placed
