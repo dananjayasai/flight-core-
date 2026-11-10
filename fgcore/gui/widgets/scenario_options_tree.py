@@ -18,13 +18,37 @@ the map's own right-click "Fly Pattern Here" submenu already uses - see
 docs/superpowers/specs/2026-11-02-scenario-setup-window-design.md.
 """
 
-from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtGui import QDrag
+from PySide6.QtCore import QMimeData, QPointF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QTreeWidget, QTreeWidgetItem, QWidget
 
-from fgcore.gui.widgets.map_view import EMITTER_DRAG_MIME_TYPE, EMITTER_MENU_KINDS
+from fgcore.gui.widgets.map_view import EMITTER_DRAG_MIME_TYPE, EMITTER_MENU_KINDS, MapView, _MARKER_COLORS
 from fgcore.gui.widgets.patterns_panel import PATTERN_KIND_TITLES
 from fgcore.mapping.models import MarkerKind
+
+# Small icon size for leaves, in px - the tree has no font-driven row
+# height scaling of its own, so this (plus the stylesheet's own padding
+# below) is what actually sets a comfortable row height.
+_ICON_SIZE = 18
+
+
+def _kind_icon(kind: MarkerKind) -> QIcon:
+    """Builds a leaf icon by reusing MapView's own glyph-drawing code
+    (_draw_marker_glyph) and per-kind color (_MARKER_COLORS) - the same
+    shape/color a marker of this kind gets drawn as on the map - rather
+    than inventing a second, unrelated icon set. Static/Airborne/Marine/
+    Ship and Waypoint each have a real glyph there; any kind without one
+    (e.g. a future addition) just gets a blank icon rather than erroring."""
+    pixmap = QPixmap(_ICON_SIZE, _ICON_SIZE)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(QColor(10, 10, 10, 180), 1))
+    painter.setBrush(QBrush(_MARKER_COLORS.get(kind, QColor(180, 180, 180))))
+    center = _ICON_SIZE / 2.0
+    MapView._draw_marker_glyph(painter, kind, QPointF(center, center))
+    painter.end()
+    return QIcon(pixmap)
 
 # Placed through MapView._request_marker_kind_placement, which sends
 # WAYPOINT down the right-click "Add Waypoint Here" path (name prompt,
@@ -68,19 +92,34 @@ class ScenarioOptionsTree(QTreeWidget):
         super().__init__(parent)
         self.setHeaderHidden(True)
         self.setDragEnabled(True)
+        self.setIndentation(14)
+        # Neater tree (user ask): comfortable per-row padding plus a
+        # faint separator under each category root, rather than the
+        # default cramped single-pixel rows.
+        self.setStyleSheet(
+            "QTreeWidget::item { padding: 3px 2px; }"
+            "QTreeWidget::item:has-children { border-bottom: 1px solid #3a3a3a; margin-top: 4px; }"
+        )
         self._armed_item: QTreeWidgetItem | None = None
+        _bold = QFont()
+        _bold.setBold(True)
 
         emitters_root = QTreeWidgetItem(self, ["Emitters"])
+        emitters_root.setFont(0, _bold)
         for label, kind in EMITTER_MENU_KINDS:
             item = QTreeWidgetItem(emitters_root, [label])
             item.setData(0, _PAYLOAD_ROLE, kind)
+            item.setIcon(0, _kind_icon(kind))
 
         waypoints_root = QTreeWidgetItem(self, ["Waypoints"])
+        waypoints_root.setFont(0, _bold)
         for label, kind in _WAYPOINT_MENU_KINDS:
             item = QTreeWidgetItem(waypoints_root, [label])
             item.setData(0, _PAYLOAD_ROLE, kind)
+            item.setIcon(0, _kind_icon(kind))
 
         patterns_root = QTreeWidgetItem(self, ["Patterns"])
+        patterns_root.setFont(0, _bold)
         for label, kind in _PATTERN_TREE_KINDS:
             for suffix, fly_with_sut in ((" (New Emitter)", False), (" (Fly SUT)", True)):
                 item = QTreeWidgetItem(patterns_root, [label + suffix])

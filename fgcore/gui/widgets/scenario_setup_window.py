@@ -82,8 +82,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QTcpSocket
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
 from fgcore.config import DEFAULT_SETTINGS
@@ -162,11 +164,17 @@ class ScenarioSetupWindow(QMainWindow):
         self._readiness_timer.timeout.connect(self._on_readiness_tick)
         self._readiness_deadline = 0.0
 
-        self._live_mode_button = QPushButton("Live Mode")
-        self._live_mode_button.setCheckable(True)
+        # Big, "pick one of two" tile buttons (user ask: "make those big
+        # buttons bigger like a login type screen where we select between
+        # the two") rather than the small inline toggle pair this used to
+        # be - same QPushButton/QButtonGroup/checkable mechanism
+        # underneath, just sized and styled to read as the dominant choice
+        # on screen instead of a minor row of controls.
+        self._live_mode_button = self._make_mode_card_button("Live Mode", "Fly now - opens FlightCore immediately,\nunfrozen, exactly as before.")
         self._live_mode_button.setChecked(True)
-        self._simulation_mode_button = QPushButton("Simulation Mode")
-        self._simulation_mode_button.setCheckable(True)
+        self._simulation_mode_button = self._make_mode_card_button(
+            "Simulation Mode", "Plan a scenario first - place emitters/waypoints\nwhile FlightGear waits paused, then Start Scenario."
+        )
         mode_group = QButtonGroup(self)
         mode_group.setExclusive(True)
         mode_group.addButton(self._live_mode_button)
@@ -185,12 +193,39 @@ class ScenarioSetupWindow(QMainWindow):
         )
         self._show_flightgear_button.clicked.connect(self._on_show_flightgear_clicked)
 
+        # Aircraft picker - mirrors MainWindow's Flight-tab combo (see
+        # FlightGearLauncherPanel.available_aircraft/set_selected_aircraft)
+        # so the aircraft used for the actual FlightGear launch can be
+        # chosen right here during setup (user ask: "we shld be able to
+        # select the custom flights we wanna use in flightgear aswell"),
+        # without needing to show the Flight tab (which stays hidden
+        # inside MainWindow until hand-off). Not a second, independent
+        # picker: every edit here is forwarded straight into the real
+        # combo (set_selected_aircraft), so the existing aircraft_changed
+        # -> AppSettingsStore persistence fires exactly as if the user had
+        # used the Flight tab directly - there is still only one real
+        # aircraft selection, this is just a second place to make it.
+        self._aircraft_combo = QComboBox()
+        self._aircraft_combo.setEditable(True)
+        self._aircraft_combo.setMinimumWidth(200)
+        self._aircraft_combo.setToolTip("The aircraft FlightGear launches as - same selection as the Flight tab's own picker.")
+        launcher_panel = self._main_window._flightgear_launcher_panel
+        self._aircraft_combo.addItems(launcher_panel.available_aircraft())
+        current_aircraft = launcher_panel.aircraft()
+        if current_aircraft:
+            self._aircraft_combo.setCurrentText(current_aircraft)
+        self._aircraft_combo.currentTextChanged.connect(self._on_aircraft_combo_changed)
+        aircraft_row = QHBoxLayout()
+        aircraft_row.addWidget(QLabel("Aircraft:"))
+        aircraft_row.addWidget(self._aircraft_combo, stretch=1)
+        aircraft_row.addWidget(self._show_flightgear_button)
+
         mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel("Mode:"))
+        mode_row.addStretch(1)
         mode_row.addWidget(self._live_mode_button)
+        mode_row.addSpacing(24)
         mode_row.addWidget(self._simulation_mode_button)
         mode_row.addStretch(1)
-        mode_row.addWidget(self._show_flightgear_button)
 
         # MainWindow's own MapPanel, not a new one - see this module's
         # "One MapPanel, borrowed" docstring section.
@@ -233,6 +268,15 @@ class ScenarioSetupWindow(QMainWindow):
         self._scenario_plan_confirmed = False
         self._scenario_plan_label = QLabel("")
         self._scenario_plan_label.setVisible(False)
+        # "Edit Plan" (user ask: "we shld also be able to change number
+        # emitters later aswell... like a give plus option") - reopens
+        # ScenarioPlanDialog pre-filled with the current numbers (see
+        # _on_edit_plan_clicked) rather than locking the plan in forever
+        # after the first confirm. Shown/hidden together with the label
+        # it sits next to.
+        self._edit_plan_button = QPushButton("Edit Plan")
+        self._edit_plan_button.setVisible(False)
+        self._edit_plan_button.clicked.connect(self._on_edit_plan_clicked)
         self._map_panel_borrowed = False
 
         self._status_label = QLabel("Launching FlightGear...")
@@ -252,10 +296,15 @@ class ScenarioSetupWindow(QMainWindow):
         self._simulation_mode_button.clicked.connect(self._on_simulation_mode_clicked)
         self._main_window.emitter_marker_created.connect(self._on_emitter_placed_for_plan)
 
+        scenario_plan_row = QHBoxLayout()
+        scenario_plan_row.addWidget(self._scenario_plan_label, stretch=1)
+        scenario_plan_row.addWidget(self._edit_plan_button)
+
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(mode_row)
-        layout.addWidget(self._scenario_plan_label)
+        layout.addLayout(aircraft_row)
+        layout.addLayout(scenario_plan_row)
         layout.addWidget(self._body_host, stretch=1)
         layout.addWidget(self._status_label)
         layout.addWidget(self._start_button)
@@ -289,6 +338,39 @@ class ScenarioSetupWindow(QMainWindow):
         # controller (see the module docstring's "One AutopilotController").
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
         self._auto_launch_flightgear()
+
+    @staticmethod
+    def _make_mode_card_button(title: str, subtitle: str) -> QPushButton:
+        """One big "login-screen"-style tile button for the Live/
+        Simulation choice - see mode_row's own comment for why these
+        replaced the old small toggle pair. Still a plain checkable
+        QPushButton (QButtonGroup, clicked/toggled signals, setChecked -
+        everything _on_live_mode_clicked/_on_simulation_mode_clicked/
+        _update_start_button_enabled already rely on is untouched), just
+        sized and styled to dominate the screen instead of sitting in a
+        thin row."""
+        button = QPushButton(f"{title}\n\n{subtitle}")
+        button.setCheckable(True)
+        button.setMinimumSize(280, 150)
+        button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        font = QFont()
+        font.setPointSize(13)
+        font.setBold(True)
+        button.setFont(font)
+        button.setStyleSheet(
+            "QPushButton { text-align: center; border-radius: 10px; }"
+            "QPushButton:checked { border: 2px solid #4a90d9; }"
+        )
+        return button
+
+    def _on_aircraft_combo_changed(self, text: str) -> None:
+        """Forwards this setup-window picker's edits into the Flight
+        tab's own combo (see its own "Aircraft selection" comment above)
+        so aircraft_changed -> AppSettingsStore persistence fires exactly
+        as if the user had used that combo directly."""
+        text = text.strip()
+        if text:
+            self._main_window._flightgear_launcher_panel.set_selected_aircraft(text)
 
     # -- FlightGear auto-launch, readiness wait, freeze --------------------
 
@@ -530,13 +612,25 @@ class ScenarioSetupWindow(QMainWindow):
         which part of this window is visible."""
         self._body_host.setVisible(False)
         self._scenario_plan_label.setVisible(False)
+        self._edit_plan_button.setVisible(False)
 
     def _on_simulation_mode_clicked(self) -> None:
         """Simulation Mode's click handler. Asks for a Scenario Plan once
         per session: if one was already confirmed (this click, or on a
-        reopen via "Scenario > Setup Window..."), the builder is already
-        visible and there's nothing more to ask."""
+        reopen via "Scenario > Setup Window..."), the builder is shown
+        again directly, with nothing more to ask.
+
+        Bug fixed here: show_mode_selection (called by every reopen, see
+        its own docstring) always hides the label/edit button/builder,
+        and this method used to just return early once already confirmed
+        - leaving them hidden instead of actually re-revealing anything,
+        contrary to what this docstring already claimed. Re-showing them
+        on the early-return path too (not just the fresh-confirm path
+        below) is what makes that claim true."""
         if self._scenario_plan_confirmed:
+            self._scenario_plan_label.setVisible(True)
+            self._edit_plan_button.setVisible(True)
+            self._body_host.setVisible(True)
             return
         dialog = ScenarioPlanDialog(self)
         if dialog.exec() != QDialog.Accepted:
@@ -548,8 +642,22 @@ class ScenarioSetupWindow(QMainWindow):
         self._scenario_plan_confirmed = True
         self._refresh_scenario_plan_label()
         self._scenario_plan_label.setVisible(True)
+        self._edit_plan_button.setVisible(True)
         self._body_host.setVisible(True)
         self._update_start_button_enabled()
+
+    def _on_edit_plan_clicked(self) -> None:
+        """Reopens ScenarioPlanDialog pre-filled with the currently
+        confirmed plan, so counts can be raised (or lowered) any time
+        after the first confirm instead of being locked in forever (user
+        ask - see _edit_plan_button's own docstring). Already-placed
+        counts (_scenario_plan_placed) are untouched either way - this
+        only changes the target numbers the label checks them against."""
+        dialog = ScenarioPlanDialog(self, initial_plan=self._scenario_plan)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._scenario_plan = dialog.plan()
+        self._refresh_scenario_plan_label()
 
     def _on_emitter_placed_for_plan(self, kind) -> None:
         """MainWindow.emitter_marker_created fires once per brand-new

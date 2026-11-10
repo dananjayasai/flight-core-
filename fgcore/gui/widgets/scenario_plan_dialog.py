@@ -29,7 +29,12 @@ EMITTER_KINDS = (
 
 
 class ScenarioPlanDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, initial_plan: dict[MarkerKind, int] | None = None):
+        """initial_plan pre-fills one row per kind already in the plan
+        (used by ScenarioSetupWindow's "Edit Plan" button to reopen this
+        dialog showing the currently-confirmed numbers, instead of always
+        starting blank - see that button's own docstring). None/empty
+        falls back to the original single default row."""
         super().__init__(parent)
         self.setWindowTitle("Scenario Plan")
 
@@ -56,19 +61,29 @@ class ScenarioPlanDialog(QDialog):
         layout.addLayout(row_buttons)
         layout.addWidget(buttons)
 
-        # One default row so the dialog never opens empty.
-        self._add_row()
+        # One row per kind already in initial_plan, or one blank default
+        # row if there's nothing to pre-fill - the dialog never opens
+        # with zero rows either way.
+        if initial_plan:
+            for kind, count in initial_plan.items():
+                self._add_row(kind, count)
+        else:
+            self._add_row()
 
-    def _add_row(self) -> None:
+    def _add_row(self, initial_kind: MarkerKind | None = None, initial_count: int = 1) -> None:
         row_widget = QWidget()
         row_layout = QHBoxLayout(row_widget)
         row_layout.setContentsMargins(0, 0, 0, 0)
         kind_combo = QComboBox()
         for kind in EMITTER_KINDS:
             kind_combo.addItem(kind.display_name, kind)
+        if initial_kind is not None:
+            index = kind_combo.findData(initial_kind)
+            if index >= 0:
+                kind_combo.setCurrentIndex(index)
         count_spin = QSpinBox()
         count_spin.setRange(0, 20)
-        count_spin.setValue(1)
+        count_spin.setValue(initial_count)
         row_layout.addWidget(kind_combo)
         row_layout.addWidget(count_spin)
         self._rows_layout.addWidget(row_widget)

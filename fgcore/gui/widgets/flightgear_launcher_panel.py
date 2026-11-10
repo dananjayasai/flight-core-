@@ -232,6 +232,22 @@ class FlightGearLauncherPanel(QGroupBox):
                 self._aircraft_combo.setEditText(selected)
         self._aircraft_combo.blockSignals(False)
 
+    def set_selected_aircraft(self, aircraft_id: str) -> None:
+        """Sets the combo's current text (used by ScenarioSetupWindow's
+        own mirrored aircraft picker - see that module's "Aircraft
+        selection" section - so a choice made there goes through this
+        combo's own currentTextChanged -> aircraft_changed -> persisted
+        exactly as if made here directly, rather than needing a second,
+        independent persistence path)."""
+        self._aircraft_combo.setCurrentText(aircraft_id)
+
+    def available_aircraft(self) -> list[str]:
+        """The aircraft ids currently listed in the combo (whatever the
+        last set_available_aircraft call populated it with) - read by
+        ScenarioSetupWindow's own mirrored picker so it can offer the same
+        choices without re-scanning FG_ROOT itself."""
+        return [self._aircraft_combo.itemText(i) for i in range(self._aircraft_combo.count())]
+
     # -- current field values (read by MainWindow when Launch is clicked) --------
 
     def fgfs_path(self) -> str:
