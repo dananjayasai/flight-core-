@@ -26,6 +26,23 @@ from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
 # are body-axis feet/second, not knots.
 _KT_TO_FPS = 1.68781
 
+# The initial telnet connect is retried this many times (with this delay
+# between attempts) before giving up. Needed because ScenarioSetupWindow's
+# own readiness probe (a separate, short-lived socket - see
+# scenario_setup_window.py's _start_telnet_probe) connects to the same
+# host:port just before this controller's own connect runs, to confirm
+# FlightGear is answering at all. FlightGear's telnet property server
+# appears to only accept one connection at a time: the probe's close and
+# this controller's own connect attempt can land close enough together
+# that the server hasn't yet released the probe's slot, so the very first
+# attempt here can fail with a real OSError even though the server is up
+# and otherwise healthy. Before this retry existed, that one failure was
+# permanent for the rest of the session (_run returned immediately, never
+# tried again) - this was the root cause of "Could not connect to telnet"
+# firing every time in practice, not a sign FlightGear wasn't ready.
+_CONNECT_RETRY_ATTEMPTS = 4
+_CONNECT_RETRY_DELAY_SEC = 0.5
+
 
 def _reposition_sut_action(
     client: TelnetPropertyClient, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
@@ -888,11 +905,19 @@ class AutopilotController(QObject):
             self._queue.put(label)
 
     def _run(self) -> None:
-        try:
-            client = TelnetPropertyClient(self._host, self._port, self._timeout)
-            client.connect()
-        except OSError as exc:
-            self.error.emit(f"Could not connect to telnet {self._host}:{self._port} - {exc}")
+        client = TelnetPropertyClient(self._host, self._port, self._timeout)
+        last_exc: OSError | None = None
+        for attempt in range(_CONNECT_RETRY_ATTEMPTS):
+            try:
+                client.connect()
+                last_exc = None
+                break
+            except OSError as exc:
+                last_exc = exc
+                if attempt < _CONNECT_RETRY_ATTEMPTS - 1:
+                    time.sleep(_CONNECT_RETRY_DELAY_SEC)
+        if last_exc is not None:
+            self.error.emit(f"Could not connect to telnet {self._host}:{self._port} - {last_exc}")
             return
 
         self.connected.emit()

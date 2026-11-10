@@ -47,11 +47,18 @@ DEFAULT_GEOMETRY = "1600x900"
 _STOP_GRACE_PERIOD_MS = 5000
 
 # How often to poll for the render window appearing, and how long to keep
-# trying before giving up - FlightGear typically takes 30-90s to load, so
-# this is deliberately generous rather than timing out during a
-# normal-speed load.
+# trying before giving up. Matches scenario_setup_window.py's own telnet
+# readiness budget (_READINESS_GIVE_UP_SEC = 120s) rather than a shorter,
+# independent guess: that module's own docstring already notes "a first
+# FlightGear launch on this project's real setup (TerraSync scenery, a
+# large airport) can take well over a minute" - the render window and the
+# telnet server are two symptoms of the same slow first load, so giving up
+# on one sooner than the other just moves the same failure earlier. A
+# previous, shorter value here (90s) gave up on embedding before this kind
+# of slow load finished, leaving FlightGear's window stuck separate for
+# the rest of the session with no retry.
 _RENDER_WINDOW_POLL_INTERVAL_MS = 1000
-_RENDER_WINDOW_POLL_TIMEOUT_SEC = 90.0
+_RENDER_WINDOW_POLL_TIMEOUT_SEC = 120.0
 
 
 # Every *-set.xml under an aircraft's own folder is a launchable variant
