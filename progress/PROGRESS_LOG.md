@@ -7,6 +7,24 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-10 (session 105, continued) - Mode tiles hide once a mode's picked; small Home button to go back
+
+**User report (verbatim):** "make it in a way after clicking either of
+the those live mode or simulation mode buttons doesnt come up make a
+small home button so we can go back to selecting"
+
+Once Simulation Mode's Scenario Plan is confirmed, the big Live Mode/
+Simulation Mode tile row (added earlier this session) now hides instead
+of sitting above the builder forever. A new small **⌂ Home** button
+(next to Aircraft/Show FlightGear - stays reachable even with the tile
+row hidden) goes back to the tile choice without leaving the setup
+window - calls the same `show_mode_selection()` already used by the main
+window's **Scenario > Setup Window...** menu action, now reused for this
+in-window case too via a new shared `_show_builder()`/`show_mode_
+selection()` pair in `scenario_setup_window.py` (the previous version had
+this toggle duplicated inline across two call sites, which already
+caused one real bug this session - see the entry below).
+
 ## 2026-11-10 (session 105) - Fixed a real "can't connect"/"never embeds" bug in Simulation Mode; bigger mode-selection buttons, in-setup aircraft picker, emitter icons, editable Scenario Plan
 
 **User report (verbatim):** "why does flight gear show up and in simulation

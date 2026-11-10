@@ -43,20 +43,28 @@ that right now - it's an intentional trade for always starting clean.
 ## Startup: the Scenario Setup window
 
 FlightCore opens on a separate **FlightCore - Scenario Setup** window
-instead of going straight to the main window. It has two big **Live
-Mode**/**Simulation Mode** tile buttons at the top (session 105 - each
-with a short description of what it does, like a login screen's "pick
-one" choice), an **Aircraft** picker and **Show FlightGear** button right
-below them, a status line, and a **Start Scenario** button at the bottom.
-The map (with the scenario options tree above it - see below) only
-appears in the middle once Simulation Mode's **Scenario Plan** has been
-confirmed - see below.
+instead of going straight to the main window. It starts on two big **Live
+Mode**/**Simulation Mode** tile buttons (session 105 - each with a short
+description of what it does, like a login screen's "pick one" choice), an
+**Aircraft** picker and **Show FlightGear** button right below them, a
+status line, and a **Start Scenario** button at the bottom. The map (with
+the scenario options tree above it - see below) only appears in the
+middle once Simulation Mode's **Scenario Plan** has been confirmed - see
+below.
 
 - **Aircraft** (session 105): picks the aircraft FlightGear launches as,
   right here during setup - the same selection the Flight tab's own
   combo makes, mirrored into this window so you don't need to show the
   Flight tab first. Changing it here changes the real, persisted setting
   immediately, same as changing it on the Flight tab would.
+- Picking **Simulation Mode** and confirming the Scenario Plan hides the
+  two big tile buttons (session 105 - they'd otherwise just sit above the
+  builder, already decided) and shows a small **⌂ Home** button next to
+  Aircraft/Show FlightGear instead. **Home** goes back to the tile
+  choice without leaving this window or losing anything already built -
+  the same "go back to selection" show_mode_selection also behind
+  **Scenario > Setup Window...** in the main window (see below), just
+  reachable without hand-off.
 
 - **FlightGear starts on its own.** As soon as the window opens it
   checks whether FlightGear is **already running** (something answering

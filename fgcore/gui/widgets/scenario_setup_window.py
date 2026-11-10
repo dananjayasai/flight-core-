@@ -215,7 +215,23 @@ class ScenarioSetupWindow(QMainWindow):
         if current_aircraft:
             self._aircraft_combo.setCurrentText(current_aircraft)
         self._aircraft_combo.currentTextChanged.connect(self._on_aircraft_combo_changed)
+
+        # "Home" (user ask: "after clicking either of those live mode or
+        # simulation mode buttons [they] doesnt come up [again] - make a
+        # small home button so we can go back to selecting") - once a
+        # mode's chosen, _show_builder (below) hides the big tile row
+        # instead of leaving it sitting above the builder forever; this
+        # is the way back to it without leaving the window entirely (see
+        # _on_home_clicked). Lives in aircraft_row, not mode_row_host, so
+        # it's still reachable once that row is hidden. Hidden itself
+        # until there's actually a builder to come back from.
+        self._home_button = QPushButton("⌂ Home")
+        self._home_button.setToolTip("Back to the Live Mode / Simulation Mode choice.")
+        self._home_button.setVisible(False)
+        self._home_button.clicked.connect(self._on_home_clicked)
+
         aircraft_row = QHBoxLayout()
+        aircraft_row.addWidget(self._home_button)
         aircraft_row.addWidget(QLabel("Aircraft:"))
         aircraft_row.addWidget(self._aircraft_combo, stretch=1)
         aircraft_row.addWidget(self._show_flightgear_button)
@@ -226,6 +242,11 @@ class ScenarioSetupWindow(QMainWindow):
         mode_row.addSpacing(24)
         mode_row.addWidget(self._simulation_mode_button)
         mode_row.addStretch(1)
+        # Wrapped in a host widget (not just a bare layout) so the whole
+        # row can be hidden as a unit once a mode is chosen - see
+        # _show_builder/_show_selection_screen.
+        self._mode_row_host = QWidget()
+        self._mode_row_host.setLayout(mode_row)
 
         # MainWindow's own MapPanel, not a new one - see this module's
         # "One MapPanel, borrowed" docstring section.
@@ -302,7 +323,7 @@ class ScenarioSetupWindow(QMainWindow):
 
         central = QWidget()
         layout = QVBoxLayout(central)
-        layout.addLayout(mode_row)
+        layout.addWidget(self._mode_row_host)
         layout.addLayout(aircraft_row)
         layout.addLayout(scenario_plan_row)
         layout.addWidget(self._body_host, stretch=1)
@@ -602,17 +623,37 @@ class ScenarioSetupWindow(QMainWindow):
         to only make sense from Simulation Mode and always jumped
         straight back to the builder; this makes "Setup Window..." mean
         the same thing from both modes: let the user pick a mode again,
-        not just resume where they left off.
+        not just resume where they left off. Also what the small Home
+        button (_on_home_clicked) calls to do the same thing without
+        leaving this window at all.
 
         Confirmed plan state (_scenario_plan/_scenario_plan_confirmed/
         _scenario_plan_placed) is untouched - picking Simulation Mode
         again immediately re-reveals the exact same builder state via
-        _on_simulation_mode_clicked's early return when a plan is already
-        confirmed, so nothing already built is lost. This only toggles
-        which part of this window is visible."""
+        _show_builder below, so nothing already built is lost. This only
+        toggles which part of this window is visible."""
         self._body_host.setVisible(False)
         self._scenario_plan_label.setVisible(False)
         self._edit_plan_button.setVisible(False)
+        self._home_button.setVisible(False)
+        self._mode_row_host.setVisible(True)
+
+    def _show_builder(self) -> None:
+        """The inverse of show_mode_selection: hides the big Live/
+        Simulation tile row (user ask: "after clicking either of those
+        ... buttons doesnt come up [again]") and shows the builder plus
+        the small Home button that leads back to show_mode_selection.
+        Shared by both of _on_simulation_mode_clicked's paths (a fresh
+        confirm, and the already-confirmed early return) so they can't
+        drift out of sync on which widgets that means."""
+        self._mode_row_host.setVisible(False)
+        self._scenario_plan_label.setVisible(True)
+        self._edit_plan_button.setVisible(True)
+        self._body_host.setVisible(True)
+        self._home_button.setVisible(True)
+
+    def _on_home_clicked(self) -> None:
+        self.show_mode_selection()
 
     def _on_simulation_mode_clicked(self) -> None:
         """Simulation Mode's click handler. Asks for a Scenario Plan once
@@ -628,9 +669,7 @@ class ScenarioSetupWindow(QMainWindow):
         on the early-return path too (not just the fresh-confirm path
         below) is what makes that claim true."""
         if self._scenario_plan_confirmed:
-            self._scenario_plan_label.setVisible(True)
-            self._edit_plan_button.setVisible(True)
-            self._body_host.setVisible(True)
+            self._show_builder()
             return
         dialog = ScenarioPlanDialog(self)
         if dialog.exec() != QDialog.Accepted:
@@ -641,9 +680,7 @@ class ScenarioSetupWindow(QMainWindow):
         self._scenario_plan = dialog.plan()
         self._scenario_plan_confirmed = True
         self._refresh_scenario_plan_label()
-        self._scenario_plan_label.setVisible(True)
-        self._edit_plan_button.setVisible(True)
-        self._body_host.setVisible(True)
+        self._show_builder()
         self._update_start_button_enabled()
 
     def _on_edit_plan_clicked(self) -> None:
