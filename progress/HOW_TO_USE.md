@@ -43,11 +43,20 @@ that right now - it's an intentional trade for always starting clean.
 ## Startup: the Scenario Setup window
 
 FlightCore opens on a separate **FlightCore - Scenario Setup** window
-instead of going straight to the main window. It has a **Mode: Live Mode
-/ Simulation Mode** pair of buttons at the top, a status line, and a
-**Start Scenario** button at the bottom. The map (with the scenario
-options tree above it - see below) only appears in the middle once
-Simulation Mode's **Scenario Plan** has been confirmed - see below.
+instead of going straight to the main window. It has two big **Live
+Mode**/**Simulation Mode** tile buttons at the top (session 105 - each
+with a short description of what it does, like a login screen's "pick
+one" choice), an **Aircraft** picker and **Show FlightGear** button right
+below them, a status line, and a **Start Scenario** button at the bottom.
+The map (with the scenario options tree above it - see below) only
+appears in the middle once Simulation Mode's **Scenario Plan** has been
+confirmed - see below.
+
+- **Aircraft** (session 105): picks the aircraft FlightGear launches as,
+  right here during setup - the same selection the Flight tab's own
+  combo makes, mirrored into this window so you don't need to show the
+  Flight tab first. Changing it here changes the real, persisted setting
+  immediately, same as changing it on the Flight tab would.
 
 - **FlightGear starts on its own.** As soon as the window opens it
   checks whether FlightGear is **already running** (something answering
@@ -77,8 +86,19 @@ Simulation Mode's **Scenario Plan** has been confirmed - see below.
     from the Flight tab.
   - If FlightGear hasn't answered after 2 minutes, FlightCore stops
     waiting and says so. Start Scenario (or Live Mode) still tries to
-    connect once more when you click it.
-  - FlightGear's own window stays a separate window during setup. It
+    connect once more when you click it. (Session 105: that connect now
+    retries a few times a half-second apart before giving up for real -
+    FlightGear's telnet server only accepts one client at a time, and the
+    very first attempt right after the readiness check above can lose a
+    short race for that slot even though FlightGear is fully healthy.
+    Before this fix, losing that race broke the connection for the rest
+    of the session with no recovery short of a manual Disconnect/Connect
+    once the main window was open.)
+  - FlightGear's render window is searched for up to 2 minutes after it
+    starts (session 105 - was 90s, too short for the same slow first-load
+    case the 2-minute telnet wait above already allows for) before
+    embedding gives up. Until it's found (or the search gives up),
+    FlightGear's own window stays a separate window during setup. It
     moves into the main window's Flight tab when the main window opens.
     **Show FlightGear** (session 103) brings that separate window to the
     front on demand, so you can glance at the paused aircraft without
@@ -98,7 +118,11 @@ Simulation Mode's **Scenario Plan** has been confirmed - see below.
   more, fewer, or a type that was never planned always works fine; a
   small **Scenario Plan** line above the map counts *up* toward each
   planned total as you place one (e.g. "Static Emitter 1/2 placed"),
-  purely for reference.
+  purely for reference. An **Edit Plan** button next to that line
+  (session 105) reopens the same dialog, pre-filled with the current
+  numbers, so you can raise or lower the plan any time afterward - it's
+  no longer locked in once confirmed. Already-placed counts are kept
+  either way; only the target numbers change.
 - Once the plan is confirmed, the map and scenario options tree appear
   and the setup window stays open so you can build the scenario - place
   emitters, waypoints and patterns with the scenario options tree
@@ -147,7 +171,9 @@ view is showing).
 ### The scenario options tree
 
 Sits directly above the map (in the setup window and on the main
-window's map alike). Three collapsible groups:
+window's map alike). Three collapsible groups, each leaf showing the
+same glyph/color (session 105) that kind draws as on the map itself, so
+the tree and the map agree visually, not just by name:
 
 - **Emitters** - Static Emitter, Airborne Emitter, Marine Emitter, Ship
   Emitter.

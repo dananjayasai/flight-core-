@@ -7,6 +7,84 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-10 (session 105) - Fixed a real "can't connect"/"never embeds" bug in Simulation Mode; bigger mode-selection buttons, in-setup aircraft picker, emitter icons, editable Scenario Plan
+
+**User report (verbatim):** "why does flight gear show up and in simulation
+mode it doesnt connect wtih flightgear check for errors" / "can we make
+those big buttons bigger like a login type screen" / "we shld aslo be able
+to select the custom flights we wanna use in flightgear" / "give some icon
+for the static emitter and airborner emitter and others... make the tree
+look neater" / "we shld also be able to change number emitters later...
+like a give plus option"
+
+**Two real bugs found and fixed, both in `ScenarioSetupWindow`'s
+auto-launch/auto-connect flow** (`scenario_setup_window.py`,
+`fgcore/autopilot/controller.py`, `fgcore/launcher/flightgear_launcher.py`
+- none of this is mode-specific in the code, but Simulation Mode's longer
+setup phase is what reliably surfaces both, since Live Mode is usually
+clicked within seconds of FlightGear becoming ready):
+
+1. **"Could not connect to telnet" on the very first connect, every
+   time.** `MainWindow.auto_connect()`'s real `AutopilotController`
+   connects to the exact same host:port the setup window's own readiness
+   probe (`_start_telnet_probe`) just finished checking a moment earlier.
+   FlightGear's telnet property server appears to only accept one client
+   at a time, and the probe's close and the real connect attempt can land
+   close enough together that the server hasn't released the probe's slot
+   yet - so the very first real connect could fail with a genuine OSError
+   even though FlightGear was fully up and healthy. `AutopilotController.
+   _run()` never retried on that error before (it just emitted it and the
+   worker thread exited for good), so this one race, once hit, broke the
+   connection for the rest of the session with no way to recover short of
+   a manual Disconnect/Connect. **Fix:** the initial connect now retries
+   up to 4 times, 0.5s apart, before giving up for real.
+2. **FlightGear's window never embeds into FlightCore.** `_RENDER_WINDOW_
+   POLL_TIMEOUT_SEC` (the one-shot search for FlightGear's render window,
+   needed before it can be embedded) was 90s, with no retry once it gave
+   up. This project's own documented experience is that a first FlightGear
+   launch with TerraSync scenery and a large airport "can take well over a
+   minute" - already the reason the telnet readiness probe's own give-up
+   is 120s. The render-window search was giving up sooner than the telnet
+   probe for the same slow-load condition, leaving FlightGear stuck in its
+   own separate window for the rest of the session. **Fix:** raised to
+   120s, matching the telnet budget.
+
+**Bigger, "login-screen"-style Live/Simulation Mode buttons**
+(`scenario_setup_window.py`) - the old small inline toggle pair is now two
+large tile buttons (280x150, bold, a short description under each title),
+same QButtonGroup/checkable mechanism underneath.
+
+**Aircraft picker added to the Setup window itself** - mirrors the Flight
+tab's existing combo (new `FlightGearLauncherPanel.available_aircraft()`/
+`set_selected_aircraft()`), so the aircraft FlightGear launches as can be
+picked right here, before Start Scenario/Live Mode, without needing to see
+the Flight tab. Every edit forwards into the real combo, so the existing
+`aircraft_changed` -> `AppSettingsStore` persistence fires unchanged -
+there's still only one real aircraft selection.
+
+**Per-kind icons + a neater `ScenarioOptionsTree`** - Static/Airborne/
+Marine/Ship/Waypoint leaves now show the same glyph/color `MapView`
+already draws for that marker on the map itself (new `_kind_icon`, reusing
+`MapView._draw_marker_glyph`/`_MARKER_COLORS` rather than a second,
+unrelated icon set), category roots are bold, and rows have real padding
+instead of the previous single-pixel-tall default.
+
+**Editable Scenario Plan counts** - new "Edit Plan" button next to the
+plan label reopens `ScenarioPlanDialog` pre-filled with the current
+numbers (new `initial_plan` param), so counts can be raised or lowered any
+time after the first confirm instead of being locked in for the session.
+Already-placed counts are untouched either way.
+
+**Bug fixed as a side effect of the above:** `_on_simulation_mode_clicked`'s
+own docstring already claimed that reopening the Setup window while a plan
+was already confirmed "re-reveals the exact same builder state," but the
+early-return path it described never actually re-showed the hidden label/
+builder - `show_mode_selection` (every reopen) hides them, and nothing on
+that path showed them again. Found while wiring the new Edit Plan button's
+visibility through the same path. Fixed: the early return now re-shows the
+label/edit button/builder before returning, matching what the docstring
+already said should happen.
+
 ## 2026-11-04 (session 104) - Emitter facing/sector detection: real AOA and gated detection for Static/Marine/Ship, RWR Scope now filters by actual detection
 
 **User report (verbatim):** "all emitters shld have its own AOA like for
