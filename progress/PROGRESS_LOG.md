@@ -7,6 +7,30 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-10 (session 105, continued) - Fixed: zoom-out cap went stale after resizing/maximizing the window
+
+**User report (verbatim):** "fix the map zoom out cap it in a way where
+we can see the map clearly we dont need zoom out to go beyond"
+
+`MapView._min_zoom_for_content()` (the zoom-out floor - see its own
+docstring, session 61/103) depends on the widget's own CURRENT size: a
+bigger window needs a higher (less zoomed-out) zoom to fill with the
+same geographic bounds. `zoom_by`/`wheelEvent` already re-clamp
+`self._zoom` against that floor, but only when the user actually
+touches zoom. `resizeEvent` only ever re-fit the view before the very
+first show (`_fitted_once`) - once that first fit had happened, a LATER
+resize (the common case: open FlightCore, then maximize the window) left
+`self._zoom` at whatever the smaller, pre-maximize size's more permissive
+floor had allowed, now stale and too far out for the new, bigger size -
+nothing re-clamped it until the next zoom action, so maximizing could
+silently open the map onto more blank margin than the cap was supposed
+to ever allow. **Fix:** `resizeEvent` now also re-clamps `self._zoom`
+(min/max only, never recenters - an ordinary resize never moves what's
+already on screen) after the first fit, not just before it. Verified
+offscreen: a 300x200 view zoomed to its floor (3.46), then resized to
+1600x1000 - zoom correctly jumped to the new floor (5.20) instead of
+staying stuck at the old one.
+
 ## 2026-11-10 (session 105, continued) - Mode tiles hide once a mode's picked; small Home button to go back
 
 **User report (verbatim):** "make it in a way after clicking either of

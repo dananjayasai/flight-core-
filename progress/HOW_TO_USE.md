@@ -742,6 +742,15 @@ selected** - a compact transport bar (only live once a session is loaded):
   fit all of India on screen, this looked like "half the map not
   rendering" in satellite view specifically (Standard/Terrain already had
   full zoom 4-7 coverage). Fixed by backfilling the missing tiles.
+  **Session 105**: the zoom-out floor depends on this widget's own
+  current size (a bigger window needs less zoom-out room to fill with
+  the same bounds) and was only re-checked when you actually touched
+  zoom - so maximizing the window right after opening FlightCore (common
+  workflow) could leave the view sitting at the smaller, pre-maximize
+  size's more permissive floor, showing more blank margin than the cap
+  was meant to allow, until the next zoom action quietly fixed it.
+  Resizing the window now re-applies the floor/ceiling immediately
+  (zoom only - it never moves what's already centered on screen).
 - **Lock Map** disables wheel-zoom and drag-pan, so the view can't be
   nudged by accident - the +/- buttons and Reset View/Center on Aircraft
   still work, since those are deliberate.

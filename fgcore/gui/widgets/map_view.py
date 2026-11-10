@@ -1036,6 +1036,26 @@ class MapView(QWidget):
     def resizeEvent(self, event) -> None:
         if not self._fitted_once:
             QTimer.singleShot(0, self._fit_on_first_show)
+        else:
+            # Bug fix (user ask: "fix the map zoom out cap ... we dont
+            # need zoom out to go beyond"): _min_zoom_for_content's floor
+            # depends on this widget's own current size (a bigger window
+            # needs a higher - less zoomed-out - zoom to fill with the
+            # same geographic bounds). zoom_by/wheelEvent already
+            # re-clamp self._zoom against it, but only when the user
+            # actually touches zoom - a resize (e.g. maximizing the
+            # window after it was first shown smaller) left self._zoom at
+            # whatever the OLD, smaller size's more-permissive floor
+            # allowed, now stale and too far out for the new size, with
+            # nothing to notice until the next zoom action. Re-clamping
+            # here (cheap - no I/O, same floor/ceiling calls the zoom
+            # actions already make) keeps the cap honest continuously
+            # instead of only reactively. Clamps zoom only - never
+            # recenters - so an ordinary resize never moves what's
+            # already on screen, it only pulls zoom back in if the new
+            # size's floor now disallows it.
+            self._zoom = max(self._min_zoom_for_content(), min(self._max_zoom_for_content(), self._zoom))
+            self._invalidate_static()
         super().resizeEvent(event)
 
     def wheelEvent(self, event) -> None:
