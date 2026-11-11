@@ -134,6 +134,33 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
         elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
             errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
+    # transmit_power_dbm and friends: all-8-or-none (see docs/superpowers/
+    # specs/2026-11-11-dbm-radar-link-budget-design.md section 5.2 - a
+    # partially-filled set can't produce a real dBm number). Absent
+    # entirely is valid (today's existing behavior, pre-dating this
+    # feature); present, every one of the 8 must be numeric and present.
+    rf_field_names = (
+        "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "pulse_width_us",
+        "pri_us", "receiver_bandwidth_mhz", "noise_figure_db", "system_losses_db",
+    )
+    rf_values = {name: emitter.get(name) for name in rf_field_names}
+    rf_present_count = sum(1 for v in rf_values.values() if v is not None)
+    if 0 < rf_present_count < len(rf_field_names):
+        errors.append(f"{prefix}: real-RF fields must all be present or all absent, not a partial set")
+    elif rf_present_count == len(rf_field_names):
+        for name, value in rf_values.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                errors.append(f"{prefix}: '{name}' must be numeric")
+        if isinstance(rf_values["frequency_mhz"], (int, float)) and not isinstance(rf_values["frequency_mhz"], bool) and rf_values["frequency_mhz"] <= 0:
+            errors.append(f"{prefix}: 'frequency_mhz' must be > 0")
+        if isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool) and rf_values["pulse_width_us"] <= 0:
+            errors.append(f"{prefix}: 'pulse_width_us' must be > 0")
+        if (
+            isinstance(rf_values["pri_us"], (int, float)) and not isinstance(rf_values["pri_us"], bool)
+            and isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool)
+            and rf_values["pri_us"] <= rf_values["pulse_width_us"]
+        ):
+            errors.append(f"{prefix}: 'pri_us' must be greater than 'pulse_width_us' (a pulse can't be longer than its own repetition interval)")
     route = emitter.get("route")
     if route is not None:
         # Only an airborne emitter can actually fly a route/pattern live

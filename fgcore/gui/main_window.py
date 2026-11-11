@@ -5898,6 +5898,10 @@ class MainWindow(QMainWindow):
                 "range_km": marker.range_km, "mast_height_agl_m": marker.mast_height_agl_m,
                 "radar_preset_id": marker.radar_preset_id, "eoir_sensor_preset_id": marker.eoir_sensor_preset_id,
                 "facing_deg": marker.facing_deg, "sector_width_deg": marker.sector_width_deg,
+                "transmit_power_dbm": marker.transmit_power_dbm, "antenna_gain_dbi": marker.antenna_gain_dbi,
+                "frequency_mhz": marker.frequency_mhz, "pulse_width_us": marker.pulse_width_us,
+                "pri_us": marker.pri_us, "receiver_bandwidth_mhz": marker.receiver_bandwidth_mhz,
+                "noise_figure_db": marker.noise_figure_db, "system_losses_db": marker.system_losses_db,
                 "route": route,
             })
 
@@ -6029,11 +6033,24 @@ class MainWindow(QMainWindow):
                 if eoir_sensor_preset_id is not None and eoir_sensor_preset_id not in EOIR_SENSOR_PRESETS:
                     eoir_sensor_preset_id = None
 
+                rf_fields = {
+                    "transmit_power_dbm": emitter.get("transmit_power_dbm"),
+                    "antenna_gain_dbi": emitter.get("antenna_gain_dbi"),
+                    "frequency_mhz": emitter.get("frequency_mhz"),
+                    "pulse_width_us": emitter.get("pulse_width_us"),
+                    "pri_us": emitter.get("pri_us"),
+                    "receiver_bandwidth_mhz": emitter.get("receiver_bandwidth_mhz"),
+                    "noise_figure_db": emitter.get("noise_figure_db"),
+                    "system_losses_db": emitter.get("system_losses_db"),
+                }
+                radar_rf_params = rf_fields if rf_fields["transmit_power_dbm"] is not None else None
+
                 self._on_emitter_added(
                     emitter["lat"], emitter["lon"], kind, emitter["name"],
                     emitter.get("range_km"), emitter.get("mast_height_agl_m"),
                     radar_preset_id, eoir_sensor_preset_id,
                     emitter.get("facing_deg"), emitter.get("sector_width_deg"),
+                    radar_rf_params,
                 )
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
