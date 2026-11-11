@@ -85,6 +85,14 @@ _TABLE_COLUMNS = (
     # MainWindow._compute_sut_detection_probability). Appended at the
     # end for the same fixed-index reason as "Turn Radius (ft)" above.
     "Detection %",
+    # Real received power in dBm (fgcore.los.detection.
+    # compute_detection_probability_from_rf) - only populated for an
+    # emitter using the opt-in real-RF path (MapMarker.transmit_power_dbm
+    # is not None); "--" for every emitter still on the legacy radar_k
+    # path, same convention as every other not-applicable column here.
+    # See docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-
+    # design.md.
+    "Signal (dBm)",
     # One-way RWR passive-detection result (fgcore.los.rwr), a genuinely
     # different physical mechanism from Detection % above (which is
     # monostatic/reflection-based) - see
@@ -126,6 +134,10 @@ _TABLE_COLUMN_TOOLTIPS = {
     "\"--\" for manual control or a plain hand-built route.",
     "Detection %": "Probability the SUT's own radar would detect THIS emitter right now (monostatic/reflection-based, "
     "accounts for terrain occlusion, range, and the SUT's RCS). \"--\" if either side has no detection configuration.",
+    "Signal (dBm)": "Real received power at the SUT, computed from this emitter's own real transmit power/antenna "
+    "gain/frequency via the standard radar range equation - only shown when this emitter's \"Enable real-RF "
+    "parameters\" was checked in the Add Emitter dialog. \"--\" means this emitter is still using the older, "
+    "abstract Detection % calculation instead.",
     "SUT RWR": "Does the SUT's own antenna array passively detect this emitter's radar? (One-way RF, a different "
     "mechanism from Detection % above - not the same number.) Works for every emitter kind, including static/marine/ship, "
     "and is never affected by that emitter's own Facing/Sector width - a scanning intercept doesn't depend on the emitter's "
@@ -893,6 +905,7 @@ class EmittersPanel(QWidget):
         sut_rwr_by_marker_id: dict[int, bool] | None = None,
         emitter_rwr_by_marker_id: dict[int, bool] | None = None,
         eoir_by_marker_id: dict[int, float | None] | None = None,
+        signal_dbm_by_marker_id: dict[int, float | None] | None = None,
     ) -> None:
         """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
@@ -928,6 +941,13 @@ class EmittersPanel(QWidget):
         (0-1) from fgcore.los.eoir.check_eoir_detection, or None/missing for
         "--" - same missing-key convention as detection_by_marker_id.
 
+        signal_dbm_by_marker_id maps marker id -> the real received power
+        in dBm (fgcore.los.detection.compute_detection_probability_from_rf),
+        only present for an emitter on the opt-in real-RF path - a marker
+        missing from the dict (every emitter still on the legacy radar_k
+        path, or with no detection configuration at all) renders "--",
+        same missing-key convention as detection_by_marker_id.
+
         Called from MainWindow._on_sample, i.e. once per telemetry packet
         (10Hz default). Rebuilding every QTableWidgetItem for every cell on
         every call would scale badly with emitter count, so each cell is
@@ -939,6 +959,7 @@ class EmittersPanel(QWidget):
         sut_rwr_by_marker_id = sut_rwr_by_marker_id or {}
         emitter_rwr_by_marker_id = emitter_rwr_by_marker_id or {}
         eoir_by_marker_id = eoir_by_marker_id or {}
+        signal_dbm_by_marker_id = signal_dbm_by_marker_id or {}
         self._airborne_state = airborne_state
         self._readings = readings
         if self._table.rowCount() != len(readings):
@@ -1013,8 +1034,14 @@ class EmittersPanel(QWidget):
             set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
             detection_prob = detection_by_marker_id.get(marker.id) if marker.id is not None else None
             set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 4,
+                self._table, row, len(_TABLE_COLUMNS) - 5,
                 f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
+            )
+
+            signal_dbm = signal_dbm_by_marker_id.get(marker.id) if marker.id is not None else None
+            set_cell(
+                self._table, row, len(_TABLE_COLUMNS) - 4,
+                f"{signal_dbm:.1f}" if signal_dbm is not None else "--",
             )
 
             set_cell(self._table, row, len(_TABLE_COLUMNS) - 3, rwr_cell_text(sut_rwr_by_marker_id))
