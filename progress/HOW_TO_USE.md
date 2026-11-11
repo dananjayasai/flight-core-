@@ -1103,10 +1103,38 @@ actual-trail line styles.
     direction) - once the SUT's true bearing from the emitter falls
     outside the sector, both read a hard "no" (0% / No) regardless of
     range or line-of-sight, exactly as if terrain were blocking it.
+  - **Enable real-RF parameters** (Add Emitter dialog, session 105):
+    an unchecked-by-default checkbox for **every emitter kind, including
+    Airborne** (unlike Facing/Sector above). Checking it reveals 8 real
+    radar parameters - **Transmit power (dBm)**, **Antenna gain (dBi)**,
+    **Frequency (MHz)**, **Pulse width (us)**, **PRI (us)**, **Receiver
+    bandwidth (MHz)**, **Noise figure (dB)**, **System losses (dB)** -
+    pre-filled from whichever **Radar type** preset is picked (re-fills
+    if you change the preset afterward), but freely editable per
+    instance. Left unchecked, a newly-placed emitter keeps using the
+    existing abstract **Detection %** calculation exactly as before this
+    feature existed. Checked, **Detection %** is instead computed from
+    the real monostatic radar range equation using these numbers - a
+    genuine received-power-in-dBm calculation, not the old abstract
+    spec-sheet range - and the new **Signal (dBm)** column (next to
+    **Detection %**) shows that real number. Because this is real
+    single-pulse physics rather than a manufacturer's spec sheet (which
+    almost always assumes multi-pulse integration), the detection range
+    you actually get from a preset's own real-RF defaults is noticeably
+    *shorter* than that preset's abstract reference range - e.g. **Fire-
+    control radar**'s defaults give 50% detection at ~57 km, not the
+    abstract 150 km the preset's spec-sheet number implies. This is
+    expected and documented (not a bug): real radars rarely make a
+    reliable detection off one single pulse.
   - **Radar profile** (session 76): a new combo next to **Aircraft** on
     the FlightGear launcher panel on the **Aircraft (SUT) tab** sets the
     SUT's own radar-cross-section preset - **Small fighter**, **Large
-    aircraft** (the default), or **Low-observable** - each with its own
+    aircraft** (the default), or **Low-observable** (session 105 adds
+    **Bomber/Transport**, **Helicopter**, **UAV/Drone (small)**, and
+    **Cruise missile (low-RCS)**, and widens every preset's aspect curve
+    from 7 points/30° steps to 13 points/15° steps for finer resolution -
+    the original 7 presets' own values at 0/30/60/90/120/150/180° are
+    unchanged, this only adds detail between them) - each with its own
     aspect-dependent curve (0° = nose-on through 180° = tail-on), so the
     same emitter shows a different Detection % depending on both range
     and which way the SUT is actually pointed at it, and a stealthier

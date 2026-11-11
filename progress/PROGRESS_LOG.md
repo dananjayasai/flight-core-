@@ -7,6 +7,90 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-11 (session 106) - dBm radar link-budget modeling: real transmit power/antenna gain/frequency per emitter, driving the existing Pd formula
+
+**User report (verbatim):** "main thing the radar emitting for both static
+and airborne have its own radar with its own settings check on that" /
+"i think we shld do like radar emitting how much Dbm everything chekc on
+this" / "This needs more RCS presets/detail too" (both more presets and
+finer aspect curves) / "and more radar setting would actually help".
+First of a 4-part initiative (user-approved order): (1) custom DTED/3D
+terrain for Karnataka [not started], **(2) this entry**, (3) PDW export
+for Jaitra RF Studio/Keysight N5193A UXG hardware-in-the-loop streaming
+[not started], (4) custom 3D models [not started].
+
+Seven tasks across `fgcore/mapping/models.py`, `fgcore/los/detection.py`,
+`fgcore/flightlog/database.py`, `fgcore/mapping/marker_store.py`,
+`fgcore/los/radar_presets.py`, `fgcore/los/rcs_presets.py`,
+`fgcore/gui/widgets/add_emitter_dialog.py`, `fgcore/gui/widgets/
+map_panel.py`, `fgcore/gui/main_window.py`, `fgcore/gui/widgets/
+emitters_panel.py`, and `fgcore/mapping/scenario.py`, from the spec
+`docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-design.md` and
+plan `docs/superpowers/plans/2026-11-11-dbm-radar-link-budget.md`.
+
+**New per-emitter real RF fields**, all emitter kinds including Airborne
+(unlike the earlier facing/sector fields, which exclude Airborne):
+`transmit_power_dbm`, `antenna_gain_dbi`, `frequency_mhz`,
+`pulse_width_us`, `pri_us`, `receiver_bandwidth_mhz`, `noise_figure_db`,
+`system_losses_db`. Every field is optional (`None` default) and
+all-8-or-none - a partially-filled set is rejected by `scenario.py`'s
+validator. `None` means "use the existing abstract `radar_k`/reference-
+spec path exactly as before this feature existed" - no existing
+scenario's detection numbers changed.
+
+**A new, opt-in computation path drives the existing, unchanged Pd
+formula.** `fgcore/los/detection.py` gained `received_power_dbm`
+(the standard monostatic radar range equation, in dB form),
+`receiver_noise_floor_dbm` (thermal noise floor from bandwidth/noise
+figure), `snr_linear_from_dbm`, and `compute_detection_probability_from_rf`
+- which computes a real dBm number, converts it to SNR, and hands that
+to the *exact same* `detection_probability_from_snr` the old `radar_k`
+path already uses. `MainWindow._compute_sut_detection_probability`
+branches on `marker.transmit_power_dbm is not None` to pick which path
+runs, and tracks the real number in a new `_signal_dbm_by_marker_id`
+dict whenever the real-RF path is active.
+
+**Add Emitter dialog**: new "Enable real-RF parameters" checkbox
+(unchecked by default) reveals the 8 fields, pre-filled from whichever
+**Radar type** preset is selected (re-fills on preset change), editable
+per instance before placing.
+
+**New "Signal (dBm)" column** in the Emitters tab, right after
+**Detection %** - shows the real received power when the real-RF path is
+active, "--" otherwise.
+
+**Honest accounting of why real-RF ranges are shorter than the old
+abstract presets.** The 3 built-in `RadarPreset`s now carry real,
+plausible default Pt/antenna gain/frequency/pulse width/PRI/bandwidth/
+noise figure values (not reverse-engineered to match the old abstract
+spec exactly). Verified by binary-searching each preset's own real 50%-
+Pd range: **Long-range search radar** ~231 km (was an abstract 400 km),
+**Fire-control radar** ~57 km (was 150 km), **Short-range acquisition
+radar** ~16.5 km (was 50 km) - all shorter, in the same relative order,
+because `detection.py`'s own existing docstring already states this
+engine is explicitly single-pulse only ("Multi-pulse integration is
+explicitly out of scope"), while a real manufacturer's quoted range
+almost always assumes multi-pulse integration. Flagged explicitly in the
+spec rather than quietly inflating Pt/antenna gain to paper over it - the
+same honesty standard this project's CEMILAC code-walkthrough docs
+already apply to the EOIR N50 constant disagreement.
+
+**4 new RCS presets** (user asked for "more RCS presets/detail too" -
+both more types and finer curves): **Bomber/Transport**, **Helicopter**
+(rotor-flash dynamics explicitly flagged as a known, deliberately
+out-of-scope simplification), **UAV/Drone (small)**, **Cruise missile
+(low-RCS)** - alongside the original **Small fighter**/**Large
+aircraft**/**Low-observable**. All 7 presets widened from 7-point/30°-step
+aspect curves to 13-point/15°-step curves; the original 3 presets' own
+anchor values at 0/30/60/90/120/150/180° are verified unchanged by the
+refinement (a pure resolution increase).
+
+Every task verified with a throwaway Python script (written, run, then
+deleted - this project has no automated test framework), including one
+offscreen `MainWindow` construction exercising the real detection-tick
+branch end to end, and the live real-RF-vs-legacy-path split tested side
+by side on the same tick.
+
 ## 2026-11-10 (session 105, continued) - Fixed: zoom-out cap went stale after resizing/maximizing the window
 
 **User report (verbatim):** "fix the map zoom out cap it in a way where
