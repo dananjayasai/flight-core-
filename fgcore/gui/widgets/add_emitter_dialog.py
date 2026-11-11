@@ -9,12 +9,24 @@ three at once, the same "ask right when it's needed" pattern
 MapPatternParamsDialog/WaypointTargetDialog already use elsewhere.
 
 Takes the real MarkerKind (not just a display-name string) as of the
-emitter facing/sector feature - needed to decide whether to show the new
+emitter facing/sector feature - needed to decide whether to show the
 Facing/Sector Width fields at all (Static/Marine/Ship only; Airborne uses
 its own tracked heading instead and never gets these two fields).
+
+As of docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-design.md,
+also offers 8 real radar-parameter fields (transmit power, antenna gain,
+frequency, pulse width, PRI, receiver bandwidth, noise figure, system
+losses) behind an "Enable real-RF parameters" checkbox, for EVERY emitter
+kind including Airborne (unlike Facing/Sector Width above). Unchecked
+(the default) means radar_rf_params() returns None, so a newly-placed
+emitter keeps using the existing radar_k/reference-spec detection path
+exactly as before this feature existed - opt-in, not a forced change for
+every new emitter.
 """
 
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit, QVBoxLayout
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit, QVBoxLayout,
+)
 
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -22,6 +34,13 @@ from fgcore.mapping.models import MarkerKind
 
 DEFAULT_EMITTER_RANGE_KM = 50.0
 DEFAULT_EMITTER_MAST_HEIGHT_M = 10.0
+
+# Fallback RF defaults used when "Enable real-RF parameters" is checked
+# while Radar type is still "None" (no preset to pre-fill from) - the
+# Fire-control radar preset's own values, a reasonable generic default
+# rather than leaving the fields at 0 (which would make every log10 in
+# fgcore.los.detection blow up).
+_FALLBACK_RF_PRESET_NAME = "Fire-control radar"
 
 
 def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubleSpinBox:
@@ -54,6 +73,7 @@ class AddEmitterDialog(QDialog):
             "Which radar-type preset this emitter uses for detection-probability modeling. "
             "'None' keeps the existing purely-geometric line-of-sight check only."
         )
+        self.radar_preset_combo.currentIndexChanged.connect(self._on_radar_preset_changed)
         self.eoir_sensor_combo = QComboBox()
         self.eoir_sensor_combo.addItem("None (no EOIR sensor)", None)
         for preset_name in EOIR_SENSOR_PRESETS:
@@ -88,6 +108,40 @@ class AddEmitterDialog(QDialog):
             self.facing_spin = None
             self.sector_width_spin = None
 
+        # Real-RF parameters - every emitter kind, including Airborne
+        # (unlike Facing/Sector above). Unchecked by default: a brand-new
+        # emitter keeps using the existing radar_k path unless this is
+        # deliberately turned on, same "opt-in, nothing changes unless
+        # you touch it" rule as every other field in this dialog.
+        self.enable_rf_checkbox = QCheckBox(
+            "Enable real-RF parameters (drives detection from real dBm instead of the preset's abstract range)"
+        )
+        self.enable_rf_checkbox.toggled.connect(self._on_rf_enabled_toggled)
+
+        self.transmit_power_spin = _spin(-50.0, 120.0, 1, 0.0)
+        self.transmit_power_spin.setToolTip("Peak transmit power, dBm.")
+        self.antenna_gain_spin = _spin(-10.0, 60.0, 1, 0.0)
+        self.antenna_gain_spin.setToolTip("Antenna gain, dBi (assumed equal transmit/receive).")
+        self.frequency_spin = _spin(1.0, 100000.0, 1, 0.0)
+        self.frequency_spin.setToolTip("Carrier frequency, MHz.")
+        self.pulse_width_spin = _spin(0.001, 1000.0, 3, 0.0)
+        self.pulse_width_spin.setToolTip("Pulse width, microseconds.")
+        self.pri_spin = _spin(0.01, 1000000.0, 2, 0.0)
+        self.pri_spin.setToolTip("Pulse repetition interval, microseconds.")
+        self.receiver_bandwidth_spin = _spin(0.001, 1000.0, 3, 0.0)
+        self.receiver_bandwidth_spin.setToolTip("Receiver (matched-filter) bandwidth, MHz.")
+        self.noise_figure_spin = _spin(0.0, 30.0, 1, 0.0)
+        self.noise_figure_spin.setToolTip("Receiver noise figure, dB.")
+        self.system_losses_spin = _spin(0.0, 30.0, 1, 0.0)
+        self.system_losses_spin.setToolTip("Lumped non-free-space losses (feeder, atmospheric, etc.), dB.")
+
+        self._rf_spins = (
+            self.transmit_power_spin, self.antenna_gain_spin, self.frequency_spin, self.pulse_width_spin,
+            self.pri_spin, self.receiver_bandwidth_spin, self.noise_figure_spin, self.system_losses_spin,
+        )
+        for spin in self._rf_spins:
+            spin.setEnabled(False)
+
         form = QFormLayout()
         form.addRow("Name:", self.name_edit)
         form.addRow("Detection range (km):", self.range_spin)
@@ -97,6 +151,15 @@ class AddEmitterDialog(QDialog):
         if self._facing_sector_offered:
             form.addRow("Facing (deg):", self.facing_spin)
             form.addRow("Sector width (deg):", self.sector_width_spin)
+        form.addRow(self.enable_rf_checkbox)
+        form.addRow("Transmit power (dBm):", self.transmit_power_spin)
+        form.addRow("Antenna gain (dBi):", self.antenna_gain_spin)
+        form.addRow("Frequency (MHz):", self.frequency_spin)
+        form.addRow("Pulse width (us):", self.pulse_width_spin)
+        form.addRow("PRI (us):", self.pri_spin)
+        form.addRow("Receiver bandwidth (MHz):", self.receiver_bandwidth_spin)
+        form.addRow("Noise figure (dB):", self.noise_figure_spin)
+        form.addRow("System losses (dB):", self.system_losses_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -105,6 +168,34 @@ class AddEmitterDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
+
+        self._apply_rf_preset_defaults(self._fallback_or_selected_preset())
+
+    def _fallback_or_selected_preset(self):
+        selected_name = self.radar_preset_combo.currentData()
+        name = selected_name if selected_name is not None else _FALLBACK_RF_PRESET_NAME
+        return RADAR_PRESETS[name]
+
+    def _apply_rf_preset_defaults(self, preset) -> None:
+        self.transmit_power_spin.setValue(preset.transmit_power_dbm)
+        self.antenna_gain_spin.setValue(preset.antenna_gain_dbi)
+        self.frequency_spin.setValue(preset.frequency_mhz)
+        self.pulse_width_spin.setValue(preset.pulse_width_us)
+        self.pri_spin.setValue(preset.pri_us)
+        self.receiver_bandwidth_spin.setValue(preset.receiver_bandwidth_mhz)
+        self.noise_figure_spin.setValue(preset.noise_figure_db)
+        self.system_losses_spin.setValue(preset.system_losses_db)
+
+    def _on_radar_preset_changed(self, _index: int) -> None:
+        # Re-fills the RF spins from whichever preset is now selected (or
+        # the fallback, if "None"), so picking a Radar type and THEN
+        # checking "Enable real-RF parameters" gets that preset's own
+        # numbers, not stale values from a previous selection.
+        self._apply_rf_preset_defaults(self._fallback_or_selected_preset())
+
+    def _on_rf_enabled_toggled(self, checked: bool) -> None:
+        for spin in self._rf_spins:
+            spin.setEnabled(checked)
 
     def name(self) -> str:
         return self.name_edit.text().strip()
@@ -127,3 +218,22 @@ class AddEmitterDialog(QDialog):
 
     def sector_width_deg(self) -> float | None:
         return self.sector_width_spin.value() if self.sector_width_spin is not None else None
+
+    def radar_rf_params(self) -> dict | None:
+        """Bundles all 8 real-RF fields into one dict, or None if
+        "Enable real-RF parameters" is unchecked - the all-or-nothing
+        convention docs/superpowers/specs/2026-11-11-dbm-radar-link-
+        budget-design.md section 5.2 requires. Task 4 reads this one
+        method, not the 8 individual spin values."""
+        if not self.enable_rf_checkbox.isChecked():
+            return None
+        return {
+            "transmit_power_dbm": self.transmit_power_spin.value(),
+            "antenna_gain_dbi": self.antenna_gain_spin.value(),
+            "frequency_mhz": self.frequency_spin.value(),
+            "pulse_width_us": self.pulse_width_spin.value(),
+            "pri_us": self.pri_spin.value(),
+            "receiver_bandwidth_mhz": self.receiver_bandwidth_spin.value(),
+            "noise_figure_db": self.noise_figure_spin.value(),
+            "system_losses_db": self.system_losses_spin.value(),
+        }
