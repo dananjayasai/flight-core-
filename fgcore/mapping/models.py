@@ -83,4 +83,34 @@ class MapMarker:
     missing facing_deg) means omnidirectional, matching today's
     existing behavior exactly. Static/Marine/Ship only, same convention
     as facing_deg above."""
+    transmit_power_dbm: float | None = None
+    """Peak transmit power in dBm - part of the real-RF link-budget path
+    (fgcore.los.detection.compute_detection_probability_from_rf). None
+    means "use the legacy radar_k/reference-spec path instead" (today's
+    existing behavior, unchanged) - see docs/superpowers/specs/2026-11-11-
+    dbm-radar-link-budget-design.md. All emitter kinds, including
+    Airborne (unlike facing_deg/sector_width_deg, which exclude
+    Airborne) - a real radar has real RF parameters regardless of
+    platform."""
+    antenna_gain_dbi: float | None = None
+    """Antenna gain in dBi, assumed equal for transmit and receive
+    (monostatic - every emitter in this codebase is monostatic today) -
+    same None convention as transmit_power_dbm above."""
+    frequency_mhz: float | None = None
+    """Carrier frequency in MHz - same None convention as
+    transmit_power_dbm above."""
+    pulse_width_us: float | None = None
+    """Pulse width in microseconds - same None convention."""
+    pri_us: float | None = None
+    """Pulse repetition interval in microseconds - same None
+    convention."""
+    receiver_bandwidth_mhz: float | None = None
+    """Receiver (matched-filter) bandwidth in MHz, used to derive the
+    thermal noise floor - same None convention."""
+    noise_figure_db: float | None = None
+    """Receiver noise figure in dB, used to derive the thermal noise
+    floor - same None convention."""
+    system_losses_db: float | None = None
+    """Lumped non-free-space losses (feeder, atmospheric, etc.) in dB -
+    same None convention."""
     id: int | None = None

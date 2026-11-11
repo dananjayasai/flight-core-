@@ -85,3 +85,67 @@ def compute_detection_probability(range_km: float, rcs_m2: float, radar_k: float
     range_m = max(range_km * 1000.0, 1.0)
     snr = radar_k * rcs_m2 / (range_m ** 4)
     return detection_probability_from_snr(snr, pfa)
+
+
+# --------------------------------------------------------------------------
+# Real-RF link-budget path (opt-in - see docs/superpowers/specs/2026-11-11-
+# dbm-radar-link-budget-design.md). Every function above this point is
+# unchanged and still used by any emitter whose new MapMarker RF fields are
+# None. These functions are the real-physics sibling, used only when all 8
+# fields are set.
+
+_C_M_PER_S = 2.99792458e8  # speed of light
+
+
+def wavelength_m(frequency_mhz: float) -> float:
+    """Carrier wavelength from frequency in MHz."""
+    return _C_M_PER_S / (frequency_mhz * 1e6)
+
+
+def received_power_dbm(
+    transmit_power_dbm: float, antenna_gain_dbi: float, frequency_mhz: float,
+    range_km: float, rcs_m2: float, system_losses_db: float,
+) -> float:
+    """Standard monostatic radar range equation, in dB form:
+    Pr[dBm] = Pt + 2G + 20*log10(lambda) + 10*log10(sigma)
+              - 30*log10(4*pi) - 40*log10(R[m]) - L
+    Monostatic (one antenna, Gt=Gr=G) matches every emitter in this
+    codebase today - no bistatic geometry exists elsewhere to generalize
+    from. range_km is floored the same way compute_detection_probability
+    already floors it (1m), for the same reason (a same-tick zero-range
+    read must not raise ValueError from log10(0))."""
+    range_m = max(range_km * 1000.0, 1.0)
+    lam = wavelength_m(frequency_mhz)
+    return (
+        transmit_power_dbm + 2 * antenna_gain_dbi + 20 * math.log10(lam)
+        + 10 * math.log10(rcs_m2) - 30 * math.log10(4 * math.pi)
+        - 40 * math.log10(range_m) - system_losses_db
+    )
+
+
+def receiver_noise_floor_dbm(receiver_bandwidth_mhz: float, noise_figure_db: float) -> float:
+    """Thermal noise floor: Pn = -174 dBm/Hz (at 290K) + 10*log10(B_Hz) + NF."""
+    return -174.0 + 10 * math.log10(receiver_bandwidth_mhz * 1e6) + noise_figure_db
+
+
+def snr_linear_from_dbm(received_power_dbm_val: float, noise_floor_dbm: float) -> float:
+    """SNR in dB is the subtraction; converted here to the LINEAR ratio
+    detection_probability_from_snr requires (same convention as every
+    other caller of that function - see its own docstring)."""
+    return 10.0 ** ((received_power_dbm_val - noise_floor_dbm) / 10.0)
+
+
+def compute_detection_probability_from_rf(
+    range_km: float, rcs_m2: float, pfa: float,
+    transmit_power_dbm: float, antenna_gain_dbi: float, frequency_mhz: float,
+    receiver_bandwidth_mhz: float, noise_figure_db: float, system_losses_db: float,
+) -> tuple[float, float]:
+    """The real-RF sibling of compute_detection_probability. Returns
+    (detection_probability, received_power_dbm) - the second value is
+    what the Emitters tab's "Signal (dBm)" column shows (Task 5); the
+    first goes through detection_probability_from_snr UNCHANGED, the
+    exact same function the existing radar_k-based path already uses."""
+    pr = received_power_dbm(transmit_power_dbm, antenna_gain_dbi, frequency_mhz, range_km, rcs_m2, system_losses_db)
+    pn = receiver_noise_floor_dbm(receiver_bandwidth_mhz, noise_figure_db)
+    snr = snr_linear_from_dbm(pr, pn)
+    return detection_probability_from_snr(snr, pfa), pr

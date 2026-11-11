@@ -215,6 +215,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE map_markers ADD COLUMN facing_deg REAL")
     if "sector_width_deg" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN sector_width_deg REAL")
+    # transmit_power_dbm/antenna_gain_dbi/frequency_mhz/pulse_width_us/
+    # pri_us/receiver_bandwidth_mhz/noise_figure_db/system_losses_db: an
+    # emitter's own real RF parameters for the link-budget detection path
+    # (fgcore.los.detection.compute_detection_probability_from_rf) - None
+    # is the same backward-compatible default as every field above (falls
+    # back to the existing radar_k/reference-spec path). See
+    # docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-design.md.
+    for rf_column in (
+        "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "pulse_width_us",
+        "pri_us", "receiver_bandwidth_mhz", "noise_figure_db", "system_losses_db",
+    ):
+        if rf_column not in marker_columns:
+            conn.execute(f"ALTER TABLE map_markers ADD COLUMN {rf_column} REAL")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -370,15 +383,27 @@ def insert_marker(
     eoir_sensor_preset_id: str | None = None,
     facing_deg: float | None = None,
     sector_width_deg: float | None = None,
+    transmit_power_dbm: float | None = None,
+    antenna_gain_dbi: float | None = None,
+    frequency_mhz: float | None = None,
+    pulse_width_us: float | None = None,
+    pri_us: float | None = None,
+    receiver_bandwidth_mhz: float | None = None,
+    noise_figure_db: float | None = None,
+    system_losses_db: float | None = None,
 ) -> int:
     overrides_json = json.dumps(radar_preset_overrides) if radar_preset_overrides is not None else None
     cur = conn.execute(
         "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
+        "transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us, "
+        "receiver_bandwidth_mhz, noise_figure_db, system_losses_db) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json,
             eoir_sensor_preset_id, facing_deg, sector_width_deg,
+            transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us,
+            receiver_bandwidth_mhz, noise_figure_db, system_losses_db,
         ),
     )
     conn.commit()
@@ -441,7 +466,9 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg "
+        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
+        "transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us, "
+        "receiver_bandwidth_mhz, noise_figure_db, system_losses_db "
         "FROM map_markers ORDER BY id"
     ).fetchall()
 
