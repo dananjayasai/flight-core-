@@ -97,7 +97,7 @@ from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
-from fgcore.los.detection import compute_detection_probability, radar_equation_constant
+from fgcore.los.detection import compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant
 from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
@@ -1252,6 +1252,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
+        self._signal_dbm_by_marker_id: dict[int, float | None] = {}
         self._eoir_by_marker_id: dict[int, float | None] = {}
         # One RadarBlip per emitter marker (true bearing/range from the
         # SUT), rebuilt fresh every _update_los_readings tick - feeds the
@@ -2061,6 +2062,7 @@ class MainWindow(QMainWindow):
         self._sut_detection_by_marker_id.clear()
         self._sut_rwr_by_marker_id.clear()
         self._emitter_rwr_by_marker_id.clear()
+        self._signal_dbm_by_marker_id.clear()
         self._eoir_by_marker_id.clear()
         self._radar_blips_by_marker_id.clear()
         self._rwr_scope_panel.set_blips({})
@@ -2120,6 +2122,7 @@ class MainWindow(QMainWindow):
                 self._sut_rwr_by_marker_id,
                 self._emitter_rwr_by_marker_id,
                 self._eoir_by_marker_id,
+                self._signal_dbm_by_marker_id,
             )
         self._rwr_scope_panel.set_blips(
             {mid: blip for mid, blip in self._radar_blips_by_marker_id.items() if self._sut_rwr_by_marker_id.get(mid)}
@@ -3208,6 +3211,24 @@ class MainWindow(QMainWindow):
         heading = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else bearing_sut_to_emitter
         aspect_deg = abs(angle_diff_deg(heading, bearing_sut_to_emitter))
         rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
+        # Real-RF path (opt-in, all-8-fields-or-none - see
+        # docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-
+        # design.md section 5.2): when this marker has its own real RF
+        # parameters set, use them instead of the abstract radar_k. Only
+        # transmit_power_dbm is checked here because the Add Emitter
+        # dialog/scenario validator both write all 8 fields together or
+        # none - a marker with one set necessarily has all 8.
+        if marker.transmit_power_dbm is not None:
+            pd, signal_dbm = compute_detection_probability_from_rf(
+                reading.slant_range_km, rcs_m2, radar_preset.pfa,
+                marker.transmit_power_dbm, marker.antenna_gain_dbi, marker.frequency_mhz,
+                marker.receiver_bandwidth_mhz, marker.noise_figure_db, marker.system_losses_db,
+            )
+            if marker.id is not None:
+                self._signal_dbm_by_marker_id[marker.id] = signal_dbm
+            return pd
+        if marker.id is not None:
+            self._signal_dbm_by_marker_id.pop(marker.id, None)
         return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
 
     def _on_rwr_scope_range_changed(self, range_km: float) -> None:
@@ -3590,6 +3611,7 @@ class MainWindow(QMainWindow):
         eoir_sensor_preset_id: str | None,
         facing_deg: float | None = None,
         sector_width_deg: float | None = None,
+        radar_rf_params: dict | None = None,
     ) -> None:
         """A static/airborne/marine/ship emitter placed via the map's
         right-click "Add Emitter" submenu (MapPanel.emitter_added_requested,
@@ -3606,18 +3628,23 @@ class MainWindow(QMainWindow):
         the FlightGear-side requirement (flightcore_emitters.nas installed
         in $FG_HOME/Nasal/) this depends on.
 
-        facing_deg/sector_width_deg default to None (defaulted, not
-        required) so the scenario-load path - which calls this method
-        directly, not through the Qt signal - keeps working unchanged if
-        it's ever updated in a separate commit than this one; the real
-        AddEmitterDialog-driven path (MapPanel.emitter_added_requested)
-        always supplies both explicitly via its own widened signal."""
+        facing_deg/sector_width_deg/radar_rf_params all default to None
+        (defaulted, not required) so the scenario-load path - which calls
+        this method directly, not through the Qt signal - keeps working
+        unchanged if it's ever updated in a separate commit than this
+        one; the real AddEmitterDialog-driven path (MapPanel.emitter_
+        added_requested) always supplies all three explicitly via its own
+        widened signal. radar_rf_params, when not None, is a dict with
+        all 8 of MapMarker's real-RF field names as keys (see
+        AddEmitterDialog.radar_rf_params's own docstring) - unpacked
+        directly into the MapMarker constructor below."""
         marker = self._marker_store.add(
             MapMarker(
                 kind=kind, name=name, lat=lat, lon=lon, range_km=range_km,
                 mast_height_agl_m=mast_height_agl_m, radar_preset_id=radar_preset_id,
                 eoir_sensor_preset_id=eoir_sensor_preset_id,
                 facing_deg=facing_deg, sector_width_deg=sector_width_deg,
+                **(radar_rf_params or {}),
             )
         )
         # Non-airborne kinds have no "_register_*" entry point of their

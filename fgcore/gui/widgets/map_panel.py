@@ -84,7 +84,13 @@ class MapPanel(QWidget):
     # range_km (float or None), mast_height_agl_m, radar_preset_id (str or
     # None), eoir_sensor_preset_id (str or None), facing_deg (float or
     # None), sector_width_deg (float or None).
-    emitter_added_requested = Signal(float, float, object, str, object, float, object, object, object, object)
+    # 11th arg: radar_rf_params (dict | None) - AddEmitterDialog.
+    # radar_rf_params()'s bundled 8 real-RF fields, or None. Bundled as
+    # one dict rather than 8 more positional floats - this signal had
+    # already grown from 8 to 10 args for facing_deg/sector_width_deg;
+    # growing it to 18 for 8 more individually-optional fields would make
+    # every call site an unreadable wall of positional floats.
+    emitter_added_requested = Signal(float, float, object, str, object, float, object, object, object, object, object)
     background_changed = Signal(object)  # MapBackground, or None when cleared
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
@@ -366,6 +372,7 @@ class MapPanel(QWidget):
             lat, lon, kind, name, dialog.range_km(), dialog.mast_height_agl_m(),
             dialog.radar_preset_id(), dialog.eoir_sensor_preset_id(),
             dialog.facing_deg(), dialog.sector_width_deg(),
+            dialog.radar_rf_params(),
         )
 
     def _on_fullscreen_toggled(self, checked: bool) -> None:
