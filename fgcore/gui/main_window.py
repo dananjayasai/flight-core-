@@ -98,6 +98,7 @@ from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_air
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
 from fgcore.los.detection import compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant
+from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
 from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
@@ -1495,6 +1496,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.coverage_stop_requested.connect(self._on_coverage_stop_requested)
         self._emitters_panel.coverage_reset_requested.connect(self._on_coverage_reset_requested)
         self._emitters_panel.chain_log_export_requested.connect(self._on_chain_log_export_requested)
+        self._emitters_panel.pdw_export_requested.connect(self._on_pdw_export_requested)
         self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
         self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
@@ -2249,6 +2251,7 @@ class MainWindow(QMainWindow):
         if not DB_PATH.exists():
             self._logging_panel.set_sessions([])
             self._replay_panel.set_sessions([])
+            self._emitters_panel.set_available_sessions([])
             return
         conn = database.connect(DB_PATH)
         try:
@@ -2259,8 +2262,10 @@ class MainWindow(QMainWindow):
         self._logging_panel.set_sessions(labeled)
         # Same session list feeds Replay's own picker - one query serves
         # both rather than each panel re-fetching the same rows
-        # independently.
+        # independently. As of the PDW export feature, the Emitters tab's
+        # own "Export PDW list..." row action reuses it too.
         self._replay_panel.set_sessions(labeled)
+        self._emitters_panel.set_available_sessions(labeled)
 
     def _on_manage_sessions_requested(self) -> None:
         dialog = self._build_manage_sessions_dialog()
@@ -3315,6 +3320,36 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Export failed", str(exc))
             return
         QMessageBox.information(self, "Export complete", f"Exported {len(events)} chain log entries to:\n{out_path}")
+
+    def _on_pdw_export_requested(self, marker_id: int, session_id: int, save_path: str) -> None:
+        """Builds and writes a PDW CSV for marker_id from session_id's
+        recorded SUT/emitter positions - see docs/superpowers/specs/
+        2026-11-12-pdw-export-design.md. Read-only against the log
+        database (never writes a telemetry_samples/emitter_samples row),
+        same convention as _on_replay_session_load_requested."""
+        marker = next((m for m in self._marker_store.load_all() if m.id == marker_id), None)
+        if marker is None or marker.transmit_power_dbm is None:
+            self.statusBar().showMessage("Can't export: this emitter has no real-RF parameters set.", 8000)
+            return
+        conn = database.connect(DB_PATH)
+        try:
+            sut_rows = database.fetch_session_samples(conn, session_id)
+            all_emitter_rows = database.fetch_session_emitter_samples(conn, session_id)
+        finally:
+            conn.close()
+        emitter_rows = [row for row in all_emitter_rows if row["marker_id"] == marker_id]
+        timeline = build_power_timeline(
+            sut_rows, emitter_rows,
+            marker.transmit_power_dbm, marker.antenna_gain_dbi, marker.frequency_mhz, marker.system_losses_db,
+        )
+        pulses = resample_to_pulses(timeline, marker.pri_us)
+        if not pulses:
+            self.statusBar().showMessage(
+                f"Can't export: session #{session_id} has fewer than 2 logged positions for this emitter.", 8000,
+            )
+            return
+        write_pdw_csv(save_path, pulses, marker.frequency_mhz, marker.pulse_width_us)
+        self.statusBar().showMessage(f"Exported {len(pulses):,} PDWs to {save_path}", 8000)
 
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to
