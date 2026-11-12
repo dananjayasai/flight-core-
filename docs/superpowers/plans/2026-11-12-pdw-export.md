@@ -565,6 +565,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sys
 import tempfile
 import time
+from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher
 from fgcore.settings_store import AppSettingsStore
@@ -575,7 +576,10 @@ from fgcore.flightlog import database
 app = QApplication(sys.argv)
 tmpdb = tempfile.mktemp(suffix=".sqlite3")
 real_db_path = main_window_module.DB_PATH
-main_window_module.DB_PATH = tmpdb  # MUST happen before MainWindow() - see this step's own note above
+# MUST stay a Path (DB_PATH.exists() is called on it, e.g. by
+# _refresh_sessions during __init__) and MUST happen before MainWindow()
+# - see this step's own note above.
+main_window_module.DB_PATH = Path(tmpdb)
 try:
     mw = main_window_module.MainWindow(
         flightgear_launcher=FlightGearLauncher(), settings_store=AppSettingsStore(tmpdb),
