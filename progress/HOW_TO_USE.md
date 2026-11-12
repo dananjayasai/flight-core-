@@ -1126,6 +1126,27 @@ actual-trail line styles.
     abstract 150 km the preset's spec-sheet number implies. This is
     expected and documented (not a bug): real radars rarely make a
     reliable detection off one single pulse.
+  - **Export PDW list...** (right-click a row, session 107): only enabled
+    for an emitter with **Enable real-RF parameters** checked (greyed out
+    with an explanatory tooltip otherwise - it needs real Pt/frequency/
+    PRI/pulse width to export, which a legacy abstract-range emitter
+    doesn't have). Picks a previously recorded Flight Log session, then a
+    save path, and writes a CSV of individual pulses - importable
+    straight into **Jaitra RF Studio**'s PDW Studio (the user's own
+    hardware-control app for a real Keysight N5193A signal generator),
+    for streaming to real RF hardware. Power is recomputed from that
+    session's own real recorded SUT/emitter positions at every moment
+    (via a one-way free-space link budget - a genuinely different
+    physics model from Detection %'s monostatic equation, since a PDW
+    represents a pulse directly intercepted, not reflected), resampled
+    up from the ~1Hz logging rate to the emitter's own real PRI - so a
+    short session can still produce many thousands of CSV rows. That's
+    expected (real PRI rates are sub-millisecond), not a bug. Two known
+    simplifications, documented rather than silently assumed away: the
+    exported power only accounts for free-space path loss by range - no
+    terrain line-of-sight gating during replay - and the SUT's own
+    receive-antenna gain is a fixed 0 dBi (no setting for it exists
+    anywhere in this app yet).
   - **Radar profile** (session 76): a new combo next to **Aircraft** on
     the FlightGear launcher panel on the **Aircraft (SUT) tab** sets the
     SUT's own radar-cross-section preset - **Small fighter**, **Large

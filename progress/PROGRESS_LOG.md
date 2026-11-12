@@ -7,6 +7,68 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-12 (session 107) - PDW export for Jaitra RF Studio / Keysight N5193A UXG: third of the four-part radar realism initiative
+
+**User report (verbatim):** "we need to integrate all the radar data into
+the uxg through pwd format do u remember our uxg app from my other
+project if u can recollect check on it" / "I need the full
+recorded-flight version now" (not a fixed-power snapshot - power must
+vary as range varies, replayed from a real recorded session).
+
+**What "UXG" turned out to be, resolved by reading code, not guessed.**
+Had zero prior context for this - the user pointed at `D:\Project
+jaitra\UXG app`, their own separate project: **Jaitra RF Studio**, real
+hardware-control software for a **Keysight N5193A** agile RF signal
+generator. Reading `uxgapp/pdw.py` and `uxgapp/pdw_import.py` directly
+showed its PDW Studio already builds the real 28-byte binary PDW/STRM
+format and streams it to hardware over LAN - and its CSV importer
+already supports free-text headers, a PRI-only column ("TOA is the
+running sum" - a real code comment, not inferred), and an absolute-dBm
+power column auto-converted to the relative dB the hardware needs. This
+reframed the whole sub-project down to "export a CSV Jaitra RF Studio's
+existing importer already reads" - no binary encoding or network
+streaming needed inside FlightCore at all.
+
+**New one-way link budget**, `fgcore/los/detection.py`'s
+`free_space_path_loss_db`/`received_power_dbm_one_way` - a genuinely
+different physics model from the dBm-link-budget sub-project's monostatic
+equation (no RCS term, R² free-space falloff instead of R⁴, since a PDW
+represents a pulse directly intercepted by the SUT's receiver, not
+reflected off it). Independently re-derived and verified by hand (FSPL
+at 1km/100MHz = 72.44 dB, a standard textbook reference point).
+
+**New `fgcore/pdw_export.py`** resamples a recorded session's coarse
+~1Hz-logged SUT/emitter positions up to the emitter's own real PRI,
+linearly interpolating received power between logged samples - a 2-
+second/500µs-PRI test session produced exactly 4,001 pulses, verified
+end to end through the real `MainWindow` handler. Writes a CSV with
+headers (`TOA (us)`, `Frequency (MHz)`, `PW (us)`, `Amp (dBm)`) chosen to
+exactly match Jaitra RF Studio's own README-quoted examples.
+
+**New "Export PDW list..." row action** on the Emitters tab (right-click),
+gated to emitters using the dBm sub-project's real-RF parameters,
+opening a small session-picker dialog modeled on the existing
+`ReplayPanel` pattern.
+
+**A real, previously-undiscovered gotcha found and fixed while verifying
+this work**: `MainWindow.__init__` hardcodes `self._marker_store =
+MarkerStore(DB_PATH)` and `self._logger = FlightLogger(str(DB_PATH))`
+with no constructor override - any offscreen verify script (this
+project's established testing convention, since there's no automated
+test framework) that constructs a real `MainWindow` and touches either
+one writes into the REAL project database, not a temp file. Checking
+turned up **141 stray `TEST_*`-named sessions** (740 telemetry_samples
+rows) that had clearly accumulated across many earlier sessions in this
+project's history, plus one stray marker this session's own earlier
+verify script had just added. User confirmed deleting all of it - the
+database is now clean. Every verify script in this sub-project's own
+plan now patches `fgcore.gui.main_window.DB_PATH` to a temp path before
+constructing `MainWindow`, keeping the patch active through every call
+that might read that module global, not just construction (restoring it
+too early silently reconnects a later call to the real database - caught
+mid-task by actually re-checking the database after each run, not
+assumed safe).
+
 ## 2026-11-11 (session 106) - dBm radar link-budget modeling: real transmit power/antenna gain/frequency per emitter, driving the existing Pd formula
 
 **User report (verbatim):** "main thing the radar emitting for both static
