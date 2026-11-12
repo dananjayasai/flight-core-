@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.collapsible_section import CollapsibleSection
+from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
@@ -554,11 +556,13 @@ class EmittersPanel(QWidget):
     # (this panel opens the QFileDialog itself, matching LoggingPanel's
     # own export convention) - MainWindow does the actual writing.
     chain_log_export_requested = Signal(str)
+    pdw_export_requested = Signal(int, int, str)  # marker_id, session_id, save_path
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._readings: list[EmitterReading] = []
+        self._available_sessions: list[tuple[int, str]] = []
         self._airborne_state: dict[int, dict] = {}
         self._active_routes: list[dict] = []
         # marker_id -> the currently-open AirborneEmitterControlDialog for
@@ -704,6 +708,8 @@ class EmittersPanel(QWidget):
         self._table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._table.setSelectionMode(QTableWidget.NoSelection)
         self._table.cellDoubleClicked.connect(self._on_row_double_clicked)
+        self._table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._table.customContextMenuRequested.connect(self._on_table_context_menu)
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -866,6 +872,13 @@ class EmittersPanel(QWidget):
         e.g. "Covered by: E1, E3", "GAP - no coverage", or
         "-- (not started)"."""
         self._chain_readout_label.setText(text)
+
+    def set_available_sessions(self, sessions: list[tuple[int, str]]) -> None:
+        """MainWindow calls this the same places it already refreshes
+        ReplayPanel/LoggingPanel's own session combos (_refresh_sessions)
+        - one query serves all three, same as the existing two already
+        share it."""
+        self._available_sessions = sessions
 
     def set_chain_log(self, events: list[ChainEvent], now: float) -> None:
         """events is MainWindow's ChainTracker.all_events (closed history
@@ -1064,6 +1077,34 @@ class EmittersPanel(QWidget):
         if marker.kind is not MarkerKind.EMITTER_AIRBORNE or marker.id is None:
             return
         self._open_control_dialog(marker)
+
+    def _on_table_context_menu(self, pos) -> None:
+        row = self._table.rowAt(pos.y())
+        if row < 0 or row >= len(self._readings):
+            return
+        marker = self._readings[row].marker
+        menu = QMenu(self)
+        export_action = menu.addAction("Export PDW list...")
+        export_action.setEnabled(marker.transmit_power_dbm is not None)
+        if marker.transmit_power_dbm is None:
+            export_action.setToolTip(
+                "This emitter isn't using real-RF parameters - check \"Enable real-RF "
+                "parameters\" in its Add Emitter dialog (or re-place it with that box "
+                "checked) before exporting a PDW list."
+            )
+        chosen = menu.exec(self._table.viewport().mapToGlobal(pos))
+        if chosen is export_action and marker.id is not None:
+            self._open_pdw_export_dialog(marker)
+
+    def _open_pdw_export_dialog(self, marker: MapMarker) -> None:
+        dialog = ExportPdwDialog(marker.name, self._available_sessions, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        session_id = dialog.selected_session_id()
+        save_path = dialog.selected_save_path()
+        if session_id is None or save_path is None:
+            return
+        self.pdw_export_requested.emit(marker.id, session_id, save_path)
 
     def _open_control_dialog(self, marker: MapMarker) -> None:
         """Opens marker's live control dialog, or raises it if already
