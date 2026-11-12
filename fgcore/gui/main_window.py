@@ -664,6 +664,17 @@ _DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
 
 
 class _ConnectionBar(QWidget):
+    # Visible in MainWindow regardless of mode (Live or Simulation) - the
+    # same "go back to mode selection" action the Scenario > Setup
+    # Window... menu item already triggers (MainWindow._on_reopen_setup_
+    # window), just reachable as a one-click button here too, matching
+    # the small Home button ScenarioSetupWindow's own builder screen
+    # already has for Simulation Mode (user ask: "home button shld be
+    # there for live mode as well" - Live Mode has no builder screen of
+    # its own to put one on, so this lives on the one bar always visible
+    # in MainWindow instead, covering both modes from one place).
+    home_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.host_edit = QLineEdit(DEFAULT_SETTINGS.fg_host)
@@ -681,6 +692,9 @@ class _ConnectionBar(QWidget):
         self.telnet_port_spin.setValue(DEFAULT_SETTINGS.telnet_port)
         self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primaryButton")
+        self.home_button = QPushButton("⌂ Home")
+        self.home_button.setToolTip("Back to the Live Mode / Simulation Mode choice.")
+        self.home_button.clicked.connect(self.home_requested)
 
         # Without this, a plain QWidget's default vertical size policy
         # (Preferred) lets it claim a share of any leftover vertical space
@@ -699,6 +713,7 @@ class _ConnectionBar(QWidget):
         layout.addWidget(QLabel("Telnet port:"))
         layout.addWidget(self.telnet_port_spin)
         layout.addWidget(self.connect_button)
+        layout.addWidget(self.home_button)
 
 
 class _FloatingWindowTitleBar(QWidget):
@@ -1092,6 +1107,7 @@ class MainWindow(QMainWindow):
 
         self._connection_bar = _ConnectionBar()
         self._connection_bar.connect_button.clicked.connect(self._on_connect_clicked)
+        self._connection_bar.home_requested.connect(self._on_reopen_setup_window)
 
         self._telemetry_panel = TelemetryPanel()
         self._autopilot_panel = AutopilotPanel()

@@ -65,6 +65,13 @@ below.
   the same "go back to selection" show_mode_selection also behind
   **Scenario > Setup Window...** in the main window (see below), just
   reachable without hand-off.
+- The main window's own connection bar (top of every tab, either mode)
+  has the same **⌂ Home** button too (session 107 - the setup window's
+  own Home button above only exists on its Simulation Mode builder
+  screen, which Live Mode never shows at all). Click it from **either**
+  Live or Simulation Mode to go straight back to the mode-selection
+  screen - the same action **Scenario > Setup Window...** already
+  triggers, just one click instead of a menu.
 
 - **FlightGear starts on its own.** As soon as the window opens it
   checks whether FlightGear is **already running** (something answering

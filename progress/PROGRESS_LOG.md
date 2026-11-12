@@ -7,6 +7,20 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-12 (session 107, continued) - Home button added to the main window's connection bar, for Live Mode too
+
+**User report (verbatim):** "also home button shld be there for live mode
+aswell" - the earlier **⌂ Home** button only exists on the Setup
+window's Simulation Mode builder screen, which Live Mode never shows at
+all (it hands off to the main window immediately).
+
+New `_ConnectionBar.home_requested` signal + `home_button`, next to
+**Connect**, in `fgcore/gui/main_window.py` - visible on every tab in
+**both** modes (the connection bar is always shown), wired to the exact
+same `_on_reopen_setup_window` handler **Scenario > Setup Window...**
+already triggers. No new behavior, just a one-click shortcut to an
+action that previously needed a menu.
+
 ## 2026-11-12 (session 107) - PDW export for Jaitra RF Studio / Keysight N5193A UXG: third of the four-part radar realism initiative
 
 **User report (verbatim):** "we need to integrate all the radar data into
