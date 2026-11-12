@@ -149,3 +149,38 @@ def compute_detection_probability_from_rf(
     pn = receiver_noise_floor_dbm(receiver_bandwidth_mhz, noise_figure_db)
     snr = snr_linear_from_dbm(pr, pn)
     return detection_probability_from_snr(snr, pfa), pr
+
+
+# --------------------------------------------------------------------------
+# One-way link budget (opt-in - see docs/superpowers/specs/2026-11-12-pdw-
+# export-design.md). A PDW represents a pulse the SUT's receiver intercepts
+# DIRECTLY from the emitter - no RCS term, no round trip, R^2 free-space
+# falloff instead of the monostatic equation's R^4. A genuinely different
+# physical mechanism from received_power_dbm above - do not conflate them.
+
+def free_space_path_loss_db(range_km: float, frequency_mhz: float) -> float:
+    """Standard free-space path loss, range in km and frequency in MHz:
+    FSPL[dB] = 20*log10(range_km) + 20*log10(frequency_mhz) + 32.44
+    (the well-known constant for these specific units - independently
+    re-derivable from FSPL[dB] = 20*log10(4*pi*d/lambda)). range_km is
+    floored the same way received_power_dbm already floors range (a
+    same-row zero-range read must not raise ValueError from log10(0))."""
+    range_km = max(range_km, 0.001)  # 1m floor, in km
+    return 20 * math.log10(range_km) + 20 * math.log10(frequency_mhz) + 32.44
+
+
+def received_power_dbm_one_way(
+    transmit_power_dbm: float, antenna_gain_dbi: float, frequency_mhz: float,
+    range_km: float, system_losses_db: float, receiver_gain_dbi: float = 0.0,
+) -> float:
+    """One-way link budget (emitter transmits, SUT's receiver intercepts
+    directly) - the physical mechanism a PDW represents, distinct from
+    received_power_dbm's monostatic round-trip reflection equation above.
+    Pr[dBm] = Pt + Gt + Gr - FSPL - L. receiver_gain_dbi defaults to 0.0
+    (omnidirectional) - no SUT receive-antenna gain setting exists
+    anywhere in this app today; a documented simplification, not an
+    oversight (see the spec's own scope section)."""
+    return (
+        transmit_power_dbm + antenna_gain_dbi + receiver_gain_dbi
+        - free_space_path_loss_db(range_km, frequency_mhz) - system_losses_db
+    )
