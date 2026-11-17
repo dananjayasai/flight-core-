@@ -971,6 +971,36 @@ actual-trail line styles.
   out of date...") means the *installed copy* predates a slot-count
   increase (session 35) - click **Install Emitter Control Script** again
   and restart FlightGear to pick up the current version.
+- **Platform Library...** (session 108, button right under **Install
+  Emitter Control Script**): one row per emitter kind, each a small
+  "platform" bundle in the spirit of STK's platform-carries-its-own-
+  sensors model, built entirely in FlightCore (offline, no outside
+  assets):
+  - **3D model in FlightGear** (Static, Marine, Ship): what that kind
+    looks like inside FlightGear itself. **Static** ships with
+    FlightCore's own procedurally-built ground radar (an olive trailer,
+    equipment shelter, mast and grey parabolic dish, ~10 m tall, dish
+    pointing along the emitter's **Facing**). **Marine** and **Ship**
+    default to none, i.e. map-only exactly as before - Browse to an `.ac`
+    file or type a FlightGear-relative model path (e.g. `Models/...xml`)
+    to give them one. **Reset** goes back to the default. Airborne's
+    model is still the **Emitter model** field above, not here.
+  - **Default radar / Default EOIR sensor** (all four kinds): what
+    **Add Emitter** pre-selects for a newly placed emitter of that kind.
+    You can still change both in the Add Emitter dialog; existing
+    emitters are never changed.
+  - Model changes only reach FlightGear after **Install Emitter Control
+    Script** + a FlightGear restart (FlightGear can't swap a loaded
+    model). After Connect, FlightCore checks the installed script: "...
+    predates placed objects" or "...model changed" in the status bar
+    means click Install again and restart FlightGear.
+  - Placed models sit on FlightGear's own terrain - FlightGear works out
+    the ground height itself, so a model appears on the ground once that
+    area's scenery has loaded (it may sit at the wrong height for about a
+    second right after being placed). Up to **8 per kind** show in
+    FlightGear at once; a 9th still works on the map and in every
+    detection calculation, it just has no 3D model (the status bar says
+    so).
 - **Enable emitter chase view** (session 35, experimental, off by
   default): lets you view an airborne emitter in 3rd person from
   FlightGear's own 3D view (see the control dialog's **View This Emitter
@@ -1154,6 +1184,14 @@ actual-trail line styles.
     terrain line-of-sight gating during replay - and the SUT's own
     receive-antenna gain is a fixed 0 dBi (no setting for it exists
     anywhere in this app yet).
+  - **SUT platform** (session 108): one combo, just before **Radar
+    profile** on the same launcher row, that sets the SUT's **Radar
+    profile**, **Transmit profile** and **IR/Visual signature** (all
+    three described below) together - **Fighter**, **Stealth fighter**,
+    **Bomber / Transport**, **AEW / Surveillance**, **Helicopter**, **UAV
+    / Drone**. The three combos stay individually editable; changing one
+    by hand so they no longer match a bundle shows **Custom**. It saves
+    nothing of its own - the three settings are saved exactly as before.
   - **Radar profile** (session 76): a new combo next to **Aircraft** on
     the FlightGear launcher panel on the **Aircraft (SUT) tab** sets the
     SUT's own radar-cross-section preset - **Small fighter**, **Large

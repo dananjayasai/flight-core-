@@ -7,6 +7,75 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-11-17 (session 108) - Platform Profiles + FlightCore's own Static-emitter 3D model in FlightGear: fourth of the four-part radar realism initiative
+
+**User asks (verbatim):** "all having its own transmitter settings for the
+radar like STK avinoics", "check out all the features of stk avionics
+software so u can do similar to it", "we have to make our own cant rely on
+anything else", and on 3D: "offline use only cesium 3d wont be offline it
+didnt work offline ... everything about this app is only offline military
+use only".
+
+**Discoveries that reshaped the design (read from code, not assumed):**
+- The **SUT's 3D model isn't FlightCore's to swap** - it's whatever
+  FlightGear aircraft package is launched (FDM, panel, sounds and all).
+  "SUT platform" therefore became a UI consolidation of its three existing
+  signature presets, not a model change.
+- **Only Airborne emitters had any FlightGear presence at all**
+  (`MarkerKind`'s own comment: "the others are map-only"). A visible
+  Static ground radar needed a brand-new mechanism, not a model-path swap.
+- The `model_assignments` table was **dead scaffolding** left by the
+  abandoned Cesium/glTF "Stage 1c" plan (Tasks 1-2 of 8 ever built).
+  Cesium is out (needs online tiles), but the per-kind table shape was
+  reusable, so it became the Platform Profile table.
+
+**What was built** (spec `docs/superpowers/specs/2026-11-17-platform-
+profiles-and-static-emitter-model-design.md`, plan in `docs/superpowers/
+plans/`, subagent-driven, every task reviewed + a whole-branch review):
+- `fgcore/platform_models/`: an AC3D (`.ac`, FlightGear's native format)
+  writer + structural validator, and a **procedural ground-radar
+  generator** (trailer, wheels, jack, shelter, mast, paraboloid dish with
+  a feed horn at the true focal point R²/4d) - built from named
+  real-world dimensions, deterministic, committed as an asset.
+  Geometry is authored in FlightGear's model frame (x aft, y right, z up)
+  and converted on write to AC3D's Y-up frame (ac = x, z, -y), the inverse
+  of the rotation SimGear applies when it loads any `.ac`.
+- **Platform Profiles**: `model_assignments` gains `radar_preset_id` /
+  `eoir_preset_id` (migrated in place); a **Platform Library** dialog
+  edits per-kind model + default presets; Add Emitter pre-fills from them.
+- **Placed objects in FlightGear**: `flightcore_emitters.nas` gains one
+  pool of 8 fixed-position model slots per kind (Static/Marine/Ship),
+  separate from the airborne pool because a loaded model's file can't
+  change. Position is pushed once over telnet; **ground height is resolved
+  in Nasal via `geo.elevation()`** from FlightGear's own loaded scenery
+  (retried each second until that scenery exists), so FlightCore needs no
+  terrain data. Per-kind model paths are templated into the script at
+  install time. MainWindow assigns slots on add, frees them on remove, and
+  on every connect re-pushes the live ones and parks every unowned slot.
+- After Connect, FlightCore reads `/sim/flightcore/placed-slots-per-kind`
+  and `/sim/flightcore/placed-model-path/<kind>` back from the installed
+  script and warns if it predates placed objects or has a different model
+  than the Platform Library now says.
+- **SUT platform** combo on the launcher (Fighter / Stealth fighter /
+  Bomber / AEW / Helicopter / UAV) sets RCS + transmit + IR presets
+  together.
+
+**Two deliberate deviations from the spec:** Airborne's model stays in the
+existing "Emitter model" field (one place to set it, not two); and no
+**scale** control, since FlightGear's model placement has no scale property
+- the generator builds the model at real size instead.
+
+**The final review caught three real gaps, all fixed before merge:** the
+Static default's *absolute* path was being saved into the DB (moving the
+project folder would have silently broken it - the saved default now
+follows the current one); nothing detected an installed script older than
+this feature (every existing install, on upgrade); and removed emitters
+could leave a phantom radar in FlightGear after a dead link or a FlightCore
+restart with FlightGear still running (connect now parks by actual
+ownership instead of a "pending clear" list).
+
+**Live FlightGear check:** pending - see the next entry.
+
 ## 2026-11-12 (session 107, continued) - Home button added to the main window's connection bar, for Live Mode too
 
 **User report (verbatim):** "also home button shld be there for live mode
