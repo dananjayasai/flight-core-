@@ -34,8 +34,10 @@ from PySide6.QtWidgets import (
 from fgcore.los.rcs_presets import RCS_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
+from fgcore.los.sut_platform_presets import SUT_PLATFORM_PRESETS, match_sut_platform
 
 _logger = logging.getLogger(__name__)
+_SUT_PLATFORM_CUSTOM = "Custom"
 
 
 def _browse_row(label_text: str, placeholder: str) -> tuple[QHBoxLayout, QLineEdit, QPushButton]:
@@ -142,6 +144,25 @@ class FlightGearLauncherPanel(QGroupBox):
             "a genuinely different property from Radar profile/Transmit profile."
         )
         self._sut_eoir_combo.currentTextChanged.connect(self.sut_eoir_signature_changed)
+        # SUT platform: one pick sets the three signature combos above
+        # together (fgcore/los/sut_platform_presets.py). It drives those
+        # combos rather than persisting anything itself - their own
+        # *_changed signals, already wired to AppSettingsStore by
+        # MainWindow, do the saving. Whenever any of the three changes (by
+        # hand, by a bundle, or by MainWindow restoring saved settings),
+        # this combo re-syncs to the matching bundle name or "Custom".
+        self._applying_sut_platform = False
+        self._sut_platform_combo = QComboBox()
+        self._sut_platform_combo.addItem(_SUT_PLATFORM_CUSTOM)
+        for platform_name in SUT_PLATFORM_PRESETS:
+            self._sut_platform_combo.addItem(platform_name)
+        self._sut_platform_combo.setToolTip(
+            "Sets the SUT's Radar profile, Transmit profile and IR/Visual signature together. "
+            "'Custom' = those three were chosen individually."
+        )
+        self._sut_platform_combo.currentTextChanged.connect(self._on_sut_platform_selected)
+        for combo in (self._sut_rcs_combo, self._sut_radar_combo, self._sut_eoir_combo):
+            combo.currentTextChanged.connect(self._sync_sut_platform_combo)
         refresh_aircraft_btn = QPushButton("Refresh")
         refresh_aircraft_btn.setToolTip("Re-scan FG_ROOT and the custom aircraft folder for installed aircraft.")
         refresh_aircraft_btn.clicked.connect(self.refresh_aircraft_requested)
@@ -175,6 +196,8 @@ class FlightGearLauncherPanel(QGroupBox):
         action_row.addWidget(QLabel("Aircraft:"))
         action_row.addWidget(self._aircraft_combo, stretch=1)
         action_row.addWidget(refresh_aircraft_btn)
+        action_row.addWidget(QLabel("SUT platform:"))
+        action_row.addWidget(self._sut_platform_combo)
         action_row.addWidget(QLabel("Radar profile:"))
         action_row.addWidget(self._sut_rcs_combo)
         action_row.addWidget(QLabel("Transmit profile:"))
@@ -194,6 +217,7 @@ class FlightGearLauncherPanel(QGroupBox):
         layout.addLayout(terrasync_row)
         layout.addLayout(custom_aircraft_row)
         layout.addLayout(action_row)
+        self._sync_sut_platform_combo()
 
     # -- persisted field setters (called once at startup from AppSettingsStore) --
 
@@ -308,6 +332,37 @@ class FlightGearLauncherPanel(QGroupBox):
             )
             if self._sut_eoir_combo.count() > 0:
                 self._sut_eoir_combo.setCurrentIndex(0)
+
+    def _on_sut_platform_selected(self, platform_name: str) -> None:
+        """Applies a bundle to the three signature combos (each fires its
+        own *_changed signal, which persists it). "Custom" changes nothing.
+        The guard stops each combo's own re-sync from running mid-apply,
+        when only some of the three have changed yet; one sync at the end
+        settles the final state."""
+        preset = SUT_PLATFORM_PRESETS.get(platform_name)
+        if preset is None:
+            return
+        self._applying_sut_platform = True
+        try:
+            self.set_sut_rcs_preset(preset.rcs_preset_id)
+            self.set_sut_radar_preset(preset.radar_preset_id)
+            self.set_sut_eoir_signature(preset.eoir_signature_preset_id)
+        finally:
+            self._applying_sut_platform = False
+        self._sync_sut_platform_combo()
+
+    def _sync_sut_platform_combo(self, *_args) -> None:
+        """Shows the bundle matching the three combos' current values, or
+        "Custom" - with this combo's signals blocked so showing a name
+        never re-applies it."""
+        if self._applying_sut_platform:
+            return
+        name = match_sut_platform(
+            self._sut_rcs_combo.currentText(), self._sut_radar_combo.currentText(), self._sut_eoir_combo.currentText(),
+        )
+        self._sut_platform_combo.blockSignals(True)
+        self._sut_platform_combo.setCurrentText(name or _SUT_PLATFORM_CUSTOM)
+        self._sut_platform_combo.blockSignals(False)
 
     def auto_start_engine_enabled(self) -> bool:
         return self._auto_start_engine_checkbox.isChecked()
