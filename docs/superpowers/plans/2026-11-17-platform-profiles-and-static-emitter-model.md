@@ -139,7 +139,9 @@ for path in (bad_header, bad_ref, truncated, tmp_dir / "missing.ac"):
 # Case 5: the committed asset exists and is current (regenerating it is
 # byte-identical - the generator is deterministic).
 assert ASSET_PATH.is_file(), f"run `python -m fgcore.platform_models.generate_static_emitter` first: {ASSET_PATH}"
-assert ASSET_PATH.read_bytes() == out.read_bytes(), "committed asset is stale - regenerate it"
+# Line endings normalised: git on this machine may check the asset out
+# with CRLF (core.autocrlf), which FlightGear reads fine either way.
+assert ASSET_PATH.read_bytes().replace(b"\r\n", b"\n") == out.read_bytes(), "committed asset is stale - regenerate it"
 print("Case 5: committed asset matches the generator output: OK")
 
 print("ALL_CHECKS_PASSED")
