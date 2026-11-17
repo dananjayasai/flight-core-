@@ -121,16 +121,17 @@ class PlatformLibraryDialog(QDialog):
 
     def validation_errors(self) -> list[str]:
         """One message per placed kind whose model path ends in .ac but is
-        missing or not a structurally valid AC3D file. Other paths (e.g.
-        FG_ROOT-relative "Models/...xml") aren't checkable from here and
-        are left for FlightGear to resolve."""
+        missing or not a structurally valid AC3D file. Only absolute .ac
+        paths are checked; relative paths (e.g. "Models/...xml" or a
+        relative .ac) are FlightGear-relative, aren't checkable from here
+        and are left for FlightGear to resolve."""
         errors = []
         for kind in self._kinds:
             row = self._rows[kind]
             if "model_edit" not in row:
                 continue
             path = row["model_edit"].text().strip()
-            if not path.lower().endswith(".ac"):
+            if not path.lower().endswith(".ac") or not Path(path).is_absolute():
                 continue
             if not Path(path).is_file():
                 errors.append(f"{kind.display_name}: model file not found: {path}")

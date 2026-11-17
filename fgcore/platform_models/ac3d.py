@@ -113,7 +113,7 @@ def validate_ac_file(path) -> dict:
     vertex line that isn't three numbers, a surface referencing a vertex
     or material that doesn't exist, or a file with no vertices at all."""
     try:
-        lines = Path(path).read_text(encoding="ascii").splitlines()
+        lines = Path(path).read_text(encoding="latin-1").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise AcFormatError(f"could not read file: {exc}") from exc
     if not lines or not lines[0].startswith("AC3D"):

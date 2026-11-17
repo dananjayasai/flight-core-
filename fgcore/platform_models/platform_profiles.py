@@ -57,12 +57,16 @@ class PlatformProfileStore:
         self._conn = database.connect(db_path)
 
     def get(self, kind: MarkerKind) -> PlatformProfile:
-        """The saved profile for this kind, or its default if none saved."""
+        """The saved profile for this kind, or its default if none saved.
+        A row still marked is_default takes the CURRENT default model path
+        rather than the stored one (the bundled Static model's path is
+        absolute, so a project folder that moved since saving would
+        otherwise leave a dead path); the presets always come from the row."""
         for row in database.list_model_assignments(self._conn):
             if row["kind"] == kind.value:
                 return PlatformProfile(
                     kind=kind,
-                    model_path=row["model_path"],
+                    model_path=default_profile(kind).model_path if row["is_default"] else row["model_path"],
                     radar_preset_id=row["radar_preset_id"],
                     eoir_preset_id=row["eoir_preset_id"],
                 )
