@@ -241,6 +241,20 @@ def _airborne_emitter_path(slot: int, field: str) -> str:
     return f"{_AIRBORNE_EMITTER_BASE_PATH}[{slot}]/{field}"
 
 
+# Placed objects - fixed-position FlightGear models for Static/Marine/Ship
+# emitters (see flightcore_emitters.nas's flightcore_init_placed_pool).
+# One pool per kind key ("static"/"marine"/"ship" - fgcore.platform_models.
+# emitter_script.PLACED_KIND_KEYS), each this many slots. Must match the
+# Nasal script's FLIGHTCORE_PLACED_SLOTS_PER_KIND; raising it needs both
+# changed together plus a re-install + FlightGear restart, the same rule as
+# AIRBORNE_EMITTER_SLOT_COUNT above.
+PLACED_OBJECT_SLOTS_PER_KIND = 8
+
+
+def _placed_object_path(kind_key: str, slot: int, field: str) -> str:
+    return f"/ai/models/flightcore-placed-{kind_key}[{slot}]/{field}"
+
+
 # Fuel/weather - core FlightGear properties, not aircraft- or
 # autopilot-specific like the KAP140/generic-lock paths above, so these are
 # far more portable across different aircraft than most of this file.
@@ -627,6 +641,41 @@ class AutopilotController(QObject):
             client.set(_airborne_emitter_path(slot, "position/longitude-deg"), 0.0)
             client.set(_airborne_emitter_path(slot, "active"), "0")
         self._submit(action, f"airborne_emitter_clear:{slot}")
+
+    # -- placed objects (Static/Marine/Ship emitters) ------------------------
+
+    def set_placed_object(self, kind_key: str, slot: int, lat_deg: float, lon_deg: float, heading_deg: float) -> None:
+        """Places one fixed-position model (pool kind_key, slot
+        0..PLACED_OBJECT_SLOTS_PER_KIND-1) at lat/lon, rotated to
+        heading_deg - a one-shot push, not a stream: placed objects don't
+        move, so unlike set_airborne_emitter_position there's no per-tick
+        memo/diffing. Ground elevation is not sent at all - the Nasal
+        script resolves it from FlightGear's own terrain (see its
+        flightcore_placed_ground_tick). Position and heading go out before
+        "active" so the object never shows at a stale spot. A no-op set of
+        property writes if the script (or that kind's pool, for a kind
+        with no model path) isn't installed, same as every other emitter
+        command.
+
+        Submitted under one label per slot, shared with
+        clear_placed_object, so a set and a clear for the same slot queued
+        before the worker gets to them coalesce to whichever came last."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(_placed_object_path(kind_key, slot, "position/latitude-deg"), lat_deg)
+            client.set(_placed_object_path(kind_key, slot, "position/longitude-deg"), lon_deg)
+            client.set(_placed_object_path(kind_key, slot, "orientation/true-heading-deg"), heading_deg)
+            client.set(_placed_object_path(kind_key, slot, "active"), "1")
+        self._submit(action, f"placed_object:{kind_key}:{slot}")
+
+    def clear_placed_object(self, kind_key: str, slot: int) -> None:
+        """Parks a placed-object slot back at 0,0 (mid-ocean, out of sight -
+        the same parking clear_airborne_emitter uses) and marks it
+        inactive, freeing it for the next marker of that kind."""
+        def action(client: TelnetPropertyClient) -> None:
+            client.set(_placed_object_path(kind_key, slot, "position/latitude-deg"), 0.0)
+            client.set(_placed_object_path(kind_key, slot, "position/longitude-deg"), 0.0)
+            client.set(_placed_object_path(kind_key, slot, "active"), "0")
+        self._submit(action, f"placed_object:{kind_key}:{slot}")
 
     def view_airborne_emitter(self, slot: int) -> None:
         """Switches FlightGear's active view to a chase view of airborne
