@@ -613,7 +613,8 @@ class EmittersPanel(QWidget):
         install_btn.setToolTip(
             "One-time step: copies fgcore/protocol/flightcore_emitters.nas (with the model path "
             r"below baked in) into <FlightGear home>\Nasal\ so airborne emitters can be "
-            "live-controlled. Restart FlightGear afterward if it's already installed."
+            "live-controlled and Static/Marine/Ship emitters show their Platform Library models. "
+            "Restart FlightGear afterward if it's already installed."
         )
         install_btn.clicked.connect(self.install_script_requested)
 

@@ -651,8 +651,10 @@ class AutopilotController(QObject):
         move, so unlike set_airborne_emitter_position there's no per-tick
         memo/diffing. Ground elevation is not sent at all - the Nasal
         script resolves it from FlightGear's own terrain (see its
-        flightcore_placed_ground_tick). Position and heading go out before
-        "active" so the object never shows at a stale spot. A no-op set of
+        flightcore_placed_ground_tick), so a newly placed or reused slot may
+        show at its previous elevation for up to about a second. "active"
+        is a bookkeeping flag only - the Nasal placed slots never read it;
+        visibility is purely the lat/lon (0,0 = parked). A no-op set of
         property writes if the script (or that kind's pool, for a kind
         with no model path) isn't installed, same as every other emitter
         command.

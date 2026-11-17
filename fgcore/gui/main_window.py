@@ -73,6 +73,7 @@ from fgcore.gui.widgets.environment_panel import EnvironmentPanel
 from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
 from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.widgets.logging_panel import LoggingPanel
+from fgcore.gui.widgets.platform_library_dialog import PlatformLibraryDialog
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
@@ -105,10 +106,9 @@ from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
-from fgcore.gui.widgets.platform_library_dialog import PlatformLibraryDialog
-from fgcore.platform_models.emitter_script import render_emitter_script
-from fgcore.platform_models.platform_profiles import PlatformProfileStore
 from fgcore.los.rwr import check_rwr_detection
+from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
+from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -277,6 +277,16 @@ _EMITTER_SCRIPT_CHECK_PATH = "/ai/models/flightcore-emitter[0]/active"
 # otherwise silently never render, indistinguishable from the script
 # being missing entirely without this separate check.
 _EMITTER_SCRIPT_SLOT_COUNT_PATH = "/sim/flightcore/script-slot-count"
+# Written by flightcore_report_placed_config() in the script: how many
+# placed-object slots per kind the installed copy has, and which model
+# path it was templated with for each kind. A copy that predates placed
+# objects never writes them (the slots-per-kind reply won't parse), and a
+# path that differs from the current Platform Profile means the model
+# changed since the last install - both need a reinstall + FlightGear
+# restart, and neither is otherwise visible (a placed object just never
+# appears, or appears with the old model).
+_EMITTER_SCRIPT_PLACED_SLOTS_PATH = "/sim/flightcore/placed-slots-per-kind"
+_EMITTER_SCRIPT_PLACED_PATH_FMT = "/sim/flightcore/placed-model-path/{key}"
 # "Auto Start Engine(s)" (flightgear_launcher_panel.py) is launch-args-only
 # (--prop:/sim/presets/running=true) - a best-effort preset FlightGear's
 # own aircraft-specific Nasal startup logic may or may not honor, with no
@@ -312,11 +322,8 @@ _REPLAY_RESERVED_SLOT_COUNT = len(_REPLAY_EMITTER_GHOST_SLOTS) + 1
 # Emitter kinds shown in FlightGear as fixed "placed objects", mapped to
 # their pool key in flightcore_emitters.nas / AutopilotController.
 # set_placed_object (fgcore.platform_models.emitter_script.PLACED_KIND_KEYS).
-_PLACED_KIND_KEYS_BY_MARKER_KIND = {
-    MarkerKind.EMITTER_STATIC: "static",
-    MarkerKind.EMITTER_MARINE: "marine",
-    MarkerKind.EMITTER_SHIP: "ship",
-}
+# PLACED_KINDS and PLACED_KIND_KEYS are in the same order (static/marine/ship).
+_PLACED_KIND_KEYS_BY_MARKER_KIND = dict(zip(PLACED_KINDS, PLACED_KIND_KEYS))
 # Sentinel key for the main aircraft's own replay ghost in the unified
 # _replay_ghost_slots/_replay_active_ghosts maps (see _push_replay_ghost/
 # _deactivate_replay_ghosts) - distinct from any real marker_id (an int),
@@ -1199,9 +1206,6 @@ class MainWindow(QMainWindow):
         # _assign_placed_slot): marker_id -> (pool key, slot index). Each
         # kind has its own pool of PLACED_OBJECT_SLOTS_PER_KIND slots.
         self._placed_slot_by_marker_id: dict[int, tuple[str, int]] = {}
-        # Slots freed while disconnected - FlightGear still shows them, so
-        # _on_autopilot_connected parks any not reused by then.
-        self._placed_slots_pending_clear: set[tuple[str, int]] = set()
         # The fast/experimental UDP emitter-position feed (see
         # fgcore/network/udp_emitter_feed.py's own module docstring),
         # created on connect only when "Enable fast emitter position feed"
@@ -2803,16 +2807,19 @@ class MainWindow(QMainWindow):
                 roll_deg=state.get("bank_deg", 0.0), pitch_deg=state.get("pitch_deg", 0.0),
             )
         # Same resync for placed objects (Static/Marine/Ship): push every
-        # assigned marker's placement, and park any slot freed while
-        # disconnected that nothing has reused since - FlightGear would
-        # otherwise keep showing a removed emitter's model.
+        # assigned marker's placement, then park every slot (of every
+        # kind's pool) that no marker currently owns. Parking by what is
+        # actually in use, not by a remembered "pending" set, also covers
+        # a clear lost on a dead link and stale objects left in a
+        # still-running FlightGear after a FlightCore restart.
         for marker in self._marker_store.load_all():
             if marker.id in self._placed_slot_by_marker_id:
                 self._push_placed_object(marker)
         in_use = set(self._placed_slot_by_marker_id.values())
-        for kind_key, slot in sorted(self._placed_slots_pending_clear - in_use):
-            self._autopilot.clear_placed_object(kind_key, slot)
-        self._placed_slots_pending_clear.clear()
+        for kind_key in PLACED_KIND_KEYS:
+            for slot in range(PLACED_OBJECT_SLOTS_PER_KIND):
+                if (kind_key, slot) not in in_use:
+                    self._autopilot.clear_placed_object(kind_key, slot)
         # Same resync, for session replay's ghosts: none of them appear in
         # self._airborne_emitter_state, so the resync loop above never
         # touches any of them - left wanting to be shown (or wanting to be
@@ -2864,6 +2871,10 @@ class MainWindow(QMainWindow):
         # of it only being discovered when an emitter doesn't show up.
         self._autopilot.get_property(_EMITTER_SCRIPT_CHECK_PATH)
         self._autopilot.get_property(_EMITTER_SCRIPT_SLOT_COUNT_PATH)
+        self._placed_script_reports_slots = None
+        self._autopilot.get_property(_EMITTER_SCRIPT_PLACED_SLOTS_PATH)
+        for key in PLACED_KIND_KEYS:
+            self._autopilot.get_property(_EMITTER_SCRIPT_PLACED_PATH_FMT.format(key=key))
 
         if self._pending_engine_start_check:
             self._pending_engine_start_check = False
@@ -2936,6 +2947,13 @@ class MainWindow(QMainWindow):
         if path == _EMITTER_SCRIPT_SLOT_COUNT_PATH:
             self._on_emitter_script_slot_count_result(value)
             return
+        if path == _EMITTER_SCRIPT_PLACED_SLOTS_PATH:
+            self._on_emitter_script_placed_slots_result(value)
+            return
+        for key in PLACED_KIND_KEYS:
+            if path == _EMITTER_SCRIPT_PLACED_PATH_FMT.format(key=key):
+                self._on_emitter_script_placed_path_result(key, value)
+                return
         if path == _ENGINE_RUNNING_CHECK_PATH:
             self._on_engine_start_check_result(value)
             return
@@ -3000,6 +3018,53 @@ class MainWindow(QMainWindow):
                 f"this version needs {AIRBORNE_EMITTER_SLOT_COUNT}) - emitters beyond slot "
                 f"{installed_slot_count} won't appear in FlightGear. See Emitters panel -> "
                 "Install Emitter Control Script again (then restart FlightGear).",
+                15000,
+            )
+
+    def _on_emitter_script_placed_slots_result(self, value: str) -> None:
+        """See _EMITTER_SCRIPT_PLACED_SLOTS_PATH's own comment - warns when
+        the installed script doesn't report any placed-object slots (the
+        reply doesn't parse as an int), i.e. it predates Static/Marine/
+        Ship models. Records the outcome so the per-kind path replies,
+        which the telnet link delivers after this one, only compare paths
+        against a script that reports them at all."""
+        try:
+            int(float(value.strip()))
+            self._placed_script_reports_slots = True
+            return
+        except ValueError:
+            self._placed_script_reports_slots = False
+        self.statusBar().showMessage(
+            "Installed emitter script predates placed objects - Static/Marine/Ship models won't appear "
+            "in FlightGear. See Emitters panel -> Install Emitter Control Script again (then restart "
+            "FlightGear).",
+            15000,
+        )
+
+    def _installed_placed_model_path(self, key: str) -> str:
+        """The model path the install step would template for this pool
+        key right now (its Platform Profile's model_path), normalised the
+        way render_emitter_script writes it (backslashes become slashes)
+        so it compares equal to what the script reports back."""
+        kind = next(k for k, v in _PLACED_KIND_KEYS_BY_MARKER_KIND.items() if v == key)
+        return self._platform_profile_store.get(kind).model_path.replace("\\", "/")
+
+    def _on_emitter_script_placed_path_result(self, key: str, value: str) -> None:
+        """Compares the model path the installed script reports for this
+        pool key with the one the Platform Library would install now, and
+        warns on a mismatch (the model changed since the last install). A
+        reply for a script that predates placed objects (no such property)
+        is skipped - _on_emitter_script_placed_slots_result already warns
+        about that."""
+        if self._placed_script_reports_slots is not True:
+            return
+        reported = value.strip().strip('"')
+        expected = self._installed_placed_model_path(key)
+        if reported != expected:
+            self.statusBar().showMessage(
+                f"The {key} model in the installed emitter script ('{reported or 'none'}') differs from the "
+                f"Platform Library's ('{expected or 'none'}') - reinstall the script (Emitters panel -> "
+                "Install Emitter Control Script) and restart FlightGear to see the change.",
                 15000,
             )
 
@@ -3592,10 +3657,11 @@ class MainWindow(QMainWindow):
     def _on_marker_remove_requested(self, marker_id: int) -> None:
         """Right-click a marker on the map, choose "Remove" - see
         MapView.contextMenuEvent's marker hit-test. Handles plain markers
-        (waypoints/destinations/static/marine/ship emitters - just a DB
-        delete) and airborne emitters specifically (also frees its
-        FlightGear slot and closes its live control dialog, if open, so
-        nothing keeps pointing at a marker that no longer exists).
+        (waypoints/destinations - just a DB delete), static/marine/ship
+        emitters (also free their FlightGear placed-object slot) and
+        airborne emitters specifically (also frees its FlightGear slot
+        and closes its live control dialog, if open, so nothing keeps
+        pointing at a marker that no longer exists).
 
         Also clears the Fly To target line/state if the removed marker was
         the active target, or drops it from the queue if it was merely
@@ -3779,7 +3845,6 @@ class MainWindow(QMainWindow):
             )
             return
         self._placed_slot_by_marker_id[marker.id] = (kind_key, free_slot)
-        self._placed_slots_pending_clear.discard((kind_key, free_slot))
         self._push_placed_object(marker)
 
     def _push_placed_object(self, marker: MapMarker) -> None:
@@ -3793,15 +3858,14 @@ class MainWindow(QMainWindow):
         self._autopilot.set_placed_object(kind_key, slot, marker.lat, marker.lon, marker.facing_deg or 0.0)
 
     def _release_placed_slot(self, marker_id: int) -> None:
-        """Frees a removed marker's slot: parks it in FlightGear now, or -
-        while disconnected - remembers it so the next connect parks it."""
+        """Frees a removed marker's slot and parks it in FlightGear now if
+        connected; while disconnected, the next connect parks every slot
+        no marker owns (see _on_autopilot_connected)."""
         entry = self._placed_slot_by_marker_id.pop(marker_id, None)
         if entry is None:
             return
         if self._autopilot is not None:
             self._autopilot.clear_placed_object(*entry)
-        else:
-            self._placed_slots_pending_clear.add(entry)
 
     def _register_airborne_emitter(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
@@ -5532,6 +5596,17 @@ class MainWindow(QMainWindow):
             kind_key: self._platform_profile_store.get(kind).model_path
             for kind, kind_key in _PLACED_KIND_KEYS_BY_MARKER_KIND.items()
         }
+        # An absolute .ac that no longer exists (moved project folder,
+        # deleted file) would be templated in silently and just never show
+        # in FlightGear, so say so; the install still proceeds.
+        for kind, kind_key in _PLACED_KIND_KEYS_BY_MARKER_KIND.items():
+            model_path = placed_model_paths[kind_key]
+            if model_path.lower().endswith(".ac") and Path(model_path).is_absolute() and not Path(model_path).exists():
+                QMessageBox.warning(
+                    self, "Install Emitter Control Script",
+                    f"The {kind.display_name} model file doesn't exist:\n{model_path}\n\n"
+                    "It is installed anyway, but FlightGear won't be able to show it.",
+                )
         try:
             content = render_emitter_script(
                 source.read_text(encoding="utf-8"), self._settings_store.get_emitter_model_path(), placed_model_paths,

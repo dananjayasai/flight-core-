@@ -501,6 +501,21 @@ var flightcore_init_placed_pool = func(kind_key, model_path) {
     }
 };
 
+# Publishes what this installed copy was built with, under /sim/flightcore,
+# so FlightCore can tell on connect (MainWindow._on_emitter_script_placed_
+# slots_result / _on_emitter_script_placed_path_result) that the script
+# predates placed objects (placed-slots-per-kind never appears) or that a
+# model changed since the last install (placed-model-path/<key> differs
+# from the Platform Profile). Each path is written even when "" so
+# "installed with no model" differs from "old script".
+var flightcore_report_placed_config = func {
+    var flightcore_node = props.globals.getNode("sim/flightcore", 1);
+    flightcore_node.getNode("placed-slots-per-kind", 1).setIntValue(FLIGHTCORE_PLACED_SLOTS_PER_KIND);
+    flightcore_node.getNode("placed-model-path/static", 1).setValue(FLIGHTCORE_PLACED_MODEL_PATH_STATIC);
+    flightcore_node.getNode("placed-model-path/marine", 1).setValue(FLIGHTCORE_PLACED_MODEL_PATH_MARINE);
+    flightcore_node.getNode("placed-model-path/ship", 1).setValue(FLIGHTCORE_PLACED_MODEL_PATH_SHIP);
+};
+
 # Once a second: for every placed slot whose lat/lon changed since its
 # elevation was last resolved, asks FlightGear's own terrain for the
 # ground height there (geo.elevation, metres, from the loaded scenery) and
@@ -531,6 +546,7 @@ var flightcore_placed_ground_tick = func {
 
 flightcore_init_emitters();
 flightcore_emitter_interp_tick();
+flightcore_report_placed_config();
 flightcore_init_placed_pool("static", FLIGHTCORE_PLACED_MODEL_PATH_STATIC);
 flightcore_init_placed_pool("marine", FLIGHTCORE_PLACED_MODEL_PATH_MARINE);
 flightcore_init_placed_pool("ship", FLIGHTCORE_PLACED_MODEL_PATH_SHIP);
