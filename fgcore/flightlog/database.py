@@ -228,6 +228,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ):
         if rf_column not in marker_columns:
             conn.execute(f"ALTER TABLE map_markers ADD COLUMN {rf_column} REAL")
+    # radar_preset_id/eoir_preset_id on model_assignments: turns each
+    # per-kind row into a Platform Profile - that kind's default radar
+    # (fgcore.los.radar_presets) and EOIR sensor (fgcore.los.eoir_presets)
+    # preset, pre-filled into AddEmitterDialog when an emitter of that kind
+    # is placed. NULL = no default (the dialog's own "None" choice). See
+    # docs/superpowers/specs/2026-11-17-platform-profiles-and-static-
+    # emitter-model-design.md.
+    profile_columns = {row[1] for row in conn.execute("PRAGMA table_info(model_assignments)")}
+    for profile_column in ("radar_preset_id", "eoir_preset_id"):
+        if profile_column not in profile_columns:
+            conn.execute(f"ALTER TABLE model_assignments ADD COLUMN {profile_column} TEXT")
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -474,16 +485,21 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def upsert_model_assignment(
-    conn: sqlite3.Connection, kind: str, model_path: str, scale: float, is_default: bool
+    conn: sqlite3.Connection, kind: str, model_path: str, scale: float, is_default: bool,
+    radar_preset_id: str | None = None, eoir_preset_id: str | None = None,
 ) -> None:
     """Inserts a new model_assignments row, or updates the existing one for
     this kind - a kind always has at most one row (PRIMARY KEY), so this
-    is the only write path callers need (no separate insert/update)."""
+    is the only write path callers need (no separate insert/update).
+    radar_preset_id/eoir_preset_id are that kind's Platform Profile preset
+    defaults (see _migrate's comment on these two columns)."""
     conn.execute(
-        "INSERT INTO model_assignments (kind, model_path, scale, is_default) VALUES (?, ?, ?, ?) "
+        "INSERT INTO model_assignments (kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(kind) DO UPDATE SET model_path = excluded.model_path, "
-        "scale = excluded.scale, is_default = excluded.is_default",
-        (kind, model_path, scale, int(is_default)),
+        "scale = excluded.scale, is_default = excluded.is_default, "
+        "radar_preset_id = excluded.radar_preset_id, eoir_preset_id = excluded.eoir_preset_id",
+        (kind, model_path, scale, int(is_default), radar_preset_id, eoir_preset_id),
     )
     conn.commit()
 
@@ -496,7 +512,8 @@ def delete_model_assignment(conn: sqlite3.Connection, kind: str) -> None:
 def list_model_assignments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
-        "SELECT kind, model_path, scale, is_default FROM model_assignments ORDER BY kind"
+        "SELECT kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id "
+        "FROM model_assignments ORDER BY kind"
     ).fetchall()
 
 
