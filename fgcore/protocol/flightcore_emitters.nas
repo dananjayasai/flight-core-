@@ -1,4 +1,4 @@
-# FlightCore airborne emitter control script.
+# FlightCore emitter control script (airborne emitters + placed Static/Marine/Ship objects).
 #
 # Install: copy this file into FlightGear's per-user settings directory,
 # in a "Nasal" subfolder:
@@ -116,6 +116,28 @@ var flightcore_emitter_slots = [];
 # runtime, only which position/orientation properties drive it.
 var FLIGHTCORE_EMITTER_SLOT_COUNT = 32;
 var FLIGHTCORE_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml";
+
+# Placed objects - fixed-position models for Static/Marine/Ship emitters,
+# which (unlike airborne emitters above) never move once placed, so they
+# get a much simpler mechanism: no per-frame interpolation, position set
+# once over telnet by AutopilotController.set_placed_object, and ground
+# elevation resolved here in Nasal (flightcore_placed_ground_tick below)
+# since FlightCore itself doesn't know terrain height at every point.
+#
+# One pool of FLIGHTCORE_PLACED_SLOTS_PER_KIND slots per kind, because a
+# /models/model[n] entry's model file is fixed once loaded (same
+# constraint as FLIGHTCORE_EMITTER_MODEL_PATH above) - every slot in a
+# pool shows that kind's model. An empty path ("") skips creating that
+# kind's pool entirely (the kind stays map-only, FlightCore's behavior
+# before placed objects existed). All three paths are written in by
+# "Install Emitter Control Script" (fgcore/platform_models/
+# emitter_script.py's render_emitter_script) from the Platform Library
+# dialog's per-kind model choices. FLIGHTCORE_PLACED_SLOTS_PER_KIND must
+# match fgcore/autopilot/controller.py's PLACED_OBJECT_SLOTS_PER_KIND.
+var FLIGHTCORE_PLACED_SLOTS_PER_KIND = 8;
+var FLIGHTCORE_PLACED_MODEL_PATH_STATIC = "";
+var FLIGHTCORE_PLACED_MODEL_PATH_MARINE = "";
+var FLIGHTCORE_PLACED_MODEL_PATH_SHIP = "";
 
 # Chase view target - see flightcore_emitter_view.xml's own header
 # comment for the full picture (view number, config loading, why
@@ -427,5 +449,89 @@ var flightcore_emitter_interp_tick = func {
     settimer(flightcore_emitter_interp_tick, 0);
 };
 
+# Every placed-object slot across all pools, each a hash of the property
+# nodes the ground tick reads/writes - cached once here, never re-resolved
+# by path later (same frame-time rule as flightcore_emitter_slots above).
+var flightcore_placed_slots = [];
+
+# Creates kind_key's pool: FLIGHTCORE_PLACED_SLOTS_PER_KIND slots under
+# /ai/models/flightcore-placed-<kind_key>[n], each parked inactive at 0,0
+# (mid-ocean) and each driving its own /models/model[m] placement of
+# model_path through the same *-deg-prop indirection airborne slots use.
+# elevation-ft-prop points at this script's own ground-elevation-ft node
+# (filled in by flightcore_placed_ground_tick), not at anything FlightCore
+# writes. Does nothing for an empty model_path.
+var flightcore_init_placed_pool = func(kind_key, model_path) {
+    if (model_path == "") return;
+    var models_node = props.globals.getNode("models", 1);
+    for (var i = 0; i < FLIGHTCORE_PLACED_SLOTS_PER_KIND; i += 1) {
+        var ai_node = props.globals.getNode("ai/models", 1).getChild("flightcore-placed-" ~ kind_key, i, 1);
+        ai_node.getNode("active", 1).setBoolValue(0);
+        var lat_node = ai_node.getNode("position/latitude-deg", 1);
+        var lon_node = ai_node.getNode("position/longitude-deg", 1);
+        var elev_node = ai_node.getNode("position/ground-elevation-ft", 1);
+        var hdg_node = ai_node.getNode("orientation/true-heading-deg", 1);
+        lat_node.setDoubleValue(0);
+        lon_node.setDoubleValue(0);
+        elev_node.setDoubleValue(0);
+        hdg_node.setDoubleValue(0);
+        append(flightcore_placed_slots, {
+            lat: lat_node,
+            lon: lon_node,
+            elev: elev_node,
+            resolved_lat: nil,
+            resolved_lon: nil,
+        });
+
+        # Next free /models/model[n] - same search as flightcore_init_emitters.
+        var n = 0;
+        while (models_node.getChild("model", n, 0) != nil) {
+            n += 1;
+        }
+        var model_node = models_node.getChild("model", n, 1);
+        model_node.getNode("path", 1).setValue(model_path);
+        model_node.getNode("latitude-deg-prop", 1).setValue(lat_node.getPath());
+        model_node.getNode("longitude-deg-prop", 1).setValue(lon_node.getPath());
+        model_node.getNode("elevation-ft-prop", 1).setValue(elev_node.getPath());
+        model_node.getNode("heading-deg-prop", 1).setValue(hdg_node.getPath());
+        # Same create-then-remove "load" trigger flightcore_init_emitters
+        # uses - without it FlightGear's model manager never instantiates
+        # the model (see that function's own comment).
+        model_node.getNode("load", 1).remove();
+    }
+};
+
+# Once a second: for every placed slot whose lat/lon changed since its
+# elevation was last resolved, asks FlightGear's own terrain for the
+# ground height there (geo.elevation, metres, from the loaded scenery) and
+# writes it (in feet) to the node the model's elevation-ft-prop reads - so
+# the model sits on the real ground with no terrain data on FlightCore's
+# side. geo.elevation returns nil while that area's scenery isn't loaded
+# yet; the slot is simply retried on the next tick until it is. A parked
+# slot (0,0) is skipped and forgets its resolution, so being re-placed
+# later always re-resolves.
+var flightcore_placed_ground_tick = func {
+    foreach (var slot; flightcore_placed_slots) {
+        var lat = slot.lat.getValue() or 0;
+        var lon = slot.lon.getValue() or 0;
+        if (lat == 0 and lon == 0) {
+            slot.resolved_lat = nil;
+            slot.resolved_lon = nil;
+            continue;
+        }
+        if (slot.resolved_lat == lat and slot.resolved_lon == lon) continue;
+        var elev_m = geo.elevation(lat, lon);
+        if (elev_m == nil) continue;
+        slot.elev.setDoubleValue(elev_m * M2FT);
+        slot.resolved_lat = lat;
+        slot.resolved_lon = lon;
+    }
+    settimer(flightcore_placed_ground_tick, 1.0);
+};
+
 flightcore_init_emitters();
 flightcore_emitter_interp_tick();
+flightcore_init_placed_pool("static", FLIGHTCORE_PLACED_MODEL_PATH_STATIC);
+flightcore_init_placed_pool("marine", FLIGHTCORE_PLACED_MODEL_PATH_MARINE);
+flightcore_init_placed_pool("ship", FLIGHTCORE_PLACED_MODEL_PATH_SHIP);
+flightcore_placed_ground_tick();
