@@ -3,7 +3,6 @@ import json
 import logging
 import math
 import os
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +40,7 @@ from fgcore.autopilot.controller import (
     HEADING_LOCK_PATH,
     HEADING_MODES,
     ILS_APPROACH_DECISION_HEIGHT_AGL_FT,
+    PLACED_OBJECT_SLOTS_PER_KIND,
     ROUTE_MANAGER_CRUISE_ALTITUDE_PATH,
     ROUTE_MANAGER_CRUISE_SPEED_PATH,
     ROUTE_MANAGER_DEPARTURE_AIRPORT_PATH,
@@ -105,6 +105,9 @@ from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
+from fgcore.gui.widgets.platform_library_dialog import PlatformLibraryDialog
+from fgcore.platform_models.emitter_script import render_emitter_script
+from fgcore.platform_models.platform_profiles import PlatformProfileStore
 from fgcore.los.rwr import check_rwr_detection
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
@@ -305,6 +308,15 @@ _REPLAY_GHOST_SLOT = AIRBORNE_EMITTER_SLOT_COUNT - 1
 _REPLAY_EMITTER_GHOST_SLOT_COUNT = 7
 _REPLAY_EMITTER_GHOST_SLOTS = list(range(_REPLAY_GHOST_SLOT - _REPLAY_EMITTER_GHOST_SLOT_COUNT, _REPLAY_GHOST_SLOT))
 _REPLAY_RESERVED_SLOT_COUNT = len(_REPLAY_EMITTER_GHOST_SLOTS) + 1
+
+# Emitter kinds shown in FlightGear as fixed "placed objects", mapped to
+# their pool key in flightcore_emitters.nas / AutopilotController.
+# set_placed_object (fgcore.platform_models.emitter_script.PLACED_KIND_KEYS).
+_PLACED_KIND_KEYS_BY_MARKER_KIND = {
+    MarkerKind.EMITTER_STATIC: "static",
+    MarkerKind.EMITTER_MARINE: "marine",
+    MarkerKind.EMITTER_SHIP: "ship",
+}
 # Sentinel key for the main aircraft's own replay ghost in the unified
 # _replay_ghost_slots/_replay_active_ghosts maps (see _push_replay_ghost/
 # _deactivate_replay_ghosts) - distinct from any real marker_id (an int),
@@ -1183,6 +1195,13 @@ class MainWindow(QMainWindow):
         # currently owns a slot is whichever is most likely still relevant,
         # matching that same known limitation rather than a new one.
         self._airborne_slot_to_marker_id: dict[int, int] = {}
+        # Placed-object slots (Static/Marine/Ship in FlightGear - see
+        # _assign_placed_slot): marker_id -> (pool key, slot index). Each
+        # kind has its own pool of PLACED_OBJECT_SLOTS_PER_KIND slots.
+        self._placed_slot_by_marker_id: dict[int, tuple[str, int]] = {}
+        # Slots freed while disconnected - FlightGear still shows them, so
+        # _on_autopilot_connected parks any not reused by then.
+        self._placed_slots_pending_clear: set[tuple[str, int]] = set()
         # The fast/experimental UDP emitter-position feed (see
         # fgcore/network/udp_emitter_feed.py's own module docstring),
         # created on connect only when "Enable fast emitter position feed"
@@ -1387,6 +1406,9 @@ class MainWindow(QMainWindow):
 
         self._marker_store = MarkerStore(DB_PATH)
         self._background_store = MapBackgroundStore(DB_PATH)
+        # Per-kind Platform Profiles (3D model + default radar/EOIR preset) -
+        # see fgcore/platform_models/platform_profiles.py.
+        self._platform_profile_store = PlatformProfileStore(DB_PATH)
         # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
         # always shown on the map alongside whatever the user has placed -
         # loaded once here rather than re-reading the CSV on every
@@ -1504,6 +1526,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.emitter_chase_view_enabled_changed.connect(self._on_emitter_chase_view_enabled_changed)
         self._emitters_panel.emitter_feed_enabled_changed.connect(self._on_emitter_feed_enabled_changed)
         self._emitters_panel.install_script_requested.connect(self._on_install_emitter_script_requested)
+        self._emitters_panel.platform_library_requested.connect(self._on_platform_library_requested)
         self._emitters_panel.airborne_emitter_edited.connect(self._on_airborne_emitter_edited)
         self._emitters_panel.airborne_route_set.connect(self._on_airborne_route_set)
         self._emitters_panel.airborne_route_start.connect(self._on_airborne_route_start)
@@ -1527,6 +1550,7 @@ class MainWindow(QMainWindow):
         # fresh on every right-click (see MapView.contextMenuEvent), so it
         # always reflects whichever airborne emitters currently exist.
         self._map_panel.set_route_waypoint_targets_provider(self._emitters_panel.airborne_emitter_names)
+        self._map_panel.set_platform_defaults_provider(self._platform_defaults_for_kind)
         self._map_panel.emitter_waypoint_context_requested.connect(self._emitters_panel.add_route_waypoint)
 
         self._patterns_panel.pattern_start_requested.connect(self._on_pattern_start_requested)
@@ -2778,6 +2802,17 @@ class MainWindow(QMainWindow):
                 state["slot"], state["lat"], state["lon"], state["altitude_ft"], state["heading_deg"],
                 roll_deg=state.get("bank_deg", 0.0), pitch_deg=state.get("pitch_deg", 0.0),
             )
+        # Same resync for placed objects (Static/Marine/Ship): push every
+        # assigned marker's placement, and park any slot freed while
+        # disconnected that nothing has reused since - FlightGear would
+        # otherwise keep showing a removed emitter's model.
+        for marker in self._marker_store.load_all():
+            if marker.id in self._placed_slot_by_marker_id:
+                self._push_placed_object(marker)
+        in_use = set(self._placed_slot_by_marker_id.values())
+        for kind_key, slot in sorted(self._placed_slots_pending_clear - in_use):
+            self._autopilot.clear_placed_object(kind_key, slot)
+        self._placed_slots_pending_clear.clear()
         # Same resync, for session replay's ghosts: none of them appear in
         # self._airborne_emitter_state, so the resync loop above never
         # touches any of them - left wanting to be shown (or wanting to be
@@ -3620,6 +3655,7 @@ class MainWindow(QMainWindow):
             # _airborne_slot_to_marker_id comment).
             if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
                 del self._airborne_slot_to_marker_id[state["slot"]]
+        self._release_placed_slot(marker_id)
         self._az_el_masks.pop(marker_id, None)
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
@@ -3711,7 +3747,61 @@ class MainWindow(QMainWindow):
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
+        self._assign_placed_slot(marker)
         self.emitter_marker_created.emit(kind)
+
+    def _platform_defaults_for_kind(self, kind: MarkerKind) -> tuple[str | None, str | None]:
+        """(radar_preset_id, eoir_preset_id) from this kind's Platform
+        Profile - MapPanel's provider for pre-filling AddEmitterDialog."""
+        profile = self._platform_profile_store.get(kind)
+        return profile.radar_preset_id, profile.eoir_preset_id
+
+    def _assign_placed_slot(self, marker: MapMarker) -> None:
+        """Gives a newly placed Static/Marine/Ship marker the lowest free
+        slot in its kind's FlightGear pool and pushes its placement (a
+        no-op for other kinds). Slots are assigned whether or not that
+        kind currently has a model installed - writes to a pool that
+        doesn't exist in FlightGear are harmless no-ops, and this way an
+        install + restart later needs no reassignment. With every slot
+        taken, the marker still works on the map and in every detection
+        calculation; it just has no FlightGear model, which the status bar
+        says."""
+        kind_key = _PLACED_KIND_KEYS_BY_MARKER_KIND.get(marker.kind)
+        if kind_key is None or marker.id is None:
+            return
+        used = {slot for key, slot in self._placed_slot_by_marker_id.values() if key == kind_key}
+        free_slot = next((s for s in range(PLACED_OBJECT_SLOTS_PER_KIND) if s not in used), None)
+        if free_slot is None:
+            self.statusBar().showMessage(
+                f"Note: more than {PLACED_OBJECT_SLOTS_PER_KIND} {marker.kind.display_name.lower()}s - "
+                f"'{marker.name}' is on the map but won't appear in FlightGear's 3D view",
+                8000,
+            )
+            return
+        self._placed_slot_by_marker_id[marker.id] = (kind_key, free_slot)
+        self._placed_slots_pending_clear.discard((kind_key, free_slot))
+        self._push_placed_object(marker)
+
+    def _push_placed_object(self, marker: MapMarker) -> None:
+        """Sends this marker's placement to its FlightGear slot, facing its
+        own facing_deg (0 = north if unset). Skipped while disconnected -
+        _on_autopilot_connected resends everything."""
+        entry = self._placed_slot_by_marker_id.get(marker.id)
+        if entry is None or self._autopilot is None:
+            return
+        kind_key, slot = entry
+        self._autopilot.set_placed_object(kind_key, slot, marker.lat, marker.lon, marker.facing_deg or 0.0)
+
+    def _release_placed_slot(self, marker_id: int) -> None:
+        """Frees a removed marker's slot: parks it in FlightGear now, or -
+        while disconnected - remembers it so the next connect parks it."""
+        entry = self._placed_slot_by_marker_id.pop(marker_id, None)
+        if entry is None:
+            return
+        if self._autopilot is not None:
+            self._autopilot.clear_placed_object(*entry)
+        else:
+            self._placed_slots_pending_clear.add(entry)
 
     def _register_airborne_emitter(
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
@@ -5430,29 +5520,27 @@ class MainWindow(QMainWindow):
         source = Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitters.nas"
         dest_dir = Path(fg_home) / "Nasal"
         dest = dest_dir / "flightcore_emitters.nas"
-        # The .nas script's FLIGHTCORE_EMITTER_MODEL_PATH constant isn't a
-        # live-settable telnet property (see that constant's own comment),
-        # so the only way to change it (e.g. to use a custom aircraft
-        # model for emitters) is templating the chosen path into the file
-        # at install time, same as this step already is a one-time
-        # "regenerate and reinstall" action for any other change to the
-        # script.
-        model_path = self._settings_store.get_emitter_model_path().replace('"', '\\"')
-        content = source.read_text(encoding="utf-8")
-        content, substitutions = re.subn(
-            r'var FLIGHTCORE_EMITTER_MODEL_PATH = "[^"]*";',
-            f'var FLIGHTCORE_EMITTER_MODEL_PATH = "{model_path}";',
-            content,
-        )
-        if substitutions != 1:
-            # Defensive - only reachable if flightcore_emitters.nas's own
-            # source is ever edited in a way that changes this line's
-            # exact shape without updating this regex to match. Fails
-            # loudly rather than silently installing the wrong model path.
+        # The script's model-path constants aren't live-settable telnet
+        # properties (a loaded FlightGear model's file is fixed - see the
+        # script's own comments), so they're templated in here at install
+        # time: Airborne's from the "Emitter model" setting, and each
+        # placed kind's (Static/Marine/Ship) from its Platform Profile ("" =
+        # that kind stays map-only). render_emitter_script refuses (raises)
+        # if the script's shape ever stops matching, rather than installing
+        # the wrong models.
+        placed_model_paths = {
+            kind_key: self._platform_profile_store.get(kind).model_path
+            for kind, kind_key in _PLACED_KIND_KEYS_BY_MARKER_KIND.items()
+        }
+        try:
+            content = render_emitter_script(
+                source.read_text(encoding="utf-8"), self._settings_store.get_emitter_model_path(), placed_model_paths,
+            )
+        except ValueError as exc:
             QMessageBox.critical(
                 self, "Install Emitter Control Script",
-                "Could not find the model-path line in flightcore_emitters.nas to customize - "
-                "installing was aborted rather than risk installing the wrong model.",
+                f"Could not customize flightcore_emitters.nas - installing was aborted rather than risk "
+                f"installing the wrong models:\n{exc}",
             )
             return
         try:
@@ -5493,8 +5581,36 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Install Emitter Control Script",
-            f"Installed to:\n{dest}\n(model: {self._settings_store.get_emitter_model_path()})\n\n"
-            f"Restart FlightGear if it's already running - it loads this on startup.{feed_note}",
+            f"Installed to:\n{dest}\n(airborne model: {self._settings_store.get_emitter_model_path()})\n"
+            + "".join(
+                f"({kind.display_name.lower()} model: {placed_model_paths[key] or 'none - map only'})\n"
+                for kind, key in _PLACED_KIND_KEYS_BY_MARKER_KIND.items()
+            )
+            + f"\nRestart FlightGear if it's already running - it loads this on startup.{feed_note}",
+        )
+
+    def _on_platform_library_requested(self) -> None:
+        dialog = self._build_platform_library_dialog()
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._apply_platform_library(dialog)
+
+    def _build_platform_library_dialog(self) -> PlatformLibraryDialog:
+        """Builds (but doesn't show) the dialog from the saved profiles -
+        split from .exec() so verify scripts can drive it without the
+        blocking modal loop, same as _build_manage_sessions_dialog."""
+        return PlatformLibraryDialog(self._platform_profile_store.list_profiles(), self)
+
+    def _apply_platform_library(self, dialog: PlatformLibraryDialog) -> None:
+        """Saves every edited profile. Preset defaults apply to the next
+        emitter placed; model changes need the script re-installed and
+        FlightGear restarted, which the status bar says."""
+        for profile in dialog.profiles():
+            self._platform_profile_store.save(profile)
+        self.statusBar().showMessage(
+            "Platform Library saved - for 3D model changes, click 'Install Emitter Control Script' "
+            "and restart FlightGear",
+            10000,
         )
 
     # -- FlightGear launch/stop -------------------------------------------------
@@ -6211,6 +6327,7 @@ class MainWindow(QMainWindow):
         # - closed explicitly here for hygiene, though process exit would
         # reclaim it either way.
         self._marker_store.close()
+        self._platform_profile_store.close()
         # See FlightGearLauncher.force_stop's own docstring for why it's
         # specifically that method (not the in-app Stop button's graceful
         # stop()) that belongs here: without it, closing this window would
