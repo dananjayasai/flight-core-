@@ -534,6 +534,7 @@ class EmittersPanel(QWidget):
     emitter_chase_view_enabled_changed = Signal(bool)
     emitter_feed_enabled_changed = Signal(bool)
     install_script_requested = Signal()
+    platform_library_requested = Signal()
     # marker_id, lat, lon, altitude_ft, heading_deg, speed_kt
     airborne_emitter_edited = Signal(int, float, float, float, float, float)
     # marker_id, waypoints, repeat, speed_kt
@@ -616,6 +617,18 @@ class EmittersPanel(QWidget):
         )
         install_btn.clicked.connect(self.install_script_requested)
 
+        # Platform Library: per-kind 3D model + default radar/EOIR preset
+        # (fgcore/gui/widgets/platform_library_dialog.py). MainWindow opens
+        # it - it owns the PlatformProfileStore. Model changes only reach
+        # FlightGear through "Install Emitter Control Script" above.
+        self._platform_library_button = QPushButton("Platform Library...")
+        self._platform_library_button.setToolTip(
+            "Per emitter kind: the 3D model FlightGear shows (Static/Marine/Ship) and the radar/EOIR "
+            "preset a newly placed emitter starts with. Re-install the emitter control script and "
+            "restart FlightGear after changing a model."
+        )
+        self._platform_library_button.clicked.connect(self.platform_library_requested)
+
         # Chase view is off by default: unlike the Nasal script above, this
         # mechanism (a custom FlightGear view loaded via --config=) is
         # experimental. Only takes effect when FlightGear is launched via
@@ -669,6 +682,7 @@ class EmittersPanel(QWidget):
         setup_layout.addLayout(fg_home_row)
         setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
+        setup_layout.addWidget(self._platform_library_button)
         setup_layout.addWidget(experimental_separator)
         setup_layout.addWidget(experimental_label)
         setup_layout.addWidget(self._chase_view_checkbox)

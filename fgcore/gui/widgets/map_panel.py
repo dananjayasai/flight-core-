@@ -91,6 +91,12 @@ class MapPanel(QWidget):
     # growing it to 18 for 8 more individually-optional fields would make
     # every call site an unreadable wall of positional floats.
     emitter_added_requested = Signal(float, float, object, str, object, float, object, object, object, object, object)
+
+    # Set by MainWindow via set_platform_defaults_provider: called with the
+    # MarkerKind being placed, returns that kind's Platform Profile
+    # (radar_preset_id, eoir_preset_id) to pre-fill AddEmitterDialog with.
+    # None (not wired) = no pre-fill, the dialog's own "None" defaults.
+    _platform_defaults_provider = None
     background_changed = Signal(object)  # MapBackground, or None when cleared
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
@@ -364,7 +370,12 @@ class MapPanel(QWidget):
         self.point_added_requested.emit(lat, lon, name)
 
     def _on_emitter_context(self, lat: float, lon: float, kind) -> None:
-        dialog = AddEmitterDialog(kind, self)
+        radar_default, eoir_default = None, None
+        if self._platform_defaults_provider is not None:
+            radar_default, eoir_default = self._platform_defaults_provider(kind)
+        dialog = AddEmitterDialog(
+            kind, self, default_radar_preset_id=radar_default, default_eoir_preset_id=eoir_default,
+        )
         if dialog.exec() != QDialog.Accepted:
             return
         name = dialog.name() or kind.display_name
@@ -550,6 +561,12 @@ class MapPanel(QWidget):
 
     def set_route_waypoint_targets_provider(self, provider) -> None:
         self.map_view.set_route_waypoint_targets_provider(provider)
+
+    def set_platform_defaults_provider(self, provider) -> None:
+        """provider(kind: MarkerKind) -> (radar_preset_id | None,
+        eoir_preset_id | None), queried fresh every time Add Emitter opens
+        so a Platform Library change applies to the very next placement."""
+        self._platform_defaults_provider = provider
 
     def set_replay_route(self, points: list[tuple[float, float]]) -> None:
         self.map_view.set_replay_route(points)

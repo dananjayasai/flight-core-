@@ -22,6 +22,8 @@ kind including Airborne (unlike Facing/Sector Width above). Unchecked
 emitter keeps using the existing radar_k/reference-spec detection path
 exactly as before this feature existed - opt-in, not a forced change for
 every new emitter.
+
+Radar type / EOIR sensor can be pre-selected from the kind's Platform Profile (default_radar_preset_id/default_eoir_preset_id) - see docs/superpowers/specs/2026-11-17-platform-profiles-and-static-emitter-model-design.md.
 """
 
 from PySide6.QtWidgets import (
@@ -51,8 +53,22 @@ def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubl
     return s
 
 
+def _select_data(combo: QComboBox, data) -> None:
+    """Selects the combo item whose userData equals `data`. None, or an id
+    not in the combo (e.g. a Platform Profile naming a since-removed
+    preset), leaves the current selection alone."""
+    if data is None:
+        return
+    index = combo.findData(data)
+    if index >= 0:
+        combo.setCurrentIndex(index)
+
+
 class AddEmitterDialog(QDialog):
-    def __init__(self, kind: MarkerKind, parent=None):
+    def __init__(
+        self, kind: MarkerKind, parent=None,
+        default_radar_preset_id: str | None = None, default_eoir_preset_id: str | None = None,
+    ):
         super().__init__(parent)
         self._kind = kind
         self.setWindowTitle("Add Emitter")
@@ -169,6 +185,13 @@ class AddEmitterDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(buttons)
 
+        # Platform Profile defaults for this kind (see fgcore/platform_
+        # models/platform_profiles.py) - pre-selected here, after every RF
+        # spin exists, because changing radar_preset_combo fires
+        # _on_radar_preset_changed, which fills those spins. The user can
+        # still change either combo before clicking OK.
+        _select_data(self.radar_preset_combo, default_radar_preset_id)
+        _select_data(self.eoir_sensor_combo, default_eoir_preset_id)
         self._apply_rf_preset_defaults(self._fallback_or_selected_preset())
 
     def _fallback_or_selected_preset(self):
