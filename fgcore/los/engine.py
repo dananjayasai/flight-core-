@@ -91,51 +91,101 @@ def elevation_angle_deg(observer_height_m: float, target_height_m: float, range_
 
 
 class AzElMask:
-    """A precomputed horizon mask for one fixed ground-based emitter: the
-    minimum elevation angle terrain allows at each of AZIMUTH_STEP_DEG-
-    spaced azimuths - built once per emitter placement/move, looked up
-    cheaply (required_elevation_deg) on every subsequent access check
-    against a moving target instead of re-walking terrain every time."""
+    """A precomputed horizon profile for one fixed ground-based emitter.
+
+    For each of AZIMUTH_STEP_DEG-spaced azimuths it stores a profile: the
+    running maximum terrain elevation angle seen from the antenna at every
+    RANGE_STEP_KM step out to MAX_MASK_RANGE_KM. A target is visible when
+    its own elevation angle is at least the profile value for the terrain
+    strictly closer than the target, so a near target in front of a far
+    ridge is not hidden by that ridge.
+
+    Terrain samples with no elevation data count as sea level (0 m), the
+    same assumption check_access_straight_line makes. That gives a real
+    curvature-corrected horizon everywhere: with no terrain at all, the
+    profile is the smooth-earth horizon, so a radar on a mast or hill can
+    see a target below its own height until the Earth's curvature hides
+    it. Beyond MAX_MASK_RANGE_KM the profile is extended with sea-level
+    terrain analytically (see _sea_level_beyond_mask_deg).
+
+    Built once per emitter placement or edit; required_elevation_deg is a
+    cheap lookup done on every access check against a moving target."""
 
     def __init__(self, lat: float, lon: float, height_m: float, elevation_grid: ElevationGrid):
         self.lat = lat
         self.lon = lon
         self.height_m = height_m
-        self._num_samples = int(360.0 / AZIMUTH_STEP_DEG)
-        self._required_elevation: list[float] = [0.0] * self._num_samples
-        # No real terrain here at all (outside the current small validation
-        # patch) - every lookup falls back to flat-earth (0 degrees
-        # minimum, STK's own "simple mode") via the all-zeros array above,
-        # rather than fabricating a mask from edge-clamped guesses.
+        self._num_azimuths = int(round(360.0 / AZIMUTH_STEP_DEG))
+        self._num_ranges = int(round(MAX_MASK_RANGE_KM / RANGE_STEP_KM))
+        # has_terrain keeps its old meaning: real elevation data exists at
+        # the emitter itself. Without it every azimuth sees the same
+        # sea-level profile, so it is computed once and shared.
         self.has_terrain = elevation_grid.has_coverage(lat, lon)
-        if not self.has_terrain:
-            return
-        for i in range(self._num_samples):
-            azimuth = i * AZIMUTH_STEP_DEG
-            max_required = 0.0  # never less permissive than "must clear the local horizontal"
-            range_km = RANGE_STEP_KM
-            while range_km <= MAX_MASK_RANGE_KM:
-                sample_lat, sample_lon = destination_point_deg(lat, lon, azimuth, range_km)
-                if not elevation_grid.has_coverage(sample_lat, sample_lon):
-                    break  # ran off the edge of real data - stop rather than extrapolate from a clamped guess
-                terrain_height_m = elevation_grid.height_m(sample_lat, sample_lon)
-                required = elevation_angle_deg(height_m, terrain_height_m, range_km * 1000.0)
-                if required > max_required:
-                    max_required = required
-                range_km += RANGE_STEP_KM
-            self._required_elevation[i] = max_required
+        if self.has_terrain:
+            self._profiles = [
+                self._build_profile(elevation_grid, i * AZIMUTH_STEP_DEG) for i in range(self._num_azimuths)
+            ]
+        else:
+            sea_level_profile = self._build_profile(None, 0.0)
+            self._profiles = [sea_level_profile] * self._num_azimuths
 
-    def required_elevation_deg(self, azimuth_deg: float) -> float:
-        """Minimum elevation angle to be visible at this azimuth,
-        linearly interpolated between the two nearest sampled azimuths -
-        0.0 (flat-earth) if this mask has no real terrain data at all."""
-        if not self.has_terrain:
-            return 0.0
+    def _build_profile(self, elevation_grid: ElevationGrid | None, azimuth_deg: float) -> list[float]:
+        """Walks one azimuth outward in RANGE_STEP_KM steps. Entry k holds
+        the highest terrain elevation angle among the samples at ranges
+        (1..k+1) * RANGE_STEP_KM. elevation_grid=None means sea level
+        everywhere (the shared no-terrain profile)."""
+        profile: list[float] = []
+        running_max = -90.0
+        for k in range(self._num_ranges):
+            range_km = (k + 1) * RANGE_STEP_KM
+            terrain_height_m = 0.0
+            if elevation_grid is not None:
+                sample_lat, sample_lon = destination_point_deg(self.lat, self.lon, azimuth_deg, range_km)
+                if elevation_grid.has_coverage(sample_lat, sample_lon):
+                    terrain_height_m = elevation_grid.height_m(sample_lat, sample_lon)
+            angle = elevation_angle_deg(self.height_m, terrain_height_m, range_km * 1000.0)
+            if angle > running_max:
+                running_max = angle
+            profile.append(running_max)
+        return profile
+
+    def _profile_value(self, profile: list[float], range_km: float) -> float:
+        """The profile entry covering every sample strictly closer than
+        range_km. A sample exactly at the target's range doesn't count
+        (the 1e-9 keeps 1.0 km / 0.5 km from rounding up to 3 samples).
+        No sample closer than the target means nothing can block it:
+        -90 degrees."""
+        count = math.ceil(range_km / RANGE_STEP_KM - 1e-9) - 1
+        count = max(0, min(len(profile), count))
+        return -90.0 if count == 0 else profile[count - 1]
+
+    def _sea_level_beyond_mask_deg(self, range_km: float) -> float:
+        """Highest elevation angle of sea-level ground between
+        MAX_MASK_RANGE_KM and range_km. Along a smooth earth the angle to
+        sea level rises until the antenna's own horizon distance
+        sqrt(2 * R_eff * h) and falls after it, so the maximum over the
+        interval is at that distance clamped into the interval."""
+        horizon_m = math.sqrt(2.0 * _EFFECTIVE_EARTH_RADIUS_M * max(self.height_m, 0.0))
+        start_m = MAX_MASK_RANGE_KM * 1000.0
+        end_m = range_km * 1000.0
+        distance_m = min(max(horizon_m, start_m), end_m)
+        return elevation_angle_deg(self.height_m, 0.0, distance_m)
+
+    def required_elevation_deg(self, azimuth_deg: float, range_km: float) -> float:
+        """Minimum elevation angle a target at this azimuth and horizontal
+        range needs to be visible. Linearly interpolated between the two
+        nearest sampled azimuths; past MAX_MASK_RANGE_KM it is also at
+        least the sea-level horizon beyond the stored profile."""
         pos = (azimuth_deg % 360.0) / AZIMUTH_STEP_DEG
-        i0 = int(pos) % self._num_samples
-        i1 = (i0 + 1) % self._num_samples
+        i0 = int(pos) % self._num_azimuths
+        i1 = (i0 + 1) % self._num_azimuths
         t = pos - int(pos)
-        return self._required_elevation[i0] + t * (self._required_elevation[i1] - self._required_elevation[i0])
+        a0 = self._profile_value(self._profiles[i0], range_km)
+        a1 = self._profile_value(self._profiles[i1], range_km)
+        required = a0 + t * (a1 - a0)
+        if range_km > MAX_MASK_RANGE_KM:
+            required = max(required, self._sea_level_beyond_mask_deg(range_km))
+        return required
 
 
 def check_access_from_mask(mask: AzElMask, target_lat: float, target_lon: float, target_height_m: float) -> AccessReading:
@@ -145,7 +195,7 @@ def check_access_from_mask(mask: AzElMask, target_lat: float, target_lon: float,
     range_km = haversine_distance_km(mask.lat, mask.lon, target_lat, target_lon)
     azimuth = initial_bearing_deg(mask.lat, mask.lon, target_lat, target_lon)
     actual_elevation = elevation_angle_deg(mask.height_m, target_height_m, range_km * 1000.0)
-    required_elevation = mask.required_elevation_deg(azimuth)
+    required_elevation = mask.required_elevation_deg(azimuth, range_km)
     visible = actual_elevation >= required_elevation
     return AccessReading(
         visible=visible,
@@ -180,17 +230,9 @@ def check_access_straight_line(
     skipped, so the curvature-corrected comparison below naturally produces
     a real radio horizon everywhere, not just inside real terrain
     coverage - fixing a real, previously-shipped gap where a target outside
-    the Delhi patch had no distance limit enforced at all. AzElMask's own
-    no-terrain fallback is NOT touched here - it has a separate, different,
-    pre-existing behavior (comparing curvature-corrected elevation against
-    a flat 0 degree threshold effectively requires the target to be at or
-    above the observer's own height, not just above ground level, which is
-    a different and in some cases incorrect criterion from the flat-earth
-    radio horizon this fix implements). That is a genuine pre-existing
-    limitation of AzElMask, out of scope for this fix, and does not affect
-    this branch's new RWR feature (which never calls
-    check_access_from_mask - RWR only checks airborne-vs-airborne pairs via
-    this straight-line function)."""
+    the Delhi patch had no distance limit enforced at all. AzElMask uses the same sea-level assumption for samples without
+    terrain data, so a fixed facility and a moving pair agree about the
+    radio horizon."""
     range_km = haversine_distance_km(lat1, lon1, lat2, lon2)
     azimuth = initial_bearing_deg(lat1, lon1, lat2, lon2)
     range_m = range_km * 1000.0
