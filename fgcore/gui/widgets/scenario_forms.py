@@ -225,6 +225,10 @@ class StartPositionForm(QWidget):
         # The airborne lat/lon follow the chosen airport until the user
         # edits either spin box by hand.
         self._airborne_point_edited = False
+        # An airport ICAO loaded from a scenario that isn't in our airport
+        # list; see set_values and selected_airport.
+        self._fallback_airport: AirportChoice | None = None
+        self._fallback_point_known = False
 
         runway_page = QWidget()
         runway_form = QFormLayout(runway_page)
@@ -271,6 +275,8 @@ class StartPositionForm(QWidget):
 
         self.runway_radio.toggled.connect(self._on_mode_toggled)
         self.airport_combo.currentIndexChanged.connect(self._on_airport_changed)
+        # Typing an ICAO by hand changes the text without changing the index.
+        self.airport_combo.currentTextChanged.connect(self._on_airport_text_changed)
         self.lat_spin.valueChanged.connect(self._on_point_edited)
         self.lon_spin.valueChanged.connect(self._on_point_edited)
         for signal in (
@@ -295,11 +301,17 @@ class StartPositionForm(QWidget):
         self._fill_point_from_airport()
         self.changed.emit()
 
+    def _on_airport_text_changed(self, _text: str) -> None:
+        """Re-fills the airborne point when typed text resolves to an airport."""
+        self._fill_point_from_airport()
+
     def _fill_point_from_airport(self) -> None:
         """Copies the chosen airport's reference point into the airborne
         lat/lon, unless the user has already typed their own point."""
         airport = self.selected_airport()
         if airport is None or self._airborne_point_edited:
+            return
+        if airport is self._fallback_airport and not self._fallback_point_known:
             return
         for spin, value in ((self.lat_spin, airport.lat), (self.lon_spin, airport.lon)):
             spin.blockSignals(True)
@@ -308,8 +320,10 @@ class StartPositionForm(QWidget):
 
     def selected_airport(self) -> AirportChoice | None:
         """The airport matching the combo's text: an exact item label, or a
-        leading ICAO code typed by hand (case-insensitive). None when
-        nothing matches."""
+        leading ICAO code typed by hand (case-insensitive). An ICAO that
+        set_values loaded but our list lacks is kept as a fallback entry and
+        still resolves while the text names it, so editing such a scenario
+        doesn't erase its airport. None when nothing matches."""
         text = self.airport_combo.currentText().strip()
         if not text:
             return None
@@ -317,11 +331,23 @@ class StartPositionForm(QWidget):
         if index >= 0:
             return self.airport_combo.itemData(index)
         code = text.split()[0].upper()
-        return next((c for c in self._airports if c.icao == code), None)
+        listed = next((c for c in self._airports if c.icao == code), None)
+        if listed is None and self._fallback_airport is not None and code == self._fallback_airport.icao.upper():
+            return self._fallback_airport
+        return listed
 
     def set_values(self, info: ScenarioInfo) -> None:
         """Fills every field from info without emitting `changed`."""
         position = info.start_position
+        self._fallback_airport = None
+        self._fallback_point_known = False
+        icao = position.airport_icao.strip()
+        if icao and not any(c.icao == icao for c in self._airports):
+            self._fallback_point_known = position.lat is not None and position.lon is not None
+            self._fallback_airport = AirportChoice(
+                icao, icao, position.lat if self._fallback_point_known else 0.0,
+                position.lon if self._fallback_point_known else 0.0,
+            )
         self.blockSignals(True)
         try:
             self.aircraft_combo.setCurrentText(info.sut_aircraft)
@@ -349,10 +375,11 @@ class StartPositionForm(QWidget):
         """A copy of info with this form's aircraft and start position."""
         airport = self.selected_airport()
         icao = airport.icao if airport is not None else ""
+        known_point = airport is not None and (airport is not self._fallback_airport or self._fallback_point_known)
         if self.runway_radio.isChecked():
             position = StartPosition(
                 mode="runway", airport_icao=icao, runway=self.runway_edit.text().strip().upper(),
-                lat=airport.lat if airport is not None else None, lon=airport.lon if airport is not None else None,
+                lat=airport.lat if known_point else None, lon=airport.lon if known_point else None,
             )
         else:
             position = StartPosition(

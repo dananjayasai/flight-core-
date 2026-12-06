@@ -14,7 +14,14 @@ from fgcore.mapping.scenario_info import (
     ScenarioInfo, StartPosition, default_start_utc, default_stop_utc, validate_scenario_info,
 )
 
-DEFAULT_SCENARIO_NAME = "Scenario1"
+
+def _unused_default_name(folder: str) -> str:
+    """The first of Scenario1, Scenario2, ... with no <name>.json in folder,
+    so a second New Scenario in the same folder doesn't start out invalid."""
+    number = 1
+    while os.path.exists(os.path.join(folder, f"Scenario{number}.json")):
+        number += 1
+    return f"Scenario{number}"
 
 
 class NewScenarioDialog(QDialog):
@@ -28,7 +35,7 @@ class NewScenarioDialog(QDialog):
         start = default_start_utc(now)
         airport = next((a for a in airports if a.icao == default_airport_icao), None)
         self._base_info = ScenarioInfo(
-            name=DEFAULT_SCENARIO_NAME, folder=default_folder, start_utc=start, stop_utc=default_stop_utc(start),
+            name=_unused_default_name(default_folder), folder=default_folder, start_utc=start, stop_utc=default_stop_utc(start),
             sut_aircraft=default_aircraft,
             start_position=StartPosition(
                 mode="runway", airport_icao=default_airport_icao,
