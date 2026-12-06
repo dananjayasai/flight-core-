@@ -444,6 +444,40 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
     conn.commit()
 
 
+# Columns the Properties window may change on an existing marker. kind is
+# deliberately not here: changing an object's kind would change which
+# FlightGear model/slot it owns, so a different kind means delete + insert.
+EDITABLE_MARKER_COLUMNS = frozenset({
+    "name", "lat", "lon", "range_km", "mast_height_agl_m", "radar_preset_id", "radar_preset_overrides",
+    "eoir_sensor_preset_id", "facing_deg", "sector_width_deg", "transmit_power_dbm", "antenna_gain_dbi",
+    "frequency_mhz", "pulse_width_us", "pri_us", "receiver_bandwidth_mhz", "noise_figure_db",
+    "system_losses_db",
+})
+
+
+def update_marker_fields(conn: sqlite3.Connection, marker_id: int, fields: dict) -> None:
+    """Updates any of EDITABLE_MARKER_COLUMNS on one marker in one statement
+    (Object Browser Rename, Properties window Apply). radar_preset_overrides
+    is stored as JSON text, same as insert_marker. Raises ValueError for a
+    column outside EDITABLE_MARKER_COLUMNS: the column names go into the
+    SQL text, so only the fixed allow-list may ever reach it."""
+    unknown = set(fields) - EDITABLE_MARKER_COLUMNS
+    if unknown:
+        raise ValueError(f"not editable marker columns: {sorted(unknown)}")
+    if not fields:
+        return
+    values = dict(fields)
+    if values.get("radar_preset_overrides") is not None:
+        values["radar_preset_overrides"] = json.dumps(values["radar_preset_overrides"])
+    columns = sorted(values)
+    assignments = ", ".join(f"{column} = ?" for column in columns)
+    conn.execute(
+        f"UPDATE map_markers SET {assignments} WHERE id = ?",
+        [values[column] for column in columns] + [marker_id],
+    )
+    conn.commit()
+
+
 def update_markers_batch(conn: sqlite3.Connection, updates: list[tuple[int, float, float]]) -> None:
     """Persists many markers' positions in ONE transaction (one commit),
     instead of the N separate commits calling update_marker() once per

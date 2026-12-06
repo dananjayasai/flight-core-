@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QLabel,
+    QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -78,7 +79,12 @@ from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
-from fgcore.gui.widgets.object_browser_panel import ObjectBrowserPanel
+from fgcore.gui.widgets.object_browser_panel import (
+    SCENARIO_OBJECT_ID,
+    SUT_OBJECT_ID,
+    SUT_ROUTE_OBJECT_ID,
+    ObjectBrowserPanel,
+)
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
     DEFAULT_PATTERN_DIMENSIONS,
@@ -921,13 +927,24 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = settings_store if settings_store is not None else AppSettingsStore(self._db_path)
+        # The object selected in the Object Browser or on the map: a marker
+        # id (>= 1) or one of the Object Browser's negative ids for the
+        # scenario, SUT and SUT route rows. Drives the Edit menu.
+        self._selected_object_id: int | None = None
         self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
         self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         # See object_browser_panel.py's own module docstring for why this
         # panel is always live.
         self._object_browser_panel = ObjectBrowserPanel()
         self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
-        self._object_browser_panel.marker_double_clicked.connect(self._emitters_panel.open_control_dialog_for_marker)
+        browser = self._object_browser_panel
+        browser.object_selected.connect(self._on_object_selected)
+        browser.properties_requested.connect(self._on_object_properties_requested)
+        browser.rename_requested.connect(self._on_object_rename_requested)
+        browser.delete_requested.connect(self._on_object_delete_requested)
+        browser.zoom_to_requested.connect(self._on_object_zoom_to_requested)
+        browser.follow_requested.connect(self._on_airborne_emitter_view_requested)
+        self._map_panel.marker_selected.connect(self._on_map_marker_selected)
         # The WelcomeWindow that built this MainWindow (or None for a bare
         # MainWindow() with no welcome window in front of it, e.g. a
         # throwaway test script) - kept so Close Scenario can re-show the
@@ -1547,6 +1564,21 @@ class MainWindow(QMainWindow):
             ("analysis", "&Analysis"), ("tools", "&Tools"), ("window", "&Window"), ("help", "&Help"),
         ):
             self._menus[key] = bar.addMenu(title)
+
+        edit = self._menus["edit"]
+        self._rename_action = edit.addAction(icon("rename"), "Rename...")
+        self._rename_action.setShortcut(QKeySequence(Qt.Key_F2))
+        self._rename_action.triggered.connect(lambda: self._on_object_rename_requested(self._selected_object_id))
+        self._delete_action = edit.addAction(icon("delete"), "Delete")
+        self._delete_action.setShortcut(QKeySequence.Delete)
+        self._delete_action.triggered.connect(lambda: self._on_object_delete_requested(self._selected_object_id))
+        edit.addSeparator()
+        self._properties_action = edit.addAction(icon("properties"), "Properties...")
+        self._properties_action.setShortcut(QKeySequence("Alt+Return"))
+        self._properties_action.triggered.connect(
+            lambda: self._on_object_properties_requested(self._selected_object_id)
+        )
+        self._update_edit_actions()
 
         view = self._menus["view"]
         for dock in self._docks.values():
@@ -2926,7 +2958,99 @@ class MainWindow(QMainWindow):
         markers = self._marker_store.load_all()
         self._map_panel.set_markers(markers)
         self._emitter_markers = [m for m in markers if m.kind.is_emitter]
+        info = self._scenario_info
+        self._object_browser_panel.set_scenario_name(info.name if info is not None else "No scenario")
+        self._object_browser_panel.set_sut_label(
+            f"SUT - {info.sut_aircraft}" if info is not None and info.sut_aircraft else "SUT"
+        )
         self._object_browser_panel.refresh(markers, self._last_aircraft_position)
+
+    # -- object selection and Object Browser actions -----------------------------
+
+    def _on_object_selected(self, object_id: int) -> None:
+        """Selection made in the Object Browser: mirrored on the map (only
+        markers are drawn there; the scenario/SUT rows clear the map's
+        ring)."""
+        self._selected_object_id = object_id
+        self._map_panel.map_view.set_selected_marker(object_id if object_id >= 1 else None)
+        self._update_edit_actions()
+
+    def _on_map_marker_selected(self, marker_id: int) -> None:
+        """A marker clicked on the map: mirrored in the Object Browser."""
+        self._selected_object_id = marker_id
+        self._object_browser_panel.set_selected_marker(marker_id)
+        self._update_edit_actions()
+
+    def _update_edit_actions(self) -> None:
+        """Rename/Delete need a marker (id >= 1); Properties also works
+        for the scenario, SUT and SUT route rows."""
+        has_object = self._selected_object_id is not None
+        is_marker = has_object and self._selected_object_id >= 1
+        self._rename_action.setEnabled(is_marker)
+        self._delete_action.setEnabled(is_marker)
+        self._properties_action.setEnabled(has_object)
+
+    def _marker_by_id(self, marker_id: int) -> MapMarker | None:
+        return next((m for m in self._marker_store.load_all() if m.id == marker_id), None)
+
+    def _on_object_properties_requested(self, object_id: int | None) -> None:
+        """Properties... / double-click. Until the Properties window exists
+        (Task 12a/12b of the workspace plan replace this body), an airborne
+        emitter opens its live control dialog, as double-click did before;
+        other rows do nothing yet. SCENARIO_OBJECT_ID, SUT_OBJECT_ID and
+        SUT_ROUTE_OBJECT_ID are the ids those later tasks route to the
+        Scenario and SUT windows."""
+        if object_id is None or object_id < 1:
+            return
+        self._emitters_panel.open_control_dialog_for_marker(object_id)
+
+    def _on_object_rename_requested(self, object_id: int | None) -> None:
+        """Rename...: asks for a new name and stores it. Renaming an
+        emitter changes saved scenario content, so it marks the scenario
+        modified; waypoints and destinations aren't saved, so renaming one
+        doesn't."""
+        if object_id is None or object_id < 1:
+            return
+        marker = self._marker_by_id(object_id)
+        if marker is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename", "Name:", text=marker.name)
+        name = name.strip()
+        if not ok or not name or name == marker.name:
+            return
+        self._marker_store.update_fields(object_id, name=name)
+        self._refresh_markers()
+        if marker.kind.is_emitter:
+            self._set_scenario_modified(True)
+
+    def _on_object_delete_requested(self, object_id: int | None) -> None:
+        """Delete: asks for confirmation, then removes the marker through
+        _on_marker_remove_requested (which frees its FlightGear slot and
+        marks the scenario modified for emitters)."""
+        if object_id is None or object_id < 1:
+            return
+        marker = self._marker_by_id(object_id)
+        if marker is None:
+            return
+        reply = QMessageBox.question(
+            self, "Delete object", f'Delete "{marker.name}" from the scenario?',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self._on_marker_remove_requested(object_id)
+
+    def _on_object_zoom_to_requested(self, object_id: int) -> None:
+        """Zoom To: centres the map on the object (showing the map tile if
+        the 3D-only layout hid it)."""
+        if not self._map_panel.isVisible():
+            self.set_workspace_layout("split")
+        if object_id == SUT_OBJECT_ID:
+            self._map_panel.map_view.center_on_aircraft()
+            return
+        marker = self._marker_by_id(object_id) if object_id >= 1 else None
+        if marker is not None:
+            self._map_panel.map_view.center_on(marker.lat, marker.lon)
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
@@ -3510,6 +3634,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Removed marker", 5000)
         if was_emitter:
             self._set_scenario_modified(True)
+        if self._selected_object_id == marker_id:
+            self._selected_object_id = None
+            self._update_edit_actions()
 
     def _on_emitter_added(
         self,
@@ -6340,6 +6467,8 @@ class MainWindow(QMainWindow):
         name = self._scenario_info.name if self._scenario_info is not None else "No scenario"
         self.setWindowTitle(f"{name}[*] - FlightCore")
         self._scenario_status_label.setText(name)
+        # A renamed scenario (Save As) shows in the Object Browser root at once.
+        self._refresh_markers()
 
     def _maybe_save_changes(self) -> bool:
         """Before anything that would drop unsaved changes: asks Save /

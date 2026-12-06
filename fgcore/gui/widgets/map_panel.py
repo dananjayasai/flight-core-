@@ -101,6 +101,8 @@ class MapPanel(QWidget):
     # Right-click directly on a marker and choose "Remove" - see
     # MapView.marker_remove_requested's docstring/contextMenuEvent.
     marker_remove_requested = Signal(int)  # marker id
+    # A marker clicked on the map - passed straight through from MapView.
+    marker_selected = Signal(int)
     # "Fly Pattern Here" - passed straight through from MapView, no naming
     # dialog needed (MainWindow generates a name from the pattern kind)
     # unlike point_added_requested/emitter_added_requested above. See
@@ -151,6 +153,7 @@ class MapPanel(QWidget):
         self.map_view.waypoint_context_requested.connect(self._on_waypoint_context)
         self.map_view.emitter_context_requested.connect(self._on_emitter_context)
         self.map_view.marker_remove_requested.connect(self.marker_remove_requested)
+        self.map_view.marker_selected.connect(self.marker_selected)
         self.map_view.pattern_context_requested.connect(self.pattern_context_requested)
         self.map_view.standoff_orbit_target_requested.connect(self.standoff_orbit_target_requested)
         self.map_view.straight_line_run_requested.connect(self.straight_line_run_requested)

@@ -83,6 +83,12 @@ class MarkerStore:
     def update_position(self, marker_id: int, lat: float, lon: float) -> None:
         database.update_marker(self._conn, marker_id, lat, lon)
 
+    def update_fields(self, marker_id: int, **fields) -> None:
+        """Changes the given columns of one marker, for example
+        update_fields(7, name="SAM North", range_km=60.0). See
+        database.update_marker_fields for the editable columns."""
+        database.update_marker_fields(self._conn, marker_id, fields)
+
     def update_positions_batch(self, updates: list[tuple[int, float, float]]) -> None:
         """Persists several markers' positions in one shared transaction -
         see database.update_markers_batch's own docstring for why this

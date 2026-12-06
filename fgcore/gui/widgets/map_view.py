@@ -298,6 +298,9 @@ class MapView(QWidget):
     # Right-click directly on an existing marker offers "Remove" instead -
     # see contextMenuEvent's marker hit-test.
     marker_remove_requested = Signal(int)  # marker id
+    # A user-placed marker was clicked (left button). Clicking empty map does
+    # not clear the selection (ruling 14 of the workspace plan).
+    marker_selected = Signal(int)
     # Quick map-based access to the same stop actions the Patterns tab's
     # own "Stop SUT Pattern"/"Clear All Emitter Patterns" buttons already
     # provide, offered right where you're looking instead of needing a
@@ -339,6 +342,8 @@ class MapView(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(True)
+        # The marker the selection ring is drawn around, or None.
+        self._selected_marker_id: int | None = None
         # Set by ScenarioOptionsTree's click-to-arm Emitter/Waypoint leaves
         # (via set_armed_emitter_kind) - the next plain left-click places
         # this kind at the clicked point instead of starting a pan-drag,
@@ -671,7 +676,36 @@ class MapView(QWidget):
 
     def set_markers(self, markers: list[MapMarker]) -> None:
         self._markers = markers
+        if self._selected_marker_id is not None and all(m.id != self._selected_marker_id for m in markers):
+            self._selected_marker_id = None
         self._invalidate_static()
+
+    def set_selected_marker(self, marker_id: int | None) -> None:
+        """Draws the selection ring around this marker (None clears it).
+        The ring is painted on the dynamic layer, so it follows a moving
+        airborne emitter without rebuilding the cached static layer."""
+        self._selected_marker_id = marker_id
+        self.update()
+
+    def selected_marker_id(self) -> int | None:
+        return self._selected_marker_id
+
+    def _paint_selection(self, painter: QPainter) -> None:
+        """Draws a cyan ring around the selected marker, if it is still
+        in the marker list."""
+        if self._selected_marker_id is None:
+            return
+        marker = next((m for m in self._markers if m.id == self._selected_marker_id), None)
+        if marker is None:
+            return
+        center = self._to_pixel(marker.lat, marker.lon)
+        painter.save()
+        pen = QPen(QColor("#52dcf5"))
+        pen.setWidthF(2.0)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(center, 14.0, 14.0)
+        painter.restore()
 
     def set_reference_markers(self, markers: list[MapMarker]) -> None:
         """Always-present, non-removable markers (e.g. bulk-loaded major
@@ -1112,9 +1146,14 @@ class MapView(QWidget):
             self.set_armed_emitter_kind(None)
             self.armed_kind_consumed.emit()
             return
-        if event.button() == Qt.LeftButton and not self._locked:
-            self._drag_anchor_pos = event.position()
-            self._drag_anchor_latlon = self._to_latlon(event.position())
+        if event.button() == Qt.LeftButton:
+            marker = self._marker_at(event.position())
+            if marker is not None and marker.id is not None:
+                self.set_selected_marker(marker.id)
+                self.marker_selected.emit(marker.id)
+            if not self._locked:
+                self._drag_anchor_pos = event.position()
+                self._drag_anchor_latlon = self._to_latlon(event.position())
 
     def mouseMoveEvent(self, event) -> None:
         lat, lon = self._to_latlon(event.position())
@@ -1315,7 +1354,8 @@ class MapView(QWidget):
     def _marker_at(self, pos: QPointF) -> MapMarker | None:
         """Closest marker to pos within _MARKER_HIT_RADIUS_PX, if any -
         used by contextMenuEvent to offer "Remove" when right-clicking
-        directly on a marker instead of empty map space."""
+        directly on a marker instead of empty map space, and by
+        mousePressEvent to select a marker on left-click."""
         closest: MapMarker | None = None
         closest_dist = _MARKER_HIT_RADIUS_PX
         for marker in self._markers:
@@ -1484,6 +1524,7 @@ class MapView(QWidget):
             self._paint_replay_emitters(painter)
             self._paint_replay_position(painter)
         self._paint_target_line(painter)
+        self._paint_selection(painter)
         self._paint_scale_bar(painter)
         self._paint_compass(painter)
         if self._show_legend:
