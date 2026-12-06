@@ -1,0 +1,283 @@
+"""The STK-style Properties window (docs/superpowers/specs/2026-12-06-stk-
+style-workspace-design.md, section 4): a page tree on the left, the
+selected page on the right, OK / Cancel / Apply below (QDialogButtonBox's
+Windows order). Apply is enabled only while something is unsaved. The
+window is non-modal, so weather or route changes can be made while
+flying, and it deletes itself when closed.
+
+Pieces:
+- EditBinding: one set of edits that Apply commits together. Pages that
+  show parts of the same form share one binding (the emitter Basic, Radar,
+  Mode, Antenna, Transmitter, Receiver and EOIR pages all show one
+  EmitterForm), so Apply writes that form once. Subclasses implement
+  validation_errors, show_errors, apply and revert, and call set_dirty.
+- PropertyPage: a page's title, an optional note (for pages whose changes
+  take effect at once, such as Fuel & Weather), and its body widget in a
+  scroll area. A page without a binding is read-only or applies live.
+- HostedWidgetPage: a page that shows one or more existing panels
+  MainWindow owns (Fuel & Weather, the Route Manager, the FlightGear
+  launcher with the emitter setup controls). The panels must outlive the
+  window, so release() hands them back to their holder widget when the
+  window closes.
+- PropertiesWindowManager: one window per object key. open() raises an
+  existing window instead of building a second one; close() is used when
+  the object is deleted.
+
+OK = Apply, then close (stays open if a field is invalid). Cancel and
+the title-bar X undo the unapplied edits and close. Apply with an invalid
+field shows the message under the field and switches to its page."""
+
+from typing import Callable, Hashable
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QScrollArea, QStackedWidget, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+_ROLE_PAGE_INDEX = Qt.ItemDataRole.UserRole
+
+
+class EditBinding(QObject):
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._dirty = False
+
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    def set_dirty(self, dirty: bool) -> None:
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.changed.emit()
+
+    def validation_errors(self) -> dict[str, str]:
+        return {}
+
+    def show_errors(self, errors: dict[str, str]) -> None:
+        pass
+
+    def apply(self) -> None:
+        raise NotImplementedError
+
+    def revert(self) -> None:
+        raise NotImplementedError
+
+
+class PropertyPage(QWidget):
+    def __init__(
+        self, path: tuple[str, ...], body: QWidget, binding: EditBinding | None = None, note: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.path = path
+        self.binding = binding
+        title = QLabel(" - ".join(path))
+        title.setObjectName("pageTitle")
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.NoFrame)
+        self._scroll.setWidget(body)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 8)
+        layout.setSpacing(8)
+        layout.addWidget(title)
+        if note:
+            note_label = QLabel(note)
+            note_label.setObjectName("liveNote")
+            note_label.setWordWrap(True)
+            layout.addWidget(note_label)
+        layout.addWidget(self._scroll, stretch=1)
+
+    def release(self) -> None:
+        """Called once when the window closes. Plain pages own their body,
+        which closes with them."""
+
+
+class HostedWidgetPage(PropertyPage):
+    def __init__(
+        self, path: tuple[str, ...], widgets: list[QWidget], holder: QWidget, binding: EditBinding | None = None,
+        note: str | None = None, parent=None,
+    ):
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(16)
+        for widget in widgets:
+            body_layout.addWidget(widget)
+            # Reparenting hides a widget (QWidget.setParent), so show it
+            # again inside this page.
+            widget.show()
+        body_layout.addStretch(1)
+        super().__init__(path, body, binding, note, parent)
+        self._hosted = list(widgets)
+        self._holder = holder
+
+    def release(self) -> None:
+        """Moves the panels back into the hidden holder (addWidget
+        reparents them), so deleting the window doesn't delete them."""
+        for widget in self._hosted:
+            self._holder.layout().addWidget(widget)
+        self._hosted = []
+
+
+class PropertiesWindow(QDialog):
+    def __init__(self, title: str, pages: list[PropertyPage], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(False)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.resize(780, 540)
+        self._pages = pages
+        self._released = False
+        self._bindings: list[EditBinding] = []
+        for page in pages:
+            if page.binding is not None and page.binding not in self._bindings:
+                self._bindings.append(page.binding)
+
+        self._tree = QTreeWidget()
+        self._tree.setObjectName("propertiesPageTree")
+        self._tree.setHeaderHidden(True)
+        self._tree.setFixedWidth(190)
+        self._stack = QStackedWidget()
+        self._items_by_path: dict[tuple[str, ...], QTreeWidgetItem] = {}
+        for index, page in enumerate(pages):
+            item = QTreeWidgetItem([page.path[-1]])
+            item.setData(0, _ROLE_PAGE_INDEX, index)
+            parent_item = self._items_by_path.get(page.path[:-1])
+            if parent_item is None:
+                self._tree.addTopLevelItem(item)
+            else:
+                parent_item.addChild(item)
+            self._items_by_path[page.path] = item
+            self._stack.addWidget(page)
+        self._tree.expandAll()
+        self._tree.currentItemChanged.connect(self._on_page_item_changed)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Apply)
+        self._apply_button = buttons.button(QDialogButtonBox.Apply)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self._apply_button.clicked.connect(self.apply)
+
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        body.addWidget(self._tree)
+        body.addWidget(self._stack, stretch=1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        layout.addLayout(body, stretch=1)
+        layout.addWidget(buttons)
+
+        for binding in self._bindings:
+            binding.changed.connect(self._update_apply_button)
+        if pages:
+            self._tree.setCurrentItem(self._items_by_path[pages[0].path])
+        self._update_apply_button()
+
+    def page_paths(self) -> list[tuple[str, ...]]:
+        return [page.path for page in self._pages]
+
+    def select_page(self, path: tuple[str, ...]) -> None:
+        item = self._items_by_path.get(tuple(path))
+        if item is not None:
+            self._tree.setCurrentItem(item)
+
+    def current_page_path(self) -> tuple[str, ...] | None:
+        page = self._stack.currentWidget()
+        return page.path if page is not None else None
+
+    def _on_page_item_changed(self, current, _previous) -> None:
+        if current is not None:
+            self._stack.setCurrentIndex(current.data(0, _ROLE_PAGE_INDEX))
+
+    def is_dirty(self) -> bool:
+        return any(binding.is_dirty() for binding in self._bindings)
+
+    def _update_apply_button(self) -> None:
+        self._apply_button.setEnabled(self.is_dirty())
+
+    def apply(self) -> bool:
+        """Validates every binding (showing each message under its field),
+        and commits the changed ones only if all are valid. Returns False,
+        showing the first page with a problem, otherwise True."""
+        first_invalid = None
+        for binding in self._bindings:
+            errors = binding.validation_errors()
+            binding.show_errors(errors)
+            if errors and first_invalid is None:
+                first_invalid = binding
+        if first_invalid is not None:
+            page = next(p for p in self._pages if p.binding is first_invalid)
+            self.select_page(page.path)
+            return False
+        for binding in self._bindings:
+            if binding.is_dirty():
+                binding.apply()
+        self._update_apply_button()
+        return True
+
+    def accept(self) -> None:
+        if self.apply():
+            super().accept()
+
+    def reject(self) -> None:
+        for binding in self._bindings:
+            if binding.is_dirty():
+                binding.revert()
+        super().reject()
+
+    def done(self, result: int) -> None:
+        """Every way the window closes ends here (OK, Cancel, X, and
+        PropertiesWindowManager.close), so hosted panels are handed back
+        before Qt deletes the window."""
+        if not self._released:
+            self._released = True
+            for page in self._pages:
+                page.release()
+        super().done(result)
+
+
+class PropertiesWindowManager(QObject):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._windows: dict[Hashable, PropertiesWindow] = {}
+
+    def open(
+        self, key: Hashable, factory: Callable[[], PropertiesWindow], page: tuple[str, ...] | None = None,
+    ) -> PropertiesWindow:
+        """Shows key's window, building it with factory() the first time;
+        a second open() just brings the existing window to the front. page
+        selects a page (e.g. ("FlightGear",))."""
+        window = self._windows.get(key)
+        if window is None:
+            window = factory()
+            self._windows[key] = window
+            window.finished.connect(lambda _result, k=key, w=window: self._forget(k, w))
+        if page is not None:
+            window.select_page(page)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        return window
+
+    def _forget(self, key: Hashable, window: PropertiesWindow) -> None:
+        if self._windows.get(key) is window:
+            del self._windows[key]
+
+    def window(self, key: Hashable) -> PropertiesWindow | None:
+        return self._windows.get(key)
+
+    def close(self, key: Hashable) -> None:
+        """Closes key's window without applying (the object was deleted or
+        the scenario closed)."""
+        window = self._windows.get(key)
+        if window is not None:
+            window.reject()
+
+    def close_all(self) -> None:
+        for key in list(self._windows):
+            self.close(key)

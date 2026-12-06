@@ -324,6 +324,10 @@ class EmitterForm(QObject):
             )
             _select_data(self.radar_preset_combo, marker.radar_preset_id)
             _select_data(self.eoir_sensor_combo, marker.eoir_sensor_preset_id)
+            # Refill the RF fields from the selected radar type even when
+            # selecting it didn't change the combo's index, so a marker
+            # without stored RF values never shows a previous marker's numbers.
+            self._apply_rf_preset_defaults()
             if self.facing_spin is not None:
                 self.facing_spin.setValue(marker.facing_deg if marker.facing_deg is not None else 0.0)
                 self.sector_width_spin.setValue(
@@ -349,9 +353,13 @@ class EmitterForm(QObject):
             "mast_height_agl_m": self.mast_height_agl_m(),
             "radar_preset_id": self.radar_preset_id(),
             "eoir_sensor_preset_id": self.eoir_sensor_preset_id(),
-            "facing_deg": self.facing_deg(),
-            "sector_width_deg": self.sector_width_deg(),
         }
+        if self.facing_spin is not None:
+            # An airborne emitter has no facing or sector (it uses its own
+            # heading), so these are left out, as lat/lon are, instead of
+            # writing None over the stored columns.
+            fields["facing_deg"] = self.facing_deg()
+            fields["sector_width_deg"] = self.sector_width_deg()
         for field_name in RF_FIELD_NAMES:
             fields[field_name] = rf[field_name] if rf is not None else None
         if self.lat_spin is not None and self._kind is not MarkerKind.EMITTER_AIRBORNE:

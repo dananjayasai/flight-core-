@@ -85,6 +85,7 @@ from fgcore.gui.widgets.object_browser_panel import (
     SUT_ROUTE_OBJECT_ID,
     ObjectBrowserPanel,
 )
+from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window, build_map_point_properties_window
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
     DEFAULT_PATTERN_DIMENSIONS,
@@ -94,6 +95,7 @@ from fgcore.gui.widgets.patterns_panel import (
     PatternsPanel,
 )
 from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
+from fgcore.gui.widgets.properties_window import PropertiesWindowManager
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
@@ -931,6 +933,8 @@ class MainWindow(QMainWindow):
         # id (>= 1) or one of the Object Browser's negative ids for the
         # scenario, SUT and SUT route rows. Drives the Edit menu.
         self._selected_object_id: int | None = None
+        # One non-modal Properties window per object (spec section 4), keyed ("marker", id), "scenario" or "sut".
+        self._properties_windows = PropertiesWindowManager(self)
         self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
         self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         # See object_browser_panel.py's own module docstring for why this
@@ -3003,15 +3007,50 @@ class MainWindow(QMainWindow):
         return next((m for m in self._marker_store.load_all() if m.id == marker_id), None)
 
     def _on_object_properties_requested(self, object_id: int | None) -> None:
-        """Properties... / double-click. Until the Properties window exists
-        (Task 12a/12b of the workspace plan replace this body), an airborne
-        emitter opens its live control dialog, as double-click did before;
-        other rows do nothing yet. SCENARIO_OBJECT_ID, SUT_OBJECT_ID and
-        SUT_ROUTE_OBJECT_ID are the ids those later tasks route to the
-        Scenario and SUT windows."""
+        """Properties... / double-click / Edit > Properties. Markers open
+        their own window here; the scenario, SUT and SUT route rows are
+        handled by Task 12b's Scenario and SUT windows."""
         if object_id is None or object_id < 1:
             return
-        self._emitters_panel.open_control_dialog_for_marker(object_id)
+        marker = self._marker_by_id(object_id)
+        if marker is not None:
+            self._properties_windows.open(("marker", object_id), lambda: self._build_marker_properties_window(marker))
+
+    def _build_marker_properties_window(self, marker: MapMarker):
+        """Builds the Properties window for a marker: the emitter pages for
+        an emitter, the single Basic page for a waypoint, destination or
+        airport. An airborne emitter's 3D model is the app-wide emitter
+        model setting; every other emitter kind uses its Platform Profile."""
+        if not marker.kind.is_emitter:
+            return build_map_point_properties_window(marker, self._apply_marker_fields, self)
+        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            model_path = self._settings_store.get_emitter_model_path()
+        else:
+            model_path = self._platform_profile_store.get(marker.kind).model_path
+        return build_emitter_properties_window(
+            marker, model_path, self._apply_marker_fields, self._on_platform_library_requested,
+            self._emitters_panel.open_control_dialog_for_marker, self,
+        )
+
+    def _apply_marker_fields(self, marker_id: int, fields: dict) -> None:
+        """Properties window Apply for one marker: stores the fields, drops
+        the emitter's cached Az-El mask (its position or mast height may
+        have changed, and _get_az_el_mask would otherwise keep the old one),
+        moves its FlightGear placed object if it moved or turned, and
+        refreshes the map, Object Browser and detection inputs. Only an
+        emitter marks the scenario modified: waypoints, destinations and
+        airports aren't saved in scenario files."""
+        old = self._marker_by_id(marker_id)
+        if old is None:
+            return
+        self._marker_store.update_fields(marker_id, **fields)
+        self._az_el_masks.pop(marker_id, None)
+        updated = self._marker_by_id(marker_id)
+        if (updated.lat, updated.lon, updated.facing_deg) != (old.lat, old.lon, old.facing_deg):
+            self._push_placed_object(updated)
+        self._refresh_markers()
+        if old.kind.is_emitter:
+            self._set_scenario_modified(True)
 
     def _on_object_rename_requested(self, object_id: int | None) -> None:
         """Rename...: asks for a new name and stores it. Renaming an
@@ -3022,6 +3061,14 @@ class MainWindow(QMainWindow):
             return
         marker = self._marker_by_id(object_id)
         if marker is None:
+            return
+        # An open Properties window would write its old name back on its
+        # next Apply, so Rename edits the name there instead of prompting.
+        open_window = self._properties_windows.window(("marker", object_id))
+        if open_window is not None:
+            open_window.select_page(("Basic",))
+            open_window.raise_()
+            open_window.activateWindow()
             return
         name, ok = QInputDialog.getText(self, "Rename", "Name:", text=marker.name)
         name = name.strip()
@@ -3116,11 +3163,11 @@ class MainWindow(QMainWindow):
         return self._elevation_grid
 
     def _get_az_el_mask(self, marker: MapMarker, elevation_grid: ElevationGrid) -> AzElMask:
-        """One mask per marker_id, built once and cached forever - ground/
-        marine/ship emitters never move once placed (only EMITTER_AIRBORNE
-        does - see MarkerKind's own docstring), and marker_id is never
-        reused (SQLite AUTOINCREMENT), so there's no staleness risk in
-        never invalidating this cache."""
+        """One mask per marker id, built on first use and cached.
+        _apply_marker_fields drops a marker's entry when the Properties
+        window changes it, since its position or mast height may differ;
+        marker ids are never reused (SQLite AUTOINCREMENT), so no other
+        invalidation is needed."""
         mask = self._az_el_masks.get(marker.id)
         if mask is None:
             has_ground = elevation_grid.has_coverage(marker.lat, marker.lon)
@@ -3646,6 +3693,8 @@ class MainWindow(QMainWindow):
         if self._selected_object_id == marker_id:
             self._selected_object_id = None
             self._update_edit_actions()
+        # The object is gone, so its Properties window (if open) closes.
+        self._properties_windows.close(("marker", marker_id))
 
     def _on_emitter_added(
         self,
@@ -6090,7 +6139,10 @@ class MainWindow(QMainWindow):
         Fly-To target, then the stored markers. The map background is a
         map setting, not scenario content, so it is left alone.
 
-        Called before a scenario is created, opened, or closed."""
+        Called before a scenario is created, opened, or closed. Also closes
+        every open Properties window (discarding unapplied edits, like
+        Cancel), since the objects they edit are about to disappear."""
+        self._properties_windows.close_all()
         # A proper live teardown of every existing marker first - NOT just the bare
         # DB wipe startup's own self._marker_store.remove_all() does.
         # remove_all() only deletes rows; it never touches
@@ -6520,6 +6572,7 @@ class MainWindow(QMainWindow):
         if not self._maybe_save_changes():
             event.ignore()
             return
+        self._properties_windows.close_all()
         # The WelcomeWindow that built this window may still be waiting for
         # FlightGear's telnet server to come up (see its
         # _start_readiness_wait). Its poll timer would call
