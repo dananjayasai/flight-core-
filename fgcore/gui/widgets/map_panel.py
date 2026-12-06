@@ -232,12 +232,12 @@ class MapPanel(QWidget):
 
         # A plain QPushButton at a fixed 32px width doesn't work for a
         # single-character label here: the app-wide QPushButton QSS rule
-        # (style.qss) pads every button 16px on each side (32px total),
+        # (theme.qss) pads every button 16px on each side (32px total),
         # leaving zero pixels for the glyph to render in. A generic
         # "Reset View"-style button never hits this because its longer text
         # is always wider than the fixed padding, but a single "+"/"-"
         # character is short enough to be swallowed by it entirely. The
-        # "mapZoomButton" object name (style.qss) gives these much tighter
+        # "mapZoomButton" object name (theme.qss) gives these much tighter
         # padding and a fixed square size instead, so the glyph has room to
         # draw.
         self._zoom_in_btn = QPushButton("+")

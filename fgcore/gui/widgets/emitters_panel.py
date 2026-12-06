@@ -661,7 +661,7 @@ class EmittersPanel(QWidget):
         # they used to sit directly under "Install Emitter Control
         # Script" with nothing (not even a blank line) marking them as
         # optional/separate from that required one-time step, an easy
-        # mis-click while doing the actual setup. style.qss's own
+        # mis-click while doing the actual setup. theme.qss's own
         # #experimentalCheckbox rule (italic, muted) reinforces the same
         # "this one's different" signal on the checkboxes themselves.
         experimental_separator = QFrame()

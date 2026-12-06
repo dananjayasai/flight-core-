@@ -11,16 +11,11 @@
    mapping is already meaningful (session history: apLiveReadout's
    status="ok"/"pending"/"error" property).
 
-   Typography: Bahnschrift for headings/labels (a geometric, technical
-   Windows-native face - the same family used on real signage/instrument
-   lettering, miles from generic Arial/Segoe-everywhere), Segoe UI for
-   dense body text (still the most legible default at small sizes on
-   Windows), Cascadia Mono for every live numeric readout (a distinctive,
-   modern monospace that ships with Windows 11/Windows Terminal - falls
-   back to Consolas on older systems, never to a proportional font, so
-   numbers stay tabular and glanceable). All three ship with Windows 10/11
-   by default - no bundled font files, no network fetch, no missing-font
-   risk on this user's own machine.
+   Typography: UI text is Segoe UI throughout (one family, weights and
+   sizes carry the hierarchy). Live numeric readouts use Cascadia Mono,
+   falling back to Consolas (both ship with Windows - no bundled font
+   files, no network fetch), so numbers stay tabular and glanceable.
+   Corners are 4 px everywhere.
 
    Performance note: gradients/borders below are all STATIC per-widget
    background art, not per-frame animated - safe on labels that update at
@@ -63,12 +58,12 @@ QToolTip {
 
 QGroupBox {
     border: 1px solid #23374a;
-    border-radius: 8px;
+    border-radius: 4px;
     margin-top: 16px;
     padding: 12px 10px 10px 10px;
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #131f2c, stop:1 #0e1720);
-    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-weight: 600;
     font-size: 10.5pt;
     letter-spacing: 0.3px;
@@ -103,7 +98,7 @@ QLabel#hoverReadout {
 
 /* -- inputs ------------------------------------------------------------- */
 
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateTimeEdit {
     background-color: #0a1119;
     border: 1px solid #2c4258;
     border-radius: 5px;
@@ -113,16 +108,16 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     selection-color: #ffffff;
 }
 
-QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover, QDateTimeEdit:hover {
     border-color: #3d5b78;
 }
 
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QDateTimeEdit:focus {
     border: 1px solid #52dcf5;
     background-color: #0c1521;
 }
 
-QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QDateTimeEdit:disabled {
     color: #4c5c6c;
     border-color: #1c2a38;
     background-color: #0a0f16;
@@ -216,7 +211,7 @@ QPushButton {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #1e3042, stop:1 #172636);
     border: 1px solid #37546e;
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 7px 16px;
     color: #eaf2fa;
     font-weight: 600;
@@ -321,7 +316,7 @@ QTableWidget, QListWidget {
     alternate-background-color: #0e1721;
     gridline-color: #1c2c3c;
     border: 1px solid #23374a;
-    border-radius: 6px;
+    border-radius: 4px;
     selection-background-color: #235a76;
     selection-color: #ffffff;
 }
@@ -422,11 +417,11 @@ QSplitter::handle:hover {
     background-color: #2c4258;
 }
 
-/* -- tabs (Flight / Aircraft (SUT) / Emitters / Fuel & Weather / System) --- */
+/* -- tabs (dialogs and dock contents) ----------------------------------------- */
 
 QTabWidget::pane {
     border: 1px solid #23374a;
-    border-radius: 8px;
+    border-radius: 4px;
     top: -1px;
     background-color: #0a0f16;
 }
@@ -440,11 +435,11 @@ QTabBar::tab {
     color: #7c8fa0;
     border: 1px solid #23374a;
     border-bottom: none;
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
     padding: 8px 20px;
     margin-right: 3px;
-    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-weight: 600;
     letter-spacing: 0.3px;
 }
@@ -480,7 +475,7 @@ QMessageBox QLabel {
 QMenu {
     background-color: #101a26;
     border: 1px solid #3a5875;
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 4px;
     color: #eaf2fa;
 }
@@ -560,7 +555,7 @@ QProgressBar::chunk {
 QPlainTextEdit#consoleOutput {
     background-color: #070c12;
     border: 1px solid #23374a;
-    border-radius: 6px;
+    border-radius: 4px;
     color: #a3f0d1;
     font-family: "Cascadia Mono", Consolas, monospace;
     font-size: 9.5pt;
@@ -631,7 +626,7 @@ QLabel#telemetryValue {
 
 QLabel#telemetryTitle {
     color: #8fa2b3;
-    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-size: 9pt;
     font-weight: 600;
     letter-spacing: 0.4px;
@@ -670,7 +665,7 @@ QLabel#apLiveReadout[status="error"] {
 
 QLabel#apAxisLabel {
     color: #7fe8d4;
-    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-weight: 700;
     letter-spacing: 0.3px;
 }
@@ -684,10 +679,10 @@ QToolButton#collapsibleSectionHeader {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 #182636, stop:1 #131f2c);
     border: 1px solid #23374a;
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 8px 12px;
     text-align: left;
-    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-weight: 700;
     letter-spacing: 0.3px;
     color: #7fe8d4;
@@ -711,7 +706,7 @@ QToolButton#collapsibleSectionHeader:checked {
 QPushButton#screenSwitchButton {
     border-radius: 0px;
     padding: 9px 24px;
-    font-family: "Bahnschrift SemiBold", "Bahnschrift", "Segoe UI Semibold", sans-serif;
+    font-family: "Segoe UI", sans-serif;
     font-size: 10.5pt;
     letter-spacing: 0.3px;
 }
@@ -721,4 +716,165 @@ QPushButton#screenSwitchButton:checked {
         stop:0 #2a86a8, stop:1 #1f6280);
     border-color: #52dcf5;
     color: #ffffff;
+}
+
+/* -- STK-style workspace (Phase 0a) ----------------------------------------
+   Menu bar, toolbars, docks, the Object Browser tree, inline field
+   validation and the welcome/properties windows. Same palette as above:
+   #070b11 background, #0c141d chrome, #23374a hairlines, #52dcf5 accent. */
+
+QMenuBar {
+    background-color: #0c141d;
+    border-bottom: 1px solid #23374a;
+    padding: 2px 4px;
+}
+
+QMenuBar::item {
+    background: transparent;
+    padding: 4px 10px;
+    border-radius: 4px;
+}
+
+QMenuBar::item:selected {
+    background-color: #235a76;
+    color: #ffffff;
+}
+
+QToolBar {
+    background-color: #0c141d;
+    border: none;
+    border-bottom: 1px solid #23374a;
+    padding: 4px;
+    spacing: 4px;
+}
+
+QToolBar::separator {
+    width: 1px;
+    background: #23374a;
+    margin: 4px 6px;
+}
+
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 4px;
+    color: #dce6ef;
+}
+
+QToolButton:hover {
+    background-color: #172636;
+    border-color: #37546e;
+}
+
+QToolButton:pressed, QToolButton:checked {
+    background-color: #1e3a4c;
+    border-color: #52dcf5;
+}
+
+QToolButton:focus, QPushButton:focus {
+    border-color: #52dcf5;
+}
+
+QToolButton:disabled {
+    color: #4c5c6c;
+}
+
+QDockWidget {
+    color: #dce6ef;
+}
+
+QDockWidget::title {
+    background-color: #0f1923;
+    border-bottom: 1px solid #23374a;
+    padding: 6px 8px;
+    text-align: left;
+    font-weight: 600;
+}
+
+QTreeWidget, QTreeView {
+    background-color: #0a1119;
+    alternate-background-color: #0d1620;
+    border: 1px solid #1c2a38;
+    border-radius: 4px;
+}
+
+QTreeView::item {
+    padding: 3px 2px;
+}
+
+QTreeView::item:selected {
+    background-color: #235a76;
+    color: #ffffff;
+}
+
+QTreeView::item:hover:!selected {
+    background-color: #13202d;
+}
+
+QTreeWidget#scenarioOptionsTree::item:has-children {
+    border-bottom: 1px solid #23374a;
+    margin-top: 4px;
+}
+
+QLineEdit[invalid="true"], QSpinBox[invalid="true"], QDoubleSpinBox[invalid="true"],
+QComboBox[invalid="true"], QDateTimeEdit[invalid="true"], QPlainTextEdit[invalid="true"] {
+    border: 1px solid #ff6b6b;
+}
+
+QLabel#fieldError {
+    color: #ff8a8a;
+    font-size: 9pt;
+    padding: 0 0 2px 2px;
+}
+
+QFrame#bannerWarning, QFrame#stopTimeBar {
+    background-color: #2e220b;
+    border: 1px solid #c8962a;
+    border-radius: 4px;
+}
+
+QFrame#bannerWarning QLabel, QFrame#stopTimeBar QLabel {
+    background: transparent;
+    color: #ffd98a;
+}
+
+QLabel#clockReadout, QLabel#speedReadout {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 10.5pt;
+    color: #7fe8d4;
+    padding: 0 8px;
+}
+
+QLabel#pageTitle {
+    font-size: 12pt;
+    font-weight: 600;
+    color: #eaf6ff;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #23374a;
+}
+
+QLabel#liveNote {
+    color: #8fa2b3;
+    font-style: italic;
+}
+
+QLabel#welcomeTitle {
+    font-size: 20pt;
+    font-weight: 600;
+    color: #eaf6ff;
+}
+
+QLabel#welcomeSubtitle {
+    color: #8fa2b3;
+}
+
+QPushButton#welcomeAction {
+    text-align: left;
+    padding: 12px 16px;
+    font-size: 11pt;
+}
+
+QWidget#fgPlaceholder {
+    background-color: #05080c;
 }

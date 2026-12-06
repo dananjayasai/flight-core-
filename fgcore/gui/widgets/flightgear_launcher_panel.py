@@ -374,7 +374,7 @@ class FlightGearLauncherPanel(QGroupBox):
         running_or_starting = status in ("Running", "Starting")
         self._launch_button.setEnabled(not running_or_starting)
         self._stop_button.setEnabled(running_or_starting)
-        # Color-coded like a cockpit annunciator (style.qss's
+        # Color-coded like a cockpit annunciator (theme.qss's
         # QLabel#apLiveReadout[status=...] rules) - a dynamic Qt stylesheet
         # property, so it needs an explicit unpolish/polish to make the
         # style engine re-evaluate it; just calling setProperty alone

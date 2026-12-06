@@ -93,13 +93,10 @@ class ScenarioOptionsTree(QTreeWidget):
         self.setHeaderHidden(True)
         self.setDragEnabled(True)
         self.setIndentation(14)
-        # Neater tree (user ask): comfortable per-row padding plus a
-        # faint separator under each category root, rather than the
-        # default cramped single-pixel rows.
-        self.setStyleSheet(
-            "QTreeWidget::item { padding: 3px 2px; }"
-            "QTreeWidget::item:has-children { border-bottom: 1px solid #3a3a3a; margin-top: 4px; }"
-        )
+        # Row padding and the separator under each category root come
+        # from theme.qss (QTreeWidget#scenarioOptionsTree), the one
+        # application stylesheet.
+        self.setObjectName("scenarioOptionsTree")
         self._armed_item: QTreeWidgetItem | None = None
         _bold = QFont()
         _bold.setBold(True)
