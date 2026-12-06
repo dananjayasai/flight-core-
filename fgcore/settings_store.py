@@ -7,6 +7,7 @@ one key/value pair per setting in the generic app_settings table."""
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from fgcore.flightlog import database
@@ -21,6 +22,34 @@ DEFAULT_FG_HOME_GUESS = str(Path(os.environ.get("APPDATA", "")) / "flightgear.or
 # scripts/Launch-FlightGear-India.ps1's own default - kept as this store's
 # default too so the GUI launcher behaves the same way out of the box.
 DEFAULT_AIRPORT_GUESS = "VABB"
+
+
+def fg_home_problem(path: str) -> str | None:
+    """Checks whether path looks like a real FlightGear home folder
+    ($FG_HOME, where FlightGear writes fgfs.log and where the emitter
+    control script is installed under Nasal/). Returns a one-sentence
+    description of the problem for the startup warning, or None if it
+    looks fine.
+
+    A folder under the system temp directory always counts as a problem:
+    that's what a value left behind by a test run looks like (the
+    2026-12-06 incident), and FlightGear never uses one. Otherwise the
+    folder needs either a Nasal folder (the emitter script was installed)
+    or fgfs.log (FlightGear has run with this home at least once)."""
+    if not path:
+        return "No FlightGear home folder is set."
+    folder = Path(path)
+    if not folder.is_dir():
+        return f"The FlightGear home folder {path} doesn't exist."
+    try:
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        if folder.resolve().is_relative_to(temp_root):
+            return f"The FlightGear home folder {path} is inside the temporary-files folder."
+    except OSError:
+        pass
+    if not (folder / "Nasal").is_dir() and not (folder / "fgfs.log").is_file():
+        return f"{path} doesn't look like a FlightGear home folder (no Nasal folder and no fgfs.log)."
+    return None
 
 _FG_HOME_KEY = "fg_home_path"
 _FGFS_EXE_PATH_KEY = "fgfs_exe_path"

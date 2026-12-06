@@ -1067,8 +1067,14 @@ class MainWindow(QMainWindow):
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
         settings_store: AppSettingsStore | None = None, setup_window=None,
+        db_path: str | Path | None = None,
     ) -> None:
         super().__init__(parent)
+        # Every SQLite store this window opens uses this one path. Tests
+        # pass a temporary file so they never write into the real
+        # flightgear_logs.sqlite3 (see DB_PATH's own comment); the app
+        # itself passes nothing and gets DB_PATH.
+        self._db_path = Path(db_path) if db_path is not None else DB_PATH
         self.setWindowTitle("FlightCore")
         self.resize(1000, 860)
 
@@ -1118,7 +1124,7 @@ class MainWindow(QMainWindow):
         self._console_panel = ConsolePanel()
         self._console_panel.install_as_global_sink()
 
-        self._logger = FlightLogger(str(DB_PATH))
+        self._logger = FlightLogger(str(self._db_path))
         self._logger.session_started.connect(self._on_session_started)
         self._logger.session_ended.connect(self._on_session_ended)
         self._logger.error.connect(self._on_error)
@@ -1173,7 +1179,7 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.set_identity_registry(self._emitter_identity_registry)
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
-        self._settings_store = settings_store if settings_store is not None else AppSettingsStore(DB_PATH)
+        self._settings_store = settings_store if settings_store is not None else AppSettingsStore(self._db_path)
         # The ScenarioSetupWindow instance that opened this MainWindow (or
         # None for a bare MainWindow() with no setup window in front of it,
         # e.g. a throwaway test script) - kept so _on_reopen_setup_window
@@ -1408,11 +1414,11 @@ class MainWindow(QMainWindow):
         # docstring for why this exists (no aircraft-generic flare logic).
         self._ils_approach_active = False
 
-        self._marker_store = MarkerStore(DB_PATH)
-        self._background_store = MapBackgroundStore(DB_PATH)
+        self._marker_store = MarkerStore(self._db_path)
+        self._background_store = MapBackgroundStore(self._db_path)
         # Per-kind Platform Profiles (3D model + default radar/EOIR preset) -
         # see fgcore/platform_models/platform_profiles.py.
-        self._platform_profile_store = PlatformProfileStore(DB_PATH)
+        self._platform_profile_store = PlatformProfileStore(self._db_path)
         # Bulk-preloaded reference data (fgcore/data/major_airports.csv),
         # always shown on the map alongside whatever the user has placed -
         # loaded once here rather than re-reading the CSV on every
@@ -2292,12 +2298,12 @@ class MainWindow(QMainWindow):
         self._logging_panel.select_session(session_id)
 
     def _refresh_sessions(self) -> None:
-        if not DB_PATH.exists():
+        if not self._db_path.exists():
             self._logging_panel.set_sessions([])
             self._replay_panel.set_sessions([])
             self._emitters_panel.set_available_sessions([])
             return
-        conn = database.connect(DB_PATH)
+        conn = database.connect(self._db_path)
         try:
             sessions = database.list_sessions(conn)
         finally:
@@ -2324,10 +2330,10 @@ class MainWindow(QMainWindow):
         .exec()/QMessageBox.question path, which hangs under offscreen
         testing (see progress/NOTES.md's "Modal QMessageBox/QDialog Hangs
         Under Offscreen Testing" entry)."""
-        if not DB_PATH.exists():
+        if not self._db_path.exists():
             sessions_rows = []
         else:
-            conn = database.connect(DB_PATH)
+            conn = database.connect(self._db_path)
             try:
                 sessions_rows = database.list_sessions(conn)
             finally:
@@ -2346,7 +2352,7 @@ class MainWindow(QMainWindow):
         return dialog
 
     def _on_delete_sessions_selected(self, session_ids: list[int]) -> None:
-        conn = database.connect(DB_PATH)
+        conn = database.connect(self._db_path)
         try:
             for session_id in session_ids:
                 database.delete_session(conn, session_id)
@@ -2355,7 +2361,7 @@ class MainWindow(QMainWindow):
         self._refresh_sessions()
 
     def _on_delete_sessions_except_latest(self, keep_count: int) -> None:
-        conn = database.connect(DB_PATH)
+        conn = database.connect(self._db_path)
         try:
             database.delete_sessions_except_latest(conn, keep_count)
         finally:
@@ -2365,11 +2371,11 @@ class MainWindow(QMainWindow):
     def _on_export_requested(self, session_id: int, fmt: str, out_path: str) -> None:
         try:
             if fmt == "csv":
-                result = exporters.export_csv(DB_PATH, session_id, out_path)
+                result = exporters.export_csv(self._db_path, session_id, out_path)
             elif fmt == "excel":
-                result = exporters.export_excel(DB_PATH, session_id, out_path)
+                result = exporters.export_excel(self._db_path, session_id, out_path)
             else:
-                result = exporters.export_text(DB_PATH, session_id, out_path)
+                result = exporters.export_text(self._db_path, session_id, out_path)
         except Exception as exc:  # noqa: BLE001 - surface any export failure to the user
             logger.exception("Export failed (session %s, format %s)", session_id, fmt)
             QMessageBox.critical(self, "Export failed", str(exc))
@@ -2434,7 +2440,7 @@ class MainWindow(QMainWindow):
         already-filtered sample instead means "t"=0 is always exactly the
         first real position, never negative."""
         self._on_replay_stop_requested()
-        conn = database.connect(DB_PATH)
+        conn = database.connect(self._db_path)
         try:
             rows = database.fetch_session_samples(conn, session_id)
             emitter_rows = database.fetch_session_emitter_samples(conn, session_id)
@@ -3447,7 +3453,7 @@ class MainWindow(QMainWindow):
         if marker is None or marker.transmit_power_dbm is None:
             self.statusBar().showMessage("Can't export: this emitter has no real-RF parameters set.", 8000)
             return
-        conn = database.connect(DB_PATH)
+        conn = database.connect(self._db_path)
         try:
             sut_rows = database.fetch_session_samples(conn, session_id)
             all_emitter_rows = database.fetch_session_emitter_samples(conn, session_id)

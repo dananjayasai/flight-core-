@@ -118,12 +118,12 @@ _FLIGHTGEAR_GONE_STATUSES = ("Error", "Not Running", "Stopped")
 
 
 class ScenarioSetupWindow(QMainWindow):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, db_path=None):
         super().__init__(parent)
         self.setWindowTitle("FlightCore - Scenario Setup")
 
         self._flightgear_launcher = FlightGearLauncher(self)
-        self._settings_store = AppSettingsStore(DB_PATH)
+        self._settings_store = AppSettingsStore(db_path if db_path is not None else DB_PATH)
         # Constructed now, hidden (never .show()n until _open_main_window),
         # so its MapPanel - with every placement signal already wired to
         # MainWindow's own handlers - can be borrowed into this window
@@ -135,6 +135,7 @@ class ScenarioSetupWindow(QMainWindow):
         # see this module's "One AutopilotController" docstring section.
         self._main_window = MainWindow(
             flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store, setup_window=self,
+            db_path=db_path,
         )
         # Set by _open_main_window right before its own self.close(), so
         # closeEvent can tell "handing off to MainWindow" apart from the
