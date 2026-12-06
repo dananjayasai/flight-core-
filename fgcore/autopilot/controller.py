@@ -1137,12 +1137,18 @@ class AutopilotController(QObject):
         differing only in whether command_timed fires per-command (a lone
         command's own real round trip) or once for the whole batch it was
         part of (emit_timing=False - _run emits that shared number itself,
-        once, after the batch finishes)."""
+        once, after the batch finishes).
+
+        A rejected value (ValueError), such as an unsafe telnet string
+        from telnet_client's control-character guard or an invalid
+        placed-object slot, fails only that one command: it is reported
+        like any other failed command and never reaches the worker loop,
+        so later commands keep running."""
         started_at = time.perf_counter()
         try:
             result = item.fn(client)
             self.property_result.emit(item.label, result)
-        except (TelnetError, OSError) as exc:
+        except (TelnetError, OSError, ValueError) as exc:
             self.error.emit(f"Autopilot command '{item.label}' failed: {exc}")
             return
         # Real round-trip time for this exact command - deliberately

@@ -98,9 +98,9 @@ class WelcomeWindow(QWidget):
         self._probe_socket: QTcpSocket | None = None
         # time.monotonic() value after which the readiness wait gives up.
         self._readiness_deadline = 0.0
-        # Set while a recent-list click or Enter is being handled, so one
-        # user action that Qt reports through both itemClicked and
-        # itemActivated opens the scenario only once.
+        # Set from a recent-list click or Enter until the deferred open has
+        # run, so one user action that Qt reports through both itemClicked
+        # and itemActivated opens the scenario only once.
         self._recent_handling = False
         self._readiness_timer = QTimer(self)
         self._readiness_timer.setInterval(_READINESS_POLL_INTERVAL_MS)
@@ -275,17 +275,31 @@ class WelcomeWindow(QWidget):
         return True
 
     def _on_recent_activated(self, item: QListWidgetItem) -> None:
-        """A recent-list entry was clicked or activated. An existing file is
-        opened; a missing one is reported and removed from the list. One
-        user action can arrive twice (click plus activate), so a repeat
-        while the first is still being handled is ignored."""
+        """A recent-list entry was clicked or activated. Only the entry's
+        path string is read here; the real work, _open_recent_path, is
+        deferred with a zero-delay timer. One user action can arrive twice
+        (click plus activate), and the second signal finds the pending flag
+        set and does nothing. Deferring also means no list item is touched
+        after the work has rebuilt the list, even if a message box runs a
+        nested event loop."""
         if self._recent_handling:
             return
         path = item.data(Qt.UserRole)
         if not path:
             return
         self._recent_handling = True
-        QTimer.singleShot(0, self._clear_recent_handling)
+        QTimer.singleShot(0, lambda: self._open_recent_path(path))
+
+    def _open_recent_path(self, path: str) -> None:
+        """Opens a recent scenario, or reports a missing file and removes it
+        from the recent list. Clears the pending flag when done."""
+        try:
+            self._open_recent_path_now(path)
+        finally:
+            self._recent_handling = False
+
+    def _open_recent_path_now(self, path: str) -> None:
+        """The work of _open_recent_path, without the flag handling."""
         if not os.path.exists(path):
             QMessageBox.information(
                 self, "Scenario not found", f"{path}\n\nno longer exists. It has been removed from the recent list."
@@ -294,10 +308,6 @@ class WelcomeWindow(QWidget):
             self._refresh_recent_list()
             return
         self._open_path(path)
-
-    def _clear_recent_handling(self) -> None:
-        """Re-arms the recent list once the event that triggered it is done."""
-        self._recent_handling = False
 
     def _on_quick_fly_clicked(self) -> None:
         self._main_window.start_quick_fly()
