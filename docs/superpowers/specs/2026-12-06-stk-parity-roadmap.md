@@ -179,6 +179,10 @@ Ordered by military value and by how directly each builds on what exists. Each p
 9. **Integration.** A local scripting/command API (Connect-like) for test automation, video capture, plugin hooks.
 10. **Optional.** Satellites (SGP4 pass prediction) if wanted.
 
+## Emitter, radar and transmitter option detail
+
+STK's full Radar / Transmitter / Receiver / Antenna option tree, mapped option by option to FlightCore and to the phases above, plus EW emitter behaviours STK lacks (PRI stagger/jitter, frequency agility, scan types, intrapulse modulation): `2026-12-06-stk-emitter-transmitter-options.md`.
+
 ## STKCodeExamples (AGI's public sample code)
 
 The user supplied a copy at `D:\Project jaitra\FlightGear Saves\STKCodeExamples-master\STKCodeExamples-master` (upstream: github.com/AnalyticalGraphicsInc/STKCodeExamples). Surveyed 2026-12-06.

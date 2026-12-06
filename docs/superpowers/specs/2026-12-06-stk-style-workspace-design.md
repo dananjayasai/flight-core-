@@ -114,12 +114,18 @@ Empty groups are hidden. Each emitter shows its radar and EOIR settings as child
   - Basic: aircraft, start position
   - Signature: today's SUT platform, RCS, radar and EOIR selectors
   - Route: the Route Manager
-- **Emitter:**
-  - Basic: name, position, facing, sector
-  - Radar: today's Add Emitter radar and RF fields
+- **Emitter** (STK's radar page structure, added 2026-12-06 after the user asked to "see more detailed options for emitters and transmitters"; full option list and phase mapping in `2026-12-06-stk-emitter-transmitter-options.md`):
+  - Basic: name, latitude, longitude, detection range ring
+  - Radar: Radar type preset and the "Use real RF values" switch, with four sub-pages holding today's Add Emitter fields regrouped as STK groups them:
+    - Mode: pulse width, PRI with PRF shown alongside, probability of false alarm (read-only)
+    - Antenna: gain, mast/antenna height, facing and sector (Facility/Ship/Marine craft only)
+    - Transmitter: frequency, peak power
+    - Receiver: bandwidth, noise figure, system losses
   - EOIR: EOIR preset
   - Route/Pattern: airborne emitters only
-  - 3D Model: the model assigned to its kind
+  - 3D Model: the model assigned to its kind (read-only, with a button to the Platform Library page)
+
+  STK options FlightCore can't compute yet (jamming, clutter, antenna pattern models, polarization, pulse integration, modulators) are not shown until the phase that implements them.
 
 The Properties pages reuse the existing field widgets and validation from `AddEmitterDialog`, `PlatformLibraryDialog` and `FlightGearLauncherPanel`, moved into shared page widgets so the same form is never built twice.
 
