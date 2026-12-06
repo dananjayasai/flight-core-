@@ -145,6 +145,14 @@ class TelnetPropertyClient:
     def get_float(self, path: str) -> float:
         return float(self.get(path))
 
+    def run(self, command: str) -> str:
+        """Runs a FlightGear command (an "fgcommand", for example
+        reposition) through the property server's `run` verb and returns
+        its reply line: <completed> when the command ran, <failed>
+        otherwise. The caller decides what a failure means."""
+        self._send(f"run {command}")
+        return self._read_line().strip()
+
     def set(self, path: str, value) -> None:
         # FlightGear's property parser reads a bool node as true only for
         # exactly "true" or a non-zero number, so Python's str(True)

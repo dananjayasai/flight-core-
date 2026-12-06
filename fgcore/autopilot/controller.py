@@ -22,6 +22,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS
+from fgcore.scenario_clock import SPEED_STEPS
 
 # 1 knot = 1.68781 ft/s - the real aircraft's velocity properties below
 # are body-axis feet/second, not knots.
@@ -333,6 +334,17 @@ CLOUD_COVERAGE_CLEAR = "clear"
 # achieve this.
 TIME_WARP_PATH = "/sim/time/warp"
 
+# Scenario clock and speed (animation toolbar, see fgcore/scenario_clock.py).
+# /sim/speed-up multiplies FlightGear's simulation rate (flight dynamics and
+# clock); FlightCore only ever writes one of fgcore.scenario_clock.
+# SPEED_STEPS. /sim/freeze/clock stops the simulated clock (/sim/time/gmt)
+# in the same way /sim/freeze/master stops the flight dynamics, so a paused
+# scenario's time stands still too. /sim/time/gmt is read once a second for
+# the toolbar clock.
+SPEED_UP_PATH = "/sim/speed-up"
+CLOCK_FREEZE_PATH = "/sim/freeze/clock"
+FG_GMT_PATH = "/sim/time/gmt"
+
 # Approximate local hour of day each preset represents - deliberately
 # simple (not tied to actual sunrise/sunset tables, which vary by season
 # and latitude), covering morning/noon/evening/night options rather than
@@ -373,6 +385,52 @@ def compute_time_warp_seconds(time_of_day: str, longitude_deg: float, now: datet
         hour = (hour + 1) % 24
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (target - now).total_seconds()
+
+
+def compute_time_warp_for_utc(target_utc: datetime, now: datetime | None = None) -> float:
+    """The /sim/time/warp value (seconds added to the real system clock,
+    see TIME_WARP_PATH) that puts FlightGear's simulated GMT at target_utc
+    right now. Negative when target_utc is in the past."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    return (target_utc - now).total_seconds()
+
+
+def _set_paused_action(client: TelnetPropertyClient, paused: bool) -> None:
+    """Freezes or releases both the flight dynamics (/sim/freeze/master)
+    and the simulated clock (/sim/freeze/clock) in one burst, sent as
+    "1"/"0" (see set_full_freeze's comment on why not Python bools)."""
+    flag = "1" if paused else "0"
+    with client.batch():
+        client.set(FULL_FREEZE_PATH, flag)
+        client.set(CLOCK_FREEZE_PATH, flag)
+
+
+def _reposition_to_airport_action(client: TelnetPropertyClient, icao: str, runway: str) -> None:
+    """Puts the SUT on the ground on a runway at icao using FlightGear's own
+    start-position logic: it writes the /sim/presets/* fields the way
+    FlightGear's own airport dialog does, then runs the `reposition`
+    command, which re-reads them. A blank runway lets FlightGear pick the
+    active runway for the current wind. The lat/lon/altitude presets are
+    set to -9999 ("not given") so the airport and runway decide the
+    position. Raises TelnetError if FlightGear reports that the command
+    failed, so the controller's error signal reaches the UI."""
+    with client.batch():
+        client.set("/sim/presets/airport-id", icao)
+        client.set("/sim/presets/runway", runway)
+        client.set("/sim/presets/runway-requested", "1" if runway else "0")
+        client.set("/sim/presets/parkpos", "")
+        client.set("/sim/presets/latitude-deg", -9999)
+        client.set("/sim/presets/longitude-deg", -9999)
+        client.set("/sim/presets/altitude-ft", -9999)
+        client.set("/sim/presets/airspeed-kt", 0)
+        client.set("/sim/presets/offset-distance-nm", 0)
+        client.set("/sim/presets/offset-azimuth-deg", 0)
+        client.set("/sim/presets/glideslope-deg", 0)
+        client.set("/sim/presets/onground", "1")
+    reply = client.run("reposition")
+    if "completed" not in reply:
+        raise TelnetError(f"FlightGear couldn't move the aircraft to {icao} {runway}".strip() + f": {reply!r}")
 
 
 _STOP = object()
@@ -911,6 +969,31 @@ class AutopilotController(QObject):
         mechanism this drives."""
         warp_seconds = compute_time_warp_seconds(time_of_day, longitude_deg)
         self._submit(lambda client: client.set(TIME_WARP_PATH, warp_seconds), f"time_of_day:{time_of_day}")
+
+    def set_utc_time(self, target_utc: datetime) -> None:
+        """Jumps FlightGear's simulated clock to target_utc through
+        /sim/time/warp; sun position and lighting follow. Used when a
+        scenario starts or is reset to its start time."""
+        warp_seconds = compute_time_warp_for_utc(target_utc)
+        self._submit(lambda client: client.set(TIME_WARP_PATH, warp_seconds), "scenario_utc")
+
+    def set_sim_speed(self, multiplier: int) -> None:
+        """Sets FlightGear's simulation speed. multiplier must be one of
+        fgcore.scenario_clock.SPEED_STEPS; anything else raises ValueError
+        before anything reaches FlightGear."""
+        if multiplier not in SPEED_STEPS:
+            raise ValueError(f"speed {multiplier} not in {SPEED_STEPS}")
+        self._submit(lambda client: client.set(SPEED_UP_PATH, multiplier), "sim_speed")
+
+    def set_paused(self, paused: bool) -> None:
+        """Animation toolbar Play/Pause: freezes or releases FlightGear's
+        flight dynamics and clock together (see _set_paused_action)."""
+        self._submit(lambda client: _set_paused_action(client, paused), "scenario_pause")
+
+    def reposition_to_airport(self, icao: str, runway: str) -> None:
+        """Puts the SUT on a runway at icao (a blank runway means
+        FlightGear chooses). See _reposition_to_airport_action."""
+        self._submit(lambda client: _reposition_to_airport_action(client, icao, runway), "reposition_airport")
 
     def set_property(self, path: str, value) -> None:
         self._submit(lambda client: client.set(path, value), f"set:{path}")
