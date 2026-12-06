@@ -1,13 +1,12 @@
 """WelcomeWindow - FlightCore's startup window (docs/superpowers/specs/
-2026-12-06-stk-style-workspace-design.md, section 1). Replaces
-ScenarioSetupWindow's Live/Simulation mode chooser.
+2026-12-06-stk-style-workspace-design.md, section 1). It replaced the old
+Live/Simulation mode chooser.
 
 It owns the app's one FlightGearLauncher and one AppSettingsStore and
-builds the one MainWindow (hidden), exactly as ScenarioSetupWindow did, so
-there is a single FlightGear process and a single settings connection.
-It also keeps ScenarioSetupWindow's FlightGear auto-launch and telnet
-readiness probe (moved here unchanged; see "When FlightGear is ready"
-below) and its status line.
+builds the one MainWindow (hidden), so there is a single FlightGear
+process and a single settings connection. It also auto-launches FlightGear
+in the background, runs the telnet readiness probe (see "When FlightGear
+is ready" below) and shows a FlightGear status line.
 
 Buttons: Create a Scenario (New Scenario wizard), Open a Scenario (file
 picker on scenarios/), Recent scenarios (last 8; a missing file is
@@ -36,7 +35,7 @@ import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtNetwork import QTcpSocket
 from PySide6.QtWidgets import (
@@ -51,11 +50,24 @@ from fgcore.launcher.flightgear_launcher import FlightGearLauncher
 from fgcore.mapping.scenario_info import ScenarioInfo
 from fgcore.settings_store import DEFAULT_FG_HOME_GUESS, AppSettingsStore, fg_home_problem
 
+# How often the telnet-readiness probe retries after a launch, and when it
+# gives up. 120s rather than a tighter limit: a first FlightGear launch on
+# this project's real setup (TerraSync scenery, a large airport) can take
+# well over a minute before its telnet server starts answering. Giving up
+# isn't fatal: opening a scenario still calls auto_connect() once more.
 _READINESS_POLL_INTERVAL_MS = 1000
 _READINESS_GIVE_UP_SEC = 120.0
+# How long a probe that got a TCP connection waits for the server's first
+# bytes (see the module docstring's "When FlightGear is ready") before
+# counting that attempt as "not ready yet". Real FlightGear sends its
+# banner immediately once its main loop services the port.
 _PROBE_GREETING_TIMEOUT_MS = 2000
+# Statuses FlightGearLauncher.status_changed reports once the process is
+# gone - the readiness wait for that process can never succeed after one.
 _FLIGHTGEAR_GONE_STATUSES = ("Error", "Not Running", "Stopped")
+# The user guide the How to Use button opens in the default viewer.
 HOW_TO_USE_PATH = Path(__file__).resolve().parents[3] / "progress" / "HOW_TO_USE.md"
+# Text colour of a recent-list entry whose file no longer exists.
 _MISSING_COLOR = QColor("#4c5c6c")
 
 
@@ -71,12 +83,25 @@ class WelcomeWindow(QWidget):
             flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store,
             welcome_window=self, db_path=resolved_db,
         )
-        self._handing_off = False
+        # -- FlightGear readiness state (see _start_telnet_probe) --------
+        # True once the readiness question has an answer: FlightGear
+        # answered, or it never will this time (not configured, didn't
+        # start, stopped, or gave up). _hand_off only calls
+        # MainWindow.auto_connect() itself once this is set; before that,
+        # _on_flightgear_ready does it.
         self._flightgear_settled = False
-        self._flightgear_ready = False
+        # True only during the one startup probe that decides whether
+        # FlightGear is already running (skip launching) or not (launch).
         self._checking_for_running_flightgear = False
+        # The one probe connection in flight, or None. A poll tick is
+        # skipped while one is still pending, so attempts never overlap.
         self._probe_socket: QTcpSocket | None = None
+        # time.monotonic() value after which the readiness wait gives up.
         self._readiness_deadline = 0.0
+        # Set while a recent-list click or Enter is being handled, so one
+        # user action that Qt reports through both itemClicked and
+        # itemActivated opens the scenario only once.
+        self._recent_handling = False
         self._readiness_timer = QTimer(self)
         self._readiness_timer.setInterval(_READINESS_POLL_INTERVAL_MS)
         self._readiness_timer.timeout.connect(self._on_readiness_tick)
@@ -143,6 +168,9 @@ class WelcomeWindow(QWidget):
         recent_title.setObjectName("pageTitle")
         self._recent_list = QListWidget()
         self._recent_list.setObjectName("recentScenarios")
+        # Click opens a scenario; Enter (itemActivated) does too. Some
+        # styles report one click through both signals, which
+        # _on_recent_activated collapses into one open.
         self._recent_list.itemActivated.connect(self._on_recent_activated)
         self._recent_list.itemClicked.connect(self._on_recent_activated)
         recent_column = QVBoxLayout()
@@ -175,16 +203,19 @@ class WelcomeWindow(QWidget):
             exists = os.path.exists(path)
             item = QListWidgetItem(icon("scenario"), Path(path).stem + ("" if exists else "  (missing)"))
             item.setToolTip(path)
-            item.setData(256, path)  # Qt.UserRole
+            item.setData(Qt.UserRole, path)
             if not exists:
                 item.setForeground(_MISSING_COLOR)
             self._recent_list.addItem(item)
         if self._recent_list.count() == 0:
             placeholder = QListWidgetItem("No recent scenarios yet")
-            placeholder.setFlags(placeholder.flags() & ~placeholder.flags())
+            placeholder.setFlags(Qt.NoItemFlags)
             self._recent_list.addItem(placeholder)
 
     def _refresh_fg_home_banner(self) -> None:
+        """Shows the warning banner when the saved FlightGear home folder
+        looks wrong (fg_home_problem), with a button to switch to the
+        default folder when that one is valid; hides it otherwise."""
         problem = fg_home_problem(self._settings_store.get_fg_home_path())
         if problem is None:
             self._banner.hide()
@@ -198,6 +229,8 @@ class WelcomeWindow(QWidget):
         self._banner.show()
 
     def _on_use_default_fg_home(self) -> None:
+        """Banner button: saves the default FlightGear home folder, shows it
+        in the Emitters tab's field and re-checks the banner."""
         self._settings_store.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
         self._main_window._emitters_panel.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
         self._refresh_fg_home_banner()
@@ -219,6 +252,8 @@ class WelcomeWindow(QWidget):
             self._create_scenario(dialog.scenario_info())
 
     def _create_scenario(self, info: ScenarioInfo) -> bool:
+        """Starts the scenario the New Scenario wizard described. Returns
+        False and stays on this window if the file couldn't be written."""
         if not self._main_window.start_new_scenario(info):
             return False
         self._hand_off()
@@ -232,15 +267,25 @@ class WelcomeWindow(QWidget):
             self._open_path(path)
 
     def _open_path(self, path: str) -> bool:
+        """Opens a scenario file in MainWindow and hands off to it. Returns
+        False and stays on this window if the file couldn't be opened."""
         if not self._main_window.open_scenario_file(path):
             return False
         self._hand_off()
         return True
 
     def _on_recent_activated(self, item: QListWidgetItem) -> None:
-        path = item.data(256)
+        """A recent-list entry was clicked or activated. An existing file is
+        opened; a missing one is reported and removed from the list. One
+        user action can arrive twice (click plus activate), so a repeat
+        while the first is still being handled is ignored."""
+        if self._recent_handling:
+            return
+        path = item.data(Qt.UserRole)
         if not path:
             return
+        self._recent_handling = True
+        QTimer.singleShot(0, self._clear_recent_handling)
         if not os.path.exists(path):
             QMessageBox.information(
                 self, "Scenario not found", f"{path}\n\nno longer exists. It has been removed from the recent list."
@@ -249,6 +294,10 @@ class WelcomeWindow(QWidget):
             self._refresh_recent_list()
             return
         self._open_path(path)
+
+    def _clear_recent_handling(self) -> None:
+        """Re-arms the recent list once the event that triggered it is done."""
+        self._recent_handling = False
 
     def _on_quick_fly_clicked(self) -> None:
         self._main_window.start_quick_fly()
@@ -264,9 +313,7 @@ class WelcomeWindow(QWidget):
         self._main_window.show()
         if self._flightgear_settled:
             self._main_window.auto_connect()
-        self._handing_off = True
         self.hide()
-        self._handing_off = False
 
     # -- FlightGear auto-launch, readiness wait, pause --
 
@@ -414,8 +461,11 @@ class WelcomeWindow(QWidget):
         self._settle_flightgear(ready=True)
 
     def _settle_flightgear(self, ready: bool) -> None:
+        """Records that the readiness question has an answer (see
+        _flightgear_settled), so _hand_off connects by itself from now on.
+        ready says whether FlightGear answered; nothing here needs it, but
+        every call site states the outcome."""
         self._flightgear_settled = True
-        self._flightgear_ready = ready
 
     def cancel_flightgear_readiness_wait(self) -> None:
         """Stops the startup probe/readiness poll, if one is running, and
@@ -466,5 +516,10 @@ class WelcomeWindow(QWidget):
         hand-off never reaches here (hide() isn't close())."""
         if not self._main_window.isVisible():
             self.cancel_flightgear_readiness_wait()
-            self._main_window.close()
+            if not self._main_window.close():
+                # The user cancelled MainWindow's unsaved-changes prompt (or
+                # it otherwise refused to close), so the app must not exit
+                # without MainWindow's teardown.
+                event.ignore()
+                return
         super().closeEvent(event)

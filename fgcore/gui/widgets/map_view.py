@@ -1351,7 +1351,7 @@ class MapView(QWidget):
         # "Move SUT Here..." is offered first and always: it teleports the
         # SUT to the clicked point after the handler asks for altitude,
         # heading and speed.
-        start_scenario_action = menu.addAction("Move SUT Here...")
+        move_sut_action = menu.addAction("Move SUT Here...")
         menu.addSeparator()
 
         remove_action = None
@@ -1417,7 +1417,7 @@ class MapView(QWidget):
         chosen = menu.exec(event.globalPos())
         if chosen is None:
             return
-        if chosen is start_scenario_action:
+        if chosen is move_sut_action:
             self.move_sut_requested.emit(lat, lon)
         elif chosen is remove_action:
             self.marker_remove_requested.emit(marker.id)

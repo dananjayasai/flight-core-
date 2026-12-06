@@ -1043,15 +1043,6 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 
 
 class MainWindow(QMainWindow):
-    # Fires once per brand-new emitter marker actually created, from
-    # whichever of the two places that happens (_on_emitter_added,
-    # _on_pattern_start_requested). Carries only
-    # the MarkerKind, since that's all a listener needs; deliberately
-    # NOT reused for edits/moves of an existing emitter (e.g. the
-    # Emitters tab's double-click edit dialog, or _register_airborne_
-    # emitter's own re-registration call for an existing marker) - this
-    # signal means "a new one now exists", never "one changed".
-    emitter_marker_created = Signal(object)  # MarkerKind
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -3183,7 +3174,6 @@ class MainWindow(QMainWindow):
             self._set_active_target(lat, lon, name, marker.id, altitude_ft=altitude_ft, speed_kt=speed_kt)
         else:
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
-        self._set_scenario_modified(True)
 
     def _get_elevation_grid(self) -> ElevationGrid | None:
         """Lazily loaded (not eagerly in __init__, since most sessions may
@@ -3652,6 +3642,9 @@ class MainWindow(QMainWindow):
         know its target had just vanished. This explicitly switches back
         to the default view first, same as clicking "Stop Viewing" would,
         whenever the emitter being removed is the one currently chased."""
+        # Waypoint and destination markers aren't saved in a scenario file,
+        # so only removing an emitter counts as a change to the scenario.
+        was_emitter = any(m.id == marker_id and m.kind.is_emitter for m in self._marker_store.load_all())
         state = self._airborne_emitter_state.pop(marker_id, None)
         if state is not None:
             # A running pattern's durable record should still get a
@@ -3722,7 +3715,8 @@ class MainWindow(QMainWindow):
                 self._on_clear_target()
 
         self.statusBar().showMessage("Removed marker", 5000)
-        self._set_scenario_modified(True)
+        if was_emitter:
+            self._set_scenario_modified(True)
 
     def _on_emitter_added(
         self,
@@ -3786,7 +3780,6 @@ class MainWindow(QMainWindow):
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
         self._assign_placed_slot(marker)
-        self.emitter_marker_created.emit(kind)
         self._set_scenario_modified(True)
 
     def _platform_defaults_for_kind(self, kind: MarkerKind) -> tuple[str | None, str | None]:
@@ -4065,7 +4058,6 @@ class MainWindow(QMainWindow):
         # Durable start/stop record (see database.py's pattern_events
         # table docstring).
         self._logger.log_pattern_event(time.time(), marker.id, marker.name, kind_label, dims_text, "started")
-        self.emitter_marker_created.emit(MarkerKind.EMITTER_AIRBORNE)
         self._set_scenario_modified(True)
 
     def _on_move_sut_requested(self, lat: float, lon: float) -> None:
@@ -4886,6 +4878,7 @@ class MainWindow(QMainWindow):
                 slot, lat, lon, push_altitude_ft, heading_deg, roll_deg=push_bank_deg, pitch_deg=push_pitch_deg
             )
         self.statusBar().showMessage(f"Airborne emitter updated - slot {slot}", 5000)
+        self._set_scenario_modified(True)
 
     def _on_airborne_route_set(self, marker_id: int, waypoints: list, repeat: bool, speed_kt: float) -> None:
         """Route table Apply, from the control dialog's "Start Route"
@@ -4925,6 +4918,7 @@ class MainWindow(QMainWindow):
             path_start_time=time.monotonic(),
             speed_kt=state.get("route_speed_kt", 80.0),
         )
+        self._set_scenario_modified(True)
 
     def _on_airborne_route_stop(self, marker_id: int) -> None:
         state = self._airborne_emitter_state.get(marker_id)
@@ -4971,6 +4965,7 @@ class MainWindow(QMainWindow):
                 )
                 state["pattern_running"] = False
         self._map_panel.clear_emitter_pattern_preview(marker_id)
+        self._set_scenario_modified(True)
 
     def _on_airborne_emitter_view_requested(self, marker_id: int) -> None:
         """"View This Emitter (3rd Person)" - experimental, see
@@ -6102,6 +6097,7 @@ class MainWindow(QMainWindow):
             self._apply_default_map_background()
         else:
             self._background_store.save(background)
+        self._set_scenario_modified(True)
 
     def _build_scenario_data(self) -> dict:
         """Collects the live map into a scenario file dict: every emitter
@@ -6364,7 +6360,8 @@ class MainWindow(QMainWindow):
         self._save_scenario_action.setShortcut(QKeySequence.Save)
         self._save_scenario_action.triggered.connect(self.save_scenario)
         self._save_scenario_as_action = menu.addAction("Save &As...")
-        self._save_scenario_as_action.setShortcut(QKeySequence.SaveAs)
+        # QKeySequence.SaveAs has no binding on Windows, so the key is explicit.
+        self._save_scenario_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self._save_scenario_as_action.triggered.connect(self.save_scenario_as)
         self._close_scenario_action = menu.addAction("&Close Scenario")
         self._close_scenario_action.triggered.connect(self.close_scenario)
@@ -6389,6 +6386,8 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _checked=False, p=path: self._open_recent_path(p))
 
     def _open_recent_path(self, path: str) -> None:
+        """File > Open Recent entry: offers to save unsaved changes, then
+        opens the chosen scenario file."""
         if self._maybe_save_changes():
             self.open_scenario_file(path)
 
@@ -6404,6 +6403,8 @@ class MainWindow(QMainWindow):
         )
 
     def _on_new_scenario_action(self) -> None:
+        """File > New Scenario: offers to save unsaved changes, shows the
+        New Scenario wizard and starts the scenario it describes."""
         if not self._maybe_save_changes():
             return
         dialog = self.build_new_scenario_dialog()
@@ -6411,6 +6412,8 @@ class MainWindow(QMainWindow):
             self.start_new_scenario(dialog.scenario_info())
 
     def _on_open_scenario_action(self) -> None:
+        """File > Open Scenario: offers to save unsaved changes, asks for a
+        scenario file in the scenarios folder and opens it."""
         if not self._maybe_save_changes():
             return
         path, _filter = QFileDialog.getOpenFileName(
@@ -6420,23 +6423,22 @@ class MainWindow(QMainWindow):
             self.open_scenario_file(path)
 
     def start_new_scenario(self, info: ScenarioInfo) -> bool:
-        """New Scenario wizard OK. Clears the current scenario, adopts info
-        and writes the new scenario file at once, so it is on disk and in
-        the recent list before the first Save. Then the SUT is put at the
-        start position at the scenario start time, paused
-        (_apply_scenario_start). Returns False, with a message, if the file
-        can't be written."""
-        self._clear_scenario_objects()
-        self._scenario_info = info
-        self._scenario_path = info.file_path()
+        """New Scenario wizard OK. Writes the new scenario file first, so it
+        is on disk and in the recent list before the first Save and a
+        failed write leaves the current scenario untouched (returns False
+        with a message). Only then clears the current scenario and adopts
+        info. Finally the SUT is put at the start position at the scenario
+        start time, paused (_apply_scenario_start)."""
+        path = info.file_path()
         try:
             os.makedirs(info.folder, exist_ok=True)
-            save_scenario_file(self._scenario_path, self._build_scenario_data())
+            save_scenario_file(path, build_scenario_dict(info.name, [], None, None, meta=scenario_meta_dict(info)))
         except OSError as exc:
-            QMessageBox.critical(self, "Create Scenario failed", f"Could not write {self._scenario_path}:\n{exc}")
-            self._scenario_info = None
-            self._scenario_path = None
+            QMessageBox.critical(self, "Create Scenario failed", f"Could not write {path}:\n{exc}")
             return False
+        self._clear_scenario_objects()
+        self._scenario_info = info
+        self._scenario_path = path
         self._settings_store.add_recent_scenario(self._scenario_path)
         self._note_sut_aircraft(info.sut_aircraft)
         self._set_scenario_modified(False)
@@ -6454,7 +6456,14 @@ class MainWindow(QMainWindow):
         self._scenario_info = scenario_info_from_dict(data, path)
         self._scenario_path = path
         if not self._populate_scenario(data):
-            self._set_scenario_modified(True)
+            # A partly built map must never be saved over the good file, so
+            # the scenario is dropped completely; _populate_scenario has
+            # already shown the error.
+            self._clear_scenario_objects()
+            self._scenario_info = None
+            self._scenario_path = None
+            self._scenario_start_pending = False
+            self._set_scenario_modified(False)
             return False
         self._settings_store.add_recent_scenario(path)
         self._note_sut_aircraft(self._scenario_info.sut_aircraft)
@@ -6500,7 +6509,9 @@ class MainWindow(QMainWindow):
         clock at the scenario start time, paused (spec section 2). Runway
         starts use FlightGear's own runway placement
         (reposition_to_airport); airborne starts use the existing teleport
-        (reposition_aircraft). Without a FlightGear connection nothing is
+        (reposition_aircraft). A runway start with no airport (a saved
+        Quick Fly scenario, or an old file) sends no reposition at all,
+        so the SUT stays where it is. Without a FlightGear connection nothing is
         sent yet: _scenario_start_pending makes _on_autopilot_connected
         call this again once connected."""
         info = self._scenario_info
@@ -6514,7 +6525,7 @@ class MainWindow(QMainWindow):
             return
         self._scenario_start_pending = False
         self._autopilot.set_paused(True)
-        if position.mode == "runway":
+        if position.mode == "runway" and position.airport_icao:
             self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
         elif position.lat is not None and position.lon is not None:
             self._autopilot.reposition_aircraft(
@@ -6523,6 +6534,9 @@ class MainWindow(QMainWindow):
         self._autopilot.set_utc_time(info.start_utc)
 
     def _write_scenario(self, path: str) -> bool:
+        """Writes the live map to path as a scenario file. On success it
+        adds the file to the recent list and clears the modified flag; on
+        failure it shows the error and returns False."""
         try:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             save_scenario_file(path, self._build_scenario_data())

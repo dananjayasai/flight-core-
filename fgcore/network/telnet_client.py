@@ -63,6 +63,17 @@ class TelnetError(RuntimeError):
     pass
 
 
+def _require_single_line(text: str, what: str) -> None:
+    """Guards against telnet command injection. The property server reads
+    one command per line, so a carriage return, line feed or any other
+    control character (code point below 0x20, or 0x7f) inside a path, value
+    or command would let text such as "VOBL\r\nrun exit" smuggle a second
+    command to FlightGear. Values can come from a scenario file, so this
+    raises ValueError for any such character before anything is sent."""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ValueError(f"{what} contains a control character and was not sent: {text!r}")
+
+
 class TelnetPropertyClient:
     def __init__(self, host: str, port: int, timeout: float = 3.0):
         self._host = host
@@ -137,6 +148,7 @@ class TelnetPropertyClient:
     # -- public property tree API ----------------------------------------------
 
     def get(self, path: str) -> str:
+        _require_single_line(path, "property path")
         self._send(f"get {path}")
         line = self._read_line()
         match = _VALUE_RE.search(line)
@@ -150,6 +162,7 @@ class TelnetPropertyClient:
         reposition) through the property server's `run` verb and returns
         its reply line: <completed> when the command ran, <failed>
         otherwise. The caller decides what a failure means."""
+        _require_single_line(command, "command")
         self._send(f"run {command}")
         return self._read_line().strip()
 
@@ -161,6 +174,8 @@ class TelnetPropertyClient:
         # form.
         if isinstance(value, bool):
             value = "true" if value else "false"
+        _require_single_line(path, "property path")
+        _require_single_line(str(value), "property value")
         self._send(f"set {path} {value}")
         # Most FlightGear versions don't reply to `set`. Do a quick
         # best-effort drain so a stray reply doesn't corrupt the next read

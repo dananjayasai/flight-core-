@@ -232,6 +232,10 @@ def _validate_latlon(obj: dict, prefix: str) -> list[str]:
     return errors
 
 
+_ICAO_RE = re.compile(r"^[A-Za-z0-9]{2,8}$")
+_RUNWAY_RE = re.compile(r"^[A-Za-z0-9]{1,4}$")
+
+
 def _validate_meta(meta: object) -> list[str]:
     """Checks the optional "meta" object (fgcore.mapping.scenario_info):
     both times must be ISO-8601 UTC and stop must be after start; the
@@ -270,6 +274,12 @@ def _validate_meta(meta: object) -> list[str]:
                     continue
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     errors.append(f"meta: start_position '{key}' must be a number: {value!r}")
+            # The airport and runway reach FlightGear's telnet server, so a
+            # non-empty one must look like a real identifier. Empty is fine.
+            for key, pattern in (("airport_icao", _ICAO_RE), ("runway", _RUNWAY_RE)):
+                value = position.get(key)
+                if isinstance(value, str) and value and not pattern.fullmatch(value):
+                    errors.append(f"meta: start_position '{key}' is not a valid identifier: {value!r}")
     # The free-text fields must be strings when present.
     for key in ("description", "sut_aircraft"):
         if key in meta and not isinstance(meta[key], str):
