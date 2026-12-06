@@ -504,11 +504,6 @@ def upsert_model_assignment(
     conn.commit()
 
 
-def delete_model_assignment(conn: sqlite3.Connection, kind: str) -> None:
-    conn.execute("DELETE FROM model_assignments WHERE kind = ?", (kind,))
-    conn.commit()
-
-
 def list_model_assignments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(

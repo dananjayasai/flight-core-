@@ -146,6 +146,13 @@ class TelnetPropertyClient:
         return float(self.get(path))
 
     def set(self, path: str, value) -> None:
+        # FlightGear's property parser reads a bool node as true only for
+        # exactly "true" or a non-zero number, so Python's str(True)
+        # ("True") would silently write false. Booleans are therefore sent
+        # as lowercase true/false; every other type keeps its plain text
+        # form.
+        if isinstance(value, bool):
+            value = "true" if value else "false"
         self._send(f"set {path} {value}")
         # Most FlightGear versions don't reply to `set`. Do a quick
         # best-effort drain so a stray reply doesn't corrupt the next read

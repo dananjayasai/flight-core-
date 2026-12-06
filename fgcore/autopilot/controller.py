@@ -21,6 +21,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
+from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS
 
 # 1 knot = 1.68781 ft/s - the real aircraft's velocity properties below
 # are body-axis feet/second, not knots.
@@ -252,6 +253,15 @@ PLACED_OBJECT_SLOTS_PER_KIND = 8
 
 
 def _placed_object_path(kind_key: str, slot: int, field: str) -> str:
+    """Property path of one field of one placed-object slot. Raises
+    ValueError for a pool key the emitter script doesn't define or a slot
+    outside 0..PLACED_OBJECT_SLOTS_PER_KIND-1: a negative index would
+    otherwise build a path like [-1] that FlightGear rejects silently, so
+    the write would vanish without an error."""
+    if kind_key not in PLACED_KIND_KEYS:
+        raise ValueError(f"unknown placed-object pool {kind_key!r}")
+    if not 0 <= slot < PLACED_OBJECT_SLOTS_PER_KIND:
+        raise ValueError(f"placed-object slot {slot} outside 0..{PLACED_OBJECT_SLOTS_PER_KIND - 1}")
     return f"/ai/models/flightcore-placed-{kind_key}[{slot}]/{field}"
 
 

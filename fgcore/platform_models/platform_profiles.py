@@ -86,10 +86,5 @@ class PlatformProfileStore:
             radar_preset_id=profile.radar_preset_id, eoir_preset_id=profile.eoir_preset_id,
         )
 
-    def reset(self, kind: MarkerKind) -> PlatformProfile:
-        """Deletes this kind's row, so it falls back to default_profile()."""
-        database.delete_model_assignment(self._conn, kind.value)
-        return default_profile(kind)
-
     def close(self) -> None:
         self._conn.close()

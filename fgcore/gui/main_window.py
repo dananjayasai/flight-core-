@@ -1212,6 +1212,14 @@ class MainWindow(QMainWindow):
         # _assign_placed_slot): marker_id -> (pool key, slot index). Each
         # kind has its own pool of PLACED_OBJECT_SLOTS_PER_KIND slots.
         self._placed_slot_by_marker_id: dict[int, tuple[str, int]] = {}
+        # Whether the installed emitter script answered the placed-slot
+        # count query on this connection: None = no answer yet (or the
+        # query failed), True = it reports slots, False = it predates
+        # placed objects. Reset to None by _on_autopilot_connected.
+        self._placed_script_reports_slots: bool | None = None
+        # Set once the "slot query got no answer" warning has been shown
+        # on this connection, so each per-kind path reply doesn't repeat it.
+        self._placed_slots_unknown_warned = False
         # The fast/experimental UDP emitter-position feed (see
         # fgcore/network/udp_emitter_feed.py's own module docstring),
         # created on connect only when "Enable fast emitter position feed"
@@ -2878,6 +2886,7 @@ class MainWindow(QMainWindow):
         self._autopilot.get_property(_EMITTER_SCRIPT_CHECK_PATH)
         self._autopilot.get_property(_EMITTER_SCRIPT_SLOT_COUNT_PATH)
         self._placed_script_reports_slots = None
+        self._placed_slots_unknown_warned = False
         self._autopilot.get_property(_EMITTER_SCRIPT_PLACED_SLOTS_PATH)
         for key in PLACED_KIND_KEYS:
             self._autopilot.get_property(_EMITTER_SCRIPT_PLACED_PATH_FMT.format(key=key))
@@ -3062,7 +3071,19 @@ class MainWindow(QMainWindow):
         reply for a script that predates placed objects (no such property)
         is skipped - _on_emitter_script_placed_slots_result already warns
         about that."""
-        if self._placed_script_reports_slots is not True:
+        if self._placed_script_reports_slots is None:
+            # The slot-count reply never arrived (the query failed or timed
+            # out), so there's no way to know whether this script reports
+            # model paths at all. Say so once instead of skipping silently.
+            if not self._placed_slots_unknown_warned:
+                self._placed_slots_unknown_warned = True
+                self.statusBar().showMessage(
+                    "Couldn't check the installed emitter script's Static/Marine/Ship models (FlightGear didn't "
+                    "answer the slot query) - model mismatch warnings are off until the next connect.",
+                    15000,
+                )
+            return
+        if self._placed_script_reports_slots is False:
             return
         reported = value.strip().strip('"')
         expected = self._installed_placed_model_path(key)
@@ -3864,11 +3885,29 @@ class MainWindow(QMainWindow):
         self._autopilot.set_placed_object(kind_key, slot, marker.lat, marker.lon, marker.facing_deg or 0.0)
 
     def _release_placed_slot(self, marker_id: int) -> None:
-        """Frees a removed marker's slot and parks it in FlightGear now if
-        connected; while disconnected, the next connect parks every slot
-        no marker owns (see _on_autopilot_connected)."""
+        """Frees a removed marker's slot. If another marker of the same kind
+        is waiting without a slot (it was placed while all
+        PLACED_OBJECT_SLOTS_PER_KIND were taken), the oldest one takes the
+        freed slot and is pushed to FlightGear at once; otherwise the slot
+        is parked in FlightGear now if connected (while disconnected, the
+        next connect parks every slot no marker owns, see
+        _on_autopilot_connected)."""
         entry = self._placed_slot_by_marker_id.pop(marker_id, None)
         if entry is None:
+            return
+        kind_key, _slot = entry
+        waiting = next(
+            (
+                m for m in self._emitter_markers
+                if m.id is not None and m.id != marker_id
+                and _PLACED_KIND_KEYS_BY_MARKER_KIND.get(m.kind) == kind_key
+                and m.id not in self._placed_slot_by_marker_id
+            ),
+            None,
+        )
+        if waiting is not None:
+            self._placed_slot_by_marker_id[waiting.id] = entry
+            self._push_placed_object(waiting)
             return
         if self._autopilot is not None:
             self._autopilot.clear_placed_object(*entry)
