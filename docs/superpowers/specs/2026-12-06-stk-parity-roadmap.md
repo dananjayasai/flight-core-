@@ -165,6 +165,9 @@ Astrogator, SatPro, HPOP, Conjunction Analysis (CAT/AdvCAT), SEET (radiation), S
 
 Ordered by military value and by how directly each builds on what exists. Each phase is its own spec → plan → build → live check.
 
+0. **STK-style workspace** (added 2026-12-06 after the user showed STK's own screens). Every later phase plugs into it.
+   - **0a**, the workspace: Welcome dialog + Quick Fly, New Scenario wizard, menu bar, Object Browser + Properties windows, 2D/3D tiles, animation toolbar, Timeline, Insert Object, visual refresh and a bug sweep. Spec: `2026-12-06-stk-style-workspace-design.md`.
+   - **0b**, platforms carrying several attached Radars/Sensors, scenario format v2.
 1. **Radar fidelity.** Swerling 0–IV, multi-pulse integration (all four modes), PRF/unambiguous range/velocity, CFAR (CA/OS), MLC/SLC Doppler notch, RCS per frequency band. Builds directly on the dBm link budget.
 2. **Electronic warfare: jammers.** Jammer as an emitter payload (noise barrage/spot), J/S, burn-through range, "S/T with jamming" Pd, RWR/PDW awareness of jammers.
 3. **RF propagation environment.** ITU-R P.676 gaseous absorption, P.838 rain, P.834 refraction, two-ray multipath, constant-gamma ground clutter, system noise temperature.
