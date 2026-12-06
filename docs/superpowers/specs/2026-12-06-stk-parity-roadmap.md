@@ -8,7 +8,7 @@
 
 **Ground rules for every phase:**
 - Fully offline, built by us. No Cesium, no network services, no third-party models or data at runtime.
-- We reproduce STK's *capabilities* from published sources (Skolnik, Mitchell–Walker 1971, Gandhi–Kassam 1988 CFAR, ITU-R P.676/P.838/P.834, Swerling). We do not copy AGI code, help text or data files (for example `GACoeff.dat` or the RAE clutter database).
+- We reproduce STK's *capabilities* from published sources (Skolnik, Mitchell–Walker 1971, Gandhi–Kassam 1988 CFAR, ITU-R P.676/P.838/P.834, Swerling). We do not copy STK's installed code, help text or data files (for example `GACoeff.dat` or the RAE clutter database). The one exception is AGI's public STKCodeExamples repository, which is MIT-licensed (see "STKCodeExamples" below): it may be reused, keeping its copyright notice in any file that copies from it.
 - FlightGear stays the flight-dynamics engine. We don't rebuild STK Aviator's aircraft performance models (climb/cruise/descent tables), because FlightGear's FDM already flies the real aircraft.
 
 ## The one architectural difference that matters
@@ -178,6 +178,27 @@ Ordered by military value and by how directly each builds on what exists. Each p
 8. **New object types.** Moving ground vehicles and ships, area/line targets (shapefile/KML import), missiles/SAM engagement, communication links (transmitter/receiver/datalink).
 9. **Integration.** A local scripting/command API (Connect-like) for test automation, video capture, plugin hooks.
 10. **Optional.** Satellites (SGP4 pass prediction) if wanted.
+
+## STKCodeExamples (AGI's public sample code)
+
+The user supplied a copy at `D:\Project jaitra\FlightGear Saves\STKCodeExamples-master\STKCodeExamples-master` (upstream: github.com/AnalyticalGraphicsInc/STKCodeExamples). Surveyed 2026-12-06.
+
+- **License:** MIT, "Copyright (c) 2023 ANSYS, Inc." Reusable, but keep that notice in any file that copies from it.
+- **What it is:** about 3,200 files of sample code that *drive* STK through its COM / Python API (`agi.stk12`, `comtypes`, Connect commands). Nearly all of it needs a running, licensed STK, so none of it runs inside FlightCore as-is.
+- **What it is not:** it contains no STK physics. The radar plugin samples (`StkExtensionPlugins/Radar/RCS`, `ClutterMap`, `ClutterGeometry`) are interface stubs: a constant RCS, a constant clutter coefficient scaled by grazing angle, and four fixed ground points. Our radar physics still comes from the published sources above.
+
+What each later phase can take from it:
+
+| Phase | Useful content | Where |
+|---|---|---|
+| 1 Radar fidelity | STK's RCS split into co-/cross-polarised channels on a primary and an orthogonal polarisation; the `.rcs` file layout (`BEGIN RCS`, `RCSPatternType`, `RCSScatterMatrixBasis`, `BEGIN rcsdata`) so FlightCore can import RCS tables users already have | `StkExtensionPlugins/Radar/RCS`, `StkAutomation/Python/General_Utilities/writeComplexBistaticRCS.py`, `HFSS_RCS_Complex_Export_AEDTLib.py` |
+| 3 RF environment | Clutter-map plugin shape: per-patch area × coefficient, grazing angle from surface normal | `StkExtensionPlugins/Radar/ClutterMap` |
+| 5 Analysis engine | **Export a recorded FlightGear flight as an STK `.e` ephemeris** (`stk.v.10.0`, `BEGIN Ephemeris`, `TimeFormat ISO-YMD`, `EphemerisMSLLLATimePos` rows of time/lat/lon/alt), so flights flown in FlightCore load straight into STK; `.int` interval files for access intervals; the data-provider pattern (named groups → time-varying elements over start/stop/step) as the model for our reports | `KmlToStkEphemeris.py`, `CombineEphemeris.py`, `EditIntervalFile.py`, `StkCodeSnippets/DataProviders` |
+| 6 Coverage | Volumetric "percent satisfied" post-processing | `Scenario_Analysis/Volumetric_Percent_Satisfied.py` |
+| 7 Mission procedures | Aviator's mission structure: a phase holds procedures (Takeoff, Enroute, Basic Maneuver, Holding Racetrack, Terrain Follow, Landing); each procedure has a *site* (runway, waypoint, end of previous procedure, offset bearing/range from a moving object such as a ship) | `Scenario_Building/Aviator_ObjectModel_CarrierLanding.py`, `PythonAPI12.2_Demo/Aircraft_PythonAPI.py`, `StkExtensionPlugins/AviatorStrategy` |
+| 9 Integration | STK's scripting shape, to copy so existing STK scripts port easily: `root.NewScenario`, `scenario.Children.New(type, name)`, `root.GetObjectFromPath("*/Aircraft/X")`, `obj.GetAccessToObject(other).ComputeAccess()`, `obj.DataProviders.Item(...).ExecElements(start, stop, step, elems)`; Connect text commands over TCP (STK listens on port 5001; one command per line, `New / */Satellite X`) | `Scenario_Building/STK_OM_Tutorial`, `General_Utilities/stkSocket.py`, `StkCodeSnippets/Connect` |
+
+Phase 0a does not need anything from it.
 
 Separately tracked, not part of this order:
 - Karnataka DTED terrain: blocked on the user's Bhoonidhi CartoDEM download.
