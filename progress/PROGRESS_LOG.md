@@ -7,6 +7,18 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-06 (session 108, continued) - Platform Profiles merged; FG_HOME pointing at a temp folder found during the live check; STK 11 feature-parity survey
+
+**Merged:** `feature/platform-profiles` fast-forwarded into `master` (tip `a2229f56`). Compile/import smoke check plus the `.ac` asset and script-render checks passed on the merged tree. The worktree `.claude/worktrees/platform-profiles` and its branch were left in place.
+
+**Live FlightGear check (in progress):** the first attempt showed no ground radar. Cause: the saved `fg_home_path` setting in `flightgear_logs.sqlite3` was `C:\Users\drrad\AppData\Local\Temp\tmpns_0qe7q\fghome`, a leftover from an old offscreen verify script. So "Install Emitter Control Script" wrote a correct new script into a temp folder FlightGear never reads, and FlightGear kept running the 19 Aug 2026 script. Fixed by setting `fg_home_path` to `C:\Users\drrad\AppData\Roaming\flightgear.org` and copying the already-rendered new script there. The old script was backed up to `flightgear.org\flightcore_emitters.nas.bak-2026-08-19`. FlightGear needs a restart before the radar can appear; the visual check itself is still pending.
+
+**User asks (verbatim):** "oka i have got an old version of agi stk 11 downloaded and its running see it once ... so basically this is how we wanted except we'd be using flight gear for all the flight dynamics see all the options and features avalaible and replicate everything", then "basically we are building our own updated software but we need all these features of the stk to be in our software for our military purposes".
+
+**What was done:** STK 11 at `D:\agi stk` was surveyed from its own help files (no clicking on the user's screen; window screenshots only). The 1,303-topic help outline was rebuilt and the Communications & Radar pages read in full. The result is a gap analysis against the current FlightCore code and a 10-phase build order in `docs/superpowers/specs/2026-12-06-stk-parity-roadmap.md`. The main architectural finding: STK is a fast-time analysis tool and FlightCore is live real-time, so STK's access/coverage/report features need a time-indexed track to analyse. Recorded sessions and planned routes can both provide one. **Next:** user picks the first phase; the recommendation is Phase 1, radar fidelity (Swerling 0–IV, pulse integration, PRF ambiguity, CFAR, Doppler notch).
+
+---
+
 ## 2026-11-17 (session 108) - Platform Profiles + FlightCore's own Static-emitter 3D model in FlightGear: fourth of the four-part radar realism initiative
 
 **User asks (verbatim):** "all having its own transmitter settings for the
