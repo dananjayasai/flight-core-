@@ -939,6 +939,7 @@ class MainWindow(QMainWindow):
         self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
         browser = self._object_browser_panel
         browser.object_selected.connect(self._on_object_selected)
+        browser.selection_cleared.connect(self._on_object_selection_cleared)
         browser.properties_requested.connect(self._on_object_properties_requested)
         browser.rename_requested.connect(self._on_object_rename_requested)
         browser.delete_requested.connect(self._on_object_delete_requested)
@@ -2973,6 +2974,14 @@ class MainWindow(QMainWindow):
         ring)."""
         self._selected_object_id = object_id
         self._map_panel.map_view.set_selected_marker(object_id if object_id >= 1 else None)
+        self._update_edit_actions()
+
+    def _on_object_selection_cleared(self) -> None:
+        """The Object Browser has no selected object any more (group row
+        selected, or the selected object vanished in a rebuild): drops the
+        map's ring and disables the Edit actions."""
+        self._selected_object_id = None
+        self._map_panel.map_view.set_selected_marker(None)
         self._update_edit_actions()
 
     def _on_map_marker_selected(self, marker_id: int) -> None:
@@ -6105,6 +6114,9 @@ class MainWindow(QMainWindow):
         self._on_clear_target()
         self._marker_store.remove_all()  # harmless backstop in case anything above was missed
         self._refresh_markers()
+        # Nothing of the old scenario stays selected.
+        self._on_object_selection_cleared()
+        self._object_browser_panel.set_selected_marker(None)
 
     def _populate_scenario(self, data: dict) -> bool:
         """Creates a validated scenario's emitters (routes and patterns
@@ -6467,8 +6479,9 @@ class MainWindow(QMainWindow):
         name = self._scenario_info.name if self._scenario_info is not None else "No scenario"
         self.setWindowTitle(f"{name}[*] - FlightCore")
         self._scenario_status_label.setText(name)
-        # A renamed scenario (Save As) shows in the Object Browser root at once.
-        self._refresh_markers()
+        # A renamed scenario (Save As) shows in the Object Browser root at
+        # once; only the root row's text changes, not the whole tree.
+        self._object_browser_panel.set_scenario_name(name)
 
     def _maybe_save_changes(self) -> bool:
         """Before anything that would drop unsaved changes: asks Save /

@@ -74,6 +74,9 @@ class ObjectBrowserPanel(QWidget):
     delete_requested = Signal(int)
     zoom_to_requested = Signal(int)
     follow_requested = Signal(int)
+    # The current row stopped being an object: a group row was selected, or
+    # a rebuild dropped the selected object. MainWindow clears its selection.
+    selection_cleared = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -110,9 +113,14 @@ class ObjectBrowserPanel(QWidget):
         self._identity_registry = registry
 
     def set_scenario_name(self, name: str) -> None:
-        """The root row reads "Scenario - <name>". Takes effect on the next
-        refresh (it is part of the tree's structure)."""
+        """The root row reads "Scenario - <name>". Rewrites the existing
+        root row's text at once (no rebuild) and keeps the remembered
+        structure in step, so the next refresh doesn't see a change."""
         self._scenario_name = name
+        root = self._object_items.get(SCENARIO_OBJECT_ID)
+        if root is not None:
+            root.setText(0, f"Scenario - {name}")
+            self._structure = (name,) + self._structure[1:]
 
     def set_sut_label(self, text: str) -> None:
         """The SUT row's text, e.g. "SUT - c172p". Takes effect on the next
@@ -175,6 +183,7 @@ class ObjectBrowserPanel(QWidget):
                 child = old_root.child(i)
                 if child.data(0, _ROLE_ROW_KIND) == _ROW_GROUP and not child.isExpanded():
                     collapsed.add(child.data(0, _ROLE_OBJECT_ID))
+        selection_lost = False
         self._selecting_programmatically = True
         try:
             self._tree.clear()
@@ -218,8 +227,11 @@ class ObjectBrowserPanel(QWidget):
                 group.setExpanded(key not in collapsed)
             root.setExpanded(True)
             self._select_without_signal(selected_id)
+            selection_lost = selected_id is not None and selected_id not in self._object_items
         finally:
             self._selecting_programmatically = False
+        if selection_lost:
+            self.selection_cleared.emit()
 
     # -- selection ---------------------------------------------------------------
 
@@ -252,11 +264,13 @@ class ObjectBrowserPanel(QWidget):
             self._tree.scrollToItem(item)
 
     def _on_current_item_changed(self, current, _previous) -> None:
-        if self._selecting_programmatically or current is None:
+        if self._selecting_programmatically:
             return
         object_id = self.selected_marker_id()
         if object_id is not None:
             self.object_selected.emit(object_id)
+        else:
+            self.selection_cleared.emit()
 
     # -- actions -----------------------------------------------------------------
 
