@@ -135,6 +135,20 @@ def scenario_meta_dict(info: ScenarioInfo) -> dict:
     }
 
 
+def _number_or(value: object, default: float | None) -> float | None:
+    """value as a float if it is a real number (a bool is not one),
+    otherwise default. Lets a hand-edited file with a bad field load with
+    that field's default instead of raising."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return float(value)
+
+
+def _text(value: object) -> str:
+    """value if it is a string, otherwise the empty string."""
+    return value if isinstance(value, str) else ""
+
+
 def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
     """Builds a ScenarioInfo from an already-validated scenario dict and the
     file it was read from (its folder becomes info.folder). A file without
@@ -144,16 +158,28 @@ def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
     meta = data.get("meta")
     folder = os.path.dirname(path)
     if isinstance(meta, dict):
-        p = meta.get("start_position") or {}
+        p = meta.get("start_position")
+        if not isinstance(p, dict):
+            p = {}
+        defaults = StartPosition()
         start_position = StartPosition(
-            mode=p.get("mode", "runway"), airport_icao=p.get("airport_icao", ""), runway=p.get("runway", ""),
-            lat=p.get("lat"), lon=p.get("lon"), altitude_ft=float(p.get("altitude_ft", 0.0)),
-            speed_kt=float(p.get("speed_kt", 0.0)), heading_deg=float(p.get("heading_deg", 0.0)),
+            mode=p.get("mode") if p.get("mode") in START_MODES else defaults.mode,
+            airport_icao=_text(p.get("airport_icao")), runway=_text(p.get("runway")),
+            lat=_number_or(p.get("lat"), None), lon=_number_or(p.get("lon"), None),
+            altitude_ft=_number_or(p.get("altitude_ft"), defaults.altitude_ft),
+            speed_kt=_number_or(p.get("speed_kt"), defaults.speed_kt),
+            heading_deg=_number_or(p.get("heading_deg"), defaults.heading_deg),
         )
+        try:
+            start_utc = parse_iso_utc(meta["start_utc"])
+            stop_utc = parse_iso_utc(meta["stop_utc"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            start_utc = default_start_utc()
+            stop_utc = default_stop_utc(start_utc)
         return ScenarioInfo(
-            name=data["name"], description=meta.get("description", ""), folder=folder,
-            start_utc=parse_iso_utc(meta["start_utc"]), stop_utc=parse_iso_utc(meta["stop_utc"]),
-            sut_aircraft=meta.get("sut_aircraft", ""), start_position=start_position,
+            name=data["name"], description=_text(meta.get("description")), folder=folder,
+            start_utc=start_utc, stop_utc=stop_utc,
+            sut_aircraft=_text(meta.get("sut_aircraft")), start_position=start_position,
         )
     start = default_start_utc()
     sut = data.get("sut")

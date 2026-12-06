@@ -259,6 +259,21 @@ def _validate_meta(meta: object) -> list[str]:
             errors.append("meta: 'start_position' must be an object")
         elif position.get("mode") not in ("runway", "airborne"):
             errors.append(f"meta: start_position mode must be 'runway' or 'airborne', not {position.get('mode')!r}")
+        else:
+            # Numeric fields must be real numbers (a bool is not one); lat and
+            # lon may also be null, meaning "not chosen yet".
+            for key in ("lat", "lon", "altitude_ft", "speed_kt", "heading_deg"):
+                if key not in position:
+                    continue
+                value = position[key]
+                if value is None and key in ("lat", "lon"):
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    errors.append(f"meta: start_position '{key}' must be a number: {value!r}")
+    # The free-text fields must be strings when present.
+    for key in ("description", "sut_aircraft"):
+        if key in meta and not isinstance(meta[key], str):
+            errors.append(f"meta: '{key}' must be a string: {meta[key]!r}")
     return errors
 
 

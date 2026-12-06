@@ -272,6 +272,8 @@ class AppSettingsStore:
             value = json.loads(raw) if raw else []
         except ValueError:
             return []
+        if not isinstance(value, list):
+            return []
         return [p for p in value if isinstance(p, str)]
 
     def add_recent_scenario(self, path: str) -> None:
