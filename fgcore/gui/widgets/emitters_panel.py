@@ -693,7 +693,7 @@ class EmittersPanel(QWidget):
         self._hint = QLabel(
             'Right-click the map and choose "Add Emitter" to add one - it starts '
             "stationary (Speed 0 kt below) until you give it a route. "
-            "For a pre-made moving pattern instead, use the Patterns tab or the "
+            "For a pre-made moving pattern instead, use the Patterns panel (View menu) or the "
             'map\'s right-click "Fly Pattern Here". '
             "Range/AOA update live once connected and receiving telemetry. "
             "Double-click an Airborne Emitter row to control it - with its control "
@@ -1154,6 +1154,10 @@ class EmittersPanel(QWidget):
         the widget on the Scenario Properties > FlightGear page (spec
         section 4) instead of inside this panel."""
         return self._setup_body
+
+    def has_marker(self, marker_id: int) -> bool:
+        """True when marker_id is one of the emitters this panel lists."""
+        return any(reading.marker.id == marker_id for reading in self._readings)
 
     def open_pdw_export_dialog_for_marker(self, marker_id: int) -> None:
         """Analysis > Export PDW for one emitter: the same dialog the

@@ -10,23 +10,19 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDockWidget,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
-    QSpinBox,
     QSplitter,
     QToolBar,
     QVBoxLayout,
@@ -1402,7 +1398,6 @@ class MainWindow(QMainWindow):
         screenshot_button.clicked.connect(self._on_screenshot_clicked)
         self.statusBar().addPermanentWidget(screenshot_button)
 
-        self.statusBar().showMessage("Not connected")
         self._refresh_sessions()
         # Map markers (waypoints, static/airborne/marine/ship emitters
         # alike) are wiped once at startup, before the (now-empty) load
@@ -1414,8 +1409,6 @@ class MainWindow(QMainWindow):
         self._refresh_markers()
         self._load_persisted_background()
 
-        # Last, so the saved dock layout is applied to fully built docks.
-        self._restore_workspace_state()
 
     # -- top-level layout ---------------------------------------------------
 
@@ -1493,6 +1486,11 @@ class MainWindow(QMainWindow):
         # The layout right after building is the "Reset Layout" target;
         # _restore_workspace_state then applies the user's saved layout.
         self._default_workspace_state = self.saveState(self._WORKSPACE_STATE_VERSION)
+        # The saved layout is applied on the first showEvent, not here:
+        # restoreState re-shows docks saved as floating, and this window is
+        # built hidden behind the Welcome window.
+        self._workspace_state_restored = False
+        self._docks_hidden_with_window: list[QDockWidget] = []
         QApplication.instance().focusChanged.connect(self._on_app_focus_changed)
 
     def _on_app_focus_changed(self, _old, new) -> None:
@@ -1503,7 +1501,20 @@ class MainWindow(QMainWindow):
         by side, this replaces the old Map/FlightGear toggle that did it."""
         container = self._flightgear_view_container
         if new is not None and new is not container and not container.isAncestorOf(new):
-            container.deactivate()
+            self._deactivate_flightgear_view()
+
+    def _deactivate_flightgear_view(self) -> None:
+        """Releases FlightGear's mouse capture, but only if the view was
+        activated, and never while a mouse button is held: ReleaseCapture
+        during a press would break a map drag. If a button is down, retries
+        after a short delay until the buttons are up."""
+        container = self._flightgear_view_container
+        if not container.is_active:
+            return
+        if QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            QTimer.singleShot(100, self._deactivate_flightgear_view)
+            return
+        container.deactivate()
 
     def _add_dock(self, key: str, title: str, widget: QWidget, area, visible: bool, scroll: bool = True) -> QDockWidget:
         """Wraps an existing panel in a QDockWidget (tall forms inside a
@@ -1614,15 +1625,23 @@ class MainWindow(QMainWindow):
                        self._connect_button):
             bar.addPermanentWidget(widget)
 
-    def _update_connection_controls(self, connected: bool) -> None:
+    def _update_connection_controls(self, connected: bool, telnet_up: bool = False) -> None:
         """Syncs the status bar's Connect/Disconnect button and connection
-        label with the connection state."""
+        label with the connection state. connected means Connect was clicked
+        (the button then offers Disconnect); the label reads "Connecting to
+        host:port..." until telnet_up says the autopilot's telnet link
+        actually answered (see _on_autopilot_connected), then "Connected to
+        host:port"."""
         s = self._connection_settings
         self._connect_button.setText("Disconnect" if connected else "Connect")
         self._connect_button.setIcon(icon("disconnect" if connected else "connect"))
-        self._connection_status_label.setText(
-            f"Connected {s.host}:{s.telnet_port}" if connected else "Not connected"
-        )
+        if not connected:
+            text = "Not connected"
+        elif telnet_up:
+            text = f"Connected to {s.host}:{s.telnet_port}"
+        else:
+            text = f"Connecting to {s.host}:{s.telnet_port}..."
+        self._connection_status_label.setText(text)
 
     def _show_dock(self, key: str) -> None:
         """Shows the named dock and brings its tab to the front."""
@@ -1635,6 +1654,8 @@ class MainWindow(QMainWindow):
         FlightGear view only ("3d"). Hiding a tile hides the embedded
         FlightGear window with it; showing it again resizes the embedded
         window through FlightGearViewContainer.resizeEvent."""
+        if name not in self._layout_actions:
+            raise ValueError(f"Unknown workspace layout {name!r}; expected one of {sorted(self._layout_actions)}.")
         show_map = name in ("split", "map")
         show_3d = name in ("split", "3d")
         if not show_3d:
@@ -1642,6 +1663,10 @@ class MainWindow(QMainWindow):
         self._map_panel.setVisible(show_map)
         self._flightgear_view_container.setVisible(show_3d)
         self._layout_actions[name].setChecked(True)
+        # The tile is visible again, so give an embedded FlightGear window
+        # the keyboard back (a no-op when nothing is embedded).
+        if show_3d:
+            self._flightgear_view_container.activate()
 
     def _on_connection_settings_action(self) -> None:
         """Tools > Connection Settings: edits the host and ports used by the
@@ -1656,16 +1681,17 @@ class MainWindow(QMainWindow):
         """Analysis > Export PDW for the emitter selected in the Object
         Browser."""
         marker_id = self._object_browser_panel.selected_marker_id()
-        if marker_id is None:
-            self.statusBar().showMessage("Select an emitter in the Object Browser first, then Analysis > Export PDW.", 6000)
-            return
-        self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id)
+        if marker_id is not None and self._emitters_panel.has_marker(marker_id):
+            self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id)
+        else:
+            self.statusBar().showMessage("Select an emitter in the Object Browser to export its PDW.", 6000)
 
     def _on_help_how_to_use(self) -> None:
         """Help > How to Use FlightCore: opens progress/HOW_TO_USE.md in the
         system's default viewer."""
         how_to_use = Path(__file__).resolve().parents[2] / "progress" / "HOW_TO_USE.md"
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(how_to_use)))
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(how_to_use))):
+            self.statusBar().showMessage(f"Could not open {how_to_use}.", 8000)
 
     def _on_help_about(self) -> None:
         QMessageBox.about(
@@ -1845,7 +1871,6 @@ class MainWindow(QMainWindow):
         self._ils_approach_active = False
         self._route_manager_panel.set_ils_approach_active(False)
         self._update_connection_controls(connected=False)
-        self.statusBar().showMessage("Not connected")
 
     # -- telemetry / logging --------------------------------------------------
 
@@ -2488,6 +2513,7 @@ class MainWindow(QMainWindow):
     # -- autopilot live state ---------------------------------------------------
 
     def _on_autopilot_connected(self) -> None:
+        self._update_connection_controls(connected=True, telnet_up=True)
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         self._ap_poll_timer.start()
         # Unlimited fuel is the app's default from here on, resent on
@@ -3752,16 +3778,16 @@ class MainWindow(QMainWindow):
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
 
     def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
-        """A pattern (or custom route) started from the Patterns tab -
+        """A pattern (or custom route) started from the Patterns panel -
         PatternsPanel.pattern_start_requested. Creates a brand-new
         airborne emitter and immediately flies the route - one click
         instead of a place-emitter, open-dialog, click-Generate flow.
         Tags the emitter's state with the pattern's kind/dimensions
         (pattern_kind_label/center/dims_text) so _on_airborne_emitter_tick
-        can show it in the Patterns tab's own live table, independent of
+        can show it in the Patterns panel's own live table, independent of
         any other pattern or manually driven emitter - a route built by
-        hand in the Emitters tab's own control dialog (as opposed to this
-        tab's Custom Waypoints card) has no single defining shape, so it's
+        hand in the Emitters panel's own control dialog (as opposed to this
+        panel's Custom Waypoints card) has no single defining shape, so it's
         never tagged and never appears there.
 
         See _pattern_waypoints() for how a pattern kind/params turns into
@@ -5333,7 +5359,7 @@ class MainWindow(QMainWindow):
         fg_home = self._settings_store.get_fg_home_path()
         if not fg_home:
             QMessageBox.warning(
-                self, "Install Emitter Control Script", "Set FlightGear's home directory first (see Browse above)."
+                self, "Install Emitter Control Script", "Set FlightGear's home directory first (in Tools > FlightGear Settings...)."
             )
             return
         source = Path(__file__).resolve().parent.parent / "protocol" / "flightcore_emitters.nas"
@@ -5470,7 +5496,7 @@ class MainWindow(QMainWindow):
         aircraft_dir = self._flightgear_launcher_panel.custom_aircraft_dir()
         if not fgfs_path or not fg_root:
             QMessageBox.warning(
-                self, "Launch FlightGear", "Set fgfs.exe and the FG_ROOT data folder first (see Browse above)."
+                self, "Launch FlightGear", "Set fgfs.exe and the FG_ROOT data folder first (in Tools > FlightGear Settings...)."
             )
             return
         # Same checks scripts\Launch-FlightGear-India.ps1 does (Test-Path)
@@ -5537,9 +5563,30 @@ class MainWindow(QMainWindow):
         self._embed_flightgear_render_window(hwnd)
 
     def showEvent(self, event) -> None:
+        """On the first show, applies the saved dock layout (see
+        _build_workspace). On every show, re-shows the floating docks that
+        hideEvent hid with the window."""
+        if not self._workspace_state_restored:
+            self._workspace_state_restored = True
+            self._restore_workspace_state()
         super().showEvent(event)
+        for dock in self._docks_hidden_with_window:
+            dock.show()
+        self._docks_hidden_with_window = []
         if self._pending_render_window_hwnd is not None:
             QTimer.singleShot(0, self._embed_pending_render_window)
+
+    def hideEvent(self, event) -> None:
+        """A floating dock is a separate top-level window, so hiding this
+        window (Close Scenario back to Welcome) would leave it on screen.
+        Hides every visible floating dock and remembers it for showEvent."""
+        if not event.spontaneous():
+            self._docks_hidden_with_window = [
+                dock for dock in self._docks.values() if dock.isFloating() and dock.isVisible()
+            ]
+            for dock in self._docks_hidden_with_window:
+                dock.hide()
+        super().hideEvent(event)
 
     def _on_flightgear_status_changed(self, status: str) -> None:
         if status not in ("Running", "Starting"):

@@ -7,6 +7,9 @@ placeholder back if FlightGear stops or crashes, so a stale embedded
 region pointing at a dead window doesn't linger on screen.
 """
 
+import sys
+from ctypes import wintypes
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
@@ -15,6 +18,18 @@ from fgcore.gui.icons import icon
 from fgcore.launcher import window_embed
 
 _PLACEHOLDER_TEXT = "FlightGear isn't running."
+
+# Win32 messages: a child window (here FlightGear's embedded render window)
+# sends WM_PARENTNOTIFY to its parent when the user presses a mouse button
+# inside it, with the button message in the low word of wParam.
+_WM_PARENTNOTIFY = 0x0210
+_MOUSE_PRESS_MESSAGES = frozenset({0x0201, 0x0204, 0x0207})  # WM_L/R/MBUTTONDOWN
+
+
+def is_child_mouse_press(message: int, wparam: int) -> bool:
+    """True for a WM_PARENTNOTIFY announcing a left, right or middle button
+    press inside a child window (the button message is wParam's low word)."""
+    return message == _WM_PARENTNOTIFY and (wparam & 0xFFFF) in _MOUSE_PRESS_MESSAGES
 
 
 class FlightGearViewContainer(QWidget):
@@ -26,6 +41,9 @@ class FlightGearViewContainer(QWidget):
         super().__init__(parent)
         self._hwnd: int | None = None
         self._container: QWidget | None = None
+        # True from activate() until deactivate()/clear(): FlightGear has
+        # been handed the keyboard and may hold a mouse capture.
+        self._active = False
 
         # The placeholder is a small centred column: the launch icon, a
         # one-line message and a primary Launch FlightGear button. It stays
@@ -92,7 +110,14 @@ class FlightGearViewContainer(QWidget):
         while FlightGear is starting or running."""
         self._launch_button.setEnabled(enabled)
 
+    @property
+    def is_active(self) -> bool:
+        """True while FlightGear has been given the keyboard (activate())
+        and not yet released (deactivate())."""
+        return self._active
+
     def clear(self) -> None:
+        self._active = False
         if self._container is not None:
             if self._hwnd is not None:
                 window_embed.recover_cursor_from_embedded_window(self._hwnd)
@@ -107,22 +132,37 @@ class FlightGearViewContainer(QWidget):
         """Forwards keyboard focus to the embedded window - Qt's own focus
         system can't reach a foreign HWND on its own (the documented
         VLC-in-Qt embedding failure mode), so this needs an explicit call
-        both right after embedding and whenever this pane becomes the
-        visible one (see main_window.py's Map/FlightGear View toggle
-        handler)."""
+        both right after embedding, whenever this tile is shown again (see
+        MainWindow.set_workspace_layout) and when the user presses a mouse
+        button inside the embedded window (see nativeEvent)."""
         if self._hwnd is not None:
+            self._active = True
             window_embed.set_window_focus(self._hwnd)
 
     def deactivate(self) -> None:
-        """Called whenever this pane STOPS being the visible one
-        (main_window.py's Map/FlightGear View toggle handler, the mirror
+        """Called when this tile is hidden or keyboard focus moves to another
+        FlightCore widget (MainWindow._on_app_focus_changed, the mirror
         image of activate() above) so a stray mouse capture or hidden
         cursor left behind by FlightGear's own click-drag "look around"
         feature doesn't follow the user out into the rest of FlightCore's
         UI. See window_embed.recover_cursor_from_embedded_window's
         docstring for the full mechanism."""
+        self._active = False
         if self._hwnd is not None:
             window_embed.recover_cursor_from_embedded_window(self._hwnd)
+
+    def nativeEvent(self, event_type, message):
+        """Hands the embedded window the keyboard when the user clicks in
+        it. Qt's focus system can't see a foreign child window, but Windows
+        sends this widget's window a WM_PARENTNOTIFY for every mouse press
+        inside the child; a left, right or middle press calls activate().
+        Always returns (False, 0) so Qt keeps processing the message.
+        Windows only: other platforms never embed."""
+        if sys.platform == "win32" and self._hwnd is not None and bytes(event_type) == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if is_child_mouse_press(msg.message, msg.wParam):
+                self.activate()
+        return False, 0
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
@@ -132,9 +172,9 @@ class FlightGearViewContainer(QWidget):
         """Keeps the embedded foreign window's actual size in sync with
         this container's - see set_render_window's docstring for why this
         can't just be left to createWindowContainer's own automatic resize
-        forwarding. Runs on every resize (window maximized, the Map/
-        FlightGear View toggle swapping which stack page is visible and
-        therefore sized, the user resizing FlightCore's own window, ...),
+        forwarding. Runs on every resize (window maximized, the
+        View > Layout presets showing or hiding this tile, the user dragging
+        the splitter or resizing FlightCore's own window, ...),
         not just once at embed time."""
         super().resizeEvent(event)
         if self._hwnd is not None:

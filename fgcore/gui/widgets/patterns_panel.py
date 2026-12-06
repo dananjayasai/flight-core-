@@ -529,7 +529,7 @@ class PatternsPanel(QWidget):
         hint = QLabel(
             "Set a center position and dimensions, then Start - creates a new airborne emitter "
             "flying that pattern immediately (or build a route by hand in Custom Waypoints below). "
-            "Double-click a row below to control it (same live-tracking dialog as the Emitters tab)."
+            "Double-click a row below to control it (same live-tracking dialog as the Emitters panel)."
         )
         hint.setWordWrap(True)
         hint.setObjectName("hoverReadout")
@@ -575,7 +575,7 @@ class PatternsPanel(QWidget):
         clear_emitters_btn = QPushButton("Clear All Emitter Patterns")
         clear_emitters_btn.setToolTip(
             "Stops every airborne emitter currently flying a pattern (sets its speed to 0) - "
-            "doesn't remove the emitters themselves, use the Emitters tab or the map's right-click "
+            "doesn't remove the emitters themselves, use the Emitters panel (View menu) or the map's right-click "
             "Remove for that."
         )
         clear_emitters_btn.clicked.connect(self.all_emitter_patterns_clear_requested)
