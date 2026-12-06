@@ -16,6 +16,7 @@ has).
 
 import json
 import re
+from datetime import datetime
 
 from fgcore.mapping.models import MarkerKind
 
@@ -45,19 +46,24 @@ def sanitize_scenario_name(name: str) -> str:
     return cleaned or "scenario"
 
 
-def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, background: dict | None) -> dict:
+def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, background: dict | None,
+                        meta: dict | None = None) -> dict:
     """emitters is already a list of plain dicts (see this module's own
     docstring for the shape) - building MapMarker-to-dict conversion is
     the caller's (MainWindow's) job, since it needs live app state this
     module deliberately doesn't depend on. sut/background are omitted
     entirely (not stored as null) when there's nothing to save - see the
     design spec's own "sut is always present... simply omits teleport"
-    vs. background being entirely absent distinction."""
+    vs. background being entirely absent distinction. meta is the optional
+    scenario metadata object from fgcore.mapping.scenario_info.scenario_meta_dict;
+    omitted when None, so a file without it looks exactly like before."""
     data: dict = {"schema_version": SCHEMA_VERSION, "name": name, "emitters": emitters}
     if sut is not None:
         data["sut"] = sut
     if background is not None:
         data["background"] = background
+    if meta is not None:
+        data["meta"] = meta
     return data
 
 
@@ -105,6 +111,9 @@ def validate_scenario_dict(data: object) -> list[str]:
                 if not isinstance(background.get(field), (int, float)):
                     errors.append(f"background: missing or non-numeric '{field}'")
 
+    meta = data.get("meta")
+    if meta is not None:
+        errors.extend(_validate_meta(meta))
     return errors
 
 
@@ -220,6 +229,36 @@ def _validate_latlon(obj: dict, prefix: str) -> list[str]:
         errors.append(f"{prefix}: lat out of range or missing: {lat!r}")
     if not isinstance(lon, (int, float)) or not (-180.0 <= lon <= 180.0):
         errors.append(f"{prefix}: lon out of range or missing: {lon!r}")
+    return errors
+
+
+def _validate_meta(meta: object) -> list[str]:
+    """Checks the optional "meta" object (fgcore.mapping.scenario_info):
+    both times must be ISO-8601 UTC and stop must be after start; the
+    start position, if present, must be an object with a known mode.
+    Parses times with datetime.fromisoformat directly rather than
+    importing scenario_info, which imports this module."""
+    if not isinstance(meta, dict):
+        return ["'meta' must be an object"]
+    errors: list[str] = []
+    times = {}
+    for key in ("start_utc", "stop_utc"):
+        value = meta.get(key)
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                raise ValueError("no UTC offset")
+            times[key] = parsed
+        except ValueError:
+            errors.append(f"meta: '{key}' is not an ISO-8601 UTC time: {value!r}")
+    if len(times) == 2 and times["stop_utc"] <= times["start_utc"]:
+        errors.append("meta: stop_utc must be after start_utc")
+    position = meta.get("start_position")
+    if position is not None:
+        if not isinstance(position, dict):
+            errors.append("meta: 'start_position' must be an object")
+        elif position.get("mode") not in ("runway", "airborne"):
+            errors.append(f"meta: start_position mode must be 'runway' or 'airborne', not {position.get('mode')!r}")
     return errors
 
 

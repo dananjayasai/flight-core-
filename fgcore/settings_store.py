@@ -5,12 +5,14 @@ FlightGear launcher, fgcore/launcher/flightgear_launcher.py) to the same
 SQLite database everything else already uses - same pattern throughout,
 one key/value pair per setting in the generic app_settings table."""
 
+import base64
 import json
 import os
 import tempfile
 from pathlib import Path
 
 from fgcore.flightlog import database
+from fgcore.mapping.scenario_info import RECENT_SCENARIOS_MAX
 
 # FlightGear's own default $FG_HOME on Windows when nothing overrides it
 # (%APPDATA%\flightgear.org\fgfs.log lives directly under $FG_HOME) - used
@@ -67,6 +69,8 @@ _SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
+_RECENT_SCENARIOS_KEY = "recent_scenarios"
+_WORKSPACE_STATE_KEY = "workspace_state"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
@@ -258,6 +262,45 @@ class AppSettingsStore:
 
     def set_rwr_scope_range_km(self, range_km: float) -> None:
         self._set(_RWR_SCOPE_RANGE_KM_KEY, str(range_km))
+
+    def get_recent_scenarios(self) -> list[str]:
+        """Most recently opened or saved scenario files, newest first (at
+        most RECENT_SCENARIOS_MAX). Stored as a JSON list; an unreadable
+        value reads as empty."""
+        raw = self._get(_RECENT_SCENARIOS_KEY)
+        try:
+            value = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [p for p in value if isinstance(p, str)]
+
+    def add_recent_scenario(self, path: str) -> None:
+        """Moves path to the front of the recent list. The same file under a
+        different case or slash style (Windows paths) replaces its old
+        entry instead of appearing twice."""
+        key = os.path.normcase(os.path.normpath(path))
+        others = [p for p in self.get_recent_scenarios() if os.path.normcase(os.path.normpath(p)) != key]
+        self._set(_RECENT_SCENARIOS_KEY, json.dumps([path] + others[: RECENT_SCENARIOS_MAX - 1]))
+
+    def remove_recent_scenario(self, path: str) -> None:
+        key = os.path.normcase(os.path.normpath(path))
+        kept = [p for p in self.get_recent_scenarios() if os.path.normcase(os.path.normpath(p)) != key]
+        self._set(_RECENT_SCENARIOS_KEY, json.dumps(kept))
+
+    def get_workspace_state(self) -> bytes | None:
+        """The main window's saved dock and toolbar layout
+        (QMainWindow.saveState), stored base64-encoded. None if never saved
+        or unreadable."""
+        raw = self._get(_WORKSPACE_STATE_KEY)
+        if not raw:
+            return None
+        try:
+            return base64.b64decode(raw)
+        except ValueError:
+            return None
+
+    def set_workspace_state(self, state: bytes) -> None:
+        self._set(_WORKSPACE_STATE_KEY, base64.b64encode(bytes(state)).decode("ascii"))
 
     # -- generic key/value plumbing --------------------------------------------
 
