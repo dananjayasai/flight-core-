@@ -1,4 +1,4 @@
-"""ScenarioOptionsTree - the setup window's left-hand panel: a
+"""ScenarioOptionsTree - the map panel's left-hand panel: a
 categorized, collapsible tree of everything placeable on the map
 (Emitters, Waypoints, Patterns), replacing EmitterPalettePanel's flat row
 of buttons (session 98) now that there are enough kinds across three

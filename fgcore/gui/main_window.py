@@ -4,13 +4,14 @@ import logging
 import math
 import os
 import time
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from openpyxl import Workbook
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -72,7 +74,9 @@ from fgcore.gui.widgets.emitters_panel import EmittersPanel
 from fgcore.gui.widgets.environment_panel import EnvironmentPanel
 from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
 from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
+from fgcore.gui.icons import icon
 from fgcore.gui.widgets.logging_panel import LoggingPanel
+from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.platform_library_dialog import PlatformLibraryDialog
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
@@ -91,6 +95,7 @@ from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
+from fgcore.gui.widgets.scenario_forms import airport_choices
 from fgcore.gui.widgets.rwr_scope_panel import RadarBlip, RwrScopePanel
 from fgcore.gui.widgets.simulation_start_dialog import SimulationStartDialog
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
@@ -145,11 +150,11 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, bearing_within_sector, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.scenario_info import ScenarioInfo, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario import (
     build_scenario_dict,
     load_scenario_file,
     route_intent_from_state,
-    sanitize_scenario_name,
     save_scenario_file,
     validate_scenario_dict,
 )
@@ -683,17 +688,6 @@ _DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
 
 
 class _ConnectionBar(QWidget):
-    # Visible in MainWindow regardless of mode (Live or Simulation) - the
-    # same "go back to mode selection" action the Scenario > Setup
-    # Window... menu item already triggers (MainWindow._on_reopen_setup_
-    # window), just reachable as a one-click button here too, matching
-    # the small Home button ScenarioSetupWindow's own builder screen
-    # already has for Simulation Mode (user ask: "home button shld be
-    # there for live mode as well" - Live Mode has no builder screen of
-    # its own to put one on, so this lives on the one bar always visible
-    # in MainWindow instead, covering both modes from one place).
-    home_requested = Signal()
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.host_edit = QLineEdit(DEFAULT_SETTINGS.fg_host)
@@ -711,9 +705,6 @@ class _ConnectionBar(QWidget):
         self.telnet_port_spin.setValue(DEFAULT_SETTINGS.telnet_port)
         self.connect_button = QPushButton("Connect")
         self.connect_button.setObjectName("primaryButton")
-        self.home_button = QPushButton("⌂ Home")
-        self.home_button.setToolTip("Back to the Live Mode / Simulation Mode choice.")
-        self.home_button.clicked.connect(self.home_requested)
 
         # Without this, a plain QWidget's default vertical size policy
         # (Preferred) lets it claim a share of any leftover vertical space
@@ -732,7 +723,6 @@ class _ConnectionBar(QWidget):
         layout.addWidget(QLabel("Telnet port:"))
         layout.addWidget(self.telnet_port_spin)
         layout.addWidget(self.connect_button)
-        layout.addWidget(self.home_button)
 
 
 class _FloatingWindowTitleBar(QWidget):
@@ -1055,9 +1045,8 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 class MainWindow(QMainWindow):
     # Fires once per brand-new emitter marker actually created, from
     # whichever of the two places that happens (_on_emitter_added,
-    # _on_pattern_start_requested) - see ScenarioSetupWindow's
-    # _on_emitter_placed_for_plan, the one listener today. Carries only
-    # the MarkerKind, since that's all that listener needs; deliberately
+    # _on_pattern_start_requested). Carries only
+    # the MarkerKind, since that's all a listener needs; deliberately
     # NOT reused for edits/moves of an existing emitter (e.g. the
     # Emitters tab's double-click edit dialog, or _register_airborne_
     # emitter's own re-registration call for an existing marker) - this
@@ -1066,7 +1055,7 @@ class MainWindow(QMainWindow):
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
-        settings_store: AppSettingsStore | None = None, setup_window=None,
+        settings_store: AppSettingsStore | None = None, welcome_window=None,
         db_path: str | Path | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1132,7 +1121,6 @@ class MainWindow(QMainWindow):
 
         self._connection_bar = _ConnectionBar()
         self._connection_bar.connect_button.clicked.connect(self._on_connect_clicked)
-        self._connection_bar.home_requested.connect(self._on_reopen_setup_window)
 
         self._telemetry_panel = TelemetryPanel()
         self._autopilot_panel = AutopilotPanel()
@@ -1150,7 +1138,7 @@ class MainWindow(QMainWindow):
         self._flightgear_view_container = FlightGearViewContainer()
         # FlightGear's render-window HWND, held here when render_window_
         # found fires while this window is still hidden (the whole setup
-        # phase: ScenarioSetupWindow builds this window hidden at startup).
+        # phase: WelcomeWindow builds this window hidden at startup).
         # Embedding it then would reparent FlightGear's window into a
         # hidden window, and it would vanish from the screen for the whole
         # setup phase. showEvent embeds it once this window is actually
@@ -1158,11 +1146,6 @@ class MainWindow(QMainWindow):
         # _on_flightgear_render_window_found.
         self._pending_render_window_hwnd: int | None = None
         self._property_tree_panel = PropertyTreePanel()
-        # "live" (default) or "simulation" - see set_app_mode, called
-        # externally by ScenarioSetupWindow before this window is shown.
-        # Defaults to "live" here for a bare MainWindow() with no setup
-        # window in front of it (e.g. a throwaway test script).
-        self._app_mode = "live"
         # Cached from the marker store each time markers change
         # (_refresh_markers) rather than re-querying the DB every telemetry
         # sample (10 Hz) just to filter out the emitter-kind markers.
@@ -1180,14 +1163,30 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = settings_store if settings_store is not None else AppSettingsStore(self._db_path)
-        # The ScenarioSetupWindow instance that opened this MainWindow (or
-        # None for a bare MainWindow() with no setup window in front of it,
-        # e.g. a throwaway test script) - kept so _on_reopen_setup_window
-        # can re-show the SAME instance later rather than constructing a
-        # fresh one. Deliberately untyped (no "ScenarioSetupWindow | None"
-        # annotation) to avoid a circular import: scenario_setup_window.py
-        # already imports MainWindow from this module.
-        self._setup_window = setup_window
+        # The WelcomeWindow that built this MainWindow (or None for a bare
+        # MainWindow() with no welcome window in front of it, e.g. a
+        # throwaway test script) - kept so Close Scenario can re-show the
+        # SAME instance rather than constructing a fresh one. Deliberately
+        # untyped (no "WelcomeWindow | None" annotation) to avoid a
+        # circular import: welcome_window.py imports MainWindow from this
+        # module.
+        self._welcome_window = welcome_window
+        # The open scenario (docs/superpowers/specs/2026-12-06-stk-style-
+        # workspace-design.md, sections 1-2). None while the Welcome window
+        # is showing. _scenario_path is None for an unsaved scenario (Quick
+        # Fly). _scenario_start_pending is set when a scenario opened
+        # before FlightGear was connected, so _on_autopilot_connected
+        # applies the start position and time once it is.
+        self._scenario_info: ScenarioInfo | None = None
+        self._scenario_path: str | None = None
+        self._scenario_start_pending = False
+        # The aircraft FlightCore last launched FlightGear with (None when
+        # FlightGear was already running or hasn't been launched by us), so
+        # a scenario asking for a different SUT aircraft can say a
+        # FlightGear restart is needed.
+        self._launched_aircraft_id: str | None = None
+        self._menus: dict[str, QMenu] = {}
+        self._build_file_menu()
         # marker_id -> {"slot": int, "lat": float, "lon": float,
         # "altitude_ft": float, "heading_deg": float, "speed_kt": float} -
         # live state for airborne emitters (not persisted in MapMarker,
@@ -1520,10 +1519,7 @@ class MainWindow(QMainWindow):
         self._map_panel.standoff_orbit_target_requested.connect(self._on_standoff_orbit_target_requested)
         self._map_panel.straight_line_run_requested.connect(self._on_straight_line_run_requested)
         self._map_panel.multi_point_route_requested.connect(self._on_multi_point_route_requested)
-        self._map_panel.scenario_save_requested.connect(self._on_scenario_save_requested)
-        self._map_panel.scenario_load_requested.connect(self._on_scenario_load_requested)
-        self._map_panel.simulation_start_requested.connect(self._on_simulation_start_requested)
-        self._map_panel.set_scenarios_dir(str(SCENARIOS_DIR))
+        self._map_panel.move_sut_requested.connect(self._on_move_sut_requested)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
 
@@ -1632,18 +1628,6 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(self._build_central_widget())
 
-        # "Scenario > Setup Window..." reopens the SAME ScenarioSetupWindow
-        # instance this MainWindow was opened from (see
-        # _on_reopen_setup_window), from either mode - "go back to
-        # selection" - always showing the Live/Simulation choice again
-        # (ScenarioSetupWindow.show_mode_selection), not whatever builder
-        # stage was last left visible. Pauses FlightGear again while open
-        # (through this window's own self._autopilot - the app has only
-        # one AutopilotController, and it lives here), same as before.
-        scenario_menu = self.menuBar().addMenu("Scenario")
-        self._reopen_setup_action = scenario_menu.addAction("Setup Window...")
-        self._reopen_setup_action.triggered.connect(self._on_reopen_setup_window)
-
         screenshot_button = QPushButton("Screenshot")
         screenshot_button.setToolTip("Save a screenshot of the whole window")
         screenshot_button.clicked.connect(self._on_screenshot_clicked)
@@ -1704,48 +1688,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._connection_bar, stretch=0)
         layout.addWidget(tabs, stretch=1)
         return central
-
-    def set_app_mode(self, mode: str) -> None:
-        """Sets live/simulation mode from outside - called once by
-        ScenarioSetupWindow right before showing this window, replacing
-        the old pinned Live Mode/Simulation Mode button row (moved into
-        the setup window - see docs/superpowers/specs/2026-11-02-
-        scenario-setup-window-design.md). Same effect the old row's
-        _on_app_mode_toggled had: enables the map's "Start Scenario Here"
-        right-click action in Simulation Mode.
-
-        The status message only names the mode (plus that Scenario >
-        Setup Window... goes back to mode selection, from either mode).
-        It does not tell you how to begin, because ScenarioSetupWindow
-        calls this right after its own Start Scenario has already
-        started the scenario."""
-        self._app_mode = mode
-        self._map_panel.set_simulation_mode_active(mode == "simulation")
-        self.statusBar().showMessage(
-            f"{'Simulation' if mode == 'simulation' else 'Live'} Mode. "
-            "Scenario > Setup Window... goes back to mode selection.",
-            6000,
-        )
-
-    def _on_reopen_setup_window(self) -> None:
-        """Re-shows the SAME ScenarioSetupWindow instance this MainWindow
-        was opened from (not a fresh one - see docs/superpowers/specs/
-        2026-11-02-scenario-setup-window-design.md's "Reopening later"
-        section), passed in once at construction time. "Go back to
-        selection" from either mode: always shows the Live/Simulation
-        choice again (show_mode_selection), not whichever builder stage
-        was last visible - see that method's own docstring for why this
-        loses nothing already built."""
-        if self._setup_window is not None:
-            # Moves this window's own MapPanel back into the setup window
-            # (it was only borrowed back here on Start Scenario - see
-            # scenario_setup_window.py's "One MapPanel, borrowed"
-            # docstring), so the setup window shows the same live map,
-            # every marker/pattern on it intact.
-            self._setup_window.reclaim_map_panel_into_setup_window()
-            self._setup_window.show_mode_selection()
-            self._setup_window.show()
-            self._setup_window.raise_()
 
     def _build_flight_tab(self) -> QWidget:
         # Map and the embedded FlightGear view can't both be visible at
@@ -1816,9 +1758,8 @@ class MainWindow(QMainWindow):
         self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
         self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
         self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
-        # Live in both Live Mode and Simulation Mode (unlike "Start
-        # Scenario Here" - see set_app_mode) - see
-        # object_browser_panel.py's own module docstring for why.
+        # See object_browser_panel.py's own module docstring for why this
+        # panel is always live.
         self._object_browser_panel = ObjectBrowserPanel()
         self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
         self._object_browser_panel.marker_double_clicked.connect(self._emitters_panel.open_control_dialog_for_marker)
@@ -1998,12 +1939,12 @@ class MainWindow(QMainWindow):
         shows (DEFAULT_SETTINGS' own defaults, unless the user edits the
         fields first) without requiring a manual Connect click (user ask:
         "it should auto connect to flight gear we don't have to do it all
-        time"). Called by ScenarioSetupWindow as soon as FlightGear's
+        time"). Called by WelcomeWindow as soon as FlightGear's
         telnet server is actually answering (its readiness poll), even
-        while this window is still hidden during setup. That builds this
+        while this window is still hidden. That builds this
         window's self._autopilot, the app's one AutopilotController, which
-        the setup window then uses for its freeze/reposition/unfreeze.
-        Also called again at hand-off (Start Scenario / Live Mode) if that
+        the welcome window then uses to pause FlightGear.
+        Also called again at hand-off (opening a scenario) if that
         poll had given up, as a last try. No-op if already connected, so
         it never builds a second controller."""
         if self._telemetry_receiver is None:
@@ -2898,6 +2839,8 @@ class MainWindow(QMainWindow):
             # seconds to spin the engine up even when everything works, so
             # an immediate check would misreport a normal start as failed.
             QTimer.singleShot(_ENGINE_START_CHECK_DELAY_MS, self._check_engine_auto_start)
+        if self._scenario_start_pending:
+            self._apply_scenario_start()
 
     def _check_engine_auto_start(self) -> None:
         if self._autopilot is not None:
@@ -3240,6 +3183,7 @@ class MainWindow(QMainWindow):
             self._set_active_target(lat, lon, name, marker.id, altitude_ft=altitude_ft, speed_kt=speed_kt)
         else:
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
+        self._set_scenario_modified(True)
 
     def _get_elevation_grid(self) -> ElevationGrid | None:
         """Lazily loaded (not eagerly in __init__, since most sessions may
@@ -3778,6 +3722,7 @@ class MainWindow(QMainWindow):
                 self._on_clear_target()
 
         self.statusBar().showMessage("Removed marker", 5000)
+        self._set_scenario_modified(True)
 
     def _on_emitter_added(
         self,
@@ -3842,6 +3787,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
         self._assign_placed_slot(marker)
         self.emitter_marker_created.emit(kind)
+        self._set_scenario_modified(True)
 
     def _platform_defaults_for_kind(self, kind: MarkerKind) -> tuple[str | None, str | None]:
         """(radar_preset_id, eoir_preset_id) from this kind's Platform
@@ -4120,10 +4066,11 @@ class MainWindow(QMainWindow):
         # table docstring).
         self._logger.log_pattern_event(time.time(), marker.id, marker.name, kind_label, dims_text, "started")
         self.emitter_marker_created.emit(MarkerKind.EMITTER_AIRBORNE)
+        self._set_scenario_modified(True)
 
-    def _on_simulation_start_requested(self, lat: float, lon: float) -> None:
-        """Simulation Mode's "Start Scenario Here" map action (see
-        MapView.simulation_start_requested) - asks for altitude/heading/
+    def _on_move_sut_requested(self, lat: float, lon: float) -> None:
+        """Map right-click "Move SUT Here..." (see
+        MapView.move_sut_requested) - asks for altitude/heading/
         speed via SimulationStartDialog, then teleports the SUT straight
         there via the exact same AutopilotController.reposition_aircraft
         primitive _on_pattern_fly_with_sut_requested's own teleport
@@ -4141,7 +4088,7 @@ class MainWindow(QMainWindow):
             lat, lon, dialog.altitude_ft(), dialog.heading_deg(), dialog.speed_kt()
         )
         self.statusBar().showMessage(
-            f"Scenario started at {lat:.5f}, {lon:.5f} - aircraft teleported, no takeoff needed.", 8000
+            f"SUT moved to {lat:.5f}, {lon:.5f} - aircraft teleported, no takeoff needed.", 8000
         )
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
@@ -4954,6 +4901,7 @@ class MainWindow(QMainWindow):
         state = self._airborne_emitter_state[marker_id]
         state.update(pending_route_waypoints=waypoints, route_repeat=repeat, route_speed_kt=speed_kt, segments=None)
         self.statusBar().showMessage(f"Route set - {len(waypoints)} waypoint(s), click Start Route to fly it", 5000)
+        self._set_scenario_modified(True)
 
     def _on_airborne_route_start(self, marker_id: int) -> None:
         """Builds the actual flight path (see fgcore/mapping/emitters.py's
@@ -5786,6 +5734,7 @@ class MainWindow(QMainWindow):
         # Consumed (and cleared) by _on_autopilot_connected once the next
         # connection comes up - see _ENGINE_RUNNING_CHECK_PATH's own comment.
         self._pending_engine_start_check = auto_start_engine
+        self._launched_aircraft_id = aircraft
         self._flightgear_launcher.launch(
             fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
             emitter_chase_view_config_path=chase_view_config_path,
@@ -5796,8 +5745,8 @@ class MainWindow(QMainWindow):
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
         """FlightGearLauncher.render_window_found - embeds FlightGear's
         render window into the Flight tab. If this window is still hidden
-        (ScenarioSetupWindow builds it hidden at startup and only shows it
-        at Start Scenario / Live Mode), the embed is deferred instead:
+        (WelcomeWindow builds it hidden at startup and only shows it
+        when a scenario is opened or Quick Fly is chosen), the embed is deferred instead:
         the HWND is stored in _pending_render_window_hwnd and showEvent
         embeds it once this window is shown. Until then FlightGear stays in
         its own top-level window, visible during setup."""
@@ -6154,7 +6103,11 @@ class MainWindow(QMainWindow):
         else:
             self._background_store.save(background)
 
-    def _on_scenario_save_requested(self, name: str) -> None:
+    def _build_scenario_data(self) -> dict:
+        """Collects the live map into a scenario file dict: every emitter
+        (with its route intent), the SUT's last known state, the map
+        background and, when a scenario is open, its meta block (name,
+        folder, start/stop times, start position, SUT aircraft)."""
         emitters = []
         for marker in self._marker_store.load_all():
             # Waypoint/destination/airport markers are map-only navigation
@@ -6211,30 +6164,21 @@ class MainWindow(QMainWindow):
                 "max_lat": background_row.max_lat, "min_lon": background_row.min_lon, "max_lon": background_row.max_lon,
             }
 
-        data = build_scenario_dict(name, emitters, sut, background)
-        filename = sanitize_scenario_name(name)
-        path = os.path.join(str(SCENARIOS_DIR), f"{filename}.json")
-        if os.path.exists(path):
-            reply = QMessageBox.question(
-                self, "Overwrite scenario?", f'A scenario named "{filename}" already exists. Overwrite it?',
-                QMessageBox.Yes | QMessageBox.No,
-            )
-            if reply != QMessageBox.Yes:
-                return
-        try:
-            os.makedirs(str(SCENARIOS_DIR), exist_ok=True)
-            save_scenario_file(path, data)
-        except OSError as exc:
-            QMessageBox.critical(self, "Save Scenario failed", str(exc))
-            return
-        self.statusBar().showMessage(f"Scenario saved to {path}", 5000)
+        info = self._scenario_info
+        name = info.name if info is not None else "Untitled"
+        meta = scenario_meta_dict(info) if info is not None else None
+        return build_scenario_dict(name, emitters, sut, background, meta=meta)
 
-    def _on_scenario_load_requested(self, path: str) -> None:
+    def _read_valid_scenario(self, path: str) -> dict | None:
+        """Reads and validates a scenario file before anything on the live
+        map is touched. Shows the failure and returns None if the file
+        can't be read, fails validation or has a pattern route whose
+        geometry is rejected; otherwise returns the scenario dict."""
         try:
             data = load_scenario_file(path)
         except (OSError, json.JSONDecodeError) as exc:
             QMessageBox.critical(self, "Load Scenario failed", f"Could not read {path}:\n{exc}")
-            return
+            return None
 
         errors = validate_scenario_dict(data)
         # Belt-and-suspenders on top of validate_scenario_dict's own
@@ -6263,34 +6207,47 @@ class MainWindow(QMainWindow):
                         errors.append(f"emitters[{index}].route: pattern geometry rejected it ({exc!r})")
         if errors:
             QMessageBox.critical(self, "Load Scenario failed", "This scenario file is invalid:\n\n" + "\n".join(errors))
-            return
+            return None
+        return data
 
+    def _clear_scenario_objects(self) -> None:
+        """Tears down every scenario object on the live map: each marker
+        through the real live-removal path, any running SUT pattern or
+        Fly-To target, then the stored markers. The map background is a
+        map setting, not scenario content, so it is left alone.
+
+        Called before a scenario is created, opened, or closed."""
+        # A proper live teardown of every existing marker first - NOT just the bare
+        # DB wipe startup's own self._marker_store.remove_all() does.
+        # remove_all() only deletes rows; it never touches
+        # _airborne_emitter_state/_airborne_slot_to_marker_id, the
+        # emitter identity registry, FlightGear slots, map trails,
+        # pattern previews, 3D entities, LOS access lines, or open
+        # control dialogs, and never logs a "stopped" pattern-event
+        # row for a tagged pattern - loading a second scenario into a
+        # non-fresh window would otherwise leave every previous
+        # airborne emitter behind as an invisible "ghost" still flying
+        # and still driving a FlightGear slot. _on_marker_remove_
+        # requested is the real live teardown path for one marker (see
+        # its own docstring for the full list above) - driving it here
+        # for every marker is the same "remove everything, one at a
+        # time" a user clicking Remove on each marker by hand would
+        # produce.
+        for marker in self._marker_store.load_all():
+            self._on_marker_remove_requested(marker.id)
+        # Also stops a running SUT pattern/Fly-To target - not tied to
+        # any single emitter marker, so untouched by the loop above.
+        self._on_clear_target()
+        self._marker_store.remove_all()  # harmless backstop in case anything above was missed
+        self._refresh_markers()
+
+    def _populate_scenario(self, data: dict) -> bool:
+        """Creates a validated scenario's emitters (routes and patterns
+        included) and its map background on the live map. The SUT is not
+        placed here: _apply_scenario_start places it for every scenario,
+        old files included. Returns False after showing a message if
+        anything still failed part-way."""
         try:
-            # Validated - safe to mutate the live map now. A proper live
-            # teardown of every existing marker first - NOT just the bare
-            # DB wipe startup's own self._marker_store.remove_all() does.
-            # remove_all() only deletes rows; it never touches
-            # _airborne_emitter_state/_airborne_slot_to_marker_id, the
-            # emitter identity registry, FlightGear slots, map trails,
-            # pattern previews, 3D entities, LOS access lines, or open
-            # control dialogs, and never logs a "stopped" pattern-event
-            # row for a tagged pattern - loading a second scenario into a
-            # non-fresh window would otherwise leave every previous
-            # airborne emitter behind as an invisible "ghost" still flying
-            # and still driving a FlightGear slot. _on_marker_remove_
-            # requested is the real live teardown path for one marker (see
-            # its own docstring for the full list above) - driving it here
-            # for every marker is the same "remove everything, one at a
-            # time" a user clicking Remove on each marker by hand would
-            # produce.
-            for marker in self._marker_store.load_all():
-                self._on_marker_remove_requested(marker.id)
-            # Also stops a running SUT pattern/Fly-To target - not tied to
-            # any single emitter marker, so untouched by the loop above.
-            self._on_clear_target()
-            self._marker_store.remove_all()  # harmless backstop in case anything above was missed
-            self._refresh_markers()
-
             for emitter in data["emitters"]:
                 kind = MarkerKind(emitter["kind"])
                 route = emitter.get("route")
@@ -6376,10 +6333,6 @@ class MainWindow(QMainWindow):
                     self._background_store.save(MapBackground(image_path=background["image_path"], **bounds))
                 except ValueError as exc:
                     QMessageBox.warning(self, "Scenario loaded with a warning", f"Could not load the scenario's background image:\n{exc}")
-
-            sut = data.get("sut")
-            if sut is not None and sut.get("teleport") and self._autopilot is not None:
-                self._autopilot.reposition_aircraft(sut["lat"], sut["lon"], sut["altitude_ft"], sut["heading_deg"], sut["speed_kt"])
         except Exception as exc:
             # Last-resort defense-in-depth backstop, not a replacement for
             # the dry-run validation above - if anything still slips
@@ -6387,9 +6340,262 @@ class MainWindow(QMainWindow):
             # rather than leaving a silent half-loaded map with no
             # explanation.
             QMessageBox.critical(self, "Load Scenario failed", f"Scenario only partially loaded: {exc}")
-            return
+            return False
 
-        self.statusBar().showMessage(f"Scenario loaded from {path}", 5000)
+        return True
+
+    # -- scenario lifecycle (Welcome window and File menu) ---------------------
+
+    def _build_file_menu(self) -> None:
+        """File menu (spec section 3). Its New/Open/Save actions are also
+        placed on the scenario toolbar (Task 9)."""
+        menu = self.menuBar().addMenu("&File")
+        self._menus["file"] = menu
+        self._new_scenario_action = menu.addAction(icon("new"), "&New Scenario...")
+        self._new_scenario_action.setShortcut(QKeySequence.New)
+        self._new_scenario_action.triggered.connect(self._on_new_scenario_action)
+        self._open_scenario_action = menu.addAction(icon("open"), "&Open Scenario...")
+        self._open_scenario_action.setShortcut(QKeySequence.Open)
+        self._open_scenario_action.triggered.connect(self._on_open_scenario_action)
+        self._recent_menu = menu.addMenu("Open &Recent")
+        self._recent_menu.aboutToShow.connect(self._rebuild_recent_menu)
+        menu.addSeparator()
+        self._save_scenario_action = menu.addAction(icon("save"), "&Save")
+        self._save_scenario_action.setShortcut(QKeySequence.Save)
+        self._save_scenario_action.triggered.connect(self.save_scenario)
+        self._save_scenario_as_action = menu.addAction("Save &As...")
+        self._save_scenario_as_action.setShortcut(QKeySequence.SaveAs)
+        self._save_scenario_as_action.triggered.connect(self.save_scenario_as)
+        self._close_scenario_action = menu.addAction("&Close Scenario")
+        self._close_scenario_action.triggered.connect(self.close_scenario)
+        menu.addSeparator()
+        self._exit_action = menu.addAction(icon("exit"), "E&xit")
+        self._exit_action.setShortcut(QKeySequence.Quit)
+        self._exit_action.triggered.connect(self.close)
+
+    def _rebuild_recent_menu(self) -> None:
+        """Fills File > Open Recent from the stored list each time it opens.
+        A file that no longer exists is shown disabled with "(missing)"."""
+        self._recent_menu.clear()
+        recent = self._settings_store.get_recent_scenarios()
+        if not recent:
+            self._recent_menu.addAction("(no recent scenarios)").setEnabled(False)
+            return
+        for path in recent:
+            exists = os.path.exists(path)
+            action = self._recent_menu.addAction(Path(path).stem + ("" if exists else "  (missing)"))
+            action.setToolTip(path)
+            action.setEnabled(exists)
+            action.triggered.connect(lambda _checked=False, p=path: self._open_recent_path(p))
+
+    def _open_recent_path(self, path: str) -> None:
+        if self._maybe_save_changes():
+            self.open_scenario_file(path)
+
+    def build_new_scenario_dialog(self) -> NewScenarioDialog:
+        """The New Scenario wizard filled with this app's choices: the
+        launcher's aircraft list and current aircraft, our airport list,
+        the saved default airport and the scenarios/ folder. Shared by the
+        Welcome window and File > New so both open the same dialog."""
+        panel = self._flightgear_launcher_panel
+        return NewScenarioDialog(
+            panel.available_aircraft(), panel.aircraft(), airport_choices(),
+            self._settings_store.get_default_airport(), str(SCENARIOS_DIR), self,
+        )
+
+    def _on_new_scenario_action(self) -> None:
+        if not self._maybe_save_changes():
+            return
+        dialog = self.build_new_scenario_dialog()
+        if dialog.exec() == QDialog.Accepted:
+            self.start_new_scenario(dialog.scenario_info())
+
+    def _on_open_scenario_action(self) -> None:
+        if not self._maybe_save_changes():
+            return
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Open Scenario", str(SCENARIOS_DIR), "FlightCore scenarios (*.json)"
+        )
+        if path:
+            self.open_scenario_file(path)
+
+    def start_new_scenario(self, info: ScenarioInfo) -> bool:
+        """New Scenario wizard OK. Clears the current scenario, adopts info
+        and writes the new scenario file at once, so it is on disk and in
+        the recent list before the first Save. Then the SUT is put at the
+        start position at the scenario start time, paused
+        (_apply_scenario_start). Returns False, with a message, if the file
+        can't be written."""
+        self._clear_scenario_objects()
+        self._scenario_info = info
+        self._scenario_path = info.file_path()
+        try:
+            os.makedirs(info.folder, exist_ok=True)
+            save_scenario_file(self._scenario_path, self._build_scenario_data())
+        except OSError as exc:
+            QMessageBox.critical(self, "Create Scenario failed", f"Could not write {self._scenario_path}:\n{exc}")
+            self._scenario_info = None
+            self._scenario_path = None
+            return False
+        self._settings_store.add_recent_scenario(self._scenario_path)
+        self._note_sut_aircraft(info.sut_aircraft)
+        self._set_scenario_modified(False)
+        self._apply_scenario_start()
+        return True
+
+    def open_scenario_file(self, path: str) -> bool:
+        """Opens a scenario file (new or old format). The current scenario
+        is cleared only after the file has been read and validated, so a bad
+        file leaves the workspace as it was."""
+        data = self._read_valid_scenario(path)
+        if data is None:
+            return False
+        self._clear_scenario_objects()
+        self._scenario_info = scenario_info_from_dict(data, path)
+        self._scenario_path = path
+        if not self._populate_scenario(data):
+            self._set_scenario_modified(True)
+            return False
+        self._settings_store.add_recent_scenario(path)
+        self._note_sut_aircraft(self._scenario_info.sut_aircraft)
+        self._set_scenario_modified(False)
+        self._apply_scenario_start()
+        self.statusBar().showMessage(f"Scenario opened from {path}", 5000)
+        return True
+
+    def start_quick_fly(self) -> None:
+        """Quick Fly (Live Mode): an unnamed, unsaved scenario with only the
+        SUT, and FlightGear unfrozen at once, like Live Mode before."""
+        self._clear_scenario_objects()
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        self._scenario_info = ScenarioInfo(
+            name="Untitled", folder=str(SCENARIOS_DIR), start_utc=now, stop_utc=now + timedelta(hours=2),
+        )
+        self._scenario_path = None
+        self._scenario_start_pending = False
+        self._set_scenario_modified(False)
+        if self._autopilot is not None:
+            self._autopilot.set_paused(False)
+
+    def _note_sut_aircraft(self, aircraft_id: str) -> None:
+        """Selects the scenario's SUT aircraft in the launcher (so the next
+        launch flies it) and says so if the running FlightGear was launched
+        with a different one."""
+        if not aircraft_id:
+            return
+        self._flightgear_launcher_panel.set_selected_aircraft(aircraft_id)
+        if (
+            self._flightgear_launcher.is_running
+            and self._launched_aircraft_id is not None
+            and self._launched_aircraft_id != aircraft_id
+        ):
+            self.statusBar().showMessage(
+                f"This scenario's SUT is {aircraft_id}, but FlightGear is flying {self._launched_aircraft_id} - "
+                "stop and relaunch FlightGear to switch.",
+                15000,
+            )
+
+    def _apply_scenario_start(self) -> None:
+        """Puts the SUT at the scenario's start position and FlightGear's
+        clock at the scenario start time, paused (spec section 2). Runway
+        starts use FlightGear's own runway placement
+        (reposition_to_airport); airborne starts use the existing teleport
+        (reposition_aircraft). Without a FlightGear connection nothing is
+        sent yet: _scenario_start_pending makes _on_autopilot_connected
+        call this again once connected."""
+        info = self._scenario_info
+        if info is None:
+            return
+        position = info.start_position
+        if position.lat is not None and position.lon is not None:
+            self._map_panel.map_view.center_on(position.lat, position.lon)
+        if self._autopilot is None:
+            self._scenario_start_pending = True
+            return
+        self._scenario_start_pending = False
+        self._autopilot.set_paused(True)
+        if position.mode == "runway":
+            self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
+        elif position.lat is not None and position.lon is not None:
+            self._autopilot.reposition_aircraft(
+                position.lat, position.lon, position.altitude_ft, position.heading_deg, position.speed_kt,
+            )
+        self._autopilot.set_utc_time(info.start_utc)
+
+    def _write_scenario(self, path: str) -> bool:
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            save_scenario_file(path, self._build_scenario_data())
+        except OSError as exc:
+            QMessageBox.critical(self, "Save Scenario failed", f"Could not write {path}:\n{exc}")
+            return False
+        self._settings_store.add_recent_scenario(path)
+        self._set_scenario_modified(False)
+        self.statusBar().showMessage(f"Scenario saved to {path}", 5000)
+        return True
+
+    def save_scenario(self) -> bool:
+        """File > Save. An unsaved scenario (Quick Fly) goes to Save As."""
+        if self._scenario_info is None:
+            return False
+        if self._scenario_path is None:
+            return self.save_scenario_as()
+        return self._write_scenario(self._scenario_path)
+
+    def save_scenario_as(self) -> bool:
+        """File > Save As. The chosen file's name becomes the scenario name
+        and its folder the scenario folder. The file dialog asks before
+        overwriting."""
+        if self._scenario_info is None:
+            return False
+        start_dir = self._scenario_path or self._scenario_info.file_path()
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Save Scenario As", start_dir, "FlightCore scenarios (*.json)"
+        )
+        if not path:
+            return False
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        self._scenario_info = replace(self._scenario_info, name=Path(path).stem, folder=os.path.dirname(path))
+        self._scenario_path = path
+        return self._write_scenario(path)
+
+    def close_scenario(self) -> bool:
+        """File > Close Scenario: offers to save, clears the scenario,
+        pauses FlightGear and goes back to the Welcome window."""
+        if not self._maybe_save_changes():
+            return False
+        self._clear_scenario_objects()
+        self._scenario_info = None
+        self._scenario_path = None
+        self._scenario_start_pending = False
+        self._set_scenario_modified(False)
+        if self._autopilot is not None:
+            self._autopilot.set_paused(True)
+        self.hide()
+        if self._welcome_window is not None:
+            self._welcome_window.show_welcome()
+        return True
+
+    def _set_scenario_modified(self, modified: bool) -> None:
+        """Records unsaved changes and shows them in the title bar
+        ("Name* - FlightCore")."""
+        self.setWindowModified(modified)
+        name = self._scenario_info.name if self._scenario_info is not None else "No scenario"
+        self.setWindowTitle(f"{name}[*] - FlightCore")
+
+    def _maybe_save_changes(self) -> bool:
+        """Before anything that would drop unsaved changes: asks Save /
+        Discard / Cancel. Returns True when it's fine to go on."""
+        if self._scenario_info is None or not self.isWindowModified():
+            return True
+        reply = QMessageBox.question(
+            self, "Unsaved changes", f'Save changes to "{self._scenario_info.name}"?',
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save,
+        )
+        if reply == QMessageBox.Save:
+            return self.save_scenario()
+        return reply == QMessageBox.Discard
 
     # -- screenshot --------------------------------------------------------------
 
@@ -6412,6 +6618,9 @@ class MainWindow(QMainWindow):
     # -- shutdown --------------------------------------------------------------
 
     def closeEvent(self, event) -> None:
+        if not self._maybe_save_changes():
+            event.ignore()
+            return
         # The Map/RWR Scope floating windows override closeEvent to
         # hide-not-close (so their own toggle buttons can reopen them) -
         # force_close bypasses
@@ -6423,23 +6632,23 @@ class MainWindow(QMainWindow):
         self._map_float_window.force_close()
         self._rwr_scope_float_window.force_close()
         self._object_browser_float_window.force_close()
-        # The ScenarioSetupWindow that opened this window may still be
-        # waiting for FlightGear's telnet server to come up (see its
-        # _start_flightgear_readiness_wait). Its poll timer would call
+        # The WelcomeWindow that built this window may still be waiting for
+        # FlightGear's telnet server to come up (see its
+        # _start_readiness_wait). Its poll timer would call
         # auto_connect() on this window the moment FlightGear answers,
         # which would build a fresh AutopilotController QThread after this
         # teardown. A QThread destroyed while still running aborts the
         # process at exit, so the wait is cancelled first, before
         # _disconnect() below stops this window's own (and the app's only)
-        # AutopilotController. The setup window is also hidden (hide, not
+        # AutopilotController. The welcome window is also hidden (hide, not
         # close, so its closeEvent doesn't call back in here) in case it
-        # was reopened and still on screen. Otherwise Qt would keep the
-        # app running on that one visible window after this one has
-        # already torn everything down. None for a bare MainWindow() with
-        # no setup window (e.g. a test script).
-        if self._setup_window is not None:
-            self._setup_window.cancel_flightgear_readiness_wait()
-            self._setup_window.hide()
+        # was showing. Otherwise Qt would keep the app running on that one
+        # visible window after this one has already torn everything down.
+        # None for a bare MainWindow() with no welcome window (e.g. a test
+        # script).
+        if self._welcome_window is not None:
+            self._welcome_window.cancel_flightgear_readiness_wait()
+            self._welcome_window.hide()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole

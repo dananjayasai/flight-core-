@@ -212,8 +212,8 @@ def set_window_focus(hwnd: int) -> None:
 
 def bring_window_to_front(hwnd: int) -> None:
     """Brings a still-separate, not-yet-embedded FlightGear window to the
-    front of the desktop (the "Show FlightGear" button in
-    ScenarioSetupWindow, used only before FlightGear's window has been
+    front of the desktop (the "Show FlightGear" button the old
+    setup window had, used only before FlightGear's window has been
     embedded into FlightCore - see flightgear_view_container.py). This is
     NOT the thread-input-attach dance set_window_focus above needs: that
     one hands keyboard focus to a window already embedded as a child

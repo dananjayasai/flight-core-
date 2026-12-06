@@ -122,13 +122,9 @@ class MapPanel(QWidget):
     # the full story.
     sut_pattern_stop_requested = Signal()
     emitter_pattern_stop_requested = Signal(int)  # marker id
-    # "Save Scenario..."/"Load Scenario..." toolbar buttons - see
-    # MainWindow._on_scenario_save_requested.
-    scenario_save_requested = Signal(str)  # scenario name, as typed
-    scenario_load_requested = Signal(str)  # absolute path to the chosen .json file
-    # "Start Scenario Here" (Simulation Mode only) - passed straight
-    # through from MapView, see that signal's own docstring.
-    simulation_start_requested = Signal(float, float)  # lat, lon
+    # "Move SUT Here..." - passed straight through from MapView, see that
+    # signal's own docstring.
+    move_sut_requested = Signal(float, float)  # lat, lon
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -137,10 +133,6 @@ class MapPanel(QWidget):
         # can put it back in the same place on exit - see
         # _enter_fullscreen/_exit_fullscreen.
         self._fullscreen_host: QWidget | None = None
-        # Overridden by MainWindow via set_scenarios_dir() with the real
-        # repo-root-anchored SCENARIOS_DIR right after construction - this
-        # plain relative default only matters if that call is ever skipped.
-        self._scenarios_dir = "scenarios"
 
         self.map_view = MapView()
         self.map_view.setToolTip(
@@ -166,7 +158,7 @@ class MapPanel(QWidget):
         self.map_view.emitter_waypoint_context_requested.connect(self.emitter_waypoint_context_requested)
         self.map_view.sut_pattern_stop_requested.connect(self.sut_pattern_stop_requested)
         self.map_view.emitter_pattern_stop_requested.connect(self.emitter_pattern_stop_requested)
-        self.map_view.simulation_start_requested.connect(self.simulation_start_requested)
+        self.map_view.move_sut_requested.connect(self.move_sut_requested)
         self.map_view.escape_pressed.connect(self._exit_fullscreen)
 
         # Drag-onto-map / click-to-place alternative to the right-click
@@ -208,23 +200,14 @@ class MapPanel(QWidget):
         self._layer_standard_btn.clicked.connect(lambda: self.map_view.set_map_layer("standard"))
         self._layer_terrain_btn.clicked.connect(lambda: self.map_view.set_map_layer("terrain"))
 
-        # "Load Map" and "Load Scenario" sit side by side with similar
-        # enough names ("Map" vs "Scenario") that it's easy to click the
-        # wrong one expecting the other's behavior - tooltips spell out
-        # the actual difference: a background IMAGE only, vs. the FULL
-        # saved state (every emitter, SUT position, patterns/routes).
+        # "Load Map" loads a background IMAGE only; scenarios are opened and
+        # saved from MainWindow's File menu.
         self._load_map_btn = QPushButton("Load Map...")
         self._load_map_btn.setToolTip("Loads a background image only (a satellite photo or chart) - does not touch emitters, the SUT, or routes.")
         self._load_map_btn.clicked.connect(self._on_load_map_clicked)
         self._clear_map_btn = QPushButton("Clear Map")
         self._clear_map_btn.setToolTip("Clears a loaded background image, restoring the default tile cache/basemap - does not touch emitters, the SUT, or routes.")
         self._clear_map_btn.clicked.connect(self._on_clear_map_clicked)
-        self._save_scenario_btn = QPushButton("Save Scenario...")
-        self._save_scenario_btn.setToolTip("Saves the FULL current state to a file: every emitter, the SUT's position, patterns/routes, and the loaded background image.")
-        self._save_scenario_btn.clicked.connect(self._on_save_scenario_clicked)
-        self._load_scenario_btn = QPushButton("Load Scenario...")
-        self._load_scenario_btn.setToolTip("Loads a FULL saved state from a file: every emitter, the SUT's position, patterns/routes, and its background image - replaces what's on the map now.")
-        self._load_scenario_btn.clicked.connect(self._on_load_scenario_clicked)
         self._reset_view_btn = QPushButton("Reset View")
         self._reset_view_btn.clicked.connect(self.map_view.reset_view)
         self._center_aircraft_btn = QPushButton("Center on Aircraft")
@@ -273,8 +256,6 @@ class MapPanel(QWidget):
         map_toolbar.addWidget(self._fullscreen_btn)
         map_toolbar.addWidget(self._load_map_btn)
         map_toolbar.addWidget(self._clear_map_btn)
-        map_toolbar.addWidget(self._save_scenario_btn)
-        map_toolbar.addWidget(self._load_scenario_btn)
         map_toolbar.addWidget(self._reset_view_btn)
         map_toolbar.addWidget(self._center_aircraft_btn)
 
@@ -489,27 +470,6 @@ class MapPanel(QWidget):
         self.map_view.clear_background_image()
         self.background_changed.emit(None)
 
-    def _on_save_scenario_clicked(self) -> None:
-        name, ok = QInputDialog.getText(self, "Save Scenario", "Scenario name:")
-        if not ok or not name.strip():
-            return
-        self.scenario_save_requested.emit(name.strip())
-
-    def _on_load_scenario_clicked(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Load Scenario", self._scenarios_dir, "Scenario files (*.json)")
-        if not path:
-            return
-        self.scenario_load_requested.emit(path)
-
-    def set_scenarios_dir(self, path: str) -> None:
-        """MainWindow calls this once at startup with SCENARIOS_DIR
-        (anchored to the repo root) so the Load Scenario dialog opens
-        there regardless of the process's current working directory -
-        same pattern as set_tile_cache_dir below. Defaults to the plain
-        "scenarios" relative path above until this is called, so the
-        dialog still opens somewhere sane if a caller ever forgets to."""
-        self._scenarios_dir = path
-
     # -- map interaction --------------------------------------------------------
 
     def _on_hover(self, lat: float, lon: float) -> None:
@@ -549,9 +509,6 @@ class MapPanel(QWidget):
 
     def set_tile_cache_dir(self, path: str | None) -> None:
         self.map_view.set_tile_cache_dir(path)
-
-    def set_simulation_mode_active(self, active: bool) -> None:
-        self.map_view.set_simulation_mode_active(active)
 
     def set_layer_tile_cache_dir(self, layer: str, path: str | None) -> None:
         self.map_view.set_layer_tile_cache_dir(layer, path)

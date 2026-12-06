@@ -1,5 +1,5 @@
-"""SimulationStartDialog - Simulation Mode's "Start Scenario Here" map
-action (see MapView.simulation_start_requested): asks for the SUT's
+"""SimulationStartDialog - the map's "Move SUT Here..." right-click
+action (see MapView.move_sut_requested): asks for the SUT's
 starting altitude/heading/speed at the clicked point, then MainWindow
 teleports it there via the same AutopilotController.reposition_aircraft
 primitive the existing "Fly Pattern Here > Main Aircraft (SUT)" teleport
@@ -30,7 +30,7 @@ def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubl
 class SimulationStartDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Start Scenario Here")
+        self.setWindowTitle("Move SUT Here")
 
         self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_START_ALTITUDE_FT)
         self.heading_spin = _spin(0.0, 359.9, 1, DEFAULT_START_HEADING_DEG)

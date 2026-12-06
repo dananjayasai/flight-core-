@@ -311,15 +311,13 @@ class MapView(QWidget):
     # set_route_waypoint_targets_provider; the target's control dialog
     # opens itself on demand if it wasn't already.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
-    # Simulation Mode only (see set_simulation_mode_active) - "Start
-    # Scenario Here": teleports the SUT to the clicked point instead of
+    # "Move SUT Here...": teleports the SUT to the clicked point instead of
     # a takeoff sequence. Reuses the exact same reposition_aircraft
     # mechanism the existing "Fly Pattern Here > Main Aircraft (SUT)"
     # teleport checkbox already drives (see docs/superpowers/plans/
     # 2026-10-08-sut-pattern-teleport.md) - this is the same primitive,
-    # just offered standalone (no pattern attached) and gated behind the
-    # mode toggle rather than a submenu + checkbox.
-    simulation_start_requested = Signal(float, float)  # lat, lon
+    # just offered standalone (no pattern attached).
+    move_sut_requested = Signal(float, float)  # lat, lon
     # EmitterPalettePanel's armed button was consumed by a one-shot
     # placement (see mousePressEvent) and needs to visually un-check
     # itself - MapPanel wires this to EmitterPalettePanel.clear_armed().
@@ -338,7 +336,6 @@ class MapView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(400, 300)
-        self._simulation_mode_active = False
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(True)
@@ -734,14 +731,6 @@ class MapView(QWidget):
         self._show_markers = enabled
         self._invalidate_static()
 
-    def set_simulation_mode_active(self, active: bool) -> None:
-        """MainWindow calls this whenever its Live/Simulation mode toggle
-        changes - purely gates whether contextMenuEvent offers "Start
-        Scenario Here" (see simulation_start_requested). No repaint
-        needed - this doesn't change anything currently on screen, only
-        what the next right-click menu offers."""
-        self._simulation_mode_active = active
-
     def set_identity_registry(self, registry: EmitterIdentityRegistry) -> None:
         """Called once by MainWindow right after constructing both this
         view and its shared EmitterIdentityRegistry - see that class's own
@@ -911,12 +900,16 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def center_latlon(self) -> tuple[float, float]:
-        """Current map center (lat, lon) - used by ScenarioSetupWindow's
-        "Start Scenario" to reposition the aircraft wherever the user has
-        the map centered/panned to. Confirmed by grep (fgcore/gui/widgets/
-        scenario_setup_window.py's Task 9 brief) that no existing accessor
-        already returns this."""
+        """Current map center (lat, lon)."""
         return self._center_lat, self._center_lon
+
+    def center_on(self, lat: float, lon: float) -> None:
+        """Pans the map so lat/lon is at the centre, keeping the zoom.
+        Used by the Object Browser's Zoom To and when a scenario opens at
+        its start position."""
+        self._center_lat = lat
+        self._center_lon = lon
+        self._invalidate_static()
 
     def set_locked(self, locked: bool) -> None:
         self._locked = locked
@@ -1355,14 +1348,11 @@ class MapView(QWidget):
 
         menu = QMenu(self)
 
-        # Simulation Mode's own entry point - offered first, and only in
-        # that mode, so it reads as "this is how scenarios start here"
-        # rather than one more item buried among the always-available
-        # waypoint/emitter/pattern actions below.
-        start_scenario_action = None
-        if self._simulation_mode_active:
-            start_scenario_action = menu.addAction("Start Scenario Here (Teleport, No Takeoff)")
-            menu.addSeparator()
+        # "Move SUT Here..." is offered first and always: it teleports the
+        # SUT to the clicked point after the handler asks for altitude,
+        # heading and speed.
+        start_scenario_action = menu.addAction("Move SUT Here...")
+        menu.addSeparator()
 
         remove_action = None
         stop_emitter_pattern_action = None
@@ -1428,7 +1418,7 @@ class MapView(QWidget):
         if chosen is None:
             return
         if chosen is start_scenario_action:
-            self.simulation_start_requested.emit(lat, lon)
+            self.move_sut_requested.emit(lat, lon)
         elif chosen is remove_action:
             self.marker_remove_requested.emit(marker.id)
         elif chosen is stop_emitter_pattern_action:

@@ -25,7 +25,7 @@ SCHEMA_VERSION = 1
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
 # navigation state, not an emitter, and was never meant to round-trip
-# through a scenario file (see MainWindow._on_scenario_save_requested's
+# through a scenario file (see MainWindow._build_scenario_data's
 # own marker.kind.is_emitter filter, which this must stay in sync with).
 _VALID_KINDS = {kind.value for kind in MarkerKind if kind.is_emitter}
 # The only pattern_kind strings _pattern_waypoints/_pattern_flight_path

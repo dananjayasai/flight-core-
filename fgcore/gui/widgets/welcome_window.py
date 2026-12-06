@@ -1,0 +1,470 @@
+"""WelcomeWindow - FlightCore's startup window (docs/superpowers/specs/
+2026-12-06-stk-style-workspace-design.md, section 1). Replaces
+ScenarioSetupWindow's Live/Simulation mode chooser.
+
+It owns the app's one FlightGearLauncher and one AppSettingsStore and
+builds the one MainWindow (hidden), exactly as ScenarioSetupWindow did, so
+there is a single FlightGear process and a single settings connection.
+It also keeps ScenarioSetupWindow's FlightGear auto-launch and telnet
+readiness probe (moved here unchanged; see "When FlightGear is ready"
+below) and its status line.
+
+Buttons: Create a Scenario (New Scenario wizard), Open a Scenario (file
+picker on scenarios/), Recent scenarios (last 8; a missing file is
+greyed out and removed when clicked), Quick Fly (Live Mode: an unsaved
+scenario with only the SUT, FlightGear unfrozen at once), How to Use
+(progress/HOW_TO_USE.md in the default viewer) and Exit. Every scenario
+choice hands off to MainWindow and hides this window. MainWindow's File >
+Close Scenario shows it again (show_welcome).
+
+A banner warns when the saved FlightGear home folder looks wrong
+(fgcore.settings_store.fg_home_problem) and offers the default
+%APPDATA%\\flightgear.org.
+
+When FlightGear is ready: a probe connects to FlightGear's telnet port and
+waits for the server's first bytes (its "Hello" banner). A TCP connect
+alone isn't enough, because FlightGear opens its telnet socket before its
+main loop services it. The probe is asynchronous (QTcpSocket) so this
+window stays responsive. It runs once at startup, before launching
+anything, so an already-running FlightGear is used instead of starting a
+second fgfs.exe; after a launch it repeats every _READINESS_POLL_INTERVAL_MS
+until FlightGear answers or _READINESS_GIVE_UP_SEC passes. Once FlightGear
+answers: MainWindow.auto_connect(), then pause it while this window is
+showing."""
+
+import os
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtNetwork import QTcpSocket
+from PySide6.QtWidgets import (
+    QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QVBoxLayout, QWidget,
+)
+
+from fgcore.config import DEFAULT_SETTINGS
+from fgcore.gui.icons import icon
+from fgcore.gui.main_window import DB_PATH, SCENARIOS_DIR, MainWindow
+from fgcore.launcher.flightgear_launcher import FlightGearLauncher
+from fgcore.mapping.scenario_info import ScenarioInfo
+from fgcore.settings_store import DEFAULT_FG_HOME_GUESS, AppSettingsStore, fg_home_problem
+
+_READINESS_POLL_INTERVAL_MS = 1000
+_READINESS_GIVE_UP_SEC = 120.0
+_PROBE_GREETING_TIMEOUT_MS = 2000
+_FLIGHTGEAR_GONE_STATUSES = ("Error", "Not Running", "Stopped")
+HOW_TO_USE_PATH = Path(__file__).resolve().parents[3] / "progress" / "HOW_TO_USE.md"
+_MISSING_COLOR = QColor("#4c5c6c")
+
+
+class WelcomeWindow(QWidget):
+    def __init__(self, parent=None, db_path=None, auto_launch: bool = True):
+        super().__init__(parent)
+        self.setWindowTitle("Welcome to FlightCore")
+        self.setMinimumSize(720, 460)
+        resolved_db = db_path if db_path is not None else DB_PATH
+        self._flightgear_launcher = FlightGearLauncher(self)
+        self._settings_store = AppSettingsStore(resolved_db)
+        self._main_window = MainWindow(
+            flightgear_launcher=self._flightgear_launcher, settings_store=self._settings_store,
+            welcome_window=self, db_path=resolved_db,
+        )
+        self._handing_off = False
+        self._flightgear_settled = False
+        self._flightgear_ready = False
+        self._checking_for_running_flightgear = False
+        self._probe_socket: QTcpSocket | None = None
+        self._readiness_deadline = 0.0
+        self._readiness_timer = QTimer(self)
+        self._readiness_timer.setInterval(_READINESS_POLL_INTERVAL_MS)
+        self._readiness_timer.timeout.connect(self._on_readiness_tick)
+        self._probe_greeting_timer = QTimer(self)
+        self._probe_greeting_timer.setSingleShot(True)
+        self._probe_greeting_timer.setInterval(_PROBE_GREETING_TIMEOUT_MS)
+        self._probe_greeting_timer.timeout.connect(self._on_probe_failed)
+        self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
+
+        self._build_ui()
+        self._refresh_recent_list()
+        self._refresh_fg_home_banner()
+        if auto_launch:
+            self._auto_launch_flightgear()
+        else:
+            self._status_label.setText("FlightGear: not started (auto-launch off)")
+
+    @property
+    def main_window(self) -> MainWindow:
+        return self._main_window
+
+    # -- layout ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        title = QLabel("FlightCore")
+        title.setObjectName("welcomeTitle")
+        subtitle = QLabel("Scenario workspace - FlightGear flies, FlightCore plans and analyses.")
+        subtitle.setObjectName("welcomeSubtitle")
+
+        self._banner = QFrame()
+        self._banner.setObjectName("bannerWarning")
+        self._banner_label = QLabel()
+        self._banner_label.setWordWrap(True)
+        self._use_default_home_button = QPushButton("Use the default folder")
+        self._use_default_home_button.clicked.connect(self._on_use_default_fg_home)
+        dismiss_button = QPushButton("Dismiss")
+        dismiss_button.clicked.connect(self._banner.hide)
+        banner_layout = QHBoxLayout(self._banner)
+        banner_layout.setContentsMargins(8, 8, 8, 8)
+        banner_layout.setSpacing(8)
+        warning_icon = QLabel()
+        warning_icon.setPixmap(icon("warning").pixmap(20, 20))
+        banner_layout.addWidget(warning_icon)
+        banner_layout.addWidget(self._banner_label, stretch=1)
+        banner_layout.addWidget(self._use_default_home_button)
+        banner_layout.addWidget(dismiss_button)
+
+        actions = QVBoxLayout()
+        actions.setSpacing(8)
+        for text, icon_name, handler in (
+            ("Create a Scenario...", "new", self._on_create_clicked),
+            ("Open a Scenario...", "open", self._on_open_clicked),
+            ("Quick Fly (Live Mode)", "aircraft", self._on_quick_fly_clicked),
+            ("How to Use FlightCore", "help", self._on_help_clicked),
+            ("Exit", "exit", self.close),
+        ):
+            button = QPushButton(icon(icon_name), text)
+            button.setObjectName("welcomeAction")
+            button.clicked.connect(handler)
+            actions.addWidget(button)
+        actions.addStretch(1)
+
+        recent_title = QLabel("Recent scenarios")
+        recent_title.setObjectName("pageTitle")
+        self._recent_list = QListWidget()
+        self._recent_list.setObjectName("recentScenarios")
+        self._recent_list.itemActivated.connect(self._on_recent_activated)
+        self._recent_list.itemClicked.connect(self._on_recent_activated)
+        recent_column = QVBoxLayout()
+        recent_column.setSpacing(8)
+        recent_column.addWidget(recent_title)
+        recent_column.addWidget(self._recent_list, stretch=1)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addLayout(actions, stretch=1)
+        body.addLayout(recent_column, stretch=1)
+
+        self._status_label = QLabel("FlightGear: checking...")
+        self._status_label.setObjectName("apLiveReadout")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 16)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addWidget(self._banner)
+        layout.addLayout(body, stretch=1)
+        layout.addWidget(self._status_label)
+
+    def _refresh_recent_list(self) -> None:
+        """Lists the stored recent scenarios. A file that no longer exists
+        is greyed out with "(missing)"; activating it removes it."""
+        self._recent_list.clear()
+        for path in self._settings_store.get_recent_scenarios():
+            exists = os.path.exists(path)
+            item = QListWidgetItem(icon("scenario"), Path(path).stem + ("" if exists else "  (missing)"))
+            item.setToolTip(path)
+            item.setData(256, path)  # Qt.UserRole
+            if not exists:
+                item.setForeground(_MISSING_COLOR)
+            self._recent_list.addItem(item)
+        if self._recent_list.count() == 0:
+            placeholder = QListWidgetItem("No recent scenarios yet")
+            placeholder.setFlags(placeholder.flags() & ~placeholder.flags())
+            self._recent_list.addItem(placeholder)
+
+    def _refresh_fg_home_banner(self) -> None:
+        problem = fg_home_problem(self._settings_store.get_fg_home_path())
+        if problem is None:
+            self._banner.hide()
+            return
+        default_ok = bool(DEFAULT_FG_HOME_GUESS) and fg_home_problem(DEFAULT_FG_HOME_GUESS) is None
+        self._banner_label.setText(
+            problem + (f" The default is {DEFAULT_FG_HOME_GUESS}." if default_ok else
+                       " Set it in Scenario Properties > FlightGear.")
+        )
+        self._use_default_home_button.setVisible(default_ok)
+        self._banner.show()
+
+    def _on_use_default_fg_home(self) -> None:
+        self._settings_store.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
+        self._main_window._emitters_panel.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
+        self._refresh_fg_home_banner()
+
+    def show_welcome(self) -> None:
+        """Shown at startup and again by MainWindow.close_scenario."""
+        self._refresh_recent_list()
+        self._refresh_fg_home_banner()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    # -- scenario choices --------------------------------------------------------
+
+    def _on_create_clicked(self) -> None:
+        dialog = self._main_window.build_new_scenario_dialog()
+        dialog.setParent(self, dialog.windowFlags())
+        if dialog.exec() == QDialog.Accepted:
+            self._create_scenario(dialog.scenario_info())
+
+    def _create_scenario(self, info: ScenarioInfo) -> bool:
+        if not self._main_window.start_new_scenario(info):
+            return False
+        self._hand_off()
+        return True
+
+    def _on_open_clicked(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Open Scenario", str(SCENARIOS_DIR), "FlightCore scenarios (*.json)"
+        )
+        if path:
+            self._open_path(path)
+
+    def _open_path(self, path: str) -> bool:
+        if not self._main_window.open_scenario_file(path):
+            return False
+        self._hand_off()
+        return True
+
+    def _on_recent_activated(self, item: QListWidgetItem) -> None:
+        path = item.data(256)
+        if not path:
+            return
+        if not os.path.exists(path):
+            QMessageBox.information(
+                self, "Scenario not found", f"{path}\n\nno longer exists. It has been removed from the recent list."
+            )
+            self._settings_store.remove_recent_scenario(path)
+            self._refresh_recent_list()
+            return
+        self._open_path(path)
+
+    def _on_quick_fly_clicked(self) -> None:
+        self._main_window.start_quick_fly()
+        self._hand_off()
+
+    def _on_help_clicked(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(HOW_TO_USE_PATH)))
+
+    def _hand_off(self) -> None:
+        """Shows the workspace and hides this window. Connects to
+        FlightGear now if the readiness wait already finished; while it is
+        still running, its own _on_flightgear_ready connects."""
+        self._main_window.show()
+        if self._flightgear_settled:
+            self._main_window.auto_connect()
+        self._handing_off = True
+        self.hide()
+        self._handing_off = False
+
+    # -- FlightGear auto-launch, readiness wait, pause --
+
+    def _auto_launch_flightgear(self) -> None:
+        """Startup: probe once for an already-running FlightGear. The
+        launch decision happens in _on_probe_result once that probe
+        answers."""
+        self._status_label.setText("Checking whether FlightGear is already running...")
+        self._checking_for_running_flightgear = True
+        self._start_telnet_probe()
+
+    def _launch_flightgear_via_main_window(self) -> None:
+        """Launches FlightGear through MainWindow._on_flightgear_launch_
+        requested, the FlightGear tile's own Launch handler, so the launch
+        is exactly that tile's: aircraft, custom aircraft folder,
+        chase-view config, auto-start engine, emitter feed, TerraSync
+        folder creation with its own error dialog. That panel's fields
+        were filled from AppSettingsStore when MainWindow was built.
+
+        The one check made here first (fgfs.exe/FG_ROOT set and existing,
+        read from that same panel) only decides between launching and the
+        inline "not configured" status line. Without it, an unconfigured
+        first run would get the handler's own warning dialog at startup."""
+        panel = self._main_window._flightgear_launcher_panel
+        fgfs_path = panel.fgfs_path()
+        fg_root = panel.fg_root_path()
+        if not fgfs_path or not fg_root or not Path(fgfs_path).is_file() or not Path(fg_root).is_dir():
+            self._status_label.setText(
+                "FlightGear isn't configured yet (fgfs.exe/FG_ROOT) - set it in Scenario Properties > "
+                "FlightGear, then use Launch on the FlightGear tile."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        self._main_window._on_flightgear_launch_requested()
+        if not self._flightgear_launcher.is_running:
+            # The handler returned before launching (e.g. it couldn't
+            # create the TerraSync folder, and showed its own error
+            # dialog), or the process failed to start at once.
+            self._status_label.setText(
+                "FlightGear didn't start - you can launch it later from the FlightGear tile."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        self._start_readiness_wait()
+
+    def _start_readiness_wait(self) -> None:
+        self._readiness_deadline = time.monotonic() + _READINESS_GIVE_UP_SEC
+        self._readiness_timer.start()
+        self._status_label.setText("FlightGear is starting - waiting for it to finish loading...")
+
+    def _on_readiness_tick(self) -> None:
+        if time.monotonic() > self._readiness_deadline:
+            self.cancel_flightgear_readiness_wait()
+            self._status_label.setText(
+                f"FlightGear didn't answer within {_READINESS_GIVE_UP_SEC:.0f}s - it may still be loading. "
+                "Use Connect in the status bar once it's up."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        self._start_telnet_probe()
+
+    def _start_telnet_probe(self) -> None:
+        """One readiness attempt: an async TCP connect to FlightGear's
+        telnet port (DEFAULT_SETTINGS' host/port, the same values the
+        auto-launch passes to FlightGear and MainWindow's connection bar
+        defaults to). Answers through _on_probe_result. See the module
+        docstring's "When FlightGear is ready" for why it waits for the
+        server's first bytes and why it is asynchronous. No-op while an
+        earlier attempt is still pending."""
+        if self._probe_socket is not None:
+            return
+        probe = QTcpSocket(self)
+        probe.connected.connect(self._on_probe_connected)
+        probe.readyRead.connect(self._on_probe_greeting)
+        probe.errorOccurred.connect(self._on_probe_failed)
+        self._probe_socket = probe
+        host, port = self._telnet_probe_address()
+        probe.connectToHost(host, port)
+
+    def _telnet_probe_address(self) -> tuple[str, int]:
+        return DEFAULT_SETTINGS.fg_host, DEFAULT_SETTINGS.telnet_port
+
+    def _on_probe_connected(self) -> None:
+        # TCP is up; now give the server _PROBE_GREETING_TIMEOUT_MS to
+        # send its first bytes (readyRead -> _on_probe_greeting) before
+        # this attempt counts as "not ready yet" (_on_probe_failed).
+        self._probe_greeting_timer.start()
+
+    def _on_probe_greeting(self) -> None:
+        if self._end_probe():
+            self._on_probe_result(True)
+
+    def _on_probe_failed(self, *_args) -> None:
+        if self._end_probe():
+            self._on_probe_result(False)
+
+    def _end_probe(self) -> bool:
+        """Closes the in-flight probe connection. Returns whether one was
+        open, so a probe only ever reports one result. Its signals are
+        blocked before abort(), so nothing from it arrives later."""
+        self._probe_greeting_timer.stop()
+        probe = self._probe_socket
+        if probe is None:
+            return False
+        self._probe_socket = None
+        probe.blockSignals(True)
+        probe.abort()
+        probe.deleteLater()
+        return True
+
+    def _on_probe_result(self, answering: bool) -> None:
+        if self._checking_for_running_flightgear:
+            self._checking_for_running_flightgear = False
+            if answering:
+                # Already running (started by hand or by a script) - don't
+                # spawn a second fgfs.exe, just connect to this one.
+                self._status_label.setText("FlightGear is already running - connecting to it...")
+                self._on_flightgear_ready()
+            else:
+                self._launch_flightgear_via_main_window()
+            return
+        if answering and self._readiness_timer.isActive():
+            self._readiness_timer.stop()
+            self._on_flightgear_ready()
+
+    def _on_flightgear_ready(self) -> None:
+        """FlightGear's telnet server is answering. Builds the app's one
+        AutopilotController (MainWindow.auto_connect - its connect now
+        succeeds because the port is really being served), then pauses
+        FlightGear until a scenario starts. The pause is only sent while
+        this window is on screen: if the user already picked a scenario
+        while FlightGear was still loading, this window is hidden and
+        nothing should pause. showEvent sends it when this window is
+        shown (startup, Close Scenario)."""
+        self._main_window.auto_connect()
+        autopilot = self._main_window._autopilot
+        if self.isVisible():
+            if autopilot is not None:
+                autopilot.set_paused(True)
+            self._status_label.setText(
+                "FlightGear is ready (paused until a scenario starts)."
+            )
+        else:
+            self._status_label.setText("FlightGear is ready.")
+        self._settle_flightgear(ready=True)
+
+    def _settle_flightgear(self, ready: bool) -> None:
+        self._flightgear_settled = True
+        self._flightgear_ready = ready
+
+    def cancel_flightgear_readiness_wait(self) -> None:
+        """Stops the startup probe/readiness poll, if one is running, and
+        closes any probe connection in flight. Called on every app-exit
+        path (this window's own early closeEvent, MainWindow.closeEvent):
+        if the poll fired after teardown it would call auto_connect() and
+        build a fresh AutopilotController QThread, and a QThread destroyed
+        while still running aborts the process at exit."""
+        self._readiness_timer.stop()
+        self._checking_for_running_flightgear = False
+        self._end_probe()
+
+    def _on_flightgear_status_changed(self, status: str) -> None:
+        """FlightGearLauncher.status_changed - display only (see __init__).
+        The one other effect: if the launched process dies while the
+        readiness wait is still running, the wait ends with a message
+        instead of polling a FlightGear that is gone until the give-up
+        timeout."""
+        waiting = self._readiness_timer.isActive()
+        if waiting and status in _FLIGHTGEAR_GONE_STATUSES:
+            self.cancel_flightgear_readiness_wait()
+            self._status_label.setText(
+                f"FlightGear stopped before it was ready ({status}) - launch it again from the FlightGear tile."
+            )
+            self._settle_flightgear(ready=False)
+            return
+        if waiting:
+            self._status_label.setText(f"FlightGear: {status} - waiting for it to finish loading...")
+        else:
+            self._status_label.setText(f"FlightGear: {status}")
+
+    def showEvent(self, event) -> None:
+        """Pauses FlightGear whenever the Welcome window is shown with a live
+        connection (startup, or after Close Scenario). Pausing again is a
+        harmless repeat."""
+        super().showEvent(event)
+        autopilot = self._main_window._autopilot
+        if autopilot is not None:
+            autopilot.set_paused(True)
+
+    def closeEvent(self, event) -> None:
+        """Exit or the title-bar X while no scenario is open: MainWindow was
+        built hidden and owns the logger thread, the controller and the
+        FlightGear process, and Qt would quit without running its
+        closeEvent. So the readiness wait is cancelled first (a late poll
+        would build a new controller thread during exit), then MainWindow
+        is closed explicitly; its closeEvent stops FlightGear. Hiding for a
+        hand-off never reaches here (hide() isn't close())."""
+        if not self._main_window.isVisible():
+            self.cancel_flightgear_readiness_wait()
+            self._main_window.close()
+        super().closeEvent(event)

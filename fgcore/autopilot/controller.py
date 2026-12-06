@@ -29,9 +29,9 @@ from fgcore.scenario_clock import SPEED_STEPS
 _KT_TO_FPS = 1.68781
 
 # The initial telnet connect is retried this many times (with this delay
-# between attempts) before giving up. Needed because ScenarioSetupWindow's
+# between attempts) before giving up. Needed because WelcomeWindow's
 # own readiness probe (a separate, short-lived socket - see
-# scenario_setup_window.py's _start_telnet_probe) connects to the same
+# welcome_window.py's _start_telnet_probe) connects to the same
 # host:port just before this controller's own connect runs, to confirm
 # FlightGear is answering at all. FlightGear's telnet property server
 # appears to only accept one connection at a time: the probe's close and
