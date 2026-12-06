@@ -90,6 +90,12 @@ class ObjectBrowserPanel(QWidget):
                 group_item.addChild(child)
             group_item.setExpanded(True)
 
+    def selected_marker_id(self) -> int | None:
+        """marker id of the selected tree row, or None (no selection, or a
+        group row)."""
+        item = self._tree.currentItem()
+        return item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         marker_id = item.data(0, Qt.ItemDataRole.UserRole)
         if marker_id is not None:

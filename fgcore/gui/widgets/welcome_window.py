@@ -388,7 +388,7 @@ class WelcomeWindow(QWidget):
     def _start_telnet_probe(self) -> None:
         """One readiness attempt: an async TCP connect to FlightGear's
         telnet port (DEFAULT_SETTINGS' host/port, the same values the
-        auto-launch passes to FlightGear and MainWindow's connection bar
+        auto-launch passes to FlightGear and MainWindow's connection settings
         defaults to). Answers through _on_probe_result. See the module
         docstring's "When FlightGear is ready" for why it waits for the
         server's first bytes and why it is asynchronous. No-op while an

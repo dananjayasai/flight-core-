@@ -10,11 +10,12 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QKeySequence
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
-    QButtonGroup,
+    QApplication,
     QDialog,
+    QDockWidget,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -27,8 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
-    QStackedWidget,
-    QTabWidget,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -68,7 +68,7 @@ from fgcore.flightlog import database, exporters
 from fgcore.flightlog.logger import FlightLogger
 from fgcore.gui.widgets.autopilot_panel import LIVE_POLL_PATHS as AP_LIVE_POLL_PATHS
 from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
-from fgcore.gui.widgets.collapsible_section import CollapsibleSection
+from fgcore.gui.widgets.connection_settings_dialog import ConnectionSettings, ConnectionSettingsDialog
 from fgcore.gui.widgets.console_panel import ConsolePanel
 from fgcore.gui.widgets.emitters_panel import EmittersPanel
 from fgcore.gui.widgets.environment_panel import EnvironmentPanel
@@ -687,239 +687,6 @@ _DEFAULT_PATTERN_PARAMS: dict[str, dict] = {
 }
 
 
-class _ConnectionBar(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.host_edit = QLineEdit(DEFAULT_SETTINGS.fg_host)
-        # QLineEdit's default horizontal size policy is Expanding, so in a
-        # wide window it would greedily claim all leftover space in this
-        # row and push the port fields/Connect button past the window's
-        # right edge instead of leaving them visible - a host/IP is never
-        # meaningfully longer than this anyway.
-        self.host_edit.setMaximumWidth(220)
-        self.udp_port_spin = QSpinBox()
-        self.udp_port_spin.setRange(1, 65535)
-        self.udp_port_spin.setValue(DEFAULT_SETTINGS.telemetry_udp_port)
-        self.telnet_port_spin = QSpinBox()
-        self.telnet_port_spin.setRange(1, 65535)
-        self.telnet_port_spin.setValue(DEFAULT_SETTINGS.telnet_port)
-        self.connect_button = QPushButton("Connect")
-        self.connect_button.setObjectName("primaryButton")
-
-        # Without this, a plain QWidget's default vertical size policy
-        # (Preferred) lets it claim a share of any leftover vertical space
-        # in the window - since none of this row's widgets actually want to
-        # grow taller, that surplus just stretched the row's QLabels into
-        # a ~250px-tall gap instead of going to the screen content below.
-        # Fixed pins this bar to its natural single-row height no matter
-        # how tall the window gets.
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-
-        layout = QHBoxLayout(self)
-        layout.addWidget(QLabel("Host:"))
-        layout.addWidget(self.host_edit)
-        layout.addWidget(QLabel("Telemetry UDP port:"))
-        layout.addWidget(self.udp_port_spin)
-        layout.addWidget(QLabel("Telnet port:"))
-        layout.addWidget(self.telnet_port_spin)
-        layout.addWidget(self.connect_button)
-
-
-class _FloatingWindowTitleBar(QWidget):
-    """Custom-drawn title bar for _FloatingPanelWindow - provides the
-    drag-to-move gesture and minimize/maximize/close buttons a frameless
-    window has none of natively. See _FloatingPanelWindow's own docstring
-    for why this exists instead of a native title bar."""
-
-    def __init__(self, floating_window: "_FloatingPanelWindow") -> None:
-        super().__init__(floating_window)
-        self._floating_window = floating_window
-        self._drag_anchor: QPoint | None = None
-        self.setObjectName("floatingWindowTitleBar")
-        self.setFixedHeight(32)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 0, 4, 0)
-        layout.setSpacing(2)
-        self.title_label = QLabel("")
-        layout.addWidget(self.title_label)
-        layout.addStretch(1)
-
-        self.minimize_button = QPushButton("–")
-        self.maximize_button = QPushButton("□")
-        self.close_button = QPushButton("✕")
-        for button in (self.minimize_button, self.maximize_button, self.close_button):
-            button.setFixedSize(30, 26)
-            # Same gotcha session 60 already hit on the map's zoom +/-
-            # buttons: the app-wide QPushButton QSS rule pads 16px per
-            # side, which swallows a short glyph in a small fixed-size
-            # button entirely (renders blank). mapZoomButton's own fix
-            # (near-zero padding) is reused verbatim under a new name
-            # rather than repeating the same invisible-button bug on the
-            # very buttons meant to fix "no visible close/min/max".
-            button.setObjectName("floatingWindowTitleBarButton")
-            layout.addWidget(button)
-        # A dynamic property (not objectName - that's already taken by
-        # the shared base styling above, and QSS objectName selectors
-        # are a single exact name, not a combinable class list) so QSS
-        # can give just the close button its own hover color on top of
-        # the three buttons' shared base style.
-        self.close_button.setProperty("danger", True)
-        self.minimize_button.clicked.connect(floating_window.showMinimized)
-        self.maximize_button.clicked.connect(floating_window.toggle_maximize)
-        self.close_button.clicked.connect(floating_window.close)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            # Maximized windows restore-then-follow the cursor on drag -
-            # the same convention native title bars use (dragging a
-            # maximized window un-maximizes it under your cursor rather
-            # than just not moving at all).
-            if self._floating_window.isMaximized():
-                self._floating_window.toggle_maximize()
-            self._drag_anchor = event.globalPosition().toPoint() - self._floating_window.pos()
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._drag_anchor is not None and event.buttons() & Qt.LeftButton:
-            self._floating_window.move(event.globalPosition().toPoint() - self._drag_anchor)
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        self._drag_anchor = None
-        super().mouseReleaseEvent(event)
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            self._floating_window.toggle_maximize()
-        super().mouseDoubleClickEvent(event)
-
-
-class _FloatingPanelWindow(QWidget):
-    """Ordinary top-level window that hosts one _DockablePanel while it's
-    undocked - a plain parentless QWidget, deliberately NOT a QDockWidget.
-
-    Session 78 tried QDockWidget for this (its native float/dock toggle
-    is the obvious first choice), forcing full window-frame flags on
-    every topLevelChanged. That shipped broken: live on Windows, the
-    floating dock widget filled the entire screen with no minimize,
-    maximize, restore, or close controls at all - QDockWidget manages its
-    own floating-window flags internally and reapplies them around the
-    same transition this class was hooking, so the forced flags lost the
-    race.
-
-    A plain top-level QWidget was tried next, relying on Qt's native
-    window chrome (and later, explicit WindowTitleHint/MinMaxButtonsHint/
-    CloseButtonHint flags when the implicit default didn't help) - fine
-    for the Map and RWR Scope panels, but the 3D View's own popped-out
-    window STILL had no minimize/maximize/close controls at all, flags
-    or not. That isolates the problem to the 3D View's QWebEngineView
-    (a Chromium-backed widget) specifically: embedding one is a
-    documented PySide6/Qt WebEngine limitation on Windows where Chromium
-    appears to override/obscure the native window frame regardless of
-    what flags the Qt side asks for (PYSIDE-2248, marked out of scope by
-    Qt itself - no flag combination reliably fixes it).
-
-    This class now goes frameless (Qt.FramelessWindowHint) and draws its
-    OWN title bar (_FloatingWindowTitleBar) with its own minimize/
-    maximize/close buttons and drag-to-move handling, instead of trying
-    to coexist with whatever Chromium does to the native one - it no
-    longer depends on native chrome cooperating at all, so it works
-    identically for every panel regardless of what's inside it. The
-    trade is the same one as before (no drag-to-dock gesture - a manual
-    "Dock to Main Window" / "Pop Out" button on the wrapped
-    _DockablePanel instead, see MainWindow._on_panel_toggle) plus a new
-    one: no edge-drag resize (not asked for; the window can still be
-    maximized/restored). Closing this window (the close button) hides it
-    rather than destroying it - the wrapped panel holds live state (map
-    tiles, markers) that must survive being closed and reopened via the
-    "Map" toggle button. force_close bypasses that for real application
-    shutdown (see MainWindow.closeEvent)."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(1, 1, 1, 1)
-        outer_layout.setSpacing(0)
-        self.setObjectName("floatingPanelWindow")
-
-        self._title_bar = _FloatingWindowTitleBar(self)
-        outer_layout.addWidget(self._title_bar)
-
-        # Exposed via content_layout() rather than letting callers build
-        # their own QVBoxLayout(this_window) the way the old native-
-        # chrome version did - this window already owns its one top-level
-        # layout (outer_layout, above), so a caller's content goes into
-        # this nested one instead, below the title bar.
-        self._content_layout = QVBoxLayout()
-        self._content_layout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.setSpacing(0)
-        outer_layout.addLayout(self._content_layout, stretch=1)
-
-    def content_layout(self) -> QVBoxLayout:
-        return self._content_layout
-
-    def setWindowTitle(self, title: str) -> None:
-        super().setWindowTitle(title)  # still sets the real OS-level title (taskbar, Alt+Tab)
-        self._title_bar.title_label.setText(title)
-
-    def toggle_maximize(self) -> None:
-        if self.isMaximized():
-            self.showNormal()
-        else:
-            self.showMaximized()
-
-    def closeEvent(self, event) -> None:
-        if getattr(self, "_force_closing", False):
-            super().closeEvent(event)
-            return
-        event.ignore()
-        self.hide()
-
-    def force_close(self) -> None:
-        self._force_closing = True
-        self.close()
-
-
-class _DockablePanel(QWidget):
-    """One flight-view panel (Map or 3D View) plus a single toggle button
-    that moves it between its own _FloatingPanelWindow and MainWindow's
-    docked splitter - reparenting is all Qt needs (a widget added to a
-    new layout is automatically removed from whichever one held it
-    before), so the toggle is just two addWidget calls either direction.
-    See _FloatingPanelWindow's docstring for why this is a manual button
-    rather than drag-and-drop docking."""
-
-    def __init__(self, title: str, panel: QWidget, on_toggle):
-        super().__init__()
-        self._docked = False
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        header = QHBoxLayout()
-        header.setContentsMargins(6, 4, 6, 4)
-        header.addWidget(QLabel(f"<b>{title}</b>"))
-        header.addStretch(1)
-        self._toggle_button = QPushButton()
-        self._toggle_button.clicked.connect(lambda: on_toggle(self))
-        header.addWidget(self._toggle_button)
-        layout.addLayout(header)
-        layout.addWidget(panel, stretch=1)
-        self._apply_button_text()
-
-    def is_docked(self) -> bool:
-        return self._docked
-
-    def set_docked(self, docked: bool) -> None:
-        self._docked = docked
-        self._apply_button_text()
-
-    def _apply_button_text(self) -> None:
-        self._toggle_button.setText("Pop Out" if self._docked else "Dock to Main Window")
-
-
 def _format_mm_ss(total_sec: float) -> str:
     """"4m 32s"-style formatting for the Coverage Figures of Merit
     readout. Minutes can exceed 59 (e.g. "72m 03s") - there's no hour
@@ -1110,8 +877,12 @@ class MainWindow(QMainWindow):
         self._logger.error.connect(self._on_error)
         self._logger.start()
 
-        self._connection_bar = _ConnectionBar()
-        self._connection_bar.connect_button.clicked.connect(self._on_connect_clicked)
+        # Host and ports for Connect (Tools > Connection Settings). Not
+        # persisted: every launch starts from DEFAULT_SETTINGS, as the old
+        # connection bar did.
+        self._connection_settings = ConnectionSettings(
+            DEFAULT_SETTINGS.fg_host, DEFAULT_SETTINGS.telemetry_udp_port, DEFAULT_SETTINGS.telnet_port,
+        )
 
         self._telemetry_panel = TelemetryPanel()
         self._autopilot_panel = AutopilotPanel()
@@ -1154,6 +925,13 @@ class MainWindow(QMainWindow):
         self._emitters_panel.set_identity_registry(self._emitter_identity_registry)
         self._patterns_panel.set_identity_registry(self._emitter_identity_registry)
         self._settings_store = settings_store if settings_store is not None else AppSettingsStore(self._db_path)
+        self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
+        self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
+        # See object_browser_panel.py's own module docstring for why this
+        # panel is always live.
+        self._object_browser_panel = ObjectBrowserPanel()
+        self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
+        self._object_browser_panel.marker_double_clicked.connect(self._emitters_panel.open_control_dialog_for_marker)
         # The WelcomeWindow that built this MainWindow (or None for a bare
         # MainWindow() with no welcome window in front of it, e.g. a
         # throwaway test script) - kept so Close Scenario can re-show the
@@ -1475,7 +1253,7 @@ class MainWindow(QMainWindow):
         self._replay_panel.refresh_sessions_requested.connect(self._refresh_sessions)
         self._replay_panel.session_load_requested.connect(self._on_replay_session_load_requested)
         self._replay_panel.drive_flightgear_toggled.connect(self._on_replay_drive_flightgear_toggled)
-        # Transport controls live under the map (Flight tab), not this
+        # Transport controls sit under the session picker in the Replay dock, not this
         # panel - see replay_transport_bar.py's own module docstring.
         self._replay_transport_bar.play_requested.connect(self._on_replay_play_requested)
         self._replay_transport_bar.pause_requested.connect(self._on_replay_pause_requested)
@@ -1617,7 +1395,7 @@ class MainWindow(QMainWindow):
             lambda path, _value: self._autopilot_panel.set_custom_path(path)
         )
 
-        self.setCentralWidget(self._build_central_widget())
+        self._build_workspace()
 
         screenshot_button = QPushButton("Screenshot")
         screenshot_button.setToolTip("Save a screenshot of the whole window")
@@ -1636,286 +1414,281 @@ class MainWindow(QMainWindow):
         self._refresh_markers()
         self._load_persisted_background()
 
-        # "Map" starts checked (see _build_flight_tab), but that
-        # setChecked(True) happens before buttonToggled is connected, so it
-        # never fires _on_view_toggle_changed - handled explicitly here.
-        # Both remaining panels (Map, RWR Scope) start DOCKED into the
-        # main window's own splitter rather than as separate floating
-        # windows - each starts undocked (_DockablePanel.__init__), so
-        # _on_panel_toggle's "not docked yet" branch docks it; the last
-        # call also leaves _flight_view_stack on the Map page and the
-        # Map view button checked, matching the previous default view.
-        self._on_panel_toggle(self._map_dockable)
-        self._on_panel_toggle(self._rwr_scope_dockable)
-        self._on_panel_toggle(self._object_browser_dockable)
+        # Last, so the saved dock layout is applied to fully built docks.
+        self._restore_workspace_state()
 
     # -- top-level layout ---------------------------------------------------
 
-    def _build_central_widget(self) -> QWidget:
-        # Five tabs, each grouping controls by what they're for rather
-        # than mixing launcher controls, telemetry, and diagnostics in one
-        # long scroll: "Flight" is just the map/FlightGear view, full
-        # width, nothing else. "Aircraft (SUT)" groups everything about
-        # the main, user-controlled aircraft - launch controls, live
-        # telemetry, autopilot, navigation, route manager. "Emitters"
-        # groups everything about the simulated targets - the Emitters and
-        # Patterns sections. "Fuel & Weather" holds fuel and weather
-        # controls. "System" groups the diagnostic/lower-level tools -
-        # Property Tree (the generic "access anything from FlightGear"
-        # escape hatch), Data Logging, Console - things you reach for
-        # occasionally, not while actively flying. The connection bar
-        # stays pinned above all five tabs since connect/disconnect status
-        # is relevant regardless of which tab is active.
-        tabs = QTabWidget()
-        tabs.addTab(self._build_flight_tab(), "Flight")
-        tabs.addTab(self._build_aircraft_tab(), "Aircraft (SUT)")
-        tabs.addTab(self._build_emitters_tab(), "Emitters")
-        tabs.addTab(self._build_environment_tab(), "Fuel && Weather")
-        tabs.addTab(self._build_system_tab(), "System")
-        self._tabs = tabs
+    # -- workspace shell (spec section 3) ----------------------------------------
 
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.addWidget(self._connection_bar, stretch=0)
-        layout.addWidget(tabs, stretch=1)
-        return central
+    _WORKSPACE_STATE_VERSION = 1
 
-    def _build_flight_tab(self) -> QWidget:
-        # Map and the embedded FlightGear view can't both be visible at
-        # once - Qt's createWindowContainer docs are explicit that nothing
-        # can be drawn on top of an embedded foreign window (a raw foreign
-        # HWND wrapped via QWindow.fromWinId(), see
-        # window_embed.py/NOTES.md's "Why FlightGear embedding was wrongly
-        # 'ruled out'" entry), so this is a toggle between full-size views
-        # rather than a split.
-        self._map_view_button = QPushButton("Map")
-        self._map_view_button.setObjectName("screenSwitchButton")
-        self._map_view_button.setCheckable(True)
-        self._map_view_button.setChecked(True)
-        self._flightgear_view_button = QPushButton("FlightGear View")
-        self._flightgear_view_button.setObjectName("screenSwitchButton")
-        self._flightgear_view_button.setCheckable(True)
-        # Third peer of Map/FlightGear View - keeping the session
-        # picker/Load/Drive-FlightGear setup next to the map and FlightGear
-        # view puts it where it's actually used, rather than tucked away
-        # in the System tab. Selecting this swaps the same content area to
-        # ReplayPanel; the transport bar below stays visible no matter
-        # which of the three is selected, so switching back to "Map"
-        # after loading a session is the only extra step needed to
-        # actually watch it play.
-        self._replay_view_button = QPushButton("Replay")
-        self._replay_view_button.setObjectName("screenSwitchButton")
-        self._replay_view_button.setCheckable(True)
-        view_button_group = QButtonGroup(self)
-        view_button_group.setExclusive(True)
-        view_button_group.addButton(self._map_view_button)
-        view_button_group.addButton(self._flightgear_view_button)
-        view_button_group.addButton(self._replay_view_button)
-        view_button_group.buttonToggled.connect(self._on_view_toggle_changed)
+    def _build_workspace(self) -> None:
+        """Builds the STK-style main window: the centre splitter with the 2D
+        map tile and the 3D FlightGear tile side by side (never overlapping:
+        nothing can be drawn over the embedded FlightGear window), the docks,
+        the menus, the scenario toolbar and the status bar.
 
-        toggle_row = QHBoxLayout()
-        toggle_row.addWidget(self._map_view_button)
-        toggle_row.addWidget(self._flightgear_view_button)
-        toggle_row.addWidget(self._replay_view_button)
-        toggle_row.addStretch(1)
+        Fuel & Weather, the Route Manager and the FlightGear launcher are
+        not docks (spec section 3): each gets exactly one home, a Properties
+        page (Task 12b). Until then they are parked in a hidden holder so
+        Qt keeps them alive."""
+        self._hosted_widget_holder = QWidget(self)
+        self._hosted_widget_holder.hide()
+        holder_layout = QVBoxLayout(self._hosted_widget_holder)
+        for panel in (self._environment_panel, self._route_manager_panel, self._flightgear_launcher_panel):
+            holder_layout.addWidget(panel)
 
-        # Session 76: Map and the 3D Map used to be separate toggle pages,
-        # then briefly a side-by-side QSplitter (a QWebEngineView is a
-        # genuinely different native-window mechanism than the FlightGear
-        # HWND embed above - it's a regular Qt-composited widget that
-        # coexists fine with sibling widgets in a layout, unlike the
-        # foreign-HWND case this method's own top comment describes).
-        # Session 77: each moved into its own top-level window so it could
-        # be maximized independently. Session 78 tried making that
-        # QDockWidget-based for drag-to-dock, but a floating QDockWidget's
-        # own internal window-flag management fights any attempt to force
-        # back minimize/maximize/restore/close (confirmed live: it shipped
-        # a floating window with none of those, filling the whole screen).
-        # Reverted to plain top-level windows (_FloatingPanelWindow, which
-        # has none of that machinery to fight) plus a manual "Dock to Main
-        # Window" / "Pop Out" button on each panel (_DockablePanel) that
-        # reparents it into self._docked_splitter below instead of relying
-        # on drag-and-drop.
-        #
-        # Session 95: the 3D View (Cesium-based battlespace visualization)
-        # was removed entirely - it depended on live internet access for
-        # both the CesiumJS library itself (CDN-loaded) and the satellite
-        # imagery draped on its terrain, which conflicted with this
-        # project's offline-first goal and, unlike the self-hosted 2D map,
-        # had no practical way to become offline-capable without a much
-        # larger rewrite. Only Map and RWR Scope remain on this same
-        # dock/float mechanism.
-        self._map_dockable = _DockablePanel("Map", self._map_panel, self._on_panel_toggle)
-        self._rwr_scope_panel = RwrScopePanel(on_range_changed=self._on_rwr_scope_range_changed)
-        self._rwr_scope_panel.set_range_km(self._settings_store.get_rwr_scope_range_km())
-        self._rwr_scope_dockable = _DockablePanel("RWR Scope", self._rwr_scope_panel, self._on_panel_toggle)
-        # See object_browser_panel.py's own module docstring for why this
-        # panel is always live.
-        self._object_browser_panel = ObjectBrowserPanel()
-        self._object_browser_panel.set_identity_registry(self._emitter_identity_registry)
-        self._object_browser_panel.marker_double_clicked.connect(self._emitters_panel.open_control_dialog_for_marker)
-        self._object_browser_dockable = _DockablePanel("Object Browser", self._object_browser_panel, self._on_panel_toggle)
+        self._workspace_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._workspace_splitter.setObjectName("workspaceSplitter")
+        self._workspace_splitter.setChildrenCollapsible(False)
+        self._workspace_splitter.addWidget(self._map_panel)
+        self._workspace_splitter.addWidget(self._flightgear_view_container)
+        self._workspace_splitter.setStretchFactor(0, 1)
+        self._workspace_splitter.setStretchFactor(1, 1)
+        self.setCentralWidget(self._workspace_splitter)
+        self._flightgear_view_container.launch_requested.connect(self._on_flightgear_launch_requested)
 
-        self._map_float_window = _FloatingPanelWindow()
-        self._map_float_window.setWindowTitle("FlightCore - Map")
-        self._map_float_window.content_layout().addWidget(self._map_dockable)
+        self._docks: dict[str, QDockWidget] = {}
+        left, right, bottom = Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.BottomDockWidgetArea
+        self._add_dock("objectBrowserDock", "Object Browser", self._object_browser_panel, left, True, scroll=False)
+        right_keys = []
+        for key, title, widget, scroll in (
+            ("telemetryDock", "Telemetry", self._telemetry_panel, True),
+            ("autopilotDock", "Autopilot", self._autopilot_panel, True),
+            ("navigationDock", "Navigation", self._navigation_panel, True),
+            ("patternsDock", "Patterns", self._patterns_panel, True),
+            ("emittersDock", "Emitters", self._emitters_panel, True),
+            ("rwrScopeDock", "RWR Scope", self._rwr_scope_panel, False),
+            ("propertyTreeDock", "Property Tree", self._property_tree_panel, False),
+        ):
+            self._add_dock(key, title, widget, right, False, scroll=scroll)
+            right_keys.append(key)
+        # The replay transport bar lived under the map on the old Flight
+        # tab. Until the animation toolbar takes over its controls (Task
+        # 13 of the workspace plan), it sits under the session picker in
+        # the Replay dock, so replay stays usable.
+        replay_box = QWidget()
+        replay_layout = QVBoxLayout(replay_box)
+        replay_layout.setContentsMargins(0, 0, 0, 0)
+        replay_layout.addWidget(self._replay_panel)
+        replay_layout.addWidget(self._replay_transport_bar)
+        bottom_keys = []
+        for key, title, widget, scroll in (
+            ("loggingDock", "Data Logging", self._logging_panel, True),
+            ("replayDock", "Replay", replay_box, True),
+            ("consoleDock", "Console", self._console_panel, False),
+        ):
+            self._add_dock(key, title, widget, bottom, False, scroll=scroll)
+            bottom_keys.append(key)
+        # Docks on one side share one tab group, so opening several never
+        # squeezes the two tiles more than one dock's width.
+        for keys in (right_keys, bottom_keys):
+            for key in keys[1:]:
+                self.tabifyDockWidget(self._docks[keys[0]], self._docks[key])
 
-        self._rwr_scope_float_window = _FloatingPanelWindow()
-        self._rwr_scope_float_window.setWindowTitle("FlightCore - RWR Scope")
-        self._rwr_scope_float_window.content_layout().addWidget(self._rwr_scope_dockable)
-        self._rwr_scope_float_window.resize(260, 300)
+        self._build_menus()
+        self._build_scenario_toolbar()
+        self._build_status_bar()
+        # The layout right after building is the "Reset Layout" target;
+        # _restore_workspace_state then applies the user's saved layout.
+        self._default_workspace_state = self.saveState(self._WORKSPACE_STATE_VERSION)
+        QApplication.instance().focusChanged.connect(self._on_app_focus_changed)
 
-        self._object_browser_float_window = _FloatingPanelWindow()
-        self._object_browser_float_window.setWindowTitle("FlightCore - Object Browser")
-        self._object_browser_float_window.content_layout().addWidget(self._object_browser_dockable)
-        self._object_browser_float_window.resize(320, 420)
+    def _on_app_focus_changed(self, _old, new) -> None:
+        """When keyboard focus moves to any FlightCore widget outside the
+        FlightGear tile, release a mouse capture or hidden cursor FlightGear's
+        own click-drag look-around may have left behind (see
+        FlightGearViewContainer.deactivate). With the map and FlightGear side
+        by side, this replaces the old Map/FlightGear toggle that did it."""
+        container = self._flightgear_view_container
+        if new is not None and new is not container and not container.isAncestorOf(new):
+            container.deactivate()
 
-        self._dockable_float_windows: dict[_DockablePanel, _FloatingPanelWindow] = {
-            self._map_dockable: self._map_float_window,
-            self._rwr_scope_dockable: self._rwr_scope_float_window,
-            self._object_browser_dockable: self._object_browser_float_window,
-        }
-
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            self._map_float_window.setGeometry(
-                available.x(), available.y(), available.width(), available.height()
-            )
+    def _add_dock(self, key: str, title: str, widget: QWidget, area, visible: bool, scroll: bool = True) -> QDockWidget:
+        """Wraps an existing panel in a QDockWidget (tall forms inside a
+        scroll area) and adds its show/hide action to the View menu. The
+        dock keeps Qt's own floating behaviour: forcing window flags on a
+        floating QDockWidget breaks its title bar (commit 8e59aa2b)."""
+        dock = QDockWidget(title, self)
+        dock.setObjectName(key)
+        dock.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetClosable
+        )
+        if scroll:
+            area_widget = QScrollArea()
+            area_widget.setWidgetResizable(True)
+            area_widget.setWidget(widget)
+            dock.setWidget(area_widget)
         else:
-            self._map_float_window.resize(900, 700)
+            dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        dock.setVisible(visible)
+        self._docks[key] = dock
+        return dock
 
-        # Holds whichever of the two panels (Map, RWR Scope) are currently
-        # docked (0, 1, or 2 of them - independent per panel). Starts
-        # empty, since both start floating.
-        self._docked_splitter = QSplitter(Qt.Orientation.Horizontal)
+    def _build_menus(self) -> None:
+        """Every menu after File, in STK's order. Later features add their
+        actions to these same menus through self._menus."""
+        bar = self.menuBar()
+        for key, title in (
+            ("edit", "&Edit"), ("view", "&View"), ("insert", "&Insert"), ("scenario", "&Scenario"),
+            ("analysis", "&Analysis"), ("tools", "&Tools"), ("window", "&Window"), ("help", "&Help"),
+        ):
+            self._menus[key] = bar.addMenu(title)
 
-        map_page = QWidget()
-        page_layout = QVBoxLayout(map_page)
-        page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.addWidget(self._docked_splitter, stretch=1)
-        info_row = QHBoxLayout()
-        info_row.addWidget(QLabel(
-            "Map opens as a separate window by default - use its "
-            "\"Dock to Main Window\" button to attach it here instead, "
-            "or \"Pop Out\" to send it back to its own window."
-        ))
-        info_row.addStretch(1)
-        reopen_map_button = QPushButton("Reopen Map Window")
-        reopen_map_button.clicked.connect(self._show_map_panel)
-        info_row.addWidget(reopen_map_button)
-        reopen_rwr_scope_button = QPushButton("Reopen RWR Scope Window")
-        reopen_rwr_scope_button.clicked.connect(self._show_rwr_scope_panel)
-        info_row.addWidget(reopen_rwr_scope_button)
-        reopen_object_browser_button = QPushButton("Reopen Object Browser Window")
-        reopen_object_browser_button.clicked.connect(self._show_object_browser_panel)
-        info_row.addWidget(reopen_object_browser_button)
-        page_layout.addLayout(info_row)
-        self._map_page = map_page
+        view = self._menus["view"]
+        for dock in self._docks.values():
+            view.addAction(dock.toggleViewAction())
+        view.addSeparator()
+        layout_menu = view.addMenu("Layout")
+        layout_group = QActionGroup(self)
+        self._layout_actions: dict[str, QAction] = {}
+        for name, text, icon_name in (
+            ("split", "2D + 3D side by side", "layout_split"),
+            ("map", "2D map only", "layout_map"),
+            ("3d", "3D FlightGear only", "layout_3d"),
+        ):
+            action = layout_menu.addAction(icon(icon_name), text)
+            action.setCheckable(True)
+            layout_group.addAction(action)
+            action.triggered.connect(lambda _checked=False, n=name: self.set_workspace_layout(n))
+            self._layout_actions[name] = action
+        self._layout_actions["split"].setChecked(True)
 
-        self._flight_view_stack = QStackedWidget()
-        self._flight_view_stack.addWidget(self._map_page)
-        self._flight_view_stack.addWidget(self._flightgear_view_container)
-        self._flight_view_stack.addWidget(self._replay_panel)
+        analysis = self._menus["analysis"]
+        analysis.addAction("Coverage Figures of Merit").triggered.connect(
+            lambda: self._show_dock("emittersDock")
+        )
+        analysis.addAction("Chains").triggered.connect(lambda: self._show_dock("emittersDock"))
+        analysis.addAction("Flight Log Sessions...").triggered.connect(self._on_manage_sessions_requested)
+        analysis.addAction("Export PDW...").triggered.connect(self._on_export_pdw_action)
 
-        # A compact Launch/Stop bar pinned under the Map/FlightGear View
-        # stack, so switching to the FlightGear View (or just flying)
-        # never needs a trip to the Aircraft (SUT) tab's full launcher
-        # panel just to start/stop FlightGear. Drives the exact same
-        # FlightGearLauncher/_on_flightgear_launch_requested path that
-        # panel's own Launch/Stop buttons do - paths/aircraft are still
-        # configured there (one-time setup), this is purely a second, more
-        # convenient trigger for the same action.
-        self._flight_tab_launch_button = QPushButton("Launch FlightGear")
-        self._flight_tab_launch_button.setObjectName("primaryButton")
-        self._flight_tab_launch_button.clicked.connect(self._on_flightgear_launch_requested)
-        self._flight_tab_stop_button = QPushButton("Stop")
-        self._flight_tab_stop_button.setEnabled(False)
-        self._flight_tab_stop_button.clicked.connect(self._flightgear_launcher.stop)
-        self._flight_tab_status_label = QLabel("Not Running")
-        self._flight_tab_status_label.setObjectName("apLiveReadout")
+        tools = self._menus["tools"]
+        tools.addAction(icon("connect"), "Connection Settings...").triggered.connect(
+            self._on_connection_settings_action
+        )
+        tools.addAction("Install Emitter Control Script").triggered.connect(self._on_install_emitter_script_requested)
+        tools.addAction("Platform Library...").triggered.connect(self._on_platform_library_requested)
+        self._stop_flightgear_action = tools.addAction("Stop FlightGear")
+        self._stop_flightgear_action.setEnabled(False)
+        self._stop_flightgear_action.triggered.connect(self._flightgear_launcher.stop)
+        tools.addSeparator()
+        tools.addAction("Property Tree").triggered.connect(lambda: self._show_dock("propertyTreeDock"))
+        tools.addAction("Console").triggered.connect(lambda: self._show_dock("consoleDock"))
 
-        launch_bar = QHBoxLayout()
-        launch_bar.addWidget(QLabel("FlightGear:"))
-        launch_bar.addWidget(self._flight_tab_status_label)
-        launch_bar.addStretch(1)
-        launch_bar.addWidget(self._flight_tab_launch_button)
-        launch_bar.addWidget(self._flight_tab_stop_button)
+        file_menu = self._menus["file"]
+        replay_action = QAction("Open Recorded Flight (Replay)...", self)
+        replay_action.triggered.connect(lambda: self._show_dock("replayDock"))
+        file_menu.insertAction(self._exit_action, replay_action)
+        file_menu.insertSeparator(self._exit_action)
 
-        flight_tab = QWidget()
-        layout = QVBoxLayout(flight_tab)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(toggle_row)
-        layout.addWidget(self._flight_view_stack, stretch=1)
-        # Docked directly under the map/view stack, above the FlightGear
-        # launch bar - the actual playback controls belong next to what
-        # they're controlling rather than tucked away in the System tab,
-        # which keeps only the one-time "pick a session and load it" setup
-        # (see replay_panel.py/replay_transport_bar.py's own module
-        # docstrings for the split).
-        layout.addWidget(self._replay_transport_bar)
-        layout.addLayout(launch_bar)
-        return flight_tab
+        self._menus["window"].addAction("Reset Layout").triggered.connect(self._on_reset_layout)
 
-    def _build_sections_tab(self, sections: list[tuple[str, QWidget, bool]]) -> QWidget:
-        """Shared "collapsible sections in a vertical scroll area" layout -
-        used by the three panel-grouping tabs below (Aircraft/Emitters/
-        System) so they stay visually consistent without repeating the
-        QScrollArea boilerplate three times. sections is (title, widget,
-        start_expanded)."""
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(4, 4, 4, 4)
-        for title, body, start_expanded in sections:
-            layout.addWidget(CollapsibleSection(title, body, start_expanded=start_expanded))
-        layout.addStretch(1)
+        help_menu = self._menus["help"]
+        help_menu.addAction(icon("help"), "How to Use FlightCore").triggered.connect(self._on_help_how_to_use)
+        help_menu.addAction("About FlightCore").triggered.connect(self._on_help_about)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(widget)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        return scroll
+    def _build_scenario_toolbar(self) -> None:
+        """The toolbar under the menu bar: the File menu's New, Open and
+        Save actions (the same QAction objects, so shortcuts and enabled
+        state stay shared)."""
+        self._scenario_toolbar = QToolBar("Scenario", self)
+        self._scenario_toolbar.setObjectName("scenarioToolbar")
+        self._scenario_toolbar.setIconSize(QSize(20, 20))
+        for action in (self._new_scenario_action, self._open_scenario_action, self._save_scenario_action):
+            self._scenario_toolbar.addAction(action)
+        self.addToolBar(Qt.TopToolBarArea, self._scenario_toolbar)
 
-    def _build_aircraft_tab(self) -> QWidget:
-        """Launch controls plus everything that shows/drives the main
-        aircraft's own state, grouped together in one place: telemetry,
-        autopilot, navigation, route manager."""
-        return self._build_sections_tab([
-            ("FlightGear Launch", self._flightgear_launcher_panel, True),
-            ("Telemetry", self._telemetry_panel, True),
-            ("Autopilot", self._autopilot_panel, True),
-            ("Navigation", self._navigation_panel, True),
-            ("Route Manager", self._route_manager_panel, False),
-        ])
+    def _build_status_bar(self) -> None:
+        """Status bar, right to left: Screenshot, Connect/Disconnect,
+        connection state, FlightGear process state, scenario name.
+        Transient messages still use showMessage on the left."""
+        self._scenario_status_label = QLabel("No scenario")
+        self._fg_status_label = QLabel("FlightGear: Not Running")
+        self._connection_status_label = QLabel("Not connected")
+        self._connect_button = QPushButton(icon("connect"), "Connect")
+        self._connect_button.clicked.connect(self._on_connect_clicked)
+        bar = self.statusBar()
+        for widget in (self._scenario_status_label, self._fg_status_label, self._connection_status_label,
+                       self._connect_button):
+            bar.addPermanentWidget(widget)
 
-    def _build_emitters_tab(self) -> QWidget:
-        """Everything about the simulated targets, separate from the main
-        aircraft's own tab."""
-        return self._build_sections_tab([
-            ("Emitters", self._emitters_panel, True),
-            ("Patterns", self._patterns_panel, True),
-        ])
+    def _update_connection_controls(self, connected: bool) -> None:
+        """Syncs the status bar's Connect/Disconnect button and connection
+        label with the connection state."""
+        s = self._connection_settings
+        self._connect_button.setText("Disconnect" if connected else "Connect")
+        self._connect_button.setIcon(icon("disconnect" if connected else "connect"))
+        self._connection_status_label.setText(
+            f"Connected {s.host}:{s.telnet_port}" if connected else "Not connected"
+        )
 
-    def _build_environment_tab(self) -> QWidget:
-        """A single section since EnvironmentPanel is already one cohesive
-        form, just wrapped in the same scrollable-tab convention as every
-        other tab."""
-        return self._build_sections_tab([
-            ("Fuel && Weather", self._environment_panel, True),
-        ])
+    def _show_dock(self, key: str) -> None:
+        """Shows the named dock and brings its tab to the front."""
+        dock = self._docks[key]
+        dock.show()
+        dock.raise_()
 
-    def _build_system_tab(self) -> QWidget:
-        """Diagnostic/lower-level tools, reached for occasionally rather
-        than while actively flying - Property Tree in particular is the
-        generic "get/set/browse any FlightGear property" escape hatch,
-        given its own more visible home here instead of being buried in a
-        single long scroll. Replay lives in the Flight tab instead, as a
-        third peer of Map/FlightGear View there, not a section here."""
-        return self._build_sections_tab([
-            ("Property Tree", self._property_tree_panel, True),
-            ("Data Logging", self._logging_panel, False),
-            ("Console", self._console_panel, False),
-        ])
+    def set_workspace_layout(self, name: str) -> None:
+        """View > Layout: both tiles ("split"), the map only ("map") or the
+        FlightGear view only ("3d"). Hiding a tile hides the embedded
+        FlightGear window with it; showing it again resizes the embedded
+        window through FlightGearViewContainer.resizeEvent."""
+        show_map = name in ("split", "map")
+        show_3d = name in ("split", "3d")
+        if not show_3d:
+            self._flightgear_view_container.deactivate()
+        self._map_panel.setVisible(show_map)
+        self._flightgear_view_container.setVisible(show_3d)
+        self._layout_actions[name].setChecked(True)
+
+    def _on_connection_settings_action(self) -> None:
+        """Tools > Connection Settings: edits the host and ports used by the
+        next Connect (read-only while connected)."""
+        dialog = ConnectionSettingsDialog(
+            self._connection_settings, connected=self._telemetry_receiver is not None, parent=self
+        )
+        if dialog.exec() == QDialog.Accepted and self._telemetry_receiver is None:
+            self._connection_settings = dialog.settings()
+
+    def _on_export_pdw_action(self) -> None:
+        """Analysis > Export PDW for the emitter selected in the Object
+        Browser."""
+        marker_id = self._object_browser_panel.selected_marker_id()
+        if marker_id is None:
+            self.statusBar().showMessage("Select an emitter in the Object Browser first, then Analysis > Export PDW.", 6000)
+            return
+        self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id)
+
+    def _on_help_how_to_use(self) -> None:
+        """Help > How to Use FlightCore: opens progress/HOW_TO_USE.md in the
+        system's default viewer."""
+        how_to_use = Path(__file__).resolve().parents[2] / "progress" / "HOW_TO_USE.md"
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(how_to_use)))
+
+    def _on_help_about(self) -> None:
+        QMessageBox.about(
+            self, "About FlightCore",
+            "FlightCore - scenario workspace for FlightGear.\nOffline. FlightGear flies the aircraft; FlightCore "
+            "plans scenarios, places emitters and analyses detection.",
+        )
+
+    def _save_workspace_state(self) -> None:
+        """Stores the dock layout (positions, sizes, visibility) per user."""
+        self._settings_store.set_workspace_state(bytes(self.saveState(self._WORKSPACE_STATE_VERSION)))
+
+    def _restore_workspace_state(self) -> None:
+        """Applies the layout _save_workspace_state stored, if any."""
+        state = self._settings_store.get_workspace_state()
+        if state:
+            self.restoreState(QByteArray(state), self._WORKSPACE_STATE_VERSION)
+
+    def _on_reset_layout(self) -> None:
+        """Window > Reset Layout: back to the layout as first built (only
+        the Object Browser and the two tiles showing)."""
+        self.restoreState(self._default_workspace_state, self._WORKSPACE_STATE_VERSION)
+        self.set_workspace_layout("split")
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -1926,9 +1699,9 @@ class MainWindow(QMainWindow):
             self._connect()
 
     def auto_connect(self) -> None:
-        """Connects using whatever host/ports the connection bar already
-        shows (DEFAULT_SETTINGS' own defaults, unless the user edits the
-        fields first) without requiring a manual Connect click (user ask:
+        """Connects using whatever host/ports the connection settings already
+        holds (DEFAULT_SETTINGS' own defaults, unless the user edits them
+        in Tools > Connection Settings) without requiring a manual Connect click (user ask:
         "it should auto connect to flight gear we don't have to do it all
         time"). Called by WelcomeWindow as soon as FlightGear's
         telnet server is actually answering (its readiness poll), even
@@ -1942,9 +1715,9 @@ class MainWindow(QMainWindow):
             self._connect()
 
     def _connect(self) -> None:
-        host = self._connection_bar.host_edit.text().strip()
-        udp_port = self._connection_bar.udp_port_spin.value()
-        telnet_port = self._connection_bar.telnet_port_spin.value()
+        host = self._connection_settings.host
+        udp_port = self._connection_settings.udp_port
+        telnet_port = self._connection_settings.telnet_port
 
         self._telemetry_receiver = UdpTelemetryReceiver(host, udp_port)
         self._telemetry_receiver.sample_received.connect(self._on_sample)
@@ -1973,10 +1746,7 @@ class MainWindow(QMainWindow):
         if self._settings_store.get_emitter_feed_enabled():
             self._emitter_feed_sender = UdpEmitterFeedSender(host, DEFAULT_SETTINGS.emitter_feed_udp_port)
 
-        self._connection_bar.connect_button.setText("Disconnect")
-        self._connection_bar.host_edit.setEnabled(False)
-        self._connection_bar.udp_port_spin.setEnabled(False)
-        self._connection_bar.telnet_port_spin.setEnabled(False)
+        self._update_connection_controls(connected=True)
 
     def _disconnect(self) -> None:
         # Sent while the connection still exists, not after: tearing down
@@ -2074,10 +1844,7 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.clear_all_emitter_trails()
         self._ils_approach_active = False
         self._route_manager_panel.set_ils_approach_active(False)
-        self._connection_bar.connect_button.setText("Connect")
-        self._connection_bar.host_edit.setEnabled(True)
-        self._connection_bar.udp_port_spin.setEnabled(True)
-        self._connection_bar.telnet_port_spin.setEnabled(True)
+        self._update_connection_controls(connected=False)
         self.statusBar().showMessage("Not connected")
 
     # -- telemetry / logging --------------------------------------------------
@@ -5636,7 +5403,7 @@ class MainWindow(QMainWindow):
                 feed_note = f"\n\nCould NOT install the fast emitter feed protocol to {feed_dest}:\n{exc}"
         else:
             feed_note = (
-                "\n\nFG_ROOT isn't set (Flight tab -> FlightGear launch setup) - skipped installing "
+                "\n\nFG_ROOT isn't set (Scenario Properties -> FlightGear) - skipped installing "
                 "the fast emitter feed protocol. Only needed if you enable \"Enable fast emitter "
                 "position feed\" below."
             )
@@ -5739,7 +5506,7 @@ class MainWindow(QMainWindow):
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
         """FlightGearLauncher.render_window_found - embeds FlightGear's
-        render window into the Flight tab. If this window is still hidden
+        render window into the 3D tile. If this window is still hidden
         (WelcomeWindow builds it hidden at startup and only shows it
         when a scenario is opened or Quick Fly is chosen), the embed is deferred instead:
         the HWND is stored in _pending_render_window_hwnd and showEvent
@@ -5751,12 +5518,10 @@ class MainWindow(QMainWindow):
         self._embed_flightgear_render_window(hwnd)
 
     def _embed_flightgear_render_window(self, hwnd: int) -> None:
+        # The 3D tile is a permanent part of the splitter, so embedding
+        # needs no view switch. If the "2D map only" layout is hiding the
+        # tile, it stays hidden; the window is sized when it is shown again.
         self._flightgear_view_container.set_render_window(hwnd)
-        # Switches to the FlightGear view automatically once it's ready,
-        # rather than requiring a manual extra click - setChecked(True)
-        # here also drives the stack switch via _on_view_toggle_changed
-        # (connected to the button group, not this button specifically).
-        self._flightgear_view_button.setChecked(True)
 
     def _embed_pending_render_window(self) -> None:
         """Runs the embed _on_flightgear_render_window_found deferred, if
@@ -5783,83 +5548,13 @@ class MainWindow(QMainWindow):
             # _on_flightgear_render_window_found) belongs to a FlightGear
             # process that has now stopped - nothing left to embed.
             self._pending_render_window_hwnd = None
-        # Keeps the Flight tab's own launch bar in sync with the same
-        # status FlightGearLauncherPanel's own label already shows - two
-        # displays of one status_changed signal, not two independent
-        # states that could disagree.
-        self._flight_tab_status_label.setText(status)
+        # The placeholder's Launch button, Tools > Stop FlightGear and the
+        # status-bar label all follow the same status_changed signal that
+        # FlightGearLauncherPanel's own label shows.
         running_or_starting = status in ("Running", "Starting")
-        self._flight_tab_launch_button.setEnabled(not running_or_starting)
-        self._flight_tab_stop_button.setEnabled(running_or_starting)
-
-    def _on_view_toggle_changed(self, button, checked: bool) -> None:
-        if not checked:
-            return
-        # Leaving the FlightGear pane for either other pane needs the same
-        # cleanup (see FlightGearViewContainer.deactivate's own docstring
-        # for the cursor glitch this avoids) - checked unconditionally
-        # rather than per-branch since this handler only ever fires for
-        # the pane being switched to, not away from.
-        if button is not self._flightgear_view_button:
-            self._flightgear_view_container.deactivate()
-        if button is self._map_view_button:
-            self._flight_view_stack.setCurrentWidget(self._map_page)
-            self._show_map_windows()
-        elif button is self._flightgear_view_button:
-            self._flight_view_stack.setCurrentWidget(self._flightgear_view_container)
-            self._flightgear_view_container.activate()
-        elif button is self._replay_view_button:
-            self._flight_view_stack.setCurrentWidget(self._replay_panel)
-
-    def _on_panel_toggle(self, dockable: "_DockablePanel") -> None:
-        """The "Dock to Main Window" / "Pop Out" button on a _DockablePanel
-        - reparents it between its own _FloatingPanelWindow (looked up in
-        self._dockable_float_windows, so this scales to any number of
-        dockables rather than a hardcoded chain of comparisons) and
-        self._docked_splitter (Qt auto-detaches a widget from whatever
-        layout held it before, so this is just two addWidget calls)."""
-        float_window = self._dockable_float_windows[dockable]
-        if dockable.is_docked():
-            float_window.content_layout().addWidget(dockable)
-            dockable.set_docked(False)
-            float_window.show()
-            float_window.raise_()
-            float_window.activateWindow()
-        else:
-            float_window.hide()
-            self._docked_splitter.addWidget(dockable)
-            dockable.set_docked(True)
-            self._flight_view_stack.setCurrentWidget(self._map_page)
-            self._map_view_button.setChecked(True)
-
-    def _show_map_panel(self) -> None:
-        if self._map_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_page)
-            return
-        self._map_float_window.show()
-        self._map_float_window.raise_()
-        self._map_float_window.activateWindow()
-
-    def _show_rwr_scope_panel(self) -> None:
-        if self._rwr_scope_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_page)
-            return
-        self._rwr_scope_float_window.show()
-        self._rwr_scope_float_window.raise_()
-        self._rwr_scope_float_window.activateWindow()
-
-    def _show_object_browser_panel(self) -> None:
-        if self._object_browser_dockable.is_docked():
-            self._flight_view_stack.setCurrentWidget(self._map_page)
-            return
-        self._object_browser_float_window.show()
-        self._object_browser_float_window.raise_()
-        self._object_browser_float_window.activateWindow()
-
-    def _show_map_windows(self) -> None:
-        self._show_map_panel()
-        self._show_rwr_scope_panel()
-        self._show_object_browser_panel()
+        self._flightgear_view_container.set_launch_enabled(not running_or_starting)
+        self._stop_flightgear_action.setEnabled(running_or_starting)
+        self._fg_status_label.setText(f"FlightGear: {status}")
 
     def _set_active_target(
         self,
@@ -6597,6 +6292,7 @@ class MainWindow(QMainWindow):
         self.setWindowModified(modified)
         name = self._scenario_info.name if self._scenario_info is not None else "No scenario"
         self.setWindowTitle(f"{name}[*] - FlightCore")
+        self._scenario_status_label.setText(name)
 
     def _maybe_save_changes(self) -> bool:
         """Before anything that would drop unsaved changes: asks Save /
@@ -6635,17 +6331,6 @@ class MainWindow(QMainWindow):
         if not self._maybe_save_changes():
             event.ignore()
             return
-        # The Map/RWR Scope floating windows override closeEvent to
-        # hide-not-close (so their own toggle buttons can reopen them) -
-        # force_close bypasses
-        # that here, otherwise a closed-but-hidden one would still count as
-        # a top-level window and QApplication (which quits when none
-        # remain visible) would never exit. Harmless to call on a window
-        # that's currently docked (hidden already, since its content was
-        # reparented into the docked splitter) or already hidden.
-        self._map_float_window.force_close()
-        self._rwr_scope_float_window.force_close()
-        self._object_browser_float_window.force_close()
         # The WelcomeWindow that built this window may still be waiting for
         # FlightGear's telnet server to come up (see its
         # _start_readiness_wait). Its poll timer would call
@@ -6663,6 +6348,7 @@ class MainWindow(QMainWindow):
         if self._welcome_window is not None:
             self._welcome_window.cancel_flightgear_readiness_wait()
             self._welcome_window.hide()
+        self._save_workspace_state()
         self._disconnect()
         self._logger.stop()
         # MarkerStore keeps one persistent connection open for its whole

@@ -43,7 +43,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fgcore.gui.widgets.collapsible_section import CollapsibleSection
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -633,7 +632,7 @@ class EmittersPanel(QWidget):
         # Chase view is off by default: unlike the Nasal script above, this
         # mechanism (a custom FlightGear view loaded via --config=) is
         # experimental. Only takes effect when FlightGear is launched via
-        # FlightCore's own Flight tab launcher (adds the --config= flag
+        # FlightCore's own launcher (adds the --config= flag
         # there) - an externally-started FlightGear won't pick this up.
         self._chase_view_checkbox = QCheckBox(
             "Enable emitter chase view (experimental - only if FlightGear is launched via FlightCore)"
@@ -678,8 +677,8 @@ class EmittersPanel(QWidget):
         model_path_row.addWidget(QLabel("Emitter model (relative to FG_ROOT):"))
         model_path_row.addWidget(self._model_path_edit, stretch=1)
 
-        setup_body = QWidget()
-        setup_layout = QVBoxLayout(setup_body)
+        self._setup_body = QWidget()
+        setup_layout = QVBoxLayout(self._setup_body)
         setup_layout.addLayout(fg_home_row)
         setup_layout.addLayout(model_path_row)
         setup_layout.addWidget(install_btn)
@@ -688,15 +687,6 @@ class EmittersPanel(QWidget):
         setup_layout.addWidget(experimental_label)
         setup_layout.addWidget(self._chase_view_checkbox)
         setup_layout.addWidget(self._emitter_feed_checkbox)
-        # A one-time-per-machine setup step had equal visual weight to the
-        # live tables below it that get used every flight, with no way to
-        # get it out of the way - a plain QGroupBox has no collapse
-        # mechanic at all. Same CollapsibleSection the Aircraft tab's own
-        # Flight/Route Manager/Data Logging/Console sections already use.
-        # Starts expanded (most users haven't set this up yet the first
-        # time they see it) - collapsing it is a one-click, one-time
-        # action per session from here on, not persisted across restarts.
-        setup_group = CollapsibleSection("Airborne Emitter Setup (one-time)", setup_body, start_expanded=True)
 
         # -- live table -----------------------------------------------------
 
@@ -822,7 +812,6 @@ class EmittersPanel(QWidget):
         chain_log_layout.addWidget(self._export_chain_log_btn)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(setup_group)
         layout.addWidget(self._hint)
         layout.addLayout(coverage_row)
         layout.addWidget(self._table)
@@ -1157,6 +1146,21 @@ class EmittersPanel(QWidget):
             return
         marker_id = self._active_routes[row]["marker_id"]
         self.open_control_dialog_for_marker(marker_id)
+
+    def setup_widget(self) -> QWidget:
+        """The one-time FlightGear setup controls (FG_HOME, emitter model,
+        Install Emitter Control Script, Platform Library, chase view, emitter
+        feed). Their signals are still this panel's own; MainWindow shows
+        the widget on the Scenario Properties > FlightGear page (spec
+        section 4) instead of inside this panel."""
+        return self._setup_body
+
+    def open_pdw_export_dialog_for_marker(self, marker_id: int) -> None:
+        """Analysis > Export PDW for one emitter: the same dialog the
+        emitter rows already open. No-op for an id this panel doesn't list."""
+        marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
+        if marker is not None:
+            self._open_pdw_export_dialog(marker)
 
     def open_control_dialog_for_marker(self, marker_id: int) -> None:
         """Public entry point for opening/raising marker_id's live control

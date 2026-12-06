@@ -7,24 +7,46 @@ placeholder back if FlightGear stops or crashes, so a stale embedded
 region pointing at a dead window doesn't linger on screen.
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QWindow
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from fgcore.gui.icons import icon
 from fgcore.launcher import window_embed
 
-_PLACEHOLDER_TEXT = 'FlightGear is not running.\nClick "Launch FlightGear" above to see its view here.'
+_PLACEHOLDER_TEXT = "FlightGear isn't running."
 
 
 class FlightGearViewContainer(QWidget):
+    # Emitted when the placeholder's Launch FlightGear button is clicked;
+    # MainWindow connects it to its own launch handler.
+    launch_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._hwnd: int | None = None
         self._container: QWidget | None = None
 
-        self._placeholder = QLabel(_PLACEHOLDER_TEXT)
-        self._placeholder.setAlignment(Qt.AlignCenter)
-        self._placeholder.setWordWrap(True)
+        # The placeholder is a small centred column: the launch icon, a
+        # one-line message and a primary Launch FlightGear button. It stays
+        # in the layout, hidden, while a FlightGear window is embedded.
+        self._placeholder = QWidget()
+        self._placeholder.setObjectName("fgPlaceholder")
+        icon_label = QLabel()
+        icon_label.setPixmap(icon("launch").pixmap(48, 48))
+        icon_label.setAlignment(Qt.AlignCenter)
+        message_label = QLabel(_PLACEHOLDER_TEXT)
+        message_label.setAlignment(Qt.AlignCenter)
+        self._launch_button = QPushButton("Launch FlightGear")
+        self._launch_button.setObjectName("primaryButton")
+        self._launch_button.clicked.connect(self.launch_requested)
+        placeholder_layout = QVBoxLayout(self._placeholder)
+        placeholder_layout.setSpacing(8)
+        placeholder_layout.addStretch(1)
+        placeholder_layout.addWidget(icon_label)
+        placeholder_layout.addWidget(message_label)
+        placeholder_layout.addWidget(self._launch_button, alignment=Qt.AlignCenter)
+        placeholder_layout.addStretch(1)
 
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -64,6 +86,11 @@ class FlightGearViewContainer(QWidget):
         self._container = container
         window_embed.resize_window(hwnd, self.width(), self.height())
         self.activate()
+
+    def set_launch_enabled(self, enabled: bool) -> None:
+        """Enables the placeholder's Launch button; MainWindow disables it
+        while FlightGear is starting or running."""
+        self._launch_button.setEnabled(enabled)
 
     def clear(self) -> None:
         if self._container is not None:
