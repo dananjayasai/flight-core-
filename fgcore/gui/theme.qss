@@ -15,7 +15,9 @@
    sizes carry the hierarchy). Live numeric readouts use Cascadia Mono,
    falling back to Consolas (both ship with Windows - no bundled font
    files, no network fetch), so numbers stay tabular and glanceable.
-   Corners are 4 px everywhere.
+   Corners are 4 px on every box: inputs, buttons, panels, docks and dialogs.
+   Only scroll-bar and slider handles keep their own pill or circle rounding,
+   which depends on their size.
 
    Performance note: gradients/borders below are all STATIC per-widget
    background art, not per-frame animated - safe on labels that update at
@@ -101,7 +103,7 @@ QLabel#hoverReadout {
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QDateTimeEdit {
     background-color: #0a1119;
     border: 1px solid #2c4258;
-    border-radius: 5px;
+    border-radius: 4px;
     padding: 5px 7px;
     color: #eaf2fa;
     selection-background-color: #2f6f8f;
@@ -296,7 +298,7 @@ QPushButton#floatingWindowTitleBarButton {
     font-size: 13px;
     font-weight: 600;
     border: none;
-    border-radius: 3px;
+    border-radius: 4px;
     background: transparent;
 }
 
@@ -540,7 +542,7 @@ QSlider::handle:horizontal:pressed {
 QProgressBar {
     background-color: #0a1119;
     border: 1px solid #2c4258;
-    border-radius: 5px;
+    border-radius: 4px;
     text-align: center;
     color: #eaf2fa;
 }

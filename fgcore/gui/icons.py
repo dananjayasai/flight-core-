@@ -6,13 +6,12 @@ only after QApplication exists."""
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6 import QtSvg  # noqa: F401  (see the comment below)
-from PySide6.QtGui import QIcon
-
 # Importing QtSvg loads Qt6Svg.dll up front. Without it, Qt's SVG icon
 # engine is not found when QIcon opens a .svg file and every icon comes
 # back null, so this import is needed even though QtSvg is never used by
 # name here.
+from PySide6 import QtSvg  # noqa: F401  (imported for its side effect only)
+from PySide6.QtGui import QIcon
 
 ICONS_DIR = Path(__file__).resolve().parent / "icons"
 
