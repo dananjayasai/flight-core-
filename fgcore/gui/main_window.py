@@ -1461,6 +1461,8 @@ class MainWindow(QMainWindow):
         self._timeline_panel = TimelinePanel()
         self._timeline_panel.view.time_clicked.connect(self._on_timeline_time_clicked)
         self._timeline_shown_revision = -1
+        # The scenario start the shown rows' offsets are measured from.
+        self._timeline_shown_start = None
 
         self._build_workspace()
 
@@ -1830,7 +1832,7 @@ class MainWindow(QMainWindow):
 
     def _on_reset_layout(self) -> None:
         """Window > Reset Layout: back to the layout as first built (only
-        the Object Browser and the two tiles showing)."""
+        the Object Browser, the two tiles and the Timeline showing)."""
         self.restoreState(self._default_workspace_state, self._WORKSPACE_STATE_VERSION)
         self.set_workspace_layout("split")
 
@@ -3920,9 +3922,12 @@ class MainWindow(QMainWindow):
         start = info.start_utc
         view.set_axis((max(info.stop_utc, now) - start).total_seconds(), start)
         view.set_cursor((now - start).total_seconds())
-        if self._timeline_model.revision == self._timeline_shown_revision:
+        # Rows are offsets from the start, so a changed start (Scenario
+        # Properties) needs a re-push even when the model didn't change.
+        if self._timeline_model.revision == self._timeline_shown_revision and start == self._timeline_shown_start:
             return
         self._timeline_shown_revision = self._timeline_model.revision
+        self._timeline_shown_start = start
 
         def seconds(intervals):
             return tuple(((a - start).total_seconds(), (b - start).total_seconds()) for a, b in intervals)
@@ -3949,8 +3954,9 @@ class MainWindow(QMainWindow):
     def _on_timeline_time_clicked(self, sec: float) -> None:
         """Clicking the Timeline seeks in Replay. The live clock is
         FlightGear's, so there it only explains why nothing happened."""
-        if self._animation_toolbar.mode() == "replay" and self._replay_duration_sec > 0:
-            self._on_replay_seek_requested(sec / self._replay_duration_sec)
+        if self._animation_toolbar.mode() == "replay":
+            if self._replay_duration_sec > 0:
+                self._on_replay_seek_requested(sec / self._replay_duration_sec)
         else:
             self.statusBar().showMessage("Seeking on the Timeline works in Replay. Use Reset to Start to rewind.", 4000)
 

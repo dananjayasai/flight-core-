@@ -44,7 +44,10 @@ class TimelineModel:
     def __init__(self):
         self._rows: dict[int, _Row] = {}
         # Changes whenever rows() would return something different, so the
-        # view can skip rebuilding when nothing changed.
+        # view can skip rebuilding when nothing changed. record() bumps it
+        # only for a new row, a rename, a new interval or an open interval
+        # growing; a repeat sample (paused clock) or an "off" sample leaves
+        # rows() the same and doesn't bump it.
         self.revision = 0
 
     def record(self, t: datetime, samples: dict[int, tuple[str, bool, bool]]) -> None:
@@ -53,11 +56,15 @@ class TimelineModel:
         for marker_id, row in self._rows.items():
             if marker_id not in samples:
                 row.open = [False, False]
+        changed = False
         for marker_id, (name, detected, rwr) in samples.items():
             row = self._rows.get(marker_id)
             if row is None:
                 row = self._rows[marker_id] = _Row(name)
-            row.name = name
+                changed = True
+            if row.name != name:
+                row.name = name
+                changed = True
             for channel, on in ((_DETECT, detected), (_RWR, rwr)):
                 intervals = row.intervals[channel]
                 if not on:
@@ -65,11 +72,16 @@ class TimelineModel:
                 elif row.open[channel]:
                     # max(): a small backwards step of the clock (it adopts
                     # FlightGear's time) never shrinks a bar.
-                    intervals[-1][1] = max(intervals[-1][1], t)
+                    new_end = max(intervals[-1][1], t)
+                    if new_end != intervals[-1][1]:
+                        intervals[-1][1] = new_end
+                        changed = True
                 else:
                     intervals.append([t, t])
                     row.open[channel] = True
-        self.revision += 1
+                    changed = True
+        if changed:
+            self.revision += 1
 
     def pause(self) -> None:
         """Closes every open bar; the next "on" sample starts a new one."""
