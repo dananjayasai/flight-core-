@@ -140,8 +140,8 @@ class AutopilotPanel(QGroupBox):
     custom_set_requested = Signal(str, str)
 
     def __init__(self, parent=None):
-        # No title here - the enclosing CollapsibleSection header already
-        # shows "Autopilot"; a QGroupBox title would just duplicate it.
+        # No title here - the dock's title bar already shows "Autopilot"; a
+        # QGroupBox title would just duplicate it.
         super().__init__(parent)
 
         heading_row = _AxisModeRow("Heading", HEADING_MODES)

@@ -2,7 +2,7 @@
 to reach a newly added waypoint (map right-click "Add Waypoint Here").
 
 Pre-filled with the aircraft's own current altitude/speed (falling back
-to the same generic defaults the Patterns tab uses if no telemetry has
+to the same generic defaults the Patterns panel uses if no telemetry has
 arrived yet), so accepting it unchanged preserves the previous heading-
 only Fly-To behavior - only overriding a field actually commands a real
 climb/descent/speed change via Altitude Hold/Speed Hold

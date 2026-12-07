@@ -21,8 +21,8 @@ class LoggingPanel(QGroupBox):
     manage_sessions_requested = Signal()
 
     def __init__(self, parent=None):
-        # No title here - the enclosing CollapsibleSection header already
-        # shows "Data Logging"; a QGroupBox title would just duplicate it.
+        # No title here - the dock's title bar already shows "Data
+        # Logging"; a QGroupBox title would just duplicate it.
         super().__init__(parent)
 
         self._session_name = QLineEdit()

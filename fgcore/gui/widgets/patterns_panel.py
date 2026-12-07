@@ -90,7 +90,7 @@ PATTERN_KIND_TITLES = {
 NON_REPEATABLE_PATTERN_KINDS = frozenset({"s_turn"})
 
 # (params_key, label, min, max, decimals) per kind - shared by the
-# Patterns tab's own cards AND MapPatternParamsDialog (the map's
+# Patterns panel's own cards AND MapPatternParamsDialog (the map's
 # "Fly Pattern Here" shortcut), so field ranges/precision can't drift
 # between the two UIs.
 DIMENSION_FIELD_SPECS: dict[str, list[tuple[str, str, float, float, int]]] = {
@@ -356,7 +356,7 @@ class _CustomWaypointsCard(QGroupBox):
 
 class MapPatternParamsDialog(QDialog):
     """Lets "Fly Pattern Here" (map right-click) set pattern size without a
-    trip to the Patterns tab. Asks for the same dimension/altitude/speed/
+    trip to the Patterns panel. Asks for the same dimension/altitude/speed/
     repeat fields _PatternCard already does (via the same
     DIMENSION_FIELD_SPECS - can't drift out of sync in range/precision
     either), pre-filled from an optional `initial` dict (falling back to
@@ -534,12 +534,9 @@ class PatternsPanel(QWidget):
         hint.setWordWrap(True)
         hint.setObjectName("hoverReadout")
 
-        # Stacked vertically, not side-by-side: the Panels tab's own scroll
-        # area (MainWindow._build_panels_tab) explicitly disables horizontal
-        # scrolling (ScrollBarAlwaysOff, matching every other section's
-        # vertical-only layout) - three full-width dimension forms side by
-        # side would just clip off-screen past whatever width the window
-        # happens to be, silently losing access to the third card.
+        # Stacked vertically, not side-by-side, so the Patterns dock (a
+        # right-hand dock, usually narrow) shows every card without
+        # scrolling sideways.
         cards_column = QVBoxLayout()
         for card in self._cards:
             cards_column.addWidget(card)

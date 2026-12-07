@@ -15,8 +15,8 @@ class NavigationPanel(QGroupBox):
     clear_target_clicked = Signal()
 
     def __init__(self, parent=None):
-        # No title here - the enclosing CollapsibleSection header already
-        # shows "Navigation"; a QGroupBox title would just duplicate it.
+        # No title here - the dock's title bar already shows "Navigation"; a
+        # QGroupBox title would just duplicate it.
         super().__init__(parent)
 
         self._target_label = QLabel("None set")

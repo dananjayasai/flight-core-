@@ -2,7 +2,7 @@
 one emitter's PDW list from, then asks for a save path. Modeled on
 ReplayPanel's existing session-picker (fgcore/gui/widgets/replay_panel.py)
 - same QComboBox-of-sessions shape - but this dialog is short-lived
-(opened fresh each time from the Emitters tab's context menu, not kept
+(opened fresh each time from the Emitters panel's context menu, not kept
 alive like ReplayPanel), so it has no separate Refresh button: the
 session list it's given at construction is already current."""
 

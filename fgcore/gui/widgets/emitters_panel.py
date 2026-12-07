@@ -68,7 +68,7 @@ _TABLE_COLUMNS = (
     # for a static/marine/ship row, which never goes through telnet at all.
     "Update RTT (ms)", "Data Age (ms)",
     # Shows the running pattern for an emitter right here, alongside its
-    # other live data, instead of requiring a switch to the Patterns tab.
+    # other live data, instead of requiring a switch to the Patterns panel.
     # "--" for a static/marine/ship row or an airborne emitter with no
     # tagged pattern (manual control, or a plain hand-built route - see
     # MainWindow._on_pattern_start_requested's own comment on what
@@ -410,14 +410,14 @@ class AirborneEmitterControlDialog(QDialog):
         live_layout = QVBoxLayout(live_group)
         live_layout.addWidget(self._live_label)
 
-        # Chase view is experimental: it requires the Emitters panel's
-        # "Enable emitter chase view" setting AND FlightGear having been
-        # launched via FlightCore's own launcher (see that setting's own
-        # tooltip) - a no-op otherwise, same as every other airborne-emitter
+        # Chase view is experimental: it requires the "Enable emitter
+        # chase view" setting (Scenario Properties > FlightGear) AND
+        # FlightGear having been launched via FlightCore's own launcher
+        # (see that setting's own tooltip) - a no-op otherwise, same as every other airborne-emitter
         # telnet command without its prerequisite set up.
         view_btn = QPushButton("View This Emitter (3rd Person)")
         view_btn.setToolTip(
-            "Experimental - requires \"Enable emitter chase view\" (Emitters panel setup) and "
+            "Experimental - requires \"Enable emitter chase view\" (Scenario Properties > FlightGear) and "
             "FlightGear launched via FlightCore's own launcher. Switches FlightGear's view to "
             "follow this emitter from the SUT's own vantage point."
         )

@@ -119,7 +119,7 @@ class MapPanel(QWidget):
     # shape as pattern_context_requested above. See MainWindow's wiring to
     # EmittersPanel.add_route_waypoint.
     emitter_waypoint_context_requested = Signal(int, float, float)  # marker_id, lat, lon
-    # Map-based quick access to the Patterns tab's own Stop SUT Pattern /
+    # Map-based quick access to the Patterns panel's own Stop SUT Pattern /
     # per-emitter stop actions. See MapView's identically-named signals for
     # the full story.
     sut_pattern_stop_requested = Signal()
@@ -142,7 +142,7 @@ class MapPanel(QWidget):
             "Or drag an emitter button below onto the map, or click one then "
             "click the map.\n"
             "An emitter added this way is stationary - for one that flies a pattern, "
-            "use the Fly Pattern Here submenu or the Patterns tab.\n"
+            "use the Fly Pattern Here submenu or the Patterns panel.\n"
             'Any existing airborne emitter can fly a multi-point route too: right-click '
             'anywhere and choose "Add Route Waypoint To" -> that emitter, repeated for '
             "each point. Its control dialog isn't required first - opens on its own.\n"
@@ -309,7 +309,7 @@ class MapPanel(QWidget):
         # contextMenuEvent) - there is no toolbar button or menu-bar
         # entry for any of it, and nothing on screen told a first-time
         # user that right-clicking the map does anything at all. Same
-        # fix the Emitters tab's own hint label (just above its live
+        # fix the Emitters panel's own hint label (just above its live
         # table) already uses for its own "right-click to add" gap.
         self._context_menu_hint = QLabel(
             "Right-click anywhere on the map to add a waypoint, emitter, "
@@ -477,7 +477,7 @@ class MapPanel(QWidget):
 
     def _on_hover(self, lat: float, lon: float) -> None:
         # 6 decimals (~11cm) matches the precision used everywhere else
-        # coordinates are shown/edited (the Emitters table, route waypoint
+        # coordinates are shown/edited (the Emitters panelle, route waypoint
         # editing).
         self._hover_label.setText(f"lat {lat:.6f}, lon {lon:.6f}")
 

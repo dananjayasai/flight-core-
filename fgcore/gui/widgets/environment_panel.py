@@ -1,4 +1,4 @@
-"""Fuel & Weather tab.
+"""Fuel & Weather - the Environment page of Scenario Properties.
 
 Fuel: a plain on/off toggle (/sim/freeze/fuel, one of FlightGear's own
 built-in freeze categories - the real "unlimited fuel" cheat) plus a

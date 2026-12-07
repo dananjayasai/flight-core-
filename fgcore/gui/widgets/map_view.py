@@ -44,7 +44,7 @@ EMITTER_MENU_KINDS = (
 EMITTER_DRAG_MIME_TYPE = "application/x-flightcore-emitter-kind"
 
 # (menu label, pattern kind) for the right-click "Fly Pattern Here"
-# submenu - same three kinds the Patterns tab offers, just with sensible
+# submenu - same three kinds the Patterns panel offers, just with sensible
 # default dimensions instead of a form to fill in first, for "right-click
 # and go" convenience. See MainWindow._on_pattern_context_requested for
 # the actual default values.
@@ -306,7 +306,7 @@ class MapView(QWidget):
     # A user-placed marker was clicked (left button). Clicking empty map does
     # not clear the selection (ruling 14 of the workspace plan).
     marker_selected = Signal(int)
-    # Quick map-based access to the same stop actions the Patterns tab's
+    # Quick map-based access to the same stop actions the Patterns panel's
     # own "Stop SUT Pattern"/"Clear All Emitter Patterns" buttons already
     # provide, offered right where you're looking instead of needing a
     # trip to that tab.
@@ -1450,7 +1450,7 @@ class MapView(QWidget):
 
         # "Fly Pattern Here" - two submenus (new airborne emitter / main
         # aircraft) rather than a flat 6-item list, so it reads the same
-        # "who does this" question the Patterns tab's two buttons per card
+        # "who does this" question the Patterns panel's two buttons per card
         # already ask, just from the map instead.
         pattern_menu = menu.addMenu("Fly Pattern Here")
         new_emitter_menu = pattern_menu.addMenu("New Airborne Emitter")

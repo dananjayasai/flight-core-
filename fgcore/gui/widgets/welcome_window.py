@@ -230,7 +230,8 @@ class WelcomeWindow(QWidget):
 
     def _on_use_default_fg_home(self) -> None:
         """Banner button: saves the default FlightGear home folder, shows it
-        in the Emitters tab's field and re-checks the banner."""
+        in the FlightGear home field (Scenario Properties > FlightGear) and
+        re-checks the banner."""
         self._settings_store.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
         self._main_window._emitters_panel.set_fg_home_path(DEFAULT_FG_HOME_GUESS)
         self._refresh_fg_home_banner()

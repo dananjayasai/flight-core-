@@ -11,7 +11,7 @@ This replaces the earlier passive-RWR-only display from sub-project B3
 (docs/superpowers/specs/2026-09-30-rwr-scope-widget-design.md), which
 only showed the SUT's own 8-antenna array's binary yes/no detection per
 octant via fgcore.los.antenna_array/fgcore.los.rwr. That passive-RWR
-engine is untouched and still real - it still drives the Emitters tab's
+engine is untouched and still real - it still drives the Emitters panel's
 SUT RWR/Emitter RWR columns - it simply no longer has a scope of its
 own; this window shows true emitter positions instead, which is what was
 actually asked for.

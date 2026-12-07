@@ -263,7 +263,7 @@ def _format_speed(rate: float) -> str:
 # _last_marker_persist_time's own comment) rather than every single
 # _AIRBORNE_EMITTER_TICK_INTERVAL_MS tick.
 _MARKER_POSITION_PERSIST_INTERVAL_SEC = 1.0
-# How often the Emitters tab's Cross-Reference table (every emitter's
+# How often the Emitters panel's Cross-Reference table (every emitter's
 # range/bearing/AOA to every OTHER emitter - an O(N^2) computation) is
 # actually recomputed, rather than every single airborne-emitter tick -
 # see its own call site's comment for the profiling that justified this.
@@ -396,7 +396,7 @@ _SUT_PATTERN_LOOKAHEAD_SEC = 10.0
 # Engaging Speed Hold unconditionally on every pattern start would mean an
 # aircraft already flying at a real cruise speed (a Jaguar at 250kt, say)
 # has its throttle immediately yanked toward whatever the pattern's own
-# configured speed_kt is (Patterns tab default: 80kt) - a huge, sudden
+# configured speed_kt is (Patterns panel default: 80kt) - a huge, sudden
 # deceleration that can stall/depart controlled flight entirely. Below
 # this groundspeed, the aircraft is taken to be stationary/taxiing and
 # genuinely needs the push; at or above it, it's assumed to already be
@@ -679,7 +679,7 @@ def _segment_remaining_distance_km(
 ) -> float | None:
     """Straight-line distance from the emitter's current position to the
     end of its current segment - the "distance to next" figure shown in
-    the Active Routes/Patterns tables, now that a route is flown as
+    the Active Routes/Patterns panelles, now that a route is flown as
     continuous segments (see fgcore/mapping/emitters.py's Segment) rather
     than discrete waypoints - a segment's own end is the closest
     equivalent left to "the next waypoint". None only if speed_kt <= 0
@@ -699,10 +699,10 @@ def _segment_remaining_distance_km(
 
 # Default dimensions for the map's right-click "Fly Pattern Here" - same
 # defaults PatternsPanel's own spin boxes start at, so a right-click
-# shortcut and the Patterns tab agree on what "just fly a circle here"
+# shortcut and the Patterns panel agree on what "just fly a circle here"
 # means without asking for numbers first. Built from patterns_panel.py's
 # own DEFAULT_PATTERN_DIMENSIONS/ALTITUDE/SPEED - a single source of truth
-# shared with the Patterns tab's own spin-box defaults, so the map's "Fly
+# shared with the Patterns panel's own spin-box defaults, so the map's "Fly
 # Pattern Here" shortcut can never silently drift out of sync with the
 # tab. Edit patterns_panel.py's defaults (not this dict directly) to
 # change the out-of-the-box pattern size. "repeat" defaults to True except
@@ -1344,7 +1344,7 @@ class MainWindow(QMainWindow):
         self._pending_insert_altitude_ft = DEFAULT_AIRBORNE_ALTITUDE_FT
         self._map_panel.marker_remove_requested.connect(self._on_marker_remove_requested)
         # Map-based quick access for stopping a pattern, reusing the exact
-        # same handlers the Patterns tab's own Stop SUT Pattern /
+        # same handlers the Patterns panel's own Stop SUT Pattern /
         # per-emitter stop already use.
         self._map_panel.sut_pattern_stop_requested.connect(self._on_clear_sut_pattern)
         self._map_panel.emitter_pattern_stop_requested.connect(self._on_airborne_route_stop)
@@ -1978,7 +1978,7 @@ class MainWindow(QMainWindow):
         self._last_aircraft_airspeed_kt = None
         self._last_aircraft_heading_deg = None
         # A previous session's Detection % values are meaningless once
-        # telemetry stops - without this, the Emitters tab would keep
+        # telemetry stops - without this, the Emitters panel would keep
         # showing stale numbers until enough fresh 1Hz ticks after a
         # reconnect happened to overwrite every marker id.
         self._sut_detection_by_marker_id.clear()
@@ -2178,7 +2178,7 @@ class MainWindow(QMainWindow):
         self._logging_panel.set_sessions(labeled)
         # Same session list feeds Replay's own picker - one query serves
         # both rather than each panel re-fetching the same rows
-        # independently. As of the PDW export feature, the Emitters tab's
+        # independently. As of the PDW export feature, the Emitters panel's
         # own "Export PDW list..." row action reuses it too.
         self._replay_panel.set_sessions(labeled)
         self._emitters_panel.set_available_sessions(labeled)
@@ -2990,7 +2990,7 @@ class MainWindow(QMainWindow):
         own emit-site docstring), routed to show live per-command latency
         for emitters and the SUT separately. Routes an airborne-emitter
         position push to that specific emitter's own state (for the
-        Emitters tab's Update RTT/Data Age columns); every other command
+        Emitters panel's Update RTT/Data Age columns); every other command
         (heading bug, speed/altitude hold, KAP140, the 1Hz state poll)
         updates one shared "last autopilot command RTT" number for the SUT
         side, since unlike emitters there's no single "the" SUT command to
@@ -4113,10 +4113,10 @@ class MainWindow(QMainWindow):
         settable through the UI at all, so the coverage-range ring could
         never actually render and no emitter had a real height for
         line-of-sight math to use). Stored as a marker so it renders on
-        the map and feeds the Emitters tab's range/AOA table.
+        the map and feeds the Emitters panel's range/AOA table.
         EMITTER_AIRBORNE additionally gets a slot in the airborne-emitter
         live-control state (see _airborne_emitter_state) so it can be
-        moved via the Emitters tab's double-click edit dialog - see
+        moved via the Emitters panel's double-click edit dialog - see
         AutopilotController.set_airborne_emitter_position's docstring for
         the FlightGear-side requirement (flightcore_emitters.nas installed
         in $FG_HOME/Nasal/) this depends on.
@@ -4145,7 +4145,7 @@ class MainWindow(QMainWindow):
         )
         # Non-airborne kinds have no "_register_*" entry point of their
         # own, so this is the one place to assign their stable per-kind
-        # label/color - before anything else (the map, the Emitters tab
+        # label/color - before anything else (the map, the Emitters panel
         # table) ever paints/lists it. Airborne gets its identity assigned
         # inside _register_airborne_emitter instead (below), since that
         # method is also reached from other airborne-creation paths this
@@ -4379,7 +4379,7 @@ class MainWindow(QMainWindow):
         self, marker_id: int, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float
     ) -> None:
         # Assigns this emitter's permanent "A<n>" label/color the instant
-        # it exists, before anything else (the map, the Emitters tab
+        # it exists, before anything else (the map, the Emitters panel
         # table) ever paints/lists it - see EmitterIdentityRegistry.
         # assign's own docstring for why this is safe to call
         # unconditionally even though nothing about identity assignment
@@ -4529,7 +4529,7 @@ class MainWindow(QMainWindow):
         speed_kt = params["speed_kt"]
         repeat = params["repeat"]
         # _pattern_waypoints is still used here only for center_lat/lon
-        # (the Patterns tab's "Center" column) and kind_label/dims_text
+        # (the Patterns panel's "Center" column) and kind_label/dims_text
         # (marker naming/display) - the actual flight geometry comes from
         # _pattern_flight_path's exact segments, not the flat waypoint
         # list.
@@ -4739,7 +4739,7 @@ class MainWindow(QMainWindow):
         # Engaging it unconditionally would mean an aircraft already
         # flying at a real cruise speed (a fast jet at 250kt, say) has its
         # throttle immediately yanked toward the pattern's own configured
-        # speed_kt (Patterns tab default: 80kt) - a huge, sudden
+        # speed_kt (Patterns panel default: 80kt) - a huge, sudden
         # deceleration that can stall/depart controlled flight. See
         # _SUT_PATTERN_STATIONARY_SPEED_KT's own comment - only engaged
         # when the aircraft is genuinely stationary/taxiing; otherwise its
@@ -4850,7 +4850,7 @@ class MainWindow(QMainWindow):
         wall-clock time. Tracking by wall-clock elapsed time and converting
         to a path position via position_at_elapsed_time's own speed_kt-based
         timing model would silently assume the real aircraft flies at
-        exactly the pattern's configured speed_kt (Patterns tab default:
+        exactly the pattern's configured speed_kt (Patterns panel default:
         80kt) - a Jaguar flown at, say, 250kt covers the path over 3x
         faster than such a nominal model would expect, so a lookahead
         point placed ahead on that slow-crawling nominal timeline would
@@ -4986,7 +4986,7 @@ class MainWindow(QMainWindow):
             self._on_clear_sut_pattern()
             return
         # _SUT_PATTERN_LOOKAHEAD_KM's own fixed 0.5km is tuned around the
-        # Patterns tab's 80kt default - at a real fast-jet speed
+        # Patterns panel's 80kt default - at a real fast-jet speed
         # (250-450kt), that same fixed distance is only a couple of
         # seconds ahead, far too short a look-ahead horizon for stable
         # pursuit tracking (classic pure-pursuit tuning fact: lookahead
@@ -5208,15 +5208,15 @@ class MainWindow(QMainWindow):
     def _on_pattern_context_requested(self, lat: float, lon: float, kind: str, fly_with_sut: bool) -> None:
         """The map's right-click "Fly Pattern Here" (MapView.
         contextMenuEvent) - "right-click and go", for whoever just wants a
-        pattern here without a trip to the Patterns tab. Routes to the
-        exact same two handlers the Patterns tab's own two buttons per
+        pattern here without a trip to the Patterns panel. Routes to the
+        exact same two handlers the Patterns panel's own two buttons per
         card use, so there's no behavior difference between "the tab" and
         "the map shortcut" beyond how the center/dimensions were chosen.
 
         Pops a small MapPatternParamsDialog (pre-filled from
         _DEFAULT_PATTERN_PARAMS) so size/altitude/speed/repeat can be set
         right here, for either "who flies it" choice, instead of only
-        being changeable via the Patterns tab's fuller form - Cancel
+        being changeable via the Patterns panel's fuller form - Cancel
         starts nothing, same as dismissing the right-click menu itself
         would.
 
@@ -5457,7 +5457,7 @@ class MainWindow(QMainWindow):
             # was clicked (e.g. mid-turn bank, a climb in progress),
             # contradicting compute_pitch_deg's own "0 for a stopped
             # emitter" contract and showing a fictitious bank/climb for an
-            # emitter the map, the Emitters tab, the fast UDP feed, and
+            # emitter the map, the Emitters panel, the fast UDP feed, and
             # the logged data all agree has stopped.
             state["bank_deg"] = 0.0
             state["pitch_deg"] = 0.0
@@ -5471,7 +5471,7 @@ class MainWindow(QMainWindow):
             # Durable start/stop record, only for an actual tagged pattern
             # (pattern_kind_label - see _on_pattern_start_requested), not a
             # plain hand-built custom route with no defining shape (those
-            # are never tagged/shown in the Patterns tab's live table
+            # are never tagged/shown in the Patterns panel's live table
             # either, for the same reason - see that state key's own
             # comment in _on_pattern_start_requested).
             #
@@ -5736,7 +5736,7 @@ class MainWindow(QMainWindow):
             # throttled and batched - see _last_marker_persist_time's own
             # comment for why writing this every tick, per emitter, was a
             # real source of occasional GUI-thread stalls (visible as
-            # spikes in the Emitters tab's own Data Age column, which
+            # spikes in the Emitters panel's own Data Age column, which
             # times how long ago THIS tick's live position update actually
             # reached the emitter - a stall here delays that same tick for
             # every emitter, not just this one).
@@ -5774,9 +5774,9 @@ class MainWindow(QMainWindow):
                     "distance_to_next_km": distance_to_next_km,
                     "bank_deg": bank_deg,
                 })
-                # Only routes started from the Patterns tab carry this
+                # Only routes started from the Patterns panel carry this
                 # metadata (see _on_pattern_start_requested) - a route
-                # built by hand in the Emitters tab's control dialog has no
+                # built by hand in the Emitters panel's control dialog has no
                 # single defining "kind", so it stays out of this list
                 # rather than showing up with blank dimensions.
                 if state.get("pattern_kind_label"):
@@ -5900,7 +5900,7 @@ class MainWindow(QMainWindow):
             # arriving over UDP in single-digit milliseconds. Timing this
             # send() call itself (a real sendto() syscall, not a fabricated
             # number) and stamping every emitter it covered keeps the
-            # Emitters tab reflecting whichever channel is actually live.
+            # Emitters panel reflecting whichever channel is actually live.
             send_started_at = time.perf_counter()
             self._emitter_feed_sender.send({
                 state["slot"]: (
@@ -6410,7 +6410,7 @@ class MainWindow(QMainWindow):
         or elevator, so a stationary aircraft correctly never goes
         anywhere no matter how correct the heading math is. When no
         explicit altitude_ft/speed_kt was given, Speed Hold/Altitude Hold
-        are only engaged, at the same generic defaults the Patterns tab
+        are only engaged, at the same generic defaults the Patterns panel
         itself defaults to, when the aircraft is genuinely stationary/
         taxiing - mirroring the same stationary-speed gate used for SUT
         patterns. An aircraft already flying somewhere then keeps its own

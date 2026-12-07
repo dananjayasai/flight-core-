@@ -23,14 +23,12 @@ _ROWS = (
 
 class TelemetryPanel(QGroupBox):
     def __init__(self, parent=None):
-        # No title here - the enclosing CollapsibleSection header already
-        # shows "Telemetry"; a QGroupBox title would just duplicate it.
+        # No title here - the dock's title bar already shows "Telemetry"; a
+        # QGroupBox title would just duplicate it.
         super().__init__(parent)
-        # Two side-by-side label/value columns instead of one long column -
-        # this is the single biggest thing making the Flight tab's side
-        # panel (Telemetry + Autopilot) need a scrollbar to reach the
-        # bottom of Autopilot; halving this panel's height was the fix that
-        # actually mattered, more than any spacing tweak.
+        # Two side-by-side label/value columns instead of one long column,
+        # which halves this panel's height so the Telemetry dock shows
+        # every reading without a scrollbar.
         grid = QGridLayout(self)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(4)
@@ -56,7 +54,7 @@ class TelemetryPanel(QGroupBox):
         # Command RTT is the telnet round-trip time of the most recent
         # autopilot command sent for the main aircraft (heading bug,
         # speed/altitude hold, the periodic state poll, etc.) - the
-        # separate, per-emitter equivalent lives in the Emitters tab's own
+        # separate, per-emitter equivalent lives in the Emitters panel's own
         # table instead, since there's no single "the" emitter to show
         # here.
         self._latency_label = QLabel("Packet Interval: -- | Data Age: -- | Last AP Command: --")
