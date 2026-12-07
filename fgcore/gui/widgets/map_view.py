@@ -359,8 +359,11 @@ class MapView(QWidget):
         # helper without ever touching this field.
         self._armed_emitter_kind: MarkerKind | None = None
         # True while _armed_emitter_kind was armed by set_armed_insert_kind,
-        # so the click goes to insert_click_requested. Cleared by every
-        # set_armed_emitter_kind call (disarming, or arming from the tree).
+        # so the click goes to insert_click_requested. Cleared everywhere
+        # _armed_emitter_kind is cleared: by every set_armed_emitter_kind
+        # call (disarming, or arming from the tree) and by every other
+        # set_armed_* method that arms its own mode, so the flag is never
+        # left True with no kind armed.
         self._armed_insert = False
 
         # (kind, fly_with_sut) while a Pattern tree leaf is armed - None
@@ -1248,6 +1251,7 @@ class MapView(QWidget):
         self._armed_pattern = (kind, fly_with_sut) if kind is not None else None
         if kind is not None:
             self._armed_emitter_kind = None
+            self._armed_insert = False
             self._armed_standoff_orbit = None
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
@@ -1264,6 +1268,7 @@ class MapView(QWidget):
         self._armed_standoff_orbit = fly_with_sut
         if fly_with_sut is not None:
             self._armed_emitter_kind = None
+            self._armed_insert = False
             self._armed_pattern = None
             self._straight_line_run_fly_with_sut = None
             self._straight_line_run_first_point = None
@@ -1280,6 +1285,7 @@ class MapView(QWidget):
         self._straight_line_run_first_point = None
         if fly_with_sut is not None:
             self._armed_emitter_kind = None
+            self._armed_insert = False
             self._armed_pattern = None
             self._armed_standoff_orbit = None
             self._route_builder_fly_with_sut = None
@@ -1318,6 +1324,7 @@ class MapView(QWidget):
         self._clear_route_builder_points()
         if fly_with_sut is not None:
             self._armed_emitter_kind = None
+            self._armed_insert = False
             self._armed_pattern = None
             self._armed_standoff_orbit = None
             self._straight_line_run_fly_with_sut = None
