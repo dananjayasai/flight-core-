@@ -160,7 +160,7 @@ from fgcore.mapping.geo import angle_diff_deg, bearing_within_sector, haversine_
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
-from fgcore.scenario_clock import ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
+from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
     load_scenario_file,
@@ -243,6 +243,14 @@ _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 50
 # older than the command just sent (the same stale-read race as the SUT
 # teleport, ruling 23 of the workspace plan).
 _TIME_CONTROL_SETTLE_SEC = 1.5
+
+
+def _format_speed(rate: float) -> str:
+    """Speed label text: whole rates without decimals ("1x", "16x"),
+    others with up to 3 significant digits ("0.5x", "0.25x")."""
+    if abs(rate - round(rate)) < 1e-9:
+        return f"{int(round(rate))}x"
+    return f"{rate:.3g}x"
 # How often each active emitter's position is actually persisted to
 # MarkerStore (map_markers, purely for restart recovery - see
 # _last_marker_persist_time's own comment) rather than every single
@@ -1205,6 +1213,7 @@ class MainWindow(QMainWindow):
         # _sim_speed mirror what FlightGear was last told or reported.
         self._scenario_clock = ScenarioClock(datetime.now(timezone.utc).replace(microsecond=0))
         self._sim_elapsed_clock = SimElapsedClock()
+        self._sim_elapsed_clock.set_paused(True)
         self._sim_speed = 1
         self._live_playing = False
         # False after "Keep flying (no stop time)" until the scenario is
@@ -1270,8 +1279,10 @@ class MainWindow(QMainWindow):
         # Dead-reckons any airborne emitter with speed > 0 forward every
         # tick (fgcore/mapping/emitters.py::advance_airborne_position),
         # regardless of connection state - the local marker position still
-        # advances (so the map glyph moves) even offline; the live
-        # telnet push to FlightGear only happens while connected.
+        # advances (so the map glyph moves) while the simulation clock
+        # runs (_sim_elapsed_clock: stopped while paused or disconnected,
+        # faster at 2-8x); the live telnet push to FlightGear only
+        # happens while connected.
         self._airborne_emitter_timer = QTimer(self)
         self._airborne_emitter_timer.setInterval(_AIRBORNE_EMITTER_TICK_INTERVAL_MS)
         self._airborne_emitter_timer.timeout.connect(self._on_airborne_emitter_tick)
@@ -1878,6 +1889,9 @@ class MainWindow(QMainWindow):
         # keep working without a live connection.
         self._deactivate_replay_ghosts()
         self._ap_poll_timer.stop()
+        # Without FlightGear the scenario can't run: stop both clocks and
+        # show Play (local only, nothing is sent).
+        self._set_live_playing(False, send=False)
         if self._telemetry_receiver is not None:
             self._telemetry_receiver.stop()
             self._telemetry_receiver = None
@@ -2330,7 +2344,6 @@ class MainWindow(QMainWindow):
             self._replay_emitter_trajectories = {}
             self._replay_duration_sec = 0.0
             self._replay_panel.clear_readout()
-            self._animation_toolbar.set_mode("live")
             self._map_panel.clear_replay()
             return
 
@@ -2539,7 +2552,7 @@ class MainWindow(QMainWindow):
         the live speed, play state and clock again."""
         self._animation_toolbar.set_mode("live")
         self._animation_toolbar.set_playing(self._live_playing)
-        self._animation_toolbar.set_speed_text(f"{self._sim_speed}x")
+        self._animation_toolbar.set_speed_text(_format_speed(self._scenario_clock.rate))
         self._on_clock_display_tick()
 
     def _on_replay_seek_requested(self, fraction: float) -> None:
@@ -2548,8 +2561,8 @@ class MainWindow(QMainWindow):
         self._apply_replay_position(fraction * self._replay_duration_sec)
 
     def _on_replay_skip_requested(self, delta_sec: float) -> None:
-        """Step back/forward a fixed increment (the transport bar's -10s/
-        +10s buttons) - a plain relative seek from the current position,
+        """Step back/forward a fixed increment (the animation toolbar's
+        -10s/+10s buttons) - a plain relative seek from the current position,
         clamped the same way any other seek is inside _apply_replay_position."""
         if not self._replay_has_data():
             return
@@ -2663,11 +2676,16 @@ class MainWindow(QMainWindow):
         self._apply_sim_rate(speed)
 
     def _apply_sim_rate(self, rate: float) -> None:
-        self._sim_speed = int(round(rate))
+        """Adopts a simulation rate. Both clocks run at the real rate (so
+        they match FlightGear even at 16x or 0.5x, set with its a/A keys),
+        and the label shows it. _sim_speed, which Faster/Slower step from
+        and connect sends, is snapped to the nearest of SPEED_STEPS (ties
+        to the lower step) so it is always a value set_sim_speed accepts."""
+        self._sim_speed = min(SPEED_STEPS, key=lambda step: (abs(step - rate), step))
         self._scenario_clock.set_rate(rate)
         self._sim_elapsed_clock.set_rate(rate)
         if self._animation_toolbar.mode() == "live":
-            self._animation_toolbar.set_speed_text(f"{rate:g}x")
+            self._animation_toolbar.set_speed_text(_format_speed(rate))
 
     def reset_to_start(self) -> None:
         """Reset to Start (spec section 5): SUT back to the start position
@@ -2678,9 +2696,18 @@ class MainWindow(QMainWindow):
             return
         self._apply_scenario_start()
         now = self._sim_elapsed_clock.now()
-        for state in self._airborne_emitter_state.values():
+        for marker_id, state in self._airborne_emitter_state.items():
             if not state.get("segments"):
                 continue
+            if state.get("pattern_kind_label"):
+                # A pattern re-runs from its start: close the run in
+                # progress in the pattern log, then open the new one.
+                for event in (("stopped",) if state.get("pattern_running") else ()) + ("started",):
+                    self._logger.log_pattern_event(
+                        time.time(), marker_id, self._marker_name(marker_id),
+                        state["pattern_kind_label"], state.get("pattern_dims_text"), event,
+                    )
+                state["pattern_running"] = True
             state.update(
                 path_start_time=now, route_index=0,
                 speed_kt=state.get("route_speed_kt", state["speed_kt"]),
@@ -2707,27 +2734,32 @@ class MainWindow(QMainWindow):
     def _on_stop_time_extend(self) -> None:
         self._scenario_info = replace(self._scenario_info, stop_utc=self._scenario_info.stop_utc + timedelta(hours=1))
         self._set_scenario_modified(True)
-        self._set_live_playing(True)
+        # Offline there is no FlightGear to resume, and the clocks must
+        # stay stopped (ruling 24).
+        if self._autopilot is not None:
+            self._set_live_playing(True)
 
     def _on_stop_time_keep_flying(self) -> None:
         self._stop_time_enabled = False
-        self._set_live_playing(True)
+        if self._autopilot is not None:
+            self._set_live_playing(True)
 
     def _on_fg_time_property(self, path: str, value: str) -> None:
-        """Polled /sim/time/gmt, /sim/freeze/master and /sim/speed-up. The
-        clock always adopts FlightGear's time (ScenarioClock ignores
-        differences within 2 s). Pause and speed replies arriving within
-        _TIME_CONTROL_SETTLE_SEC of a local change may predate it and are
-        ignored (ruling 23); otherwise a change made inside FlightGear
+        """Polled /sim/time/gmt, /sim/freeze/master and /sim/speed-up. Replies
+        arriving within _TIME_CONTROL_SETTLE_SEC of a local Play, Pause,
+        speed change or Reset may predate it and are ignored (ruling 23;
+        a stale GMT would drag the clock back after Reset). Otherwise the
+        clock adopts FlightGear's time (ScenarioClock ignores differences
+        within 2 s) and a pause or speed change made inside FlightGear
         (its P or a/A keys) is shown on the toolbar."""
         if self._scenario_info is None:
+            return
+        if time.monotonic() - self._last_local_time_control < _TIME_CONTROL_SETTLE_SEC:
             return
         if path == FG_GMT_PATH:
             fg_utc = parse_fg_gmt(value)
             if fg_utc is not None:
                 self._scenario_clock.sync_from_flightgear(fg_utc)
-            return
-        if time.monotonic() - self._last_local_time_control < _TIME_CONTROL_SETTLE_SEC:
             return
         if path == FULL_FREEZE_PATH:
             paused = value.strip().lower() in ("1", "true")
@@ -4162,7 +4194,7 @@ class MainWindow(QMainWindow):
             # it, since direct user input overrides automation immediately.
             # path_start_lat/lon/heading_deg is the fixed reference point
             # segments are flown relative to; path_start_time is the
-            # time.monotonic() timestamp elapsed time is measured from -
+            # _sim_elapsed_clock.now() reading elapsed time is measured from -
             # reset every time a route/pattern (re)starts.
             "segments": None,
             "path_start_lat": lat,

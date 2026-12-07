@@ -55,8 +55,8 @@ class ReplayPanel(QGroupBox):
         self._drive_fg_check.toggled.connect(self.drive_flightgear_toggled)
 
         hint = QLabel(
-            "Load a session here, then use the transport bar under the map "
-            "(Flight tab) to play/pause/seek/step through it."
+            "Load a session here, then use the animation toolbar at the top "
+            "of the window to play/reverse/seek/step through it."
         )
         hint.setWordWrap(True)
         hint.setObjectName("hoverReadout")

@@ -130,6 +130,13 @@ class AnimationToolbar(QToolBar):
         self._playing = playing
         self._play_pause_action.setIcon(icon("pause" if playing else "play"))
         self._play_pause_action.setText("Pause" if playing else "Play")
+        self._apply_play_pause_tooltip()
+
+    def _apply_play_pause_tooltip(self) -> None:
+        """Tooltip follows the Play/Pause text, plus the connect hint while
+        the live controls are disabled."""
+        action = self._play_pause_action
+        action.setToolTip(action.text() if action.isEnabled() else f"{action.text()} - connect to FlightGear first")
 
     def set_speed_text(self, text: str) -> None:
         self._speed_label.setText(text)
