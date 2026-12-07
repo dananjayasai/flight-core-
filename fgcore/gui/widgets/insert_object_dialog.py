@@ -39,6 +39,7 @@ METHOD_AIRPORT = "airport"
 METHOD_DEFAULT = "default"
 DEFAULT_AIRBORNE_ALTITUDE_FT = 3000.0
 PHASE_0B_TOOLTIP = "Coming in the next update (Phase 0b)"
+_ALTITUDE_TOOLTIP = "Altitude the aircraft starts at"
 
 # (kind, label, icon name), in list order. The label is also the base of
 # new object names ("Facility 1").
@@ -201,6 +202,7 @@ class InsertObjectDialog(QDialog):
         self._altitude_spin.setSingleStep(500.0)
         self._altitude_spin.setSuffix(" ft")
         self._altitude_spin.setValue(DEFAULT_AIRBORNE_ALTITUDE_FT)
+        self._altitude_spin.setToolTip(_ALTITUDE_TOOLTIP)
         altitude_form = QFormLayout()
         altitude_form.addRow("Altitude (aircraft):", self._altitude_spin)
 
@@ -213,7 +215,8 @@ class InsertObjectDialog(QDialog):
         columns.addWidget(self._kind_list, stretch=1)
         columns.addLayout(right, stretch=1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Insert")
+        self._insert_button = buttons.button(QDialogButtonBox.Ok)
+        self._insert_button.setText("Insert")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -240,7 +243,8 @@ class InsertObjectDialog(QDialog):
 
     def selected_kind(self) -> MarkerKind | None:
         """The object type of the list's current row, or None when the
-        current row is a section header or nothing is current."""
+        current row is a section header (the arrow keys and a click can
+        land on one) or nothing is current."""
         item = self._kind_list.currentItem()
         data = item.data(Qt.UserRole) if item is not None else None
         return data if isinstance(data, MarkerKind) else None
@@ -280,9 +284,16 @@ class InsertObjectDialog(QDialog):
     # -- reactions -------------------------------------------------------------
 
     def _on_kind_changed(self, current, _previous) -> None:
-        """Offers only the methods that fit this type, falling back to its
-        first method, and enables Altitude for aircraft only."""
+        """Runs whenever the list's current row changes. On a section
+        header (no object type) it disables Insert, with a tooltip saying
+        why, and leaves the methods as they were. On an object type it
+        enables Insert, enables only the methods that fit this type
+        (falling back to its first method if the checked one doesn't fit),
+        and enables Altitude for aircraft only; every disabled control's
+        tooltip says why it is disabled."""
         kind = self.selected_kind()
+        self._insert_button.setEnabled(kind is not None)
+        self._insert_button.setToolTip("" if kind is not None else "Insert - choose an object type first")
         if kind is None:
             return
         allowed = methods_for_kind(kind)
@@ -292,7 +303,9 @@ class InsertObjectDialog(QDialog):
             button.setToolTip(_METHOD_DESCRIPTIONS[key] if enabled else f"Not available for {KIND_LABELS[kind]}")
         if self.method() not in allowed:
             self.set_method(allowed[0])
-        self._altitude_spin.setEnabled(kind is MarkerKind.EMITTER_AIRBORNE)
+        is_aircraft = kind is MarkerKind.EMITTER_AIRBORNE
+        self._altitude_spin.setEnabled(is_aircraft)
+        self._altitude_spin.setToolTip(_ALTITUDE_TOOLTIP if is_aircraft else f"{_ALTITUDE_TOOLTIP} - aircraft only")
 
     def _on_method_toggled(self, checked: bool) -> None:
         """Connected to every method radio button's toggled signal. On the
@@ -311,11 +324,14 @@ class InsertObjectDialog(QDialog):
             self.accept()
 
     def accept(self) -> None:
-        """Insert (and a double-click on a type). For From Airport
-        Database it shows "Choose an airport from the list." under the
-        airport box and keeps the dialog open until the text matches an
-        airport; otherwise it clears that message and closes the dialog
-        with Accepted."""
+        """Insert (and a double-click on a type). Does nothing while a
+        section header is current, so the caller never gets an Accepted
+        dialog without an object type. For From Airport Database it shows
+        "Choose an airport from the list." under the airport box and keeps
+        the dialog open until the text matches an airport; otherwise it
+        clears that message and closes the dialog with Accepted."""
+        if self.selected_kind() is None:
+            return
         if self.method() == METHOD_AIRPORT and self.airport() is None:
             set_field_error(self._airport_combo, self._airport_error, "Choose an airport from the list.")
             return
