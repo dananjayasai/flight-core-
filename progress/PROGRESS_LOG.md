@@ -7,6 +7,116 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-06/07 (session 109) - STK-style workspace (Phase 0a)
+
+Branch `feature/stk-workspace` (from master `e013599b`, tip `1593e6b3` at the time of writing), built task by task with a review after each. Not merged yet.
+
+**User asks (verbatim):** "yes do everything with more updated UI make it clean without bugs check for any bugs and fix bugs and make a clean working UI aswell", "and go ahead with our plan aswell", "see more detailed options for emitters and transmitters aswell".
+
+**What was built:**
+- Task 1 `d03fd0b8`: AzElMask horizon profile, so targets below the antenna and in front of far ridges are visible.
+- Task 2 `12590606`: MainWindow takes `db_path` so tests never write the real database; FG_HOME problem check.
+- Task 3 `28328d25`: telnet booleans sent as true/false, placed-slot reuse and validation, slot-query warning, unused reset removed.
+- Task 4 `73c83972`, fixed in `10a74bff`: scenario metadata (period, start position) in an optional `meta` object, recent-scenarios list.
+- Task 5 `ffd61af2`: scenario clock and sim-elapsed clock; speed, pause, UTC and runway-start commands; telnet `run`.
+- Task 6 `aea265f2`, fixed in `17b3a494`: `theme.qss` (one font, 4 px radius) and FlightCore's own SVG icon set.
+- Task 7 `2af6e991`, fixed in `c105f56e`: New Scenario wizard with shared scenario and start-position forms and inline validation.
+- Task 8 `14ec4374`, fixed in `008f9988` and `e374f140`: Welcome window and scenario lifecycle (new, open, recent, save, save as, close, Quick Fly).
+- Task 9 `e198c407`, fixed in `9846e974`: the workspace shell (map and FlightGear tiles, docks, menus, toolbar, status bar, layouts).
+- Task 10 `4de2ddc3`, fixed in `dd36fcf5`: Object Browser tree with groups, sensor rows, context menu, shared selection with the map, Edit menu.
+- Task 11 `c0f01bd8`: EmitterForm groups emitter fields STK-style; Add Emitter built from it.
+- Task 12a `838cae03`: non-modal Properties windows; emitter pages and the map-point page.
+- Task 12b `ee57c098`: Scenario Properties (Basic, Environment, Platform Library, FlightGear) and SUT Properties (Basic, Signature, Route).
+- Task 13 `81044cc6`, fixed in `eb152871`: animation toolbar, FlightGear-synced scenario clock, stop-time bar, airborne paths follow pause and speed.
+- Task 14 `5df95be4`, fixed in `6b12563a`: Timeline dock with live red and amber detection bars, zoom, replay rows, click to seek.
+- Task 15 `01b6842c`: Insert Object dialog, Insert menu and toolbar entry; new objects are selected.
+- Task 16 `66860ace`..`1593e6b3` (14 commits): whole-workspace bug sweep, see below.
+- Task 17: this entry, `progress/HOW_TO_USE.md` rewritten for the new workspace, and the live checklist `docs/superpowers/plans/2026-12-06-stk-style-workspace-live-checklist.md`.
+
+**Rulings** (plan rulings 1-29, then controller rulings):
+1. The stylesheet is renamed `style.qss` to `theme.qss`, as the spec names it.
+2. An FG_HOME problem is: missing, not a folder, under the temp folder, or a folder with neither a `Nasal` folder nor `fgfs.log`.
+3. A no-terrain `AzElMask` uses a sea-level smooth earth, like `check_access_straight_line`.
+4. Runway start uses an airport from our list plus an optional runway; FlightGear places it with `/sim/presets/*` and `run reposition`; no automatic fallback, the user can use Move SUT Here....
+5. Connection settings (host and ports) are not saved between runs.
+6. `PlatformProfileStore.reset` and `database.delete_model_assignment` are deleted as unused.
+7. The Emitters panel is a dock, hidden by default; its Airborne Emitter Setup moves to Scenario Properties > FlightGear.
+8. Numeric readouts keep a monospace face (Cascadia Mono, falling back to Consolas); UI text is Segoe UI.
+9. Airborne emitters follow the scenario clock (a sim-elapsed clock that stops while paused).
+10. Live-only checks go on the live checklist; if 8x is unstable it is dropped from `SPEED_STEPS`.
+11. Replay Timeline rows say "not recorded" because `emitter_samples` has no detection columns.
+12. Scenario metadata is an optional top-level `meta` object in schema-1 files; old files still load.
+13. The map toolbar's Save/Load buttons are removed (the File menu owns them); the right-click "Start Scenario Here" becomes "Move SUT Here...", always enabled.
+14. Clicking a marker selects it; clicking empty map keeps the selection.
+15. The map tile keeps its scenario options tree (drag/arm palette); only its private stylesheet goes.
+16. The SUT gets a single "Route" row in the Object Browser that opens SUT Properties > Route.
+17. An airborne emitter's position is read-only on its Basic page (its route or pattern drives it).
+18. Every window uses `QDialogButtonBox`, so the button order is the same everywhere (OK, Cancel, Apply on Windows).
+19. Map points get a one-page window: name editable, position read-only.
+20. Rename on an object whose Properties window is open raises that window on its Basic page.
+21. Closing a Properties window with X acts as Cancel.
+22. Scenario and SUT Properties each build their result from the current scenario info at Apply time, so one never undoes the other.
+23. Pause and speed poll replies are ignored for 1.5 s after a command (the stale-read race).
+24. Play, Pause, Faster, Slower and Reset need FlightGear connected; replay controls don't.
+25. "Keep flying" lasts until reset or reopen and is not saved; "Extend by 1 hour" is saved.
+26. Timeline red = radar Pd or EOIR at 0.5 or better; amber = the SUT's RWR; stale telemetry, disconnect or Replay close open bars.
+27. A new waypoint or destination is selected but opens no Properties; a waypoint keeps its altitude/speed prompt and has no Insert Default.
+28. Destination offers only From Airport Database (FlightGear's route manager takes an airport).
+29. Inserted objects are named type plus lowest unused number ("Facility 1"); right-click-added objects are selected too.
+- Controller: the telnet client rejects control characters in any path, value or command, and scenario airport/runway text is format-checked (security fix, below).
+- Controller: only emitters mark a scenario modified; waypoints, destinations and map points aren't saved, so they don't.
+- Controller: `_sim_speed` always stays one of 1x/2x/4x/8x (nearest step to FlightGear's rate) while the label and clocks show the real rate.
+- Controller: Environment > Time of Day keeps the scenario clock's date and changes only the hour (to be implemented in the final fix wave).
+- Controller: Properties windows widen on first show to their widest page, capped at the screen; Platform Library errors show under each field plus a one-line summary.
+- Controller: Task 9 and Task 13 verify scripts were corrected where the brief's own test contradicted its code (plan test defects, code unchanged).
+
+**Bugs found and fixed:**
+- SECURITY: telnet CRLF injection: a crafted scenario file could put commands into FlightGear through `airport_icao`/`runway`; the telnet client now rejects control characters and the scenario loader checks both fields (`008f9988`).
+- A rejected telnet value escaped the command worker loop; now reported in the status bar (`e374f140`).
+- Runway start with no airport sent an empty reposition command (`008f9988`).
+- Airborne-emitter edits and background changes never set the modified flag, so they could be lost silently (`008f9988`).
+- A failed partial scenario load left a hidden scenario pointing at the original file, and closing the Welcome window ignored a refused close (orphan fgfs.exe risk) (`008f9988`).
+- A recent-scenario click could open twice (`008f9988`, `e374f140`).
+- Scenario file with bad meta numbers or a non-list recent value could crash the loader (`10a74bff`).
+- An airport ICAO not in the list was dropped on Apply; a typed ICAO did not refill the airborne point; the default name was not unique (`c105f56e`).
+- Floating docks stayed up while the main window was hidden (`9846e974`).
+- Keyboard focus was never handed back to the embedded FlightGear after a click (`9846e974`).
+- A FlightGear-side speed (a/A keys) put the speed outside the step list, so the next connect raised and skipped the rest of connecting (`eb152871`).
+- Disconnect left both clocks running with Pause disabled (`eb152871`).
+- Stale selection after scenario close or load left Edit actions enabled (`dd36fcf5`).
+- The Timeline rebuilt and repainted four times a second even when nothing changed (`6b12563a`).
+- Insert Object could insert with a section header current; Insert from the airport database with no airport raised; the armed-insert flag could go stale (`f1d69d60`, `624bc7da`, `3442691b`).
+- Stale "tab" and CollapsibleSection comments and tooltips, and the unused CollapsibleSection widget (`207a0a2f`, `73470ffa`).
+- Route Manager used message boxes for field errors and a 926 px row on a 530 px page (`8c05d8ff`).
+- Environment, Platform Library and FlightGear pages scrolled sideways in Properties (`7004ad45`).
+- Greyed-out controls gave no reason; they now say why in their tooltip (`bebbff11`).
+- Platform Library showed a bad model path only in a list above the grid (`887d8f97`, `4fcc2f51`).
+- Object Browser kept one right-click menu per click (`783b21ea`).
+- Left as it is: `flightgear_launcher.py` line 50 has a stale comment (the file has uncommitted edits in the main checkout); `set_full_freeze` and `bring_window_to_front` are dead code (for the final review); Tools > Platform Library / FlightGear Settings do nothing with no scenario open (rare, only after a failed load).
+- Final whole-branch review: pending.
+
+**Not yet verified live** (all pending; the steps are in `docs/superpowers/plans/2026-12-06-stk-style-workspace-live-checklist.md`):
+- [ ] Welcome -> New -> workspace: aircraft placed on the runway by FlightGear, paused, clock at the start time.
+- [ ] Clock follows FlightGear within 2 s of Play.
+- [ ] Pause freezes FlightGear, the clock and airborne emitters; `/sim/freeze/clock` reads true.
+- [ ] Speed 2x / 4x / 8x match `/sim/speed-up`; 8x stays stable (else drop it from `SPEED_STEPS`).
+- [ ] FlightGear's own P and a/A keys show on the toolbar within about a second.
+- [ ] FlightGear speed keys: pressing `a` past 8x shows the real rate (for example "16x") and Faster/Slower step from 8x.
+- [ ] Insert a Facility by map click: "Facility 1" in the map and Object Browser, Properties open, ground radar model in FlightGear.
+- [ ] Timeline bars grow red and amber while flying and stop while paused.
+- [ ] Stop time: FlightGear pauses, the bar appears, Extend by 1 hour and Keep flying both resume.
+- [ ] Reset to Start puts everything back and empties the Timeline.
+- [ ] FlightGear tile resizing: the picture fills its tile in every layout and nothing draws over it.
+- [ ] Quick Fly unpauses at once with no stop time.
+- [ ] An old saved scenario opens.
+- [ ] Replay: toolbar switches, "not recorded" rows, Timeline click seeks, Exit Replay returns to live.
+- [ ] FlightGear keyboard focus: click into the 3D tile and fly with the keyboard (WM_PARENTNOTIFY fix, Task 9).
+- [ ] Properties window size: Scenario Properties opens wide enough for its widest page (about 1250 px for the Platform Library), never wider than the screen; Environment, Platform Library, FlightGear and SUT Route pages look right.
+- [ ] Route Manager layout: groups stacked in SUT Properties > Route, input errors under the field.
+- [ ] Disabled-control tooltips: a greyed-out Play (disconnected) or Launch (FlightGear running) says why.
+
+---
+
 ## 2026-12-06 (session 108, continued) - Platform Profiles merged; FG_HOME pointing at a temp folder found during the live check; STK 11 feature-parity survey
 
 **Merged:** `feature/platform-profiles` fast-forwarded into `master` (tip `a2229f56`). Compile/import smoke check plus the `.ac` asset and script-render checks passed on the merged tree. The worktree `.claude/worktrees/platform-profiles` and its branch were left in place.

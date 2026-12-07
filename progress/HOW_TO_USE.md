@@ -1,31 +1,31 @@
 # FlightCore - How to Use
 
-Everything the app actually does, screen by screen. For getting it
+Everything the app actually does, window by window. For getting it
 installed in the first place, see `INSTALL.md`.
 
 ---
 
 ## Connecting
 
-1. Launch FlightCore (`python main.py`). It opens the **Scenario Setup**
-   window first (see "Startup: the Scenario Setup window" below), which
-   launches FlightGear for you automatically if fgfs.exe/FG_ROOT are
-   already set (Flight tab's FlightGear launch section - set them there
-   once; they're remembered). If they aren't set yet, or you'd rather
-   start FlightGear yourself, use `.\scripts\Launch-FlightGear-India.ps1`
-   (starts you over India with real scenery downloading and every flag
-   FlightCore needs already set) or your own setup with the flags from
-   `README.md`'s "Launching FlightGear" section.
-2. Pick **Live Mode** or **Simulation Mode** (then **Start Scenario**) in
-   the setup window. The main window opens and **connects automatically**
-   using the top bar's Host/Telemetry UDP port/Telnet port (defaults -
-   `127.0.0.1`, `5500`, `5501` - match the auto-launch,
-   `Launch-FlightGear-India.ps1` and the README flags out of the box), no
-   Connect click needed. If you change those fields, use
-   **Disconnect**/**Connect** in the top bar to reconnect with the new
-   values.
+1. Launch FlightCore (`python main.py`). It opens the **Welcome** window
+   first (see "Startup: the Welcome window" below), which launches
+   FlightGear for you automatically if fgfs.exe/FG_ROOT are already set
+   (Scenario Properties > FlightGear - set them there once; they're
+   remembered). If they aren't set yet, or you'd rather start FlightGear
+   yourself, use `.\scripts\Launch-FlightGear-India.ps1` (starts you over
+   India with real scenery downloading and every flag FlightCore needs
+   already set) or your own setup with the flags from `README.md`'s
+   "Launching FlightGear" section.
+2. Create or open a scenario (or Quick Fly) in the Welcome window. The
+   workspace opens and **connects automatically** using the Host/Telemetry
+   UDP port/Telnet port from **Tools > Connection Settings...** (defaults
+   `127.0.0.1`, `5500`, `5501` - they match the auto-launch,
+   `Launch-FlightGear-India.ps1` and the README flags out of the box).
+   Those three values are not saved between runs. **Connect** and
+   **Disconnect** are the button on the right of the status bar - use it to
+   reconnect after changing them.
 3. Live Telemetry should start updating within a second or two. If
-   nothing happens: check the **Console** section (System tab) for the
+   nothing happens: check the **Console** dock (Tools > Console) for the
    actual error, and confirm the sim isn't paused.
 
 Click **Disconnect** to cleanly close both the telemetry and telnet
@@ -40,148 +40,50 @@ Logging/Replay history is untouched, only the map's own markers reset. If
 you want a map layout to persist across restarts, there isn't a way to do
 that right now - it's an intentional trade for always starting clean.
 
-## Startup: the Scenario Setup window
+## Startup: the Welcome window
 
-FlightCore opens on a separate **FlightCore - Scenario Setup** window
-instead of going straight to the main window. It starts on two big **Live
-Mode**/**Simulation Mode** tile buttons (session 105 - each with a short
-description of what it does, like a login screen's "pick one" choice), an
-**Aircraft** picker and **Show FlightGear** button right below them, a
-status line, and a **Start Scenario** button at the bottom. The map (with
-the scenario options tree above it - see below) only appears in the
-middle once Simulation Mode's **Scenario Plan** has been confirmed - see
-below.
+FlightCore opens on a **Welcome** window instead of the workspace. It
+checks whether FlightGear is already running, starts it if not, and offers
+these buttons:
 
-- **Aircraft** (session 105): picks the aircraft FlightGear launches as,
-  right here during setup - the same selection the Flight tab's own
-  combo makes, mirrored into this window so you don't need to show the
-  Flight tab first. Changing it here changes the real, persisted setting
-  immediately, same as changing it on the Flight tab would.
-- Picking **Simulation Mode** and confirming the Scenario Plan hides the
-  two big tile buttons (session 105 - they'd otherwise just sit above the
-  builder, already decided) and shows a small **⌂ Home** button next to
-  Aircraft/Show FlightGear instead. **Home** goes back to the tile
-  choice without leaving this window or losing anything already built -
-  the same "go back to selection" show_mode_selection also behind
-  **Scenario > Setup Window...** in the main window (see below), just
-  reachable without hand-off.
-- The main window's own connection bar (top of every tab, either mode)
-  has the same **⌂ Home** button too (session 107 - the setup window's
-  own Home button above only exists on its Simulation Mode builder
-  screen, which Live Mode never shows at all). Click it from **either**
-  Live or Simulation Mode to go straight back to the mode-selection
-  screen - the same action **Scenario > Setup Window...** already
-  triggers, just one click instead of a menu.
+- **Create a Scenario...** opens the New Scenario wizard: name,
+  description, folder, start and stop time (UTC), SUT aircraft, and the
+  start position - either **on a runway** at an airport (an optional runway
+  field; blank lets FlightGear pick the active runway) or **in the air** at
+  a point with altitude, speed and heading. Fields with a problem are
+  outlined in red with the reason underneath; the **Create** button saves
+  the scenario file and opens the workspace.
+- **Open a Scenario...** and the **Recent scenarios** list open saved
+  `.json` scenario files, including files saved before this update (their
+  emitters and SUT settings load; the period and start position take
+  defaults).
+- **Quick Fly (Live Mode)** starts an unsaved scenario and unpauses
+  FlightGear straight away, like the old Live Mode: no stop time, nothing to
+  set up, fly and add emitters as you go.
+- **How to Use FlightCore** opens this file. **Exit** quits.
 
 - **FlightGear starts on its own.** As soon as the window opens it
   checks whether FlightGear is **already running** (something answering
   on the telnet port, e.g. one you started with
   `Launch-FlightGear-India.ps1`). If so, it connects to that one instead
-  of starting a second copy. Otherwise it presses the Flight tab's own
-  **Launch** for you. It is the very same launch, so you get exactly the
-  Flight tab's settings: fgfs.exe, FG_ROOT, TerraSync folder, airport,
-  aircraft, custom aircraft folder, chase view, Auto Start Engine(s),
-  emitter feed. FlightGear starts airborne at the usual default
-  altitude/heading/speed.
+  of starting a second copy. Otherwise it launches FlightGear with the
+  settings from Scenario Properties > FlightGear (fgfs.exe, FG_ROOT,
+  TerraSync folder, airport, aircraft, chase view, Auto Start Engine(s),
+  emitter feed).
 - **Waiting for FlightGear to finish loading.** "FlightGear: Running"
   only means the program has started. FlightGear can take a minute or
   more to load before it can be controlled, so the status line says
   "waiting for it to finish loading..." until FlightGear actually
-  answers on its telnet port. Then FlightCore connects in the background
-  (the same connection the main window uses later, so there's no second
-  connect step) and **pauses the whole simulation**
-  (`/sim/freeze/master`), so the aircraft sits still in the air while you
-  set things up. The status line then reads "FlightGear is ready and
-  paused - pick a mode to continue." Once Simulation Mode's Scenario Plan
-  is confirmed, you can place things on the map for as long as this
-  window stays open.
-  - If fgfs.exe/FG_ROOT aren't set yet, FlightGear doesn't start, or it
-    stops while loading, the status line says so. The window stays fully
-    usable: you can still build a scenario and launch FlightGear later
-    from the Flight tab.
-  - If FlightGear hasn't answered after 2 minutes, FlightCore stops
-    waiting and says so. Start Scenario (or Live Mode) still tries to
-    connect once more when you click it. (Session 105: that connect now
-    retries a few times a half-second apart before giving up for real -
-    FlightGear's telnet server only accepts one client at a time, and the
-    very first attempt right after the readiness check above can lose a
-    short race for that slot even though FlightGear is fully healthy.
-    Before this fix, losing that race broke the connection for the rest
-    of the session with no recovery short of a manual Disconnect/Connect
-    once the main window was open.)
-  - FlightGear's render window is searched for up to 2 minutes after it
-    starts (session 105 - was 90s, too short for the same slow first-load
-    case the 2-minute telnet wait above already allows for) before
-    embedding gives up. Until it's found (or the search gives up),
-    FlightGear's own window stays a separate window during setup. It
-    moves into the main window's Flight tab when the main window opens.
-    **Show FlightGear** (session 103) brings that separate window to the
-    front on demand, so you can glance at the paused aircraft without
-    alt-tabbing. It's a no-op once FlightGear is already embedded in the
-    main window (nothing left to bring forward) or before FlightGear is
-    ready yet - the status line explains which.
-- **Live Mode**: un-pauses FlightGear and goes straight to the main
-  window, connected. Nothing to set up - fly manually or via the
-  autopilot and add emitters as you go. If FlightGear is still loading
-  when you pick Live Mode, the main window connects by itself as soon as
-  FlightGear answers (and doesn't pause it).
-- **Simulation Mode**: first asks a quick **Scenario Plan** (session
-  103) - how many of each emitter type (Static, Airborne, Marine, Ship)
-  this scenario will use. **Add Row**/**Remove Row**, then **OK** to
-  continue, or **Cancel** to re-select Live Mode without leaving this
-  window (the map never appears). This is a planning aid only - it's never enforced. Placing
-  more, fewer, or a type that was never planned always works fine; a
-  small **Scenario Plan** line above the map counts *up* toward each
-  planned total as you place one (e.g. "Static Emitter 1/2 placed"),
-  purely for reference. An **Edit Plan** button next to that line
-  (session 105) reopens the same dialog, pre-filled with the current
-  numbers, so you can raise or lower the plan any time afterward - it's
-  no longer locked in once confirmed. Already-placed counts are kept
-  either way; only the target numbers change.
-- Once the plan is confirmed, the map and scenario options tree appear
-  and the setup window stays open so you can build the scenario - place
-  emitters, waypoints and patterns with the scenario options tree
-  (below), the right-click menu, or **Load Scenario...**. This is the
-  main window's own map, borrowed into the setup window, so everything
-  you place here is already live on the main window's map afterward -
-  nothing gets copied or lost. Any airborne emitters placed here are
-  pushed to FlightGear as soon as the connection comes up. The **(Fly
-  SUT)** pattern entries need that connection (they fly your own
-  aircraft), so they only work once the status line says FlightGear is
-  ready. Before that they're refused, and the "Connect to FlightGear
-  first" message goes to the still-hidden main window, so nothing on
-  screen tells you. Note that **Start Scenario** still moves your
-  aircraft to the map's center afterwards, so a (Fly SUT) pattern
-  started during setup gets interrupted by that move. It's usually
-  simpler to start (Fly SUT) patterns from the main window after Start
-  Scenario.
-- **Start Scenario** (Simulation Mode only - greyed out while **Live
-  Mode** is selected, while the Scenario Plan hasn't been confirmed yet,
-  and while FlightGear is still loading): moves the aircraft to wherever
-  the map is currently **centered** (pan the map there first), at the
-  default start altitude/heading/speed, un-pauses FlightGear, and opens
-  the main window - connected, with everything you placed already on its
-  map. If FlightGear isn't available (not set up, didn't start, or gave
-  up waiting), it's enabled as soon as the Scenario Plan is confirmed, so
-  you can still build and start a scenario without it.
-- **Scenario > Setup Window...** (main window menu bar, available in
-  **either** mode as of session 103): "go back to selection" - reopens
-  the setup window showing the Live/Simulation choice again (not
-  whatever builder stage was last visible), and pauses FlightGear again
-  while it's open. Anything already built in Simulation Mode is kept -
-  picking Simulation Mode again immediately shows the same map/items,
-  nothing is lost. Clicking **Start Scenario** again repositions the
-  aircraft to the map's center again and un-pauses; closing the setup
-  window with its title-bar X instead just un-pauses and returns you to
-  the main window without moving the aircraft.
-- Closing the setup window with its title-bar X **before** picking a
-  mode quits FlightCore and stops the FlightGear it launched (a
-  FlightGear you started yourself is left running).
-
-After either mode, the main map is docked in the main window's Flight
-tab by default (its **Pop Out** button sends it to its own window, and
-the Flight tab's **Map** button brings the map view back if another
-view is showing).
+  answers on its telnet port. After 2 minutes FlightCore stops waiting and
+  says so; the buttons still work and connect again when used.
+- If fgfs.exe/FG_ROOT aren't set yet, FlightGear doesn't start, or it
+  stops while loading, the status line says so and the window stays usable.
+- If the saved FG_HOME folder looks wrong (missing, not a folder, or inside
+  the temp folder), a banner offers **Use the default folder** or
+  **Dismiss**.
+- Closing the Welcome window with its title-bar X quits FlightCore and
+  stops the FlightGear it launched (a FlightGear you started yourself is
+  left running).
 
 ### The scenario options tree
 
@@ -241,65 +143,181 @@ What each entry does once armed and the map is clicked:
   dialog. The run starts immediately from A to B at the default pattern
   altitude/speed (3000 ft, 80 kt) and is flown once, not repeated.
 
-### Simulation Mode's "Start Scenario Here" right-click
+### Move SUT Here... (map right-click)
 
-In Simulation Mode the main window's map also offers right-click
-**Start Scenario Here** (not offered in Live Mode) to set the
-SUT's starting altitude/heading/speed and teleport it there instantly -
-no takeoff, no taxiing, no manual positioning first. This is the exact
-same teleport mechanism the existing "Fly Pattern Here > Main Aircraft
-(SUT)" submenu's own "Teleport aircraft to start" checkbox already
-uses - it still needs FlightGear connected (this app has no flight
-physics of its own), it just skips the manual takeoff/positioning step
-before a scenario begins. Works for any kind of scenario afterward -
-add emitters, start a pattern, or just fly manually from that point.
+The map's right-click menu offers **Move SUT Here...** first, always (it
+isn't tied to any mode any more). It sets the SUT's altitude/heading/speed
+and teleports it there instantly - no takeoff, no taxiing, no manual
+positioning first. This is the same teleport mechanism the "Fly Pattern
+Here > Main Aircraft (SUT)" submenu's "Teleport aircraft to start" checkbox
+uses - it still needs FlightGear connected (this app has no flight physics
+of its own). Works for any kind of scenario afterward: add emitters, start a
+pattern, or just fly manually from that point. It is also the fallback when
+a runway start can't be placed: the status bar shows FlightGear's reply,
+and this menu entry puts the SUT where you want it.
 
-**Object Browser window** (session 98): opens alongside Map and RWR
-Scope (same dock/float mechanism - "Dock to Main Window"/"Pop Out", a
-"Reopen Object Browser Window" button if you lose track of it) - a live
-tree of everything currently placed: the SUT's own live position first,
-then one group per kind actually present (Airborne/Static/Marine/Ship
-Emitters, Waypoints, Destinations, Airports), each labeled with how many
-there are. Unlike "Start Scenario Here" above, this is available in
-**both** Live Mode and Simulation Mode - it's just "what's out there
-right now," useful regardless of mode. Double-click an airborne emitter
-to open its control dialog, same as double-clicking its row in the
-Emitters/Patterns tabs. Still read-only itself - dragging a marker
-within the tree to move it isn't built.
+## The workspace
 
-Still to come in later sessions (not built yet): a visual/color redesign
-for a more professional look.
+Once a scenario is open, the main window looks like STK's: a menu bar, two
+toolbars, an Object Browser on the left, the 2D map and FlightGear side by
+side in the middle, a Timeline along the bottom and a status bar.
 
-## Five tabs, not one long screen
+**Menu bar**
+- **File**: New Scenario... (Ctrl+N), Open Scenario... (Ctrl+O), Open Recent,
+  Save (Ctrl+S), Save As... (Ctrl+Shift+S), Close Scenario, Open Recorded
+  Flight (Replay)..., Exit.
+- **Edit**: Rename... (F2), Delete (Del), Properties... (Alt+Enter) for the
+  object selected in the Object Browser or on the map.
+- **View**: one entry per dock (below), and **Layout**.
+- **Insert**: Insert Object... (Ctrl+I) and one entry per object type.
+- **Scenario**: Scenario Properties..., SUT Properties..., Reset to Start.
+- **Analysis**: Coverage Figures of Merit, Chains (both open the Emitters
+  dock), Flight Log Sessions..., Export PDW...
+- **Tools**: Connection Settings..., FlightGear Settings..., Install Emitter
+  Control Script, Platform Library..., Stop FlightGear, Property Tree,
+  Console.
+- **Window**: Reset Layout.
+- **Help**: How to Use FlightCore, About FlightCore.
 
-- **Flight** - FlightGear status plus the full 2D map (or FlightGear's own
-  embedded 3D view, toggled). This is where you fly, and where you'd watch
-  a session replay play out.
-- **Aircraft (SUT)** - everything about the main aircraft: FlightGear
-  launch controls, Telemetry, Autopilot, Navigation, Route Manager - each
-  its own collapsible section (Telemetry/Autopilot/Navigation start
-  expanded, Route Manager starts collapsed).
-- **Emitters** - Emitters and Patterns sections (see below).
-- **Fuel & Weather** - unlimited fuel + one-click refuel, and manual
-  weather controls (wind/visibility/temperature/pressure/turbulence/cloud
-  layers) plus two one-click presets.
-- **System** - Property Tree, Data Logging, Console - lower-level/
-  diagnostic tools, reached for occasionally rather than while actively
-  flying (all start collapsed). (Replay moved to the Flight tab in session
-  28 - see below - it's no longer here.)
+**Toolbars**: the first holds New, Open, Save and Insert Object; the second
+is the animation toolbar (see "Animation toolbar and scenario time").
 
-## Look & feel (session 53)
+**Object Browser** (left): the tree of everything in the scenario - see
+"Object Browser and Properties windows".
 
-The whole app runs on a single "Night Glass Cockpit" theme now: a deep
-navy background, a cyan accent for the active tab/primary actions/focus
-states, and teal for section titles and secondary readouts. Every numeric
-telemetry/autopilot readout is set in a monospace font so digits don't
-jitter or shift width as values change. Clicking a collapsible section
-header (Route Manager, Patterns, System's tools, etc.) now animates
-open/closed instead of snapping instantly - purely cosmetic, doesn't
-change what any section does.
+**The 2D map and the FlightGear 3D view** sit side by side. Drag the
+splitter between them to resize. **View > Layout** switches between
+**2D + 3D side by side**, **2D map only** and **3D FlightGear only**. If
+FlightGear isn't running, its tile shows a **Launch FlightGear** button.
 
-## The Flight tab
+**Docks**: Telemetry, Autopilot, Navigation, Patterns, Emitters, RWR Scope
+and Property Tree on the right, Data Logging, Replay and Console at the
+bottom. They are hidden until you tick them in **View**; each can be docked,
+tabbed or floated. The Timeline dock is open by default.
+
+**Status bar**: transient messages on the left; on the right, the scenario
+name, FlightGear's process state, the connection state, the
+**Connect**/**Disconnect** button and the **Screenshot** button.
+
+**Window > Reset Layout** puts every dock, toolbar and the layout back to the
+default. The window layout (sizes, docks, and the 2D/3D layout) is remembered
+between runs.
+
+## Object Browser and Properties windows
+
+**The tree.** Top row: the scenario. Under it the **SUT** (your aircraft),
+which has a **Route** row (it opens SUT Properties > Route), then the
+groups **Aircraft**, **Facilities**, **Ships**, **Marine craft** and
+**Map points** (waypoints, destinations, airports). Each emitter has a
+**Radar** and an **EOIR** sensor child row. Each row shows the same icon its
+marker has on the map.
+
+**Selection is shared with the map**: click a row and the marker is
+highlighted on the map; click a marker on the map and its row is selected.
+Clicking empty map keeps the current selection (every pan starts with a
+click on empty map).
+
+**Right-click** a row for **Properties...**, **Rename...**, **Delete**,
+**Zoom To** and (for aircraft) **Follow in 3D**. Shortcuts: **F2** renames,
+**Del** deletes, **Alt+Enter** opens Properties (also under the Edit menu).
+
+**Properties windows** don't block the rest of the app: you can keep flying,
+move the map and open several at once. Each has a page tree on the left and
+the page on the right.
+- Emitter pages: **Basic**, **Radar** (with **Mode**, **Antenna**,
+  **Transmitter**, **Receiver** below it), **EOIR**, **Route/Pattern** (for
+  aircraft) and **3D Model**.
+- Scenario Properties (Scenario menu): **Basic**, **Environment**,
+  **Platform Library**, **FlightGear**.
+- SUT Properties (Scenario menu): **Basic**, **Signature**, **Route**.
+- Map points (waypoint, destination, airport) have a small name-only window.
+
+Buttons are **OK**, **Cancel** and **Apply**. Closing the window with its X
+acts as Cancel. A field with a problem is outlined and explained underneath,
+and Apply is greyed out (with a tooltip saying why) until something changes.
+A window opens wide enough for its widest page, never wider than the screen.
+
+## Insert Object
+
+**Insert > Insert Object...** (Ctrl+I, also on the toolbar) opens the Insert
+Object dialog; the other Insert entries open it with that type already
+chosen.
+
+- **Types:** Aircraft, Facility, Ship, Marine craft, Waypoint, Destination.
+  **Radar** and **EOIR Sensor** are listed but greyed out until the next
+  update (Phase 0b); an emitter's Radar and EOIR settings are edited on its
+  Properties pages meanwhile.
+- **Methods:** **Click on 2D Map** (click the map after Insert; Esc cancels),
+  **Define Properties** (type the position; Properties opens next),
+  **From Airport Database** (pick one of FlightCore's airports) and
+  **Insert Default** (the centre of the 2D map with the Platform Library's
+  defaults). Aircraft, Facility, Ship and Marine craft offer all four.
+  Waypoint offers the first three (no Insert Default). Destination offers
+  only From Airport Database, because FlightGear's route manager takes a
+  destination airport.
+- Aircraft also asks for a starting **Altitude**.
+- **Naming:** the type plus the lowest unused number: "Facility 1",
+  "Facility 2", and so on.
+- The new object is **selected** (on the map and in the Object Browser) and
+  its **Properties window opens**, except for Insert Default, waypoints and
+  destinations. A waypoint still asks for the altitude and speed to fly to it
+  and joins FlightGear's route; a destination is set on the route manager
+  (connect first).
+
+## Animation toolbar and scenario time
+
+- **Reset to Start** (also **Scenario > Reset to Start**): the aircraft goes
+  back to the start position, the clock to the scenario's start time,
+  airborne emitters to the starts of their routes, the Timeline empties, and
+  the scenario is paused.
+- **Play/Pause** and **Slower**/**Faster** (1x, 2x, 4x, 8x) need FlightGear
+  connected; while disconnected they are greyed out and their tooltip says
+  "connect to FlightGear first".
+- The **UTC clock** is FlightGear's own clock (/sim/time/gmt), so the toolbar
+  and FlightGear always agree.
+- Changes made inside FlightGear itself - its **P** key and its **a**/**A**
+  speed keys - show up on the toolbar within about a second. The speed label
+  shows FlightGear's real rate (for example "16x"); Faster/Slower step on from
+  the nearest of 1x/2x/4x/8x.
+- **Airborne emitters** stop when the scenario is paused and speed up with
+  the scenario, the same as FlightGear.
+- When the clock passes the scenario's stop time, FlightGear pauses and a bar
+  appears: **Scenario period ended at ...**. **Extend by 1 hour** moves the
+  stop time on (saved with the scenario); **Keep flying (no stop time)**
+  carries on until you reset or reopen the scenario.
+- **Replay:** when a recorded flight is loaded the same toolbar switches to
+  Replay: step back / step forward, **Play in reverse**, a slider to seek,
+  replay speed 0.5x-20x, and **Exit Replay** to return to live.
+
+## Timeline
+
+A dock along the bottom with one row per emitter on the scenario's time axis.
+- A **red** bar is a time when the emitter detects the SUT (radar detection
+  or EOIR at 50% or better).
+- An **amber** bar is a time when the SUT's RWR detects that emitter.
+- The bars **grow while the scenario plays** and stop while it is paused or
+  telemetry is stale.
+- A cyan cursor marks the current time.
+- The wheel scrolls, **Ctrl+wheel** zooms, and the **Zoom in**, **Zoom out**
+  and **Fit** buttons do the same.
+- **Reset to Start**, and opening or creating a scenario, clear it.
+- In **Replay** the rows say "not recorded" (a recording keeps positions, not
+  detections), and clicking the Timeline seeks the replay to that time.
+
+## Look & feel
+
+One theme file (`fgcore/gui/theme.qss`) styles the whole app, with a dark
+background and a cyan accent. Text is Segoe UI; live numbers (telemetry,
+readouts, the clock) are Cascadia Mono, falling back to Consolas. The icons
+are FlightCore's own. A field with a problem is outlined in red with the
+reason written underneath it, and a greyed-out control says why in its
+tooltip.
+
+## FlightGear and the map
+
+FlightGear's 3D view is the right-hand tile of the workspace (see "The
+workspace" and **View > Layout**). If FlightGear isn't running that tile has
+a **Launch FlightGear** button.
 
 ### FlightGear launch/stop
 
@@ -308,7 +326,7 @@ same as running it by hand, just one click instead of typing flags) with
 the same telemetry/telnet/TerraSync/airborne-start flags
 `Launch-FlightGear-India.ps1` uses.
 
-1. Set **fgfs.exe** and **FG_ROOT** (the data folder) via Browse - these
+1. Open **Scenario Properties > FlightGear** (or **Tools > FlightGear Settings...**) and set **fgfs.exe** and **FG_ROOT** (the data folder) via Browse - these
    persist across restarts, same as the Emitters section's FG_HOME field.
    **TerraSync scenery cache** is optional (created automatically if set).
 2. Set the **Airport** (ICAO, defaults to `VABB`).
@@ -339,119 +357,17 @@ now").
 The old `scripts\Launch-FlightGear-India.ps1` still works too, if you'd
 rather launch from a terminal.
 
-A second, compact **Launch FlightGear** / **Stop** bar sits right under
-the Flight tab's Map/FlightGear View/Replay area too, driving the exact
-same launcher - so starting FlightGear never requires a trip to the
-Aircraft (SUT) tab. Just above that bar is session Replay's own transport
-bar (see "Replay" below) - load a session via the **Replay** toggle button,
-then play/pause/scrub/step it right here without leaving the Flight tab.
-The transport bar stays visible and stays in control of playback no matter
-which of the three toggle buttons is currently selected - you can switch
-back to **Map** or **FlightGear View** while a replay is loaded or playing
-and it keeps running underneath.
-
-### Map / FlightGear View / Replay toggle
-
-Below the FlightGear launch controls, three buttons - **Map**,
-**FlightGear View**, and **Replay** (moved here from the System tab in
-session 28) - control the same screen area's FlightGear-view/Replay
-pane, plus (for **Map**) a standalone window for the 2D map (see "The
-map" below). **Map** switches to a placeholder page in the main window
-explaining this, and opens/raises that window if it was closed.
-**FlightGear View** is FlightGear's own live 3D view, embedded directly
-inside FlightCore's window (not a separate window) - it still can't be
-shown alongside anything else in that same pane, since Qt itself doesn't
-allow drawing anything on top of an embedded foreign window. **Replay**
-is the Replay setup panel (session picker, Load, Drive-FlightGear
-toggle, readout - see "Replay" below). Once FlightGear finishes loading
-after **Launch FlightGear**, the toggle switches to **FlightGear View**
-automatically. If FlightGear stops or crashes, that pane shows a
-placeholder ("FlightGear is not running...") instead of a dead/black
-area - switch back to **Map** any time, launching/stopping doesn't
-affect it.
-
-**Session 77: Map moved into its own standalone, top-level window**
-instead of sharing a fixed split with the (since-removed) 3D battlespace
-view - so it can be dragged to a second monitor, resized, or maximized
-on its own without affecting the main FlightCore window. It opens
-automatically when FlightCore launches and reopens automatically the
-moment you click **Map** if you closed it by hand - closing the Map
-window just hides it, it doesn't destroy the map state underneath, so
-nothing is lost by closing and reopening. If you close FlightCore's main
-window, the Map window closes with it.
-
-**Session 78 (first attempt, reverted): `QDockWidget`-based docking.**
-Tried making the floating windows `QDockWidget`s so dragging would dock
-them, forcing full window-frame flags the moment one floats. Confirmed
-broken the moment it was actually launched: the floating window filled
-the whole screen with no minimize, maximize, restore, or close controls
-at all - a `QDockWidget`'s floating state manages its own window flags
-internally and was overriding the forced ones. Reverted.
-
-**Session 78 (shipped): plain floating windows + a manual Dock/Pop Out
-button.** Each of the **Map** and **RWR Scope** windows is an ordinary
-top-level window again (like session 77, so minimize/maximize/
-restore/close all just work - nothing is fighting them this time), with
-a small header bar above the panel's own content holding one button:
-**"Dock to Main Window"**. Click it and that panel moves into a
-side-by-side area inside FlightCore's own window (switching to **Map**
-if you weren't already there) and its floating window closes; the
-button now reads **"Pop Out"** - click it again to send the panel back
-to its own independent, maximizable window. The panels dock/pop out
-completely independently - either combination is fine. This trades away
-drag-and-drop docking (which a real `QDockWidget` would give for free,
-but which is exactly what broke the window chrome above) for a single
-reliable button.
-
-**2026-10-01: both Map and RWR Scope now start DOCKED into the main
-FlightCore window by default**, not as separate floating windows - one
-single window on launch instead of several, with each panel's own
-**"Pop Out"** button still available any time you want to drag one to
-its own window/second monitor (click it again to bring it back).
-
-**2026-10-21: the popped-out windows now draw their own title bar**
-instead of relying on the OS's native one - a real, Qt-acknowledged
-limitation in how a Chromium-embedding top-level window handled its own
-window chrome on Windows turned out to affect the dock/pop-out mechanism
-more broadly, not something fixable by asking for different flags. Each
-pop-out window now has its own dark header bar with **–** (minimize) /
-**□** (maximize/restore) / **✕** (close) buttons - drag that bar to move
-the window, double-click it to maximize/restore, same as before. One
-difference from a native window: no drag-to-resize from the window's
-edges (maximize/restore still works) - not otherwise needed, so not
-added.
-
-**Session 43 fixes for two embedding glitches** (both Windows-only Win32
-interop issues in how FlightGear's foreign window is embedded, not
-FlightCore's own Qt UI):
-- **"Won't respond to keyboard/flight controls right after launch"** -
-  clicking into the embedded 3D view right when FlightGear first finishes
-  loading could fail to actually hand it the keyboard, needing a trip to
-  **Map** and back before it worked. Root Windows API restriction, not a
-  timing issue - fixed properly (`AttachThreadInput`) rather than papered
-  over; **please confirm this is actually gone the next time you launch**,
-  since it couldn't be verified pixel-for-pixel outside a live session.
-- **"Cursor vanishes and I have to wiggle it out"** - FlightGear's own
-  click-drag "look around" feature inside its 3D view hides the mouse
-  cursor and could leave it stuck invisible even after moving back out
-  into the rest of FlightCore's UI, until enough mouse movement
-  eventually broke it loose on its own. Switching away from **FlightGear
-  View** to either **Map** or **Replay** (or FlightGear stopping/
-  crashing) now force-restores the cursor and drops any stray mouse
-  capture automatically - **also worth confirming live**.
-
 ### Replay
 
 Plays back a previously logged session's recorded flight - on the map, and
 optionally inside FlightGear's own 3D view too. Read-only against the log
-database - loading or playing a replay never writes a telemetry row, so it
-can't corrupt or extend a real session's log. Moved fully onto this tab in
-session 28 (previously the setup half lived in the System tab); select the
-**Replay** toggle button above to reach it:
+database - loading or playing a replay never writes a telemetry row. Open
+**File > Open Recorded Flight (Replay)...** to show the **Replay** dock, pick
+the session there, and play it with the animation toolbar:
 
 - **Refresh** to list logged sessions (same list Data Logging uses), pick
   one, **Load** - draws its full recorded path on the map as a dashed
-  purple line, arms the transport bar under the map, and (session 28) also
+  purple line, switches the animation toolbar to Replay, and (session 28) also
   loads every emitter (static/airborne/marine/ship) that was present on the
   map during that session, not just the aircraft's own path.
 - **Drive FlightGear (ghost)**, checked by default: while connected, the
@@ -473,29 +389,18 @@ session 28 (previously the setup half lived in the System tab); select the
 - A session logged before this feature existed simply has no recorded
   emitters - it replays exactly as it always did, just the aircraft.
 
-**Under the map, regardless of which of the three toggle buttons is
-selected** - a compact transport bar (only live once a session is loaded):
-
-- A **scrub bar** at the top with the current/total time next to it - drag
-  it to jump to any point instantly, whether playing or paused.
-- Below that, the transport buttons: **⏮ restart**, **⏪ 10s** (step back),
-  **▶ Play / ⏸ Pause** (one button, swaps itself), **10s ⏩** (step
-  forward), **⏭** (jump to the end), **⏹ Stop** (removes the FlightGear
-  ghost(s) if it was showing any, and - session 70 - actually clears the
-  replayed route/SUT/emitters off the 2D map too, instead of just resetting
-  them to the start position and leaving them drawn there; previously they
-  stayed on the map indefinitely after Stop, which could get confused with
-  a live session's own markers), and a **Speed**
-  dropdown (0.5x-20x, changes how fast recorded time passes during Play -
-  a scrub or step always jumps immediately regardless of this setting).
-  Also shows which session is currently loaded.
+**The animation toolbar** is the transport (only live once a session is
+loaded): step back/forward, **Play in reverse**, **Play/Pause**, a slider to
+seek, a speed of 0.5x-20x (a seek or step always jumps immediately), and
+**Exit Replay**, which clears the replayed route/SUT/emitters off the 2D map
+and the FlightGear ghost(s) and returns to live.
 
 ### The map
 
 - **Scenario options tree** (directly above the map, in both modes):
   drag or click-to-arm Emitters, Waypoints and Patterns
   onto the map - see "The scenario options tree" under "Startup: the
-  Scenario Setup window" near the top of this file.
+  Welcome window" near the top of this file.
 - **Compass** (session 89): a small "N"/"E" indicator in the map's
   top-left corner, always on - the map never rotates (only aircraft/
   emitter icons spin to show heading), so this is a fixed reference, not
@@ -672,7 +577,7 @@ selected** - a compact transport bar (only live once a session is loaded):
     points) or **Cancel Route**; **Escape** also cancels at any time.
     No dialog step - like Straight-Line Run, it flies the route once
     (not repeated) at the same default pattern altitude/speed. Works
-    the same way in both Live Mode and Simulation Mode. Panning while
+    the same way in every scenario. Panning while
     building a route only works via the scroll wheel (zoom) - a
     click-drag adds a point instead of panning the view, so reposition
     the map by zooming or finish/cancel first if you need to pan.
@@ -781,7 +686,10 @@ Manager's airport search/add is still the only way to add one to a
 route, though - the map's own airport labels are read-only reference
 data, not something you place or remove.)
 
-## Aircraft (SUT) tab
+## Live panels
+
+**Telemetry**, **Autopilot** and **Navigation** are docks, opened from **View**.
+The **Route Manager** is **Scenario > SUT Properties... > Route**.
 
 ### Telemetry
 
@@ -902,7 +810,12 @@ under `/autopilot/route-manager/...`.
   confirmed reliable - the full multi-waypoint table needs re-verifying
   against a live FlightGear session).
 
-## Emitters tab
+## Emitters and Patterns
+
+Both are docks, opened from **View**. Airborne Emitter Setup moved to
+**Scenario Properties > FlightGear**, and the Platform Library to **Scenario
+Properties > Platform Library** (or **Tools > Platform Library...**). New
+objects can also be added with **Insert > Insert Object...**.
 
 ### Emitters
 
@@ -1005,7 +918,7 @@ actual-trail line styles.
   default): lets you view an airborne emitter in 3rd person from
   FlightGear's own 3D view (see the control dialog's **View This Emitter
   (3rd Person)** button below) - only takes effect when FlightGear is
-  launched via FlightCore's own **Flight tab** launcher (adds a
+  launched via FlightCore's own launcher (Scenario Properties > FlightGear, or the FlightGear tile) (adds a
   `--config=` flag there), and unlike everything else on this page, this
   specific mechanism hasn't been confirmed against a real FlightGear
   session yet - please try it and report back what happens.
@@ -1028,7 +941,7 @@ actual-trail line styles.
   all. **Two things need to happen for this to actually work**: (1) click
   **Install Emitter Control Script** again after checking this box (it
   also installs `flightcore_emitter_feed.xml` into `<FG_ROOT>/Protocol/`
-  - needs FG_ROOT set on the Flight tab first), and (2) restart FlightGear
+  - needs FG_ROOT set in Scenario Properties > FlightGear first), and (2) restart FlightGear
   so the new `--generic=socket,in,...` launch flag takes effect. Covers
   the 24 "live emitter" slots only - session Replay's own 8 reserved
   ghost slots always stay on telnet, so the two mechanisms never fight
@@ -1501,7 +1414,7 @@ actual-trail line styles.
   Up to **24 airborne emitters** can be live-controlled at once (32
   pre-allocated slots in the FlightGear-side script, minus 8 reserved for
   session Replay's own ghosts - 1 for the aircraft's own replay plus 7 for
-  replayed emitters - see "Replay" on the Flight tab) - a 25th real emitter
+  replayed emitters - see "Replay") - a 25th real emitter
   shares a slot with an earlier one, a known limit. **Session 67**: this
   now shows a status-bar warning naming both emitters the moment it
   actually happens, instead of silently letting two emitters drive the
@@ -1812,7 +1725,10 @@ but was never actually shown anywhere before this).
   exported as a new **Pattern Events** sheet/file (see Data Logging
   below).
 
-## Fuel & Weather tab
+## Fuel & Weather (Scenario Properties > Environment)
+
+Open **Scenario > Scenario Properties...** and choose the **Environment**
+page. Its Time of Day control sets FlightGear's time of day.
 
 **Session 94**: every action on this tab now shows "Connect to
 FlightGear first." in the status bar if you click it before connecting
@@ -1851,7 +1767,10 @@ once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
   actually changed. **Clear All Clouds** resets every layer to clear in
   one click.
 
-## System tab
+## Property Tree, Data Logging, Console
+
+These are docks: Property Tree and Console are under **Tools** (and **View**),
+Data Logging is under **View**.
 
 ### Property Tree
 
@@ -1936,12 +1855,17 @@ and the status bar's message already scrolled away.
 
 ## Screenshot button
 
-Bottom-right of the status bar, on every tab - saves whatever's currently
+Right end of the status bar - saves whatever's currently
 on screen as a PNG.
 
 ## Known limitations worth knowing about
 
-- Session Replay (Flight tab) is newly built and offscreen-tested, but not
+- Replay Timeline rows show "not recorded", because recordings keep
+  positions, not detections.
+- Radar and EOIR as separate attached objects come in the next update; for
+  now they are edited on an emitter's own Properties pages.
+- The fastest speed is 8x.
+- Session Replay (File > Open Recorded Flight (Replay)...) is newly built and offscreen-tested, but not
   yet confirmed against a real live FlightGear session end to end from the
   GUI itself - the underlying playback/interpolation logic and the ghost's
   push path (including the session-28 multi-emitter version) are verified,
