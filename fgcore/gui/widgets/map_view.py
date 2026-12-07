@@ -27,13 +27,12 @@ from fgcore.mapping import web_mercator
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
 
-# (menu label, MarkerKind) for the right-click "Add Emitter" submenu -
-# order matches how the user described the four types.
-EMITTER_MENU_KINDS = (
-    ("Static Emitter", MarkerKind.EMITTER_STATIC),
-    ("Airborne Emitter", MarkerKind.EMITTER_AIRBORNE),
-    ("Marine Emitter", MarkerKind.EMITTER_MARINE),
-    ("Ship Emitter", MarkerKind.EMITTER_SHIP),
+# The map's right-click Add Emitter submenu and the Scenario Options tree
+# list these (label, kind) pairs. The labels are MarkerKind.display_name,
+# the same words Insert Object and the Object Browser use.
+EMITTER_MENU_KINDS = tuple(
+    (kind.display_name, kind)
+    for kind in (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_AIRBORNE, MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP)
 )
 
 # Shared MIME type for dragging an emitter kind from EmitterPalettePanel

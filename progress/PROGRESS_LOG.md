@@ -93,7 +93,16 @@ Branch `feature/stk-workspace` (from master `e013599b`, tip `1593e6b3` at the ti
 - Platform Library showed a bad model path only in a list above the grid (`887d8f97`, `4fcc2f51`).
 - Object Browser kept one right-click menu per click (`783b21ea`).
 - Left as it is: `flightgear_launcher.py` line 50 has a stale comment (the file has uncommitted edits in the main checkout); `set_full_freeze` and `bring_window_to_front` are dead code (for the final review); Tools > Platform Library / FlightGear Settings do nothing with no scenario open (rare, only after a failed load).
-- Final whole-branch review: pending.
+- Final whole-branch review (14 findings, all fixed in 0cd4cbc5, 08e51290, bfc14f6c, plus the map menu names and certification doc in the commit after):
+  - Close Scenario during a replay left the next scenario stuck in Replay mode.
+  - A failed File > Open left the workspace showing with no scenario (Properties and Save did nothing; the stop-time bar's Extend could raise). It now returns to the Welcome window.
+  - Environment > Time of Day jumped FlightGear to today's real date. It now keeps the scenario's date and changes only the hour.
+  - Coverage FoM and Chains totals carried over into the next scenario.
+  - Quick Fly after a scenario inherited that scenario's FlightGear date.
+  - An armed map click survived Close Scenario.
+  - The Object Browser's SUT row never showed the aircraft.
+  - The live time controls were enabled before telnet answered.
+  - Small items: the Launch tooltip went blank, dead code was removed (set_full_freeze, set_time_of_day, bring_window_to_front), comment typos, an unused import, a map right-click menu leak, and one name per object type everywhere (Facility, Aircraft, Ship, Marine craft).
 
 **Not yet verified live** (all pending; the steps are in `docs/superpowers/plans/2026-12-06-stk-style-workspace-live-checklist.md`):
 - [ ] Welcome -> New -> workspace: aircraft placed on the runway by FlightGear, paused, clock at the start time.
