@@ -12,7 +12,8 @@ Two modes:
 - replay: a recorded flight is loaded. Everything is enabled, the scrub
   slider and the session name appear, the clock shows position /
   duration, and Exit Replay goes back to live. This replaces the old
-  ReplayTransportBar.
+  replay transport bar that sat under the Replay panel, so there is
+  only one set of time controls.
 
 The toolbar holds no time state: MainWindow decides what each signal
 means in the current mode and reports back with set_playing,
