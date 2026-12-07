@@ -2,9 +2,9 @@
 the same sessions/telemetry_samples the Data Logging section already
 writes) and load it for playback, plus the "Drive FlightGear (ghost)"
 configuration toggle and a detailed live readout. The actual
-moment-to-moment transport controls (play/pause/seek/step/stop/speed) live
-in fgcore/gui/widgets/replay_transport_bar.py, docked under the map on the
-Flight tab instead of here - this panel is the "load & configure" side,
+moment-to-moment transport controls (play/pause/reverse/seek/step/speed) live
+on the animation toolbar (fgcore/gui/widgets/animation_toolbar.py) instead of
+here - this panel is the "load & configure" side,
 not reached for while actually watching a replay play out.
 
 Read-only against the log database - this never writes a telemetry_samples

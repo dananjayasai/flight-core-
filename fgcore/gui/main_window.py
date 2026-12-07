@@ -35,11 +35,14 @@ from fgcore.autopilot.controller import (
     ALTITUDE_LOCK_PATH,
     ALTITUDE_MODES,
     DEFAULT_TIME_OF_DAY_LONGITUDE_DEG,
+    FG_GMT_PATH,
+    FULL_FREEZE_PATH,
     HEADING_BUG_PATH,
     HEADING_LOCK_PATH,
     HEADING_MODES,
     ILS_APPROACH_DECISION_HEIGHT_AGL_FT,
     PLACED_OBJECT_SLOTS_PER_KIND,
+    SPEED_UP_PATH,
     ROUTE_MANAGER_CRUISE_ALTITUDE_PATH,
     ROUTE_MANAGER_CRUISE_SPEED_PATH,
     ROUTE_MANAGER_DEPARTURE_AIRPORT_PATH,
@@ -63,6 +66,7 @@ from fgcore.autopilot.controller import (
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.flightlog import database, exporters
 from fgcore.flightlog.logger import FlightLogger
+from fgcore.gui.widgets.animation_toolbar import REPLAY_SPEEDS, AnimationToolbar
 from fgcore.gui.widgets.autopilot_panel import LIVE_POLL_PATHS as AP_LIVE_POLL_PATHS
 from fgcore.gui.widgets.autopilot_panel import AutopilotPanel
 from fgcore.gui.widgets.connection_settings_dialog import ConnectionSettings, ConnectionSettingsDialog
@@ -96,7 +100,7 @@ from fgcore.gui.widgets.patterns_panel import (
 from fgcore.gui.widgets.property_tree_panel import PropertyTreePanel
 from fgcore.gui.widgets.properties_window import PropertiesWindowManager
 from fgcore.gui.widgets.replay_panel import ReplayPanel
-from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
+from fgcore.gui.widgets.stop_time_bar import StopTimeBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.scenario_forms import airport_choices
 from fgcore.gui.widgets.scenario_property_pages import build_scenario_properties_window, build_sut_properties_window
@@ -155,7 +159,8 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, bearing_within_sector, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
-from fgcore.mapping.scenario_info import ScenarioInfo, scenario_info_from_dict, scenario_meta_dict
+from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
+from fgcore.scenario_clock import ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
     load_scenario_file,
@@ -233,6 +238,11 @@ _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # trip-bound regardless of this value - see flightcore_emitters.nas for
 # the real fix there).
 _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 50
+# Poll replies for /sim/freeze/master and /sim/speed-up are ignored for
+# this long after any local Play, Pause, speed or Reset: a reply can be
+# older than the command just sent (the same stale-read race as the SUT
+# teleport, ruling 23 of the workspace plan).
+_TIME_CONTROL_SETTLE_SEC = 1.5
 # How often each active emitter's position is actually persisted to
 # MarkerStore (map_markers, purely for restart recovery - see
 # _last_marker_persist_time's own comment) rather than every single
@@ -894,7 +904,6 @@ class MainWindow(QMainWindow):
         self._navigation_panel = NavigationPanel()
         self._logging_panel = LoggingPanel()
         self._replay_panel = ReplayPanel()
-        self._replay_transport_bar = ReplayTransportBar()
         self._map_panel = MapPanel()
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
@@ -1185,7 +1194,30 @@ class MainWindow(QMainWindow):
         self._replay_position_sec = 0.0
         self._replay_speed = 1.0
         self._replay_playing = False
+        # +1 plays forward, -1 plays in reverse (Play in reverse on the animation toolbar).
+        self._replay_direction = 1
         self._replay_drive_flightgear = True
+        # Scenario time (spec section 5). _scenario_clock is the UTC shown
+        # on the animation toolbar and used to stamp Timeline bars; it
+        # follows FlightGear's /sim/time/gmt (_on_fg_time_property).
+        # _sim_elapsed_clock times airborne-emitter paths, so they stop
+        # when paused and speed up with /sim/speed-up. _live_playing and
+        # _sim_speed mirror what FlightGear was last told or reported.
+        self._scenario_clock = ScenarioClock(datetime.now(timezone.utc).replace(microsecond=0))
+        self._sim_elapsed_clock = SimElapsedClock()
+        self._sim_speed = 1
+        self._live_playing = False
+        # False after "Keep flying (no stop time)" until the scenario is
+        # reset, reopened or replaced (ruling 25).
+        self._stop_time_enabled = True
+        # time.monotonic() of the last local Play/Pause/speed/reset, so a
+        # poll reply older than it isn't taken as FlightGear's real state
+        # (ruling 23).
+        self._last_local_time_control = 0.0
+        self._clock_display_timer = QTimer(self)
+        self._clock_display_timer.setInterval(250)
+        self._clock_display_timer.timeout.connect(self._on_clock_display_tick)
+        self._clock_display_timer.start()
         # Unified ghost bookkeeping - one map/set covers both the main
         # aircraft's own replay ghost (key _REPLAY_SUT_GHOST_KEY) and every
         # replayed emitter's (key = its real marker_id), so
@@ -1244,7 +1276,7 @@ class MainWindow(QMainWindow):
         self._airborne_emitter_timer.setInterval(_AIRBORNE_EMITTER_TICK_INTERVAL_MS)
         self._airborne_emitter_timer.timeout.connect(self._on_airborne_emitter_tick)
         self._airborne_emitter_timer.start()
-        # The REAL measured time since the previous tick, not the
+        # The measured simulated time (_sim_elapsed_clock.now() at the previous tick), not the
         # nominal interval above - a real stress test (16+ airborne
         # emitters, several dozen total) measured this timer actually
         # firing a confirmed 32% slower than its own configured interval
@@ -1254,7 +1286,7 @@ class MainWindow(QMainWindow):
         # exactly the nominal interval had passed every time. None until
         # the first real tick, so that one still falls back to the
         # nominal interval (nothing to measure a delta against yet).
-        self._last_airborne_tick_monotonic: float | None = None
+        self._last_airborne_tick_sim_sec: float | None = None
 
         # Wrapped in lambdas rather than connected directly to the bound
         # methods: self._logger lives on its own QThread that runs a manual
@@ -1273,14 +1305,6 @@ class MainWindow(QMainWindow):
         self._replay_panel.refresh_sessions_requested.connect(self._refresh_sessions)
         self._replay_panel.session_load_requested.connect(self._on_replay_session_load_requested)
         self._replay_panel.drive_flightgear_toggled.connect(self._on_replay_drive_flightgear_toggled)
-        # Transport controls sit under the session picker in the Replay dock, not this
-        # panel - see replay_transport_bar.py's own module docstring.
-        self._replay_transport_bar.play_requested.connect(self._on_replay_play_requested)
-        self._replay_transport_bar.pause_requested.connect(self._on_replay_pause_requested)
-        self._replay_transport_bar.stop_requested.connect(self._on_replay_stop_requested)
-        self._replay_transport_bar.seek_requested.connect(self._on_replay_seek_requested)
-        self._replay_transport_bar.skip_requested.connect(self._on_replay_skip_requested)
-        self._replay_transport_bar.speed_changed.connect(self._on_replay_speed_changed)
 
         self._autopilot_panel.heading_apply.connect(self._on_heading_apply)
         self._autopilot_panel.altitude_apply.connect(self._on_altitude_apply)
@@ -1465,7 +1489,16 @@ class MainWindow(QMainWindow):
         self._workspace_splitter.addWidget(self._flightgear_view_container)
         self._workspace_splitter.setStretchFactor(0, 1)
         self._workspace_splitter.setStretchFactor(1, 1)
-        self.setCentralWidget(self._workspace_splitter)
+        self._stop_time_bar = StopTimeBar()
+        self._stop_time_bar.extend_requested.connect(self._on_stop_time_extend)
+        self._stop_time_bar.keep_flying_requested.connect(self._on_stop_time_keep_flying)
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+        central_layout.addWidget(self._stop_time_bar)
+        central_layout.addWidget(self._workspace_splitter, stretch=1)
+        self.setCentralWidget(central)
         self._flightgear_view_container.launch_requested.connect(self._on_flightgear_launch_requested)
 
         self._docks: dict[str, QDockWidget] = {}
@@ -1483,19 +1516,10 @@ class MainWindow(QMainWindow):
         ):
             self._add_dock(key, title, widget, right, False, scroll=scroll)
             right_keys.append(key)
-        # The replay transport bar lived under the map on the old Flight
-        # tab. Until the animation toolbar takes over its controls (Task
-        # 13 of the workspace plan), it sits under the session picker in
-        # the Replay dock, so replay stays usable.
-        replay_box = QWidget()
-        replay_layout = QVBoxLayout(replay_box)
-        replay_layout.setContentsMargins(0, 0, 0, 0)
-        replay_layout.addWidget(self._replay_panel)
-        replay_layout.addWidget(self._replay_transport_bar)
         bottom_keys = []
         for key, title, widget, scroll in (
             ("loggingDock", "Data Logging", self._logging_panel, True),
-            ("replayDock", "Replay", replay_box, True),
+            ("replayDock", "Replay", self._replay_panel, True),
             ("consoleDock", "Console", self._console_panel, False),
         ):
             self._add_dock(key, title, widget, bottom, False, scroll=scroll)
@@ -1663,6 +1687,23 @@ class MainWindow(QMainWindow):
             self._scenario_toolbar.addAction(action)
         self.addToolBar(Qt.TopToolBarArea, self._scenario_toolbar)
 
+        self._animation_toolbar = AnimationToolbar(self)
+        toolbar = self._animation_toolbar
+        toolbar.reset_requested.connect(self._on_toolbar_reset)
+        toolbar.play_requested.connect(self._on_toolbar_play)
+        toolbar.reverse_requested.connect(self._on_toolbar_reverse)
+        toolbar.pause_requested.connect(self._on_toolbar_pause)
+        toolbar.step_requested.connect(self._on_replay_skip_requested)
+        toolbar.faster_requested.connect(lambda: self._on_toolbar_speed(+1))
+        toolbar.slower_requested.connect(lambda: self._on_toolbar_speed(-1))
+        toolbar.seek_requested.connect(self._on_replay_seek_requested)
+        toolbar.exit_replay_requested.connect(self._on_replay_stop_requested)
+        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        # Spec section 3: Scenario > Reset to Start is the toolbar's own
+        # action, so both are enabled and disabled together.
+        self._menus["scenario"].addSeparator()
+        self._menus["scenario"].addAction(toolbar.reset_action())
+
     def _build_status_bar(self) -> None:
         """Status bar, right to left: Screenshot, Connect/Disconnect,
         connection state, FlightGear process state, scenario name.
@@ -1685,6 +1726,7 @@ class MainWindow(QMainWindow):
         actually answered (see _on_autopilot_connected), then "Connected to
         host:port"."""
         s = self._connection_settings
+        self._animation_toolbar.set_live_enabled(connected)
         self._connect_button.setText("Disconnect" if connected else "Connect")
         self._connect_button.setIcon(icon("disconnect" if connected else "connect"))
         if not connected:
@@ -2288,7 +2330,7 @@ class MainWindow(QMainWindow):
             self._replay_emitter_trajectories = {}
             self._replay_duration_sec = 0.0
             self._replay_panel.clear_readout()
-            self._replay_transport_bar.set_loaded(False)
+            self._animation_toolbar.set_mode("live")
             self._map_panel.clear_replay()
             return
 
@@ -2310,7 +2352,10 @@ class MainWindow(QMainWindow):
         self._replay_ghost_slots = {_REPLAY_SUT_GHOST_KEY: _REPLAY_GHOST_SLOT}
         self._replay_ghost_slots.update(zip(emitter_trajectories.keys(), _REPLAY_EMITTER_GHOST_SLOTS))
         self._map_panel.set_replay_route([(s.lat, s.lon) for s in self._replay_samples])
-        self._replay_transport_bar.set_loaded(True, self._replay_panel.selected_session_label(), self._replay_duration_sec)
+        self._animation_toolbar.set_mode("replay", self._replay_panel.selected_session_label())
+        self._animation_toolbar.set_speed_text(f"{self._replay_speed:g}x")
+        self._replay_direction = 1
+        self._show_replay_state(0.0, False)
         self._apply_replay_position(0.0)
         emitter_note = f"{len(emitter_trajectories)} emitter(s)"
         if not self._replay_samples:
@@ -2350,7 +2395,7 @@ class MainWindow(QMainWindow):
             lat, lon, alt, heading, speed_kt = sut_state
             self._map_panel.set_replay_position(lat, lon, heading)
             self._replay_panel.update_readout(lat, lon, alt, heading, speed_kt)
-        self._replay_transport_bar.set_playback_state(position_sec, self._replay_duration_sec, self._replay_playing)
+        self._show_replay_state(position_sec, self._replay_playing)
 
         emitter_states = {}
         emitter_positions = {}
@@ -2443,21 +2488,23 @@ class MainWindow(QMainWindow):
         # see position >= duration and re-pause) - restart from the
         # beginning instead, since "play" after reaching the end reads as
         # "play it again", not "do nothing".
-        if self._replay_position_sec >= self._replay_duration_sec:
+        if self._replay_direction > 0 and self._replay_position_sec >= self._replay_duration_sec:
             self._replay_position_sec = 0.0
+        elif self._replay_direction < 0 and self._replay_position_sec <= 0.0:
+            self._replay_position_sec = self._replay_duration_sec
         self._replay_playing = True
         self._replay_last_tick_time = time.monotonic()
         self._replay_timer.start()
         # Reflects the Play/Pause button flipping immediately, rather than
         # waiting for the first tick (up to _REPLAY_TICK_INTERVAL_MS later)
         # to get around to it.
-        self._replay_transport_bar.set_playback_state(self._replay_position_sec, self._replay_duration_sec, True)
+        self._show_replay_state(self._replay_position_sec, True)
 
     def _on_replay_pause_requested(self) -> None:
         self._replay_playing = False
         self._replay_timer.stop()
         if self._replay_has_data():
-            self._replay_transport_bar.set_playback_state(self._replay_position_sec, self._replay_duration_sec, False)
+            self._show_replay_state(self._replay_position_sec, False)
 
     def _on_replay_stop_requested(self) -> None:
         """Stop, unlike Pause, means "get out of replay mode entirely" -
@@ -2474,8 +2521,26 @@ class MainWindow(QMainWindow):
         self._deactivate_replay_ghosts()
         self._replay_position_sec = 0.0
         self._map_panel.clear_replay()
-        if self._replay_has_data():
-            self._replay_transport_bar.set_playback_state(0.0, self._replay_duration_sec, False)
+        self._leave_replay_mode()
+
+    def _show_replay_state(self, position_sec: float, playing: bool) -> None:
+        """Shows the replay position and play state on the animation
+        toolbar. Does nothing in live mode: a loaded recording can still be
+        redrawn after Exit Replay (for example by the Replay panel's "drive
+        FlightGear" checkbox), and that mustn't overwrite the live clock
+        and Play/Pause button."""
+        if self._animation_toolbar.mode() != "replay":
+            return
+        self._animation_toolbar.set_replay_position(position_sec, self._replay_duration_sec)
+        self._animation_toolbar.set_playing(playing)
+
+    def _leave_replay_mode(self) -> None:
+        """Back to live controls after Exit Replay/Stop: the toolbar shows
+        the live speed, play state and clock again."""
+        self._animation_toolbar.set_mode("live")
+        self._animation_toolbar.set_playing(self._live_playing)
+        self._animation_toolbar.set_speed_text(f"{self._sim_speed}x")
+        self._on_clock_display_tick()
 
     def _on_replay_seek_requested(self, fraction: float) -> None:
         if not self._replay_has_data():
@@ -2524,13 +2589,157 @@ class MainWindow(QMainWindow):
         # sleep/wake, anything.
         real_elapsed = min(now - self._replay_last_tick_time, 1.0)
         self._replay_last_tick_time = now
-        new_position = self._replay_position_sec + real_elapsed * self._replay_speed
-        if new_position >= self._replay_duration_sec:
+        new_position = self._replay_position_sec + real_elapsed * self._replay_speed * self._replay_direction
+        if self._replay_direction > 0 and new_position >= self._replay_duration_sec:
             self._apply_replay_position(self._replay_duration_sec)
             self._on_replay_pause_requested()
             self.statusBar().showMessage("Replay finished", 4000)
             return
+        if self._replay_direction < 0 and new_position <= 0.0:
+            self._apply_replay_position(0.0)
+            self._on_replay_pause_requested()
+            self.statusBar().showMessage("Reached the start of the recording", 4000)
+            return
         self._apply_replay_position(new_position)
+
+    # -- scenario time: animation toolbar, clocks, stop time -------------------
+
+    def _on_toolbar_play(self) -> None:
+        if self._animation_toolbar.mode() == "replay":
+            self._replay_direction = 1
+            self._on_replay_play_requested()
+        else:
+            self._set_live_playing(True)
+
+    def _on_toolbar_reverse(self) -> None:
+        self._replay_direction = -1
+        self._on_replay_play_requested()
+
+    def _on_toolbar_pause(self) -> None:
+        if self._animation_toolbar.mode() == "replay":
+            self._on_replay_pause_requested()
+        else:
+            self._set_live_playing(False)
+
+    def _on_toolbar_reset(self) -> None:
+        if self._animation_toolbar.mode() == "replay":
+            self._on_replay_pause_requested()
+            self._apply_replay_position(0.0)
+            self._show_replay_state(0.0, False)
+        else:
+            self.reset_to_start()
+
+    def _on_toolbar_speed(self, direction: int) -> None:
+        if self._animation_toolbar.mode() == "replay":
+            index = min(range(len(REPLAY_SPEEDS)), key=lambda i: abs(REPLAY_SPEEDS[i] - self._replay_speed))
+            index = max(0, min(len(REPLAY_SPEEDS) - 1, index + direction))
+            self._on_replay_speed_changed(REPLAY_SPEEDS[index])
+            self._animation_toolbar.set_speed_text(f"{REPLAY_SPEEDS[index]:g}x")
+        else:
+            self._change_sim_speed(direction)
+
+    def _set_live_playing(self, playing: bool, send: bool = True) -> None:
+        """Play or pause the live scenario: FlightGear (when send and
+        connected), both clocks and the toolbar together. send=False is
+        for adopting a state FlightGear reported (_on_fg_time_property)."""
+        if send:
+            if self._autopilot is not None:
+                self._autopilot.set_paused(not playing)
+            self._last_local_time_control = time.monotonic()
+        self._live_playing = playing
+        self._scenario_clock.set_paused(not playing)
+        self._sim_elapsed_clock.set_paused(not playing)
+        if self._animation_toolbar.mode() == "live":
+            self._animation_toolbar.set_playing(playing)
+
+    def _change_sim_speed(self, direction: int) -> None:
+        """Faster/Slower: the next of 1x, 2x, 4x, 8x (stops at either end)."""
+        speed = next_speed(self._sim_speed, direction)
+        if speed == self._sim_speed:
+            return
+        if self._autopilot is not None:
+            self._autopilot.set_sim_speed(speed)
+        self._last_local_time_control = time.monotonic()
+        self._apply_sim_rate(speed)
+
+    def _apply_sim_rate(self, rate: float) -> None:
+        self._sim_speed = int(round(rate))
+        self._scenario_clock.set_rate(rate)
+        self._sim_elapsed_clock.set_rate(rate)
+        if self._animation_toolbar.mode() == "live":
+            self._animation_toolbar.set_speed_text(f"{rate:g}x")
+
+    def reset_to_start(self) -> None:
+        """Reset to Start (spec section 5): SUT back to the start position
+        and the clock to the start time, paused (_apply_scenario_start);
+        every airborne emitter flying a route or pattern back at its path's
+        start; the stop time active again."""
+        if self._scenario_info is None:
+            return
+        self._apply_scenario_start()
+        now = self._sim_elapsed_clock.now()
+        for state in self._airborne_emitter_state.values():
+            if not state.get("segments"):
+                continue
+            state.update(
+                path_start_time=now, route_index=0,
+                speed_kt=state.get("route_speed_kt", state["speed_kt"]),
+                lat=state["path_start_lat"], lon=state["path_start_lon"],
+                heading_deg=state["path_start_heading_deg"],
+            )
+        self._last_local_time_control = time.monotonic()
+
+    def _on_clock_display_tick(self) -> None:
+        """4 Hz: shows the live scenario UTC on the toolbar and pauses at
+        the stop time. Replay mode shows its own position instead."""
+        if self._animation_toolbar.mode() != "live":
+            return
+        info = self._scenario_info
+        if info is None:
+            self._animation_toolbar.set_clock_text("No scenario")
+            return
+        now = self._scenario_clock.now_utc()
+        self._animation_toolbar.set_clock_text(format_utc(now))
+        if self._live_playing and self._stop_time_enabled and now >= info.stop_utc:
+            self._set_live_playing(False)
+            self._stop_time_bar.show_ended(info.stop_utc)
+
+    def _on_stop_time_extend(self) -> None:
+        self._scenario_info = replace(self._scenario_info, stop_utc=self._scenario_info.stop_utc + timedelta(hours=1))
+        self._set_scenario_modified(True)
+        self._set_live_playing(True)
+
+    def _on_stop_time_keep_flying(self) -> None:
+        self._stop_time_enabled = False
+        self._set_live_playing(True)
+
+    def _on_fg_time_property(self, path: str, value: str) -> None:
+        """Polled /sim/time/gmt, /sim/freeze/master and /sim/speed-up. The
+        clock always adopts FlightGear's time (ScenarioClock ignores
+        differences within 2 s). Pause and speed replies arriving within
+        _TIME_CONTROL_SETTLE_SEC of a local change may predate it and are
+        ignored (ruling 23); otherwise a change made inside FlightGear
+        (its P or a/A keys) is shown on the toolbar."""
+        if self._scenario_info is None:
+            return
+        if path == FG_GMT_PATH:
+            fg_utc = parse_fg_gmt(value)
+            if fg_utc is not None:
+                self._scenario_clock.sync_from_flightgear(fg_utc)
+            return
+        if time.monotonic() - self._last_local_time_control < _TIME_CONTROL_SETTLE_SEC:
+            return
+        if path == FULL_FREEZE_PATH:
+            paused = value.strip().lower() in ("1", "true")
+            if paused == self._live_playing:
+                self._set_live_playing(not paused, send=False)
+        elif path == SPEED_UP_PATH:
+            try:
+                rate = float(value)
+            except ValueError:
+                return
+            if rate > 0 and abs(rate - self._sim_speed) > 0.01:
+                self._apply_sim_rate(rate)
 
     def _on_error(self, message: str) -> None:
         logger.error(message)
@@ -2567,6 +2776,8 @@ class MainWindow(QMainWindow):
     def _on_autopilot_connected(self) -> None:
         self._update_connection_controls(connected=True, telnet_up=True)
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
+        # FlightGear runs at the speed the toolbar shows.
+        self._autopilot.set_sim_speed(self._sim_speed)
         self._ap_poll_timer.start()
         # Unlimited fuel is the app's default from here on, resent on
         # every connect (not only when the checkbox is toggled): a
@@ -2687,6 +2898,8 @@ class MainWindow(QMainWindow):
             return
         for path in AP_LIVE_POLL_PATHS:
             self._autopilot.get_property(path)
+        for path in (FG_GMT_PATH, FULL_FREEZE_PATH, SPEED_UP_PATH):
+            self._autopilot.get_property(path)
         # Refreshed here (1Hz, telnet-driven) rather than only inside
         # _on_sample, specifically so SUT's own "Data Age" keeps ticking up
         # and visibly shows a real stall if UDP telemetry stops arriving -
@@ -2750,6 +2963,9 @@ class MainWindow(QMainWindow):
                 return
         if path == _ENGINE_RUNNING_CHECK_PATH:
             self._on_engine_start_check_result(value)
+            return
+        if path in (FG_GMT_PATH, FULL_FREEZE_PATH, SPEED_UP_PATH):
+            self._on_fg_time_property(path, value)
             return
         self._autopilot_panel.apply_live_value(path, value)
         self._autopilot_panel.apply_custom_result(path, value)
@@ -3952,7 +4168,7 @@ class MainWindow(QMainWindow):
             "path_start_lat": lat,
             "path_start_lon": lon,
             "path_start_heading_deg": heading_deg,
-            "path_start_time": time.monotonic(),
+            "path_start_time": self._sim_elapsed_clock.now(),
             "route_index": 0,
             "route_repeat": True,
             # Coordinated-turn bank angle - always level until the first
@@ -4034,7 +4250,7 @@ class MainWindow(QMainWindow):
         state.update(
             segments=segments, route_index=0, route_repeat=repeat, route_speed_kt=speed_kt, speed_kt=speed_kt,
             path_start_lat=start_lat, path_start_lon=start_lon, path_start_heading_deg=start_heading_deg,
-            path_start_time=time.monotonic(),
+            path_start_time=self._sim_elapsed_clock.now(),
             pattern_kind_label=kind_label, pattern_center_lat=center_lat, pattern_center_lon=center_lon,
             pattern_dims_text=dims_text,
             pattern_kind=kind,  # <-- new: the raw kind string, needed to
@@ -4920,7 +5136,7 @@ class MainWindow(QMainWindow):
             path_start_lat=start_lat,
             path_start_lon=start_lon,
             path_start_heading_deg=start_heading_deg,
-            path_start_time=time.monotonic(),
+            path_start_time=self._sim_elapsed_clock.now(),
             speed_kt=state.get("route_speed_kt", 80.0),
         )
         self._set_scenario_modified(True)
@@ -5039,8 +5255,14 @@ class MainWindow(QMainWindow):
         pending_marker_updates: list[tuple[int, float, float]] = []
         marker_names = {m.id: m.name for m in self._emitter_markers}
         now = time.monotonic()
-        # The REAL elapsed time since the previous tick (see
-        # _last_airborne_tick_monotonic's own comment at the timer setup
+        # Simulated seconds (_sim_elapsed_clock): stands still while the
+        # scenario is paused and runs 2-8x faster with /sim/speed-up, so
+        # airborne emitters keep pace with FlightGear. Used only for path
+        # timing and manual dead-reckoning below; the throttles further
+        # down stay on real time (now).
+        sim_now = self._sim_elapsed_clock.now()
+        # The elapsed simulated time since the previous tick (see
+        # _last_airborne_tick_sim_sec's own comment at the timer setup
         # for why this replaced a flat assumption of the nominal
         # interval) - clamped to a generous ceiling so a genuine long
         # stall (the GUI thread blocked for a second or more, not just
@@ -5050,17 +5272,21 @@ class MainWindow(QMainWindow):
         # entirely, since it evaluates its exact position directly from
         # elapsed_sec since the path started, not accumulated tick by
         # tick.
-        if self._last_airborne_tick_monotonic is None:
+        if self._last_airborne_tick_sim_sec is None:
             manual_tick_elapsed_sec = _AIRBORNE_EMITTER_TICK_INTERVAL_MS / 1000.0
         else:
-            manual_tick_elapsed_sec = min(now - self._last_airborne_tick_monotonic, 1.0)
-        self._last_airborne_tick_monotonic = now
+            # Clamped as before, but scaled by the speed: at 8x one real
+            # second is eight simulated seconds.
+            manual_tick_elapsed_sec = min(
+                sim_now - self._last_airborne_tick_sim_sec, max(1.0, self._sim_elapsed_clock.rate)
+            )
+        self._last_airborne_tick_sim_sec = sim_now
         for marker_id, state in self._airborne_emitter_state.items():
             if state["speed_kt"] <= 0:
                 continue
             segments = state.get("segments")
             if segments:
-                elapsed_sec = now - state["path_start_time"]
+                elapsed_sec = sim_now - state["path_start_time"]
                 speed_kt_for_cycle = state["speed_kt"]
                 new_lat, new_lon, new_heading, new_index, reached_final = position_at_elapsed_time(
                     state["path_start_lat"], state["path_start_lon"], state["path_start_heading_deg"],
@@ -6469,8 +6695,10 @@ class MainWindow(QMainWindow):
         self._scenario_path = None
         self._scenario_start_pending = False
         self._set_scenario_modified(False)
-        if self._autopilot is not None:
-            self._autopilot.set_paused(False)
+        self._scenario_clock.set_utc(now)
+        # Quick Fly has no stop time.
+        self._stop_time_enabled = False
+        self._set_live_playing(True)
 
     def _note_sut_aircraft(self, aircraft_id: str) -> None:
         """Selects the scenario's SUT aircraft in the launcher (so the next
@@ -6506,11 +6734,16 @@ class MainWindow(QMainWindow):
         position = info.start_position
         if position.lat is not None and position.lon is not None:
             self._map_panel.map_view.center_on(position.lat, position.lon)
+        self._scenario_clock.set_utc(info.start_utc)
+        # An unsaved Quick Fly has no stop time.
+        self._stop_time_enabled = self._scenario_path is not None
+        self._stop_time_bar.hide()
+        self._set_live_playing(False, send=False)
         if self._autopilot is None:
             self._scenario_start_pending = True
             return
         self._scenario_start_pending = False
-        self._autopilot.set_paused(True)
+        self._set_live_playing(False)
         if position.mode == "runway" and position.airport_icao:
             self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
         elif position.lat is not None and position.lon is not None:
@@ -6570,8 +6803,8 @@ class MainWindow(QMainWindow):
         self._scenario_path = None
         self._scenario_start_pending = False
         self._set_scenario_modified(False)
-        if self._autopilot is not None:
-            self._autopilot.set_paused(True)
+        self._set_live_playing(False)
+        self._stop_time_bar.hide()
         self.hide()
         if self._welcome_window is not None:
             self._welcome_window.show_welcome()

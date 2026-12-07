@@ -48,7 +48,7 @@ from fgcore.mapping.emitters import bank_to_turn_radius_ft, bank_to_turn_radius_
 # fuel_lbs, and on_ground are omitted from the exported report's column
 # set, NOT from the underlying schema/live logging path (database.py,
 # logger.py) - wall_time there is what session Replay's own time-based
-# playback is built on (see ReplayTransportBar/MainWindow's replay tick),
+# playback is built on (see MainWindow's replay tick),
 # so removing it from the database would break replay entirely. sim_time_
 # sec already gives every exported row its own time reference, so
 # wall_time adds little for a human reading the report; fuel_lbs/
