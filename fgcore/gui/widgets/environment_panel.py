@@ -129,10 +129,11 @@ class EnvironmentPanel(QWidget):
 
         # -- Time of day: one-click presets, same spirit as Clear
         # Skies/Stormy Weather above. Best-effort (see
-        # AutopilotController.set_time_of_day's docstring) - live-writes
-        # /sim/time/gmt using the aircraft's current longitude to roughly
-        # match the chosen local time of day, so it doesn't need Manual
-        # Weather Control on and isn't affected by it.
+        # fgcore.autopilot.controller.time_of_day_target_utc's docstring) -
+        # MainWindow moves FlightGear's clock to the chosen local time of
+        # day at the aircraft's current longitude, keeping the scenario's
+        # date, so it doesn't need Manual Weather Control on and isn't
+        # affected by it.
         time_of_day_group = QGroupBox("Time of Day")
         time_of_day_layout = QHBoxLayout(time_of_day_group)
         for label, key in (("Morning", "morning"), ("Noon", "noon"), ("Evening", "evening"), ("Night", "night")):

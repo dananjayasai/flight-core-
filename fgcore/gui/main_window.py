@@ -62,6 +62,7 @@ from fgcore.autopilot.controller import (
     SPEED_MODES,
     TARGET_ALTITUDE_PATH,
     AutopilotController,
+    time_of_day_target_utc,
 )
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.flightlog import database, exporters
@@ -6009,6 +6010,12 @@ class MainWindow(QMainWindow):
             self._logger.log_emitter_snapshot(now, entries)
 
     def _on_time_of_day_requested(self, time_of_day: str) -> None:
+        """Environment > Time of Day preset. Moves FlightGear's clock and the
+        scenario clock to that local time of day at the SUT's longitude on
+        the scenario clock's current date, so only the hour changes, not the
+        scenario's date. With no scenario open the real date is used.
+        Marks a local time change, so the GMT poll doesn't pull the clock
+        back before FlightGear has applied it."""
         if self._autopilot is None:
             self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
@@ -6017,7 +6024,11 @@ class MainWindow(QMainWindow):
             if self._last_aircraft_position is not None
             else DEFAULT_TIME_OF_DAY_LONGITUDE_DEG
         )
-        self._autopilot.set_time_of_day(time_of_day, longitude_deg)
+        on = self._scenario_clock.now_utc() if self._scenario_info is not None else datetime.now(timezone.utc)
+        target = time_of_day_target_utc(time_of_day, longitude_deg, on)
+        self._autopilot.set_utc_time(target)
+        self._scenario_clock.set_utc(target)
+        self._last_local_time_control = time.monotonic()
         self.statusBar().showMessage(f"Time of day set to {time_of_day}", 5000)
 
     # Every Fuel & Weather "Apply" action below used to be a bare lambda

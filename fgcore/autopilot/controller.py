@@ -359,23 +359,18 @@ TIME_OF_DAY_LOCAL_HOURS = {"morning": 8, "noon": 12, "evening": 18, "night": 0}
 DEFAULT_TIME_OF_DAY_LONGITUDE_DEG = 0.0
 
 
-def compute_time_warp_seconds(time_of_day: str, longitude_deg: float, now: datetime | None = None) -> float:
+def time_of_day_target_utc(time_of_day: str, longitude_deg: float, on: datetime) -> datetime:
     """Pure function of its inputs (mirrors build_launch_args's own "pure,
     so directly testable" approach) - converts a "morning"/"noon"/"evening"/
-    "night" local-time preset plus the aircraft's longitude into the
-    /sim/time/warp value (seconds to ADD to the real system clock) that
-    makes FlightGear's simulated GMT land on that target. Longitude->GMT
-    offset is the standard rough approximation (15 degrees of longitude
-    per hour of solar time), not real time-zone boundaries - good enough
-    for "make it roughly that time of day at the aircraft's location", not
-    an exact clock. Keeps today's real-world calendar date (season/date
-    doesn't matter much for a simple day-part preset like this) and only
-    changes the hour - the resulting warp can be negative (target earlier
-    today than right now) or positive (later today), both are exactly as
-    valid a warp offset as the other; there's no "must be in the future"
-    requirement for this mechanism."""
-    if now is None:
-        now = datetime.now(timezone.utc)
+    "night" local-time preset plus the aircraft's longitude into the UTC
+    time on the calendar date of `on` that is that local time of day there.
+    Longitude->GMT offset is the standard rough approximation (15 degrees
+    of longitude per hour of solar time), not real time-zone boundaries -
+    good enough for "make it roughly that time of day at the aircraft's
+    location", not an exact clock. Only the hour and minute change: the
+    date (and so the season) stays that of `on`, which is the scenario
+    clock when a scenario is open. The result can be earlier or later than
+    `on`; there's no "must be in the future" requirement."""
     local_hour = TIME_OF_DAY_LOCAL_HOURS[time_of_day]
     gmt_hour_float = (local_hour - longitude_deg / 15.0) % 24.0
     hour = int(gmt_hour_float)
@@ -383,8 +378,17 @@ def compute_time_warp_seconds(time_of_day: str, longitude_deg: float, now: datet
     if minute == 60:
         minute = 0
         hour = (hour + 1) % 24
-    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return (target - now).total_seconds()
+    return on.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def compute_time_warp_seconds(time_of_day: str, longitude_deg: float, now: datetime | None = None) -> float:
+    """The /sim/time/warp value (seconds to ADD to the real system clock)
+    that puts FlightGear's simulated GMT at time_of_day_target_utc on
+    today's real-world date. Negative when the target is earlier today
+    than now."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    return (time_of_day_target_utc(time_of_day, longitude_deg, now) - now).total_seconds()
 
 
 def compute_time_warp_for_utc(target_utc: datetime, now: datetime | None = None) -> float:
@@ -962,13 +966,6 @@ class AutopilotController(QObject):
 
     def clear_all_clouds(self) -> None:
         self.set_cloud_layers([])
-
-    def set_time_of_day(self, time_of_day: str, longitude_deg: float) -> None:
-        """time_of_day is one of TIME_OF_DAY_LOCAL_HOURS's keys ("morning"/
-        "noon"/"evening"/"night"). See TIME_WARP_PATH's own comment for the
-        mechanism this drives."""
-        warp_seconds = compute_time_warp_seconds(time_of_day, longitude_deg)
-        self._submit(lambda client: client.set(TIME_WARP_PATH, warp_seconds), f"time_of_day:{time_of_day}")
 
     def set_utc_time(self, target_utc: datetime) -> None:
         """Jumps FlightGear's simulated clock to target_utc through
