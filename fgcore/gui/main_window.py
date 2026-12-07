@@ -258,6 +258,8 @@ def _format_speed(rate: float) -> str:
     if abs(rate - round(rate)) < 1e-9:
         return f"{int(round(rate))}x"
     return f"{rate:.3g}x"
+
+
 # How often each active emitter's position is actually persisted to
 # MarkerStore (map_markers, purely for restart recovery - see
 # _last_marker_persist_time's own comment) rather than every single
@@ -1489,9 +1491,6 @@ class MainWindow(QMainWindow):
         self._marker_store.remove_all()
         self._refresh_markers()
         self._load_persisted_background()
-
-
-    # -- top-level layout ---------------------------------------------------
 
     # -- workspace shell (spec section 3) ----------------------------------------
 
