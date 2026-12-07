@@ -402,8 +402,12 @@ def compute_time_warp_for_utc(target_utc: datetime, now: datetime | None = None)
 
 def _set_paused_action(client: TelnetPropertyClient, paused: bool) -> None:
     """Freezes or releases both the flight dynamics (/sim/freeze/master)
-    and the simulated clock (/sim/freeze/clock) in one burst, sent as
-    "1"/"0" (see set_full_freeze's comment on why not Python bools)."""
+    and the simulated clock (/sim/freeze/clock) in one burst. The flags go
+    out as "1"/"0", same as set_unlimited_fuel, never as Python bools:
+    TelnetPropertyClient.set formats the value with an f-string, so a bool
+    would go out as "True"/"False", and FlightGear turns text into a bool
+    property as true only for exactly "true" or a non-zero number, so
+    "True" would set the freeze to false and FlightGear would never pause."""
     flag = "1" if paused else "0"
     with client.batch():
         client.set(FULL_FREEZE_PATH, flag)
@@ -879,15 +883,6 @@ class AutopilotController(QObject):
         self._submit(
             lambda client: client.set(FUEL_FREEZE_PATH, "1" if enabled else "0"), "unlimited_fuel"
         )
-
-    def set_full_freeze(self, frozen: bool) -> None:
-        # Sent as "1"/"0", same as set_unlimited_fuel above, never as a
-        # Python bool. TelnetPropertyClient.set formats the value with an
-        # f-string, so a bool would go out as "True"/"False". FlightGear
-        # turns text into a bool property as true only for exactly "true"
-        # or a non-zero number, so "True" would set the freeze to false
-        # and FlightGear would never pause.
-        self._submit(lambda client: client.set(FULL_FREEZE_PATH, "1" if frozen else "0"), "full_freeze")
 
     def refuel_all_tanks(self) -> None:
         """Tops off every fuel tank the aircraft actually has, to its own

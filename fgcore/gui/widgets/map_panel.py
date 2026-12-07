@@ -477,7 +477,7 @@ class MapPanel(QWidget):
 
     def _on_hover(self, lat: float, lon: float) -> None:
         # 6 decimals (~11cm) matches the precision used everywhere else
-        # coordinates are shown/edited (the Emitters panelle, route waypoint
+        # coordinates are shown/edited (the Emitters table, route waypoint
         # editing).
         self._hover_label.setText(f"lat {lat:.6f}, lon {lon:.6f}")
 

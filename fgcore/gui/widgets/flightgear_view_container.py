@@ -57,6 +57,7 @@ class FlightGearViewContainer(QWidget):
         message_label.setAlignment(Qt.AlignCenter)
         self._launch_button = QPushButton("Launch FlightGear")
         self._launch_button.setObjectName("primaryButton")
+        self._launch_button.setToolTip("Launch FlightGear")
         self._launch_button.clicked.connect(self.launch_requested)
         placeholder_layout = QVBoxLayout(self._placeholder)
         placeholder_layout.setSpacing(8)
@@ -109,7 +110,7 @@ class FlightGearViewContainer(QWidget):
         """Enables the placeholder's Launch button; MainWindow disables it
         while FlightGear is starting or running."""
         self._launch_button.setEnabled(enabled)
-        self._launch_button.setToolTip("" if enabled else "Launch FlightGear - FlightGear is already starting or running")
+        self._launch_button.setToolTip("Launch FlightGear" if enabled else "Launch FlightGear - FlightGear is already starting or running")
 
     @property
     def is_active(self) -> bool:

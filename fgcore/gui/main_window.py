@@ -10,7 +10,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -682,7 +682,7 @@ def _segment_remaining_distance_km(
 ) -> float | None:
     """Straight-line distance from the emitter's current position to the
     end of its current segment - the "distance to next" figure shown in
-    the Active Routes/Patterns panelles, now that a route is flown as
+    the Active Routes/Patterns tables, now that a route is flown as
     continuous segments (see fgcore/mapping/emitters.py's Segment) rather
     than discrete waypoints - a segment's own end is the closest
     equivalent left to "the next waypoint". None only if speed_kt <= 0
@@ -1764,9 +1764,10 @@ class MainWindow(QMainWindow):
         (the button then offers Disconnect); the label reads "Connecting to
         host:port..." until telnet_up says the autopilot's telnet link
         actually answered (see _on_autopilot_connected), then "Connected to
-        host:port"."""
+        host:port". The live time controls are enabled only once telnet is
+        up, since before that nothing they send can reach FlightGear."""
         s = self._connection_settings
-        self._animation_toolbar.set_live_enabled(connected)
+        self._animation_toolbar.set_live_enabled(connected and telnet_up)
         self._connect_button.setText("Disconnect" if connected else "Connect")
         self._connect_button.setIcon(icon("disconnect" if connected else "connect"))
         if not connected:
@@ -4339,7 +4340,7 @@ class MainWindow(QMainWindow):
         free_slot = next((s for s in range(PLACED_OBJECT_SLOTS_PER_KIND) if s not in used), None)
         if free_slot is None:
             self.statusBar().showMessage(
-                f"Note: more than {PLACED_OBJECT_SLOTS_PER_KIND} {marker.kind.display_name.lower()}s - "
+                f"Note: more than {PLACED_OBJECT_SLOTS_PER_KIND} {marker.kind.plural_name.lower()} - "
                 f"'{marker.name}' is on the map but won't appear in FlightGear's 3D view",
                 8000,
             )
@@ -7178,8 +7179,14 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{name}[*] - FlightCore")
         self._scenario_status_label.setText(name)
         # A renamed scenario (Save As) shows in the Object Browser root at
-        # once; only the root row's text changes, not the whole tree.
+        # once; only the root row's text changes, not the whole tree. The
+        # SUT row follows the scenario's SUT aircraft the same way, so a
+        # new scenario or a SUT Properties Apply shows it at once.
         self._object_browser_panel.set_scenario_name(name)
+        info = self._scenario_info
+        self._object_browser_panel.set_sut_label(
+            f"SUT - {info.sut_aircraft}" if info is not None and info.sut_aircraft else "SUT"
+        )
 
     def _maybe_save_changes(self) -> bool:
         """Before anything that would drop unsaved changes: asks Save /

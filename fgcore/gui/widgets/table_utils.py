@@ -1,7 +1,7 @@
 """Shared in-place QTableWidgetItem update helper.
 
 Several live tables in this app (EmittersPanel's main/Active Routes/
-Cross-Reference tables, PatternsPanel's Active Patterns panelle) are
+Cross-Reference tables, PatternsPanel's Active Patterns table) are
 rebuilt on every telemetry tick or airborne-emitter tick (up to 10Hz).
 Calling QTableWidgetItem(...) fresh for every cell of every row on each
 tick would mean 8 rows x 13 columns allocating 104 new items every call,

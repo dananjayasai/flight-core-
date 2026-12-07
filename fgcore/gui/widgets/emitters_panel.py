@@ -413,8 +413,9 @@ class AirborneEmitterControlDialog(QDialog):
         # Chase view is experimental: it requires the "Enable emitter
         # chase view" setting (Scenario Properties > FlightGear) AND
         # FlightGear having been launched via FlightCore's own launcher
-        # (see that setting's own tooltip) - a no-op otherwise, same as every other airborne-emitter
-        # telnet command without its prerequisite set up.
+        # (see that setting's own tooltip) - a no-op otherwise, same as
+        # every other airborne-emitter telnet command without its
+        # prerequisite set up.
         view_btn = QPushButton("View This Emitter (3rd Person)")
         view_btn.setToolTip(
             "Experimental - requires \"Enable emitter chase view\" (Scenario Properties > FlightGear) and "

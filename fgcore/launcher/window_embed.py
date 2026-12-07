@@ -37,10 +37,6 @@ _user32.SetFocus.argtypes = [wintypes.HWND]
 _user32.ShowCursor.restype = ctypes.c_int
 _user32.ShowCursor.argtypes = [wintypes.BOOL]
 _user32.ReleaseCapture.restype = wintypes.BOOL
-_user32.ShowWindow.restype = wintypes.BOOL
-_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-_user32.SetForegroundWindow.restype = wintypes.BOOL
-_user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 
 # GetWindowLongPtrW/SetWindowLongPtrW return/accept a pointer-sized value
 # (LONG_PTR - 8 bytes on 64-bit Windows). ctypes.windll defaults every
@@ -63,7 +59,6 @@ _SWP_NOSIZE = 0x0001
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
-_SW_RESTORE = 9
 
 # The exact prefix OpenSceneGraph's GraphicsWindowWin32 builds its class
 # name from (see module docstring) - matched with startswith() rather than
@@ -208,27 +203,6 @@ def set_window_focus(hwnd: int) -> None:
     finally:
         if attached:
             _user32.AttachThreadInput(current_thread_id, target_thread_id, False)
-
-
-def bring_window_to_front(hwnd: int) -> None:
-    """Brings a still-separate, not-yet-embedded FlightGear window to the
-    front of the desktop (the "Show FlightGear" button the old
-    setup window had, used only before FlightGear's window has been
-    embedded into FlightCore - see flightgear_view_container.py). This is
-    NOT the thread-input-attach dance set_window_focus above needs: that
-    one hands keyboard focus to a window already embedded as a child
-    inside this process's own window, which Windows' ordinary focus APIs
-    can't reach on their own. This is the opposite, much more ordinary
-    case - activating another still-independent top-level window, which
-    is exactly ShowWindow(SW_RESTORE) (undo a minimize, if any) followed
-    by SetForegroundWindow. Windows' foreground-lock rules normally block
-    a background process from stealing focus like this, but allow it
-    when the call happens in direct response to the user's own input
-    (clicking "Show FlightGear") - calling this from anywhere else
-    (e.g. a timer) would likely silently fail to actually raise the
-    window, per MSDN's own documented restriction."""
-    _user32.ShowWindow(wintypes.HWND(hwnd), _SW_RESTORE)
-    _user32.SetForegroundWindow(wintypes.HWND(hwnd))
 
 
 def recover_cursor_from_embedded_window(hwnd: int) -> None:

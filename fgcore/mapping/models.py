@@ -19,14 +19,35 @@ class MarkerKind(Enum):
 
     @property
     def display_name(self) -> str:
+        """The object type's name shown everywhere in the GUI (Properties
+        titles, status messages, the Emitters table, Platform Library rows,
+        default object names). The same words Insert Object and the Object
+        Browser use (insert_object_dialog.OBJECT_TYPES), so one object type
+        never shows under two names. GUI text only: nothing stores or
+        compares it, the enum value is what scenario files save."""
         return {
             MarkerKind.WAYPOINT: "Waypoint",
             MarkerKind.DESTINATION: "Destination",
             MarkerKind.AIRPORT: "Airport",
-            MarkerKind.EMITTER_STATIC: "Static Emitter",
-            MarkerKind.EMITTER_AIRBORNE: "Airborne Emitter",
-            MarkerKind.EMITTER_MARINE: "Marine Emitter",
-            MarkerKind.EMITTER_SHIP: "Ship Emitter",
+            MarkerKind.EMITTER_STATIC: "Facility",
+            MarkerKind.EMITTER_AIRBORNE: "Aircraft",
+            MarkerKind.EMITTER_MARINE: "Marine craft",
+            MarkerKind.EMITTER_SHIP: "Ship",
+        }[self]
+
+    @property
+    def plural_name(self) -> str:
+        """display_name for more than one object, spelled out per kind
+        because English plurals don't follow one rule ("Facilities",
+        "Aircraft", "Marine craft")."""
+        return {
+            MarkerKind.WAYPOINT: "Waypoints",
+            MarkerKind.DESTINATION: "Destinations",
+            MarkerKind.AIRPORT: "Airports",
+            MarkerKind.EMITTER_STATIC: "Facilities",
+            MarkerKind.EMITTER_AIRBORNE: "Aircraft",
+            MarkerKind.EMITTER_MARINE: "Marine craft",
+            MarkerKind.EMITTER_SHIP: "Ships",
         }[self]
 
     @property

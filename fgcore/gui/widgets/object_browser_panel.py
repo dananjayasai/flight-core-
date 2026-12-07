@@ -123,9 +123,14 @@ class ObjectBrowserPanel(QWidget):
             self._structure = (name,) + self._structure[1:]
 
     def set_sut_label(self, text: str) -> None:
-        """The SUT row's text, e.g. "SUT - c172p". Takes effect on the next
-        refresh."""
+        """The SUT row's text, e.g. "SUT - c172p". Like set_scenario_name,
+        rewrites the existing SUT row's text at once (no rebuild) and keeps
+        the remembered structure in step, so the next refresh doesn't see a
+        change."""
         self._sut_label = text
+        if self._sut_item is not None:
+            self._sut_item.setText(0, text)
+            self._structure = self._structure[:1] + (text,) + self._structure[2:]
 
     # -- refresh -----------------------------------------------------------------
 

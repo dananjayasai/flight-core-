@@ -1414,6 +1414,8 @@ class MapView(QWidget):
                 finish_action = builder_menu.addAction(f"Finish Route ({len(self._route_builder_points)} points)")
             cancel_action = builder_menu.addAction("Cancel Route")
             chosen = builder_menu.exec(event.globalPos())
+            # Deleted after use for the same reason as the main menu below.
+            builder_menu.deleteLater()
             if finish_action is not None and chosen is finish_action:
                 self.multi_point_route_requested.emit(list(self._route_builder_points), self._route_builder_fly_with_sut)
                 self.set_armed_route_builder(None)
@@ -1492,6 +1494,11 @@ class MapView(QWidget):
                 waypoint_target_actions[action] = target_marker_id
 
         chosen = menu.exec(event.globalPos())
+        # The menu is a child of this view, so without this every
+        # right-click would leave one more hidden QMenu behind. deleteLater
+        # waits for the event loop, so the chosen action read below is
+        # still alive.
+        menu.deleteLater()
         if chosen is None:
             return
         if chosen is move_sut_action:
@@ -2200,7 +2207,7 @@ class MapView(QWidget):
         for kind, markers in emitters_by_kind.items():
             if not markers:
                 continue
-            rows.append((f"{kind.display_name.upper()}S", QColor(200, 210, 225), True))
+            rows.append((kind.plural_name.upper(), QColor(200, 210, 225), True))
             for marker in markers:
                 identity = self._identity_registry.get(marker.id) if self._identity_registry is not None else None
                 color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[kind]
