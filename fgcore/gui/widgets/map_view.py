@@ -290,6 +290,11 @@ class MapView(QWidget):
     # points get added to the map (see contextMenuEvent).
     waypoint_context_requested = Signal(float, float)  # lat, lon
     emitter_context_requested = Signal(float, float, object)  # lat, lon, MarkerKind
+    # Insert Object's "Click on 2D Map" (set_armed_insert_kind): lat, lon,
+    # MarkerKind. MainWindow creates the object with defaults and opens
+    # its Properties, instead of the Add Emitter dialog / waypoint prompt
+    # an ordinary armed click leads to.
+    insert_click_requested = Signal(float, float, object)
     # "Fly Pattern Here" - lat, lon, pattern kind
     # ("circle"/"racetrack"/"figure8"), and whether to fly it with the main
     # aircraft (True) or a brand-new airborne emitter (False) - see
@@ -353,6 +358,10 @@ class MapView(QWidget):
         # a leaf onto the map (dropEvent below) goes through that same
         # helper without ever touching this field.
         self._armed_emitter_kind: MarkerKind | None = None
+        # True while _armed_emitter_kind was armed by set_armed_insert_kind,
+        # so the click goes to insert_click_requested. Cleared by every
+        # set_armed_emitter_kind call (disarming, or arming from the tree).
+        self._armed_insert = False
 
         # (kind, fly_with_sut) while a Pattern tree leaf is armed - None
         # means nothing armed. Mutually exclusive with
@@ -1142,7 +1151,10 @@ class MapView(QWidget):
             return
         if event.button() == Qt.LeftButton and self._armed_emitter_kind is not None:
             lat, lon = self._to_latlon(event.position())
-            self._request_marker_kind_placement(lat, lon, self._armed_emitter_kind)
+            if self._armed_insert:
+                self.insert_click_requested.emit(lat, lon, self._armed_emitter_kind)
+            else:
+                self._request_marker_kind_placement(lat, lon, self._armed_emitter_kind)
             self.set_armed_emitter_kind(None)
             self.armed_kind_consumed.emit()
             return
@@ -1206,6 +1218,7 @@ class MapView(QWidget):
         """Arms/disarms click-to-place for one emitter kind or
         MarkerKind.WAYPOINT - see _armed_emitter_kind's docstring. Called
         by MapPanel from ScenarioOptionsTree.armed_kind_changed."""
+        self._armed_insert = False
         self._armed_emitter_kind = kind
         if kind is not None:
             self._armed_pattern = None
@@ -1217,6 +1230,14 @@ class MapView(QWidget):
             self.setCursor(Qt.CrossCursor)
         elif not self._any_armed():
             self.setCursor(Qt.ArrowCursor)
+
+    def set_armed_insert_kind(self, kind: MarkerKind | None) -> None:
+        """Arms one map click for Insert Object's Click on 2D Map. Same
+        crosshair, Esc-to-cancel and single-click behaviour as
+        set_armed_emitter_kind, but the click is reported through
+        insert_click_requested."""
+        self.set_armed_emitter_kind(kind)
+        self._armed_insert = kind is not None
 
     def set_armed_pattern(self, kind: str | None, fly_with_sut: bool = False) -> None:
         """Arms/disarms click-to-place for one pattern kind - the tree's

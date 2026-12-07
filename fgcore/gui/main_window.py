@@ -102,6 +102,11 @@ from fgcore.gui.widgets.properties_window import PropertiesWindowManager
 from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.stop_time_bar import StopTimeBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
+from fgcore.gui.widgets.add_emitter_dialog import DEFAULT_EMITTER_MAST_HEIGHT_M, DEFAULT_EMITTER_RANGE_KM
+from fgcore.gui.widgets.insert_object_dialog import (
+    DEFAULT_AIRBORNE_ALTITUDE_FT, KIND_LABELS, METHOD_AIRPORT, METHOD_DEFAULT, METHOD_MAP_CLICK, OBJECT_TYPES,
+    InsertObjectDialog, methods_for_kind, unique_object_name,
+)
 from fgcore.gui.widgets.scenario_forms import airport_choices
 from fgcore.gui.widgets.scenario_property_pages import build_scenario_properties_window, build_sut_properties_window
 from fgcore.gui.widgets.sut_signature_form import SutSignatureForm
@@ -1332,8 +1337,11 @@ class MainWindow(QMainWindow):
             lambda path, value: self._autopilot and self._autopilot.set_property(path, value)
         )
 
-        self._map_panel.point_added_requested.connect(self._on_point_added)
-        self._map_panel.emitter_added_requested.connect(self._on_emitter_added)
+        self._map_panel.point_added_requested.connect(self._on_map_point_added)
+        self._map_panel.emitter_added_requested.connect(self._on_map_emitter_added)
+        self._map_panel.map_view.insert_click_requested.connect(self._on_insert_map_click)
+        # Insert Object's aircraft altitude, held between Click on 2D Map and the click.
+        self._pending_insert_altitude_ft = DEFAULT_AIRBORNE_ALTITUDE_FT
         self._map_panel.marker_remove_requested.connect(self._on_marker_remove_requested)
         # Map-based quick access for stopping a pattern, reusing the exact
         # same handlers the Patterns tab's own Stop SUT Pattern /
@@ -1558,6 +1566,7 @@ class MainWindow(QMainWindow):
 
         self._build_menus()
         self._build_scenario_toolbar()
+        self._build_insert_menu()
         self._build_status_bar()
         # The layout right after building is the "Reset Layout" target;
         # _restore_workspace_state then applies the user's saved layout.
@@ -3408,7 +3417,7 @@ class MainWindow(QMainWindow):
         if marker is not None:
             self._map_panel.map_view.center_on(marker.lat, marker.lon)
 
-    def _on_point_added(self, lat: float, lon: float, name: str) -> None:
+    def _on_point_added(self, lat: float, lon: float, name: str) -> int | None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
         (MapPanel.point_added_requested) - stored as a marker (so it
         renders and persists like any other point), appended to the Route
@@ -3428,12 +3437,14 @@ class MainWindow(QMainWindow):
         its own current altitude/speed, so accepting unchanged keeps the
         previous heading-only behavior. Cancelling the dialog adds no
         waypoint at all, same as dismissing the right-click menu itself
-        would (matching MapPatternParamsDialog's own convention)."""
+        would (matching MapPatternParamsDialog's own convention).
+
+        Returns the new marker's id, or None if the dialog was cancelled."""
         dialog = WaypointTargetDialog(
             name, self._last_aircraft_altitude_ft, self._last_aircraft_airspeed_kt, self,
         )
         if dialog.exec() != QDialog.Accepted:
-            return
+            return None
         altitude_ft = dialog.altitude_ft()
         speed_kt = dialog.speed_kt()
 
@@ -3447,6 +3458,7 @@ class MainWindow(QMainWindow):
             self._set_active_target(lat, lon, name, marker.id, altitude_ft=altitude_ft, speed_kt=speed_kt)
         else:
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
+        return marker.id
 
     def _get_elevation_grid(self) -> ElevationGrid | None:
         """Lazily loaded (not eagerly in __init__, since most sessions may
@@ -4092,7 +4104,8 @@ class MainWindow(QMainWindow):
         facing_deg: float | None = None,
         sector_width_deg: float | None = None,
         radar_rf_params: dict | None = None,
-    ) -> None:
+        altitude_ft: float = 3000.0,
+    ) -> int | None:
         """A static/airborne/marine/ship emitter placed via the map's
         right-click "Add Emitter" submenu (MapPanel.emitter_added_requested,
         now via AddEmitterDialog rather than a bare name prompt - session
@@ -4117,7 +4130,10 @@ class MainWindow(QMainWindow):
         widened signal. radar_rf_params, when not None, is a dict with
         all 8 of MapMarker's real-RF field names as keys (see
         AddEmitterDialog.radar_rf_params's own docstring) - unpacked
-        directly into the MapMarker constructor below."""
+        directly into the MapMarker constructor below.
+
+        altitude_ft is the starting altitude of an airborne emitter
+        (Insert Object's Altitude). Returns the new marker's id."""
         marker = self._marker_store.add(
             MapMarker(
                 kind=kind, name=name, lat=lat, lon=lon, range_km=range_km,
@@ -4138,16 +4154,145 @@ class MainWindow(QMainWindow):
             self._emitter_identity_registry.assign(marker.id, kind)
         self._refresh_markers()
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
-            self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=3000.0, heading_deg=0.0, speed_kt=0.0)
+            self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=altitude_ft, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
         self._assign_placed_slot(marker)
         self._set_scenario_modified(True)
+        return marker.id
 
     def _platform_defaults_for_kind(self, kind: MarkerKind) -> tuple[str | None, str | None]:
         """(radar_preset_id, eoir_preset_id) from this kind's Platform
         Profile - MapPanel's provider for pre-filling AddEmitterDialog."""
         profile = self._platform_profile_store.get(kind)
         return profile.radar_preset_id, profile.eoir_preset_id
+
+    # -- Insert Object (spec section 7) -------------------------------------------
+
+    def _build_insert_menu(self) -> None:
+        """Insert > Insert Object... (Ctrl+I, also on the scenario toolbar)
+        and one entry per object type, which opens the dialog with that
+        type already chosen."""
+        self._insert_object_action = QAction(icon("insert"), "Insert Object...", self)
+        self._insert_object_action.setShortcut(QKeySequence("Ctrl+I"))
+        self._insert_object_action.triggered.connect(lambda: self.open_insert_object_dialog())
+        menu = self._menus["insert"]
+        menu.addAction(self._insert_object_action)
+        menu.addSeparator()
+        for kind, label, icon_name in OBJECT_TYPES:
+            action = menu.addAction(icon(icon_name), f"{label}...")
+            action.triggered.connect(lambda _checked=False, k=kind: self.open_insert_object_dialog(k))
+        self._scenario_toolbar.addSeparator()
+        self._scenario_toolbar.addAction(self._insert_object_action)
+
+    def open_insert_object_dialog(self, kind: MarkerKind | None = None) -> None:
+        if self._scenario_info is None:
+            self.statusBar().showMessage("Create or open a scenario first.", 5000)
+            return
+        dialog = InsertObjectDialog(airport_choices(), self._map_panel.map_view.center_latlon(), kind, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        lat, lon = dialog.position()
+        self._insert_object(
+            dialog.selected_kind(), dialog.method(), lat=lat, lon=lon,
+            altitude_ft=dialog.altitude_ft(), airport=dialog.airport(),
+        )
+
+    def _insert_object(
+        self, kind: MarkerKind, method: str, lat: float | None = None, lon: float | None = None,
+        altitude_ft: float = DEFAULT_AIRBORNE_ALTITUDE_FT, airport=None,
+    ) -> int | None:
+        """Carries out an Insert Object choice. Click on 2D Map only arms
+        the map (shown first if the layout hides it); the click finishes
+        in _on_insert_map_click. Returns the new marker id, or None when
+        nothing was created yet."""
+        if method not in methods_for_kind(kind):
+            self.statusBar().showMessage(f"A {KIND_LABELS[kind].lower()} can't be inserted that way.", 5000)
+            return None
+        if method == METHOD_MAP_CLICK:
+            if self._layout_actions["3d"].isChecked():
+                self.set_workspace_layout("split")
+            self._pending_insert_altitude_ft = altitude_ft
+            map_view = self._map_panel.map_view
+            map_view.set_armed_insert_kind(kind)
+            map_view.setFocus()
+            self.statusBar().showMessage(
+                f"Click the 2D map to place the {KIND_LABELS[kind].lower()}. Esc cancels.", 10000
+            )
+            return None
+        if method == METHOD_AIRPORT:
+            lat, lon = airport.lat, airport.lon
+        elif method == METHOD_DEFAULT:
+            lat, lon = self._map_panel.map_view.center_latlon()
+        return self._create_object(kind, lat, lon, altitude_ft, airport=airport,
+                                   open_properties=method != METHOD_DEFAULT)
+
+    def _on_insert_map_click(self, lat: float, lon: float, kind: MarkerKind) -> None:
+        self._create_object(kind, lat, lon, self._pending_insert_altitude_ft)
+
+    def _create_object(
+        self, kind: MarkerKind, lat: float, lon: float, altitude_ft: float, airport=None,
+        open_properties: bool = True,
+    ) -> int | None:
+        """One new scenario object, then selected (ruling 29). Emitters get
+        the Platform Library's radar and EOIR for their kind and Add
+        Emitter's default range and mast height, through the same
+        _on_emitter_added as the map's right-click Add Emitter; their
+        Properties window opens unless open_properties is False (Insert
+        Default). A waypoint goes through _on_point_added, which asks for
+        the altitude and speed to fly to it (ruling 27). A destination is
+        an airport set on FlightGear's route manager (ruling 28)."""
+        existing_names = [marker.name for marker in self._marker_store.load_all()]
+        if kind is MarkerKind.DESTINATION:
+            marker = self._marker_store.add(
+                MapMarker(kind=MarkerKind.DESTINATION, name=f"{airport.icao} {airport.name}", lat=lat, lon=lon)
+            )
+            self._refresh_markers()
+            if self._autopilot is not None:
+                self._on_route_destination_set(airport.icao, "")
+            else:
+                self.statusBar().showMessage(
+                    f"Destination {airport.icao} marked on the map. Connect to FlightGear to set it on the route.",
+                    8000,
+                )
+            # Destinations aren't saved in scenario files, so this doesn't mark the scenario modified.
+            marker_id = marker.id
+        elif kind is MarkerKind.WAYPOINT:
+            marker_id = self._on_point_added(lat, lon, unique_object_name(KIND_LABELS[kind], existing_names))
+        else:
+            radar_preset_id, eoir_preset_id = self._platform_defaults_for_kind(kind)
+            marker_id = self._on_emitter_added(
+                lat, lon, kind, unique_object_name(KIND_LABELS[kind], existing_names),
+                DEFAULT_EMITTER_RANGE_KM, DEFAULT_EMITTER_MAST_HEIGHT_M, radar_preset_id, eoir_preset_id,
+                altitude_ft=altitude_ft,
+            )
+        if marker_id is None:
+            return None
+        self._select_new_object(marker_id)
+        if open_properties and kind.is_emitter:
+            self._on_object_properties_requested(marker_id)
+        return marker_id
+
+    def _select_new_object(self, marker_id: int | None) -> None:
+        """Selects a just-created object on the map and in the Object Browser."""
+        if marker_id is None:
+            return
+        self._map_panel.map_view.set_selected_marker(marker_id)
+        self._on_map_marker_selected(marker_id)
+
+    def _on_map_point_added(self, lat: float, lon: float, name: str) -> None:
+        """The map's right-click Add Waypoint Here: added, then selected."""
+        self._select_new_object(self._on_point_added(lat, lon, name))
+
+    def _on_map_emitter_added(
+        self, lat, lon, kind, name, range_km, mast_height_agl_m, radar_preset_id, eoir_sensor_preset_id,
+        facing_deg=None, sector_width_deg=None, radar_rf_params=None,
+    ) -> None:
+        """The map's right-click Add Emitter (MapPanel.emitter_added_requested):
+        added, then selected (ruling 29)."""
+        self._select_new_object(self._on_emitter_added(
+            lat, lon, kind, name, range_km, mast_height_agl_m, radar_preset_id, eoir_sensor_preset_id,
+            facing_deg, sector_width_deg, radar_rf_params,
+        ))
 
     def _assign_placed_slot(self, marker: MapMarker) -> None:
         """Gives a newly placed Static/Marine/Ship marker the lowest free
