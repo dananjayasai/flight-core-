@@ -6735,7 +6735,20 @@ class MainWindow(QMainWindow):
 
         Called before a scenario is created, opened, or closed. Also closes
         every open Properties window (discarding unapplied edits, like
-        Cancel), since the objects they edit are about to disappear."""
+        Cancel), since the objects they edit are about to disappear.
+
+        It also leaves replay mode (a loaded recording belongs to the old
+        scenario), stops and zeroes the Coverage FoM and Chains totals, and
+        disarms any armed map click, so none of them carries over into the
+        next scenario."""
+        # Replay Stop stops the replay timer, parks the replay ghosts, clears
+        # the replay overlay from the map and puts the toolbar back in live
+        # mode, so the next scenario starts with its own live clock.
+        if self._animation_toolbar.mode() == "replay":
+            self._on_replay_stop_requested()
+        self._coverage_tracker.stop()
+        self._on_coverage_reset_requested()
+        self._map_panel.map_view.disarm_all()
         self._properties_windows.close_all()
         # A proper live teardown of every existing marker first - NOT just the bare
         # DB wipe startup's own self._marker_store.remove_all() does.
@@ -6987,12 +7000,18 @@ class MainWindow(QMainWindow):
         if not self._populate_scenario(data):
             # A partly built map must never be saved over the good file, so
             # the scenario is dropped completely; _populate_scenario has
-            # already shown the error.
-            self._clear_scenario_objects()
-            self._scenario_info = None
-            self._scenario_path = None
-            self._scenario_start_pending = False
-            self._set_scenario_modified(False)
+            # already shown the error. A workspace left showing with no
+            # scenario would have dead menus and a map that still adds
+            # emitters, so a visible workspace goes back to Welcome. Opened
+            # from Welcome, the workspace is still hidden and Welcome stays.
+            if self.isVisible():
+                self._return_to_welcome()
+            else:
+                self._clear_scenario_objects()
+                self._scenario_info = None
+                self._scenario_path = None
+                self._scenario_start_pending = False
+                self._set_scenario_modified(False)
             return False
         self._settings_store.add_recent_scenario(path)
         self._note_sut_aircraft(self._scenario_info.sut_aircraft)
@@ -7013,6 +7032,11 @@ class MainWindow(QMainWindow):
         self._scenario_start_pending = False
         self._set_scenario_modified(False)
         self._scenario_clock.set_utc(now)
+        # FlightGear's clock may still carry the time warp of a scenario
+        # flown before, which the 1 Hz GMT poll would then pull the toolbar
+        # clock back to; setting it to now clears that warp.
+        if self._autopilot is not None:
+            self._autopilot.set_utc_time(now)
         # Quick Fly has no stop time.
         self._stop_time_enabled = False
         self._set_live_playing(True)
@@ -7115,6 +7139,15 @@ class MainWindow(QMainWindow):
         pauses FlightGear and goes back to the Welcome window."""
         if not self._maybe_save_changes():
             return False
+        self._return_to_welcome()
+        return True
+
+    def _return_to_welcome(self) -> None:
+        """Drops the current scenario without asking and shows the Welcome
+        window: clears every scenario object, forgets the scenario and its
+        file, pauses FlightGear and both clocks, hides the stop-time bar
+        and hides this window. Used by Close Scenario and by a failed
+        File > Open from the workspace."""
         self._clear_scenario_objects()
         self._scenario_info = None
         self._scenario_path = None
@@ -7125,7 +7158,6 @@ class MainWindow(QMainWindow):
         self.hide()
         if self._welcome_window is not None:
             self._welcome_window.show_welcome()
-        return True
 
     def _set_scenario_modified(self, modified: bool) -> None:
         """Records unsaved changes and shows them in the title bar

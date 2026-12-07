@@ -1197,16 +1197,25 @@ class MapView(QWidget):
                 # exiting fullscreen (escape_pressed's other consumer) -
                 # the two are different "cancel" scopes and firing both
                 # would be surprising mid-placement.
-                self.set_armed_emitter_kind(None)
-                self.set_armed_pattern(None)
-                self.set_armed_standoff_orbit(None)
-                self.set_armed_straight_line_run(None)
-                self.set_armed_route_builder(None)
-                self.armed_kind_consumed.emit()
+                self.disarm_all()
             else:
                 self.escape_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def disarm_all(self) -> None:
+        """Cancels every armed click-to-place: an emitter kind or Insert
+        Object's Click on 2D Map, a pattern, a standoff orbit, a straight
+        line run and the route builder (with its points so far). Then emits
+        armed_kind_consumed so the Scenario Options tree drops its armed
+        item too. Used by Esc and when a scenario is closed, so a click
+        armed in one scenario never places an object in the next."""
+        self.set_armed_emitter_kind(None)
+        self.set_armed_pattern(None)
+        self.set_armed_standoff_orbit(None)
+        self.set_armed_straight_line_run(None)
+        self.set_armed_route_builder(None)
+        self.armed_kind_consumed.emit()
 
     def _any_armed(self) -> bool:
         return (
