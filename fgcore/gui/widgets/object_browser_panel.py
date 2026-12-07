@@ -312,3 +312,6 @@ class ObjectBrowserPanel(QWidget):
         menu = self._context_menu_for(item)
         if menu is not None:
             menu.exec(self._tree.viewport().mapToGlobal(pos))
+            # The menu is a child of this panel, so without this every
+            # right-click would leave one more hidden QMenu behind.
+            menu.deleteLater()
