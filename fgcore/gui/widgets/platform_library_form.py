@@ -11,8 +11,9 @@ The form only edits copies and emits `changed` on every edit.
 MainWindow._apply_platform_profiles saves profiles() on Apply, which
 validation_errors() blocks while a chosen .ac is missing or not a valid
 AC3D file, so a broken model never reaches the install step. set_profiles
-puts the saved profiles back (Cancel) and show_errors lists the messages
-above the grid.
+puts the saved profiles back (Cancel). show_errors shows each message
+under its model field, which gets a red border (set_field_error), plus a
+one-line summary above the grid.
 """
 
 from pathlib import Path
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
+from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.mapping.models import MarkerKind
@@ -66,15 +68,24 @@ class PlatformLibraryForm(QWidget):
                 reset_button = QPushButton("Reset")
                 reset_button.setToolTip("Back to this kind's default model.")
                 reset_button.clicked.connect(lambda _checked=False, k=kind: self._on_reset(k))
-                model_cell = QWidget()
-                model_layout = QHBoxLayout(model_cell)
+                model_row = QWidget()
+                model_layout = QHBoxLayout(model_row)
                 model_layout.setContentsMargins(0, 0, 0, 0)
                 model_layout.addWidget(model_edit, stretch=1)
                 model_layout.addWidget(browse_button)
                 model_layout.addWidget(reset_button)
+                # The model row with its error message directly under it.
+                model_error = make_error_label()
+                model_cell = QWidget()
+                cell_layout = QVBoxLayout(model_cell)
+                cell_layout.setContentsMargins(0, 0, 0, 0)
+                cell_layout.setSpacing(2)
+                cell_layout.addWidget(model_row)
+                cell_layout.addWidget(model_error)
                 grid.addWidget(model_cell, row_index, 1)
                 model_edit.textChanged.connect(self.changed)
                 row["model_edit"] = model_edit
+                row["model_error"] = model_error
             else:
                 grid.addWidget(QLabel("Set by 'Emitter model' on the FlightGear page"), row_index, 1)
             row["model_path"] = profile.model_path
@@ -165,6 +176,17 @@ class PlatformLibraryForm(QWidget):
                 combo.setCurrentIndex(index if index >= 0 else 0)
 
     def show_errors(self, errors: list[str]) -> None:
-        """The validation messages above the grid (empty list hides them)."""
-        self._error_label.setText("Fix these before applying:\n" + "\n".join(errors) if errors else "")
+        """Shows each validation_errors message under the model field it
+        names (every message starts with that kind's display name) and
+        marks the field red; fields with no message are cleared. A short
+        summary above the grid says something needs fixing. An empty list
+        clears everything."""
+        for kind in self._kinds:
+            row = self._rows[kind]
+            if "model_edit" not in row:
+                continue
+            prefix = f"{kind.display_name}: "
+            message = next((error[len(prefix):] for error in errors if error.startswith(prefix)), None)
+            set_field_error(row["model_edit"], row["model_error"], message)
+        self._error_label.setText("Fix the model paths marked below before applying." if errors else "")
         self._error_label.setVisible(bool(errors))
