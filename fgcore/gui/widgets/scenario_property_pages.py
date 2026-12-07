@@ -103,7 +103,7 @@ class _PlatformLibraryBinding(EditBinding):
     def show_errors(self, errors: dict[str, str]) -> None:
         if errors:
             self._errors_shown = True
-        self._form.show_errors(errors["models"].split("\n") if errors else [])
+        self._form.show_errors(errors["models"].split("\n") if errors.get("models") else [])
 
     def apply(self) -> None:
         self._saved = self._form.profiles()
@@ -127,6 +127,7 @@ def build_scenario_properties_window(
     basic = _InfoFormBinding(basic_form, _BASIC_ERROR_KEYS, get_info, on_apply_info)
     library_form = PlatformLibraryForm(profiles)
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
+
     def title() -> str:
         return f"{get_info().name} - Scenario Properties"
 
