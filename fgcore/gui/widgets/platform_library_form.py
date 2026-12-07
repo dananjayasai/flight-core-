@@ -1,23 +1,25 @@
-"""PlatformLibraryDialog - edits every emitter kind's Platform Profile
+"""PlatformLibraryForm - the Platform Library page of Scenario Properties.
+It edits every emitter kind's Platform Profile
 (fgcore/platform_models/platform_profiles.py) in one grid: for
 Static/Marine/Ship, the 3D model FlightGear shows (an .ac file, or a
 FlightGear-relative model path) with Browse/Reset; for every kind, the
 radar and EOIR sensor preset a newly placed emitter of that kind starts
-with. Airborne's model is the existing "Emitter model" field in the
-Emitters tab's FlightGear setup section, so its row shows a pointer there
-instead of a model editor.
+with. Airborne's model is the "Emitter model" field on the FlightGear
+page, so its row shows a pointer there instead of a model editor.
 
-The dialog only edits copies: MainWindow reads profiles() after the user
-clicks OK and saves them. accept() refuses to close while
-validation_errors() is non-empty (a chosen .ac that's missing or not a
-valid AC3D file), so a broken model never reaches the install step.
+The form only edits copies and emits `changed` on every edit.
+MainWindow._apply_platform_profiles saves profiles() on Apply, which
+validation_errors() blocks while a chosen .ac is missing or not a valid
+AC3D file, so a broken model never reaches the install step. set_profiles
+puts the saved profiles back (Cancel) and show_errors lists the messages
+above the grid.
 """
 
 from pathlib import Path
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
@@ -39,10 +41,11 @@ def _preset_combo(none_label: str, preset_names, selected: str | None) -> QCombo
     return combo
 
 
-class PlatformLibraryDialog(QDialog):
+class PlatformLibraryForm(QWidget):
+    changed = Signal()
+
     def __init__(self, profiles: list[PlatformProfile], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Platform Library")
         self._kinds = [profile.kind for profile in profiles]
         self._rows: dict[MarkerKind, dict] = {}
 
@@ -70,29 +73,35 @@ class PlatformLibraryDialog(QDialog):
                 model_layout.addWidget(browse_button)
                 model_layout.addWidget(reset_button)
                 grid.addWidget(model_cell, row_index, 1)
+                model_edit.textChanged.connect(self.changed)
                 row["model_edit"] = model_edit
             else:
-                grid.addWidget(QLabel("Set by 'Emitter model' in the FlightGear setup section"), row_index, 1)
+                grid.addWidget(QLabel("Set by 'Emitter model' on the FlightGear page"), row_index, 1)
             row["model_path"] = profile.model_path
             row["radar_combo"] = _preset_combo("None (geometric LOS only)", RADAR_PRESETS, profile.radar_preset_id)
             row["eoir_combo"] = _preset_combo("None (no EOIR sensor)", EOIR_SENSOR_PRESETS, profile.eoir_preset_id)
             grid.addWidget(row["radar_combo"], row_index, 2)
             grid.addWidget(row["eoir_combo"], row_index, 3)
+            row["radar_combo"].currentIndexChanged.connect(self.changed)
+            row["eoir_combo"].currentIndexChanged.connect(self.changed)
             self._rows[kind] = row
 
         note = QLabel(
-            "Model changes reach FlightGear only after 'Install Emitter Control Script' and a FlightGear "
-            "restart. Preset defaults apply to the next emitter you place."
+            "Model changes reach FlightGear only after 'Install Emitter Control Script' (Scenario Properties "
+            "> FlightGear) and a FlightGear restart. Preset defaults apply to the next emitter you place."
         )
         note.setWordWrap(True)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
+        self._error_label = QLabel()
+        self._error_label.setObjectName("fieldError")
+        self._error_label.setWordWrap(True)
+        self._error_label.setVisible(False)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._error_label)
         layout.addLayout(grid)
         layout.addWidget(note)
-        layout.addWidget(buttons)
+        layout.addStretch(1)
 
     def _on_browse(self, kind: MarkerKind) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -142,9 +151,20 @@ class PlatformLibraryDialog(QDialog):
                 errors.append(f"{kind.display_name}: not a valid AC3D model: {exc}")
         return errors
 
-    def accept(self) -> None:
-        errors = self.validation_errors()
-        if errors:
-            QMessageBox.warning(self, "Platform Library", "Fix these before saving:\n\n" + "\n".join(errors))
-            return
-        super().accept()
+    def set_profiles(self, profiles: list[PlatformProfile]) -> None:
+        """Shows these profiles again (Cancel). Same kinds, same order as
+        the constructor's list."""
+        for profile in profiles:
+            row = self._rows[profile.kind]
+            if "model_edit" in row:
+                row["model_edit"].setText(profile.model_path)
+            row["model_path"] = profile.model_path
+            for combo, preset_id in ((row["radar_combo"], profile.radar_preset_id),
+                                     (row["eoir_combo"], profile.eoir_preset_id)):
+                index = combo.findData(preset_id) if preset_id is not None else 0
+                combo.setCurrentIndex(index if index >= 0 else 0)
+
+    def show_errors(self, errors: list[str]) -> None:
+        """The validation messages above the grid (empty list hides them)."""
+        self._error_label.setText("Fix these before applying:\n" + "\n".join(errors) if errors else "")
+        self._error_label.setVisible(bool(errors))

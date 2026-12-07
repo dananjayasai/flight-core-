@@ -74,7 +74,6 @@ from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.icons import icon
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
-from fgcore.gui.widgets.platform_library_dialog import PlatformLibraryDialog
 from fgcore.gui.widgets.map_panel import MapPanel
 from fgcore.gui.widgets.map_view import INDIA_BOUNDS
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
@@ -100,6 +99,8 @@ from fgcore.gui.widgets.replay_panel import ReplayPanel
 from fgcore.gui.widgets.replay_transport_bar import ReplayTransportBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.scenario_forms import airport_choices
+from fgcore.gui.widgets.scenario_property_pages import build_scenario_properties_window, build_sut_properties_window
+from fgcore.gui.widgets.sut_signature_form import SutSignatureForm
 from fgcore.gui.widgets.rwr_scope_panel import RadarBlip, RwrScopePanel
 from fgcore.gui.widgets.simulation_start_dialog import SimulationStartDialog
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
@@ -900,6 +901,7 @@ class MainWindow(QMainWindow):
         self._patterns_panel = PatternsPanel()
         self._environment_panel = EnvironmentPanel()
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
+        self._sut_signature_form = SutSignatureForm()
         self._flightgear_launcher = flightgear_launcher if flightgear_launcher is not None else FlightGearLauncher(self)
         self._flightgear_view_container = FlightGearViewContainer()
         # FlightGear's render-window HWND, held here when render_window_
@@ -1383,9 +1385,9 @@ class MainWindow(QMainWindow):
         )
         self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
         self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
-        self._flightgear_launcher_panel.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
-        self._flightgear_launcher_panel.sut_radar_preset_changed.connect(self._settings_store.set_sut_radar_preset_id)
-        self._flightgear_launcher_panel.sut_eoir_signature_changed.connect(self._settings_store.set_sut_eoir_signature_preset_id)
+        self._sut_signature_form.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
+        self._sut_signature_form.sut_radar_preset_changed.connect(self._settings_store.set_sut_radar_preset_id)
+        self._sut_signature_form.sut_eoir_signature_changed.connect(self._settings_store.set_sut_eoir_signature_preset_id)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
         self._flightgear_launcher_panel.refresh_aircraft_requested.connect(self._refresh_available_aircraft)
@@ -1446,12 +1448,14 @@ class MainWindow(QMainWindow):
 
         Fuel & Weather, the Route Manager and the FlightGear launcher are
         not docks (spec section 3): each gets exactly one home, a Properties
-        page (Task 12b). Until then they are parked in a hidden holder so
-        Qt keeps them alive."""
+        page. They, the SUT signature form and the emitter setup controls
+        are parked in a hidden holder while no Properties window shows
+        them, so Qt keeps them alive; a closing window hands them back."""
         self._hosted_widget_holder = QWidget(self)
         self._hosted_widget_holder.hide()
         holder_layout = QVBoxLayout(self._hosted_widget_holder)
-        for panel in (self._environment_panel, self._route_manager_panel, self._flightgear_launcher_panel):
+        for panel in (self._environment_panel, self._route_manager_panel, self._flightgear_launcher_panel,
+                      self._emitters_panel.setup_widget(), self._sut_signature_form):
             holder_layout.addWidget(panel)
 
         self._workspace_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -1612,9 +1616,20 @@ class MainWindow(QMainWindow):
         analysis.addAction("Flight Log Sessions...").triggered.connect(self._on_manage_sessions_requested)
         analysis.addAction("Export PDW...").triggered.connect(self._on_export_pdw_action)
 
+        scenario_menu = self._menus["scenario"]
+        scenario_menu.addAction(icon("scenario"), "Scenario Properties...").triggered.connect(
+            lambda: self.open_scenario_properties()
+        )
+        scenario_menu.addAction(icon("sut"), "SUT Properties...").triggered.connect(
+            lambda: self.open_sut_properties()
+        )
+
         tools = self._menus["tools"]
         tools.addAction(icon("connect"), "Connection Settings...").triggered.connect(
             self._on_connection_settings_action
+        )
+        tools.addAction("FlightGear Settings...").triggered.connect(
+            lambda: self.open_scenario_properties(page=("FlightGear",))
         )
         tools.addAction("Install Emitter Control Script").triggered.connect(self._on_install_emitter_script_requested)
         tools.addAction("Platform Library...").triggered.connect(self._on_platform_library_requested)
@@ -3009,8 +3024,20 @@ class MainWindow(QMainWindow):
     def _on_object_properties_requested(self, object_id: int | None) -> None:
         """Properties... / double-click / Edit > Properties. Markers open
         their own window here; the scenario, SUT and SUT route rows are
-        handled by Task 12b's Scenario and SUT windows."""
-        if object_id is None or object_id < 1:
+        open the Scenario and SUT windows (the SUT route row at the SUT
+        window's Route page)."""
+        if object_id is None:
+            return
+        if object_id == SCENARIO_OBJECT_ID:
+            self.open_scenario_properties()
+            return
+        if object_id == SUT_OBJECT_ID:
+            self.open_sut_properties()
+            return
+        if object_id == SUT_ROUTE_OBJECT_ID:
+            self.open_sut_properties(page=("Route",))
+            return
+        if object_id < 1:
             return
         marker = self._marker_by_id(object_id)
         if marker is not None:
@@ -4962,7 +4989,7 @@ class MainWindow(QMainWindow):
         self._chased_emitter_marker_id = marker_id
         self.statusBar().showMessage(
             "Switched FlightGear's view - requires \"Enable emitter chase view\" to actually take effect "
-            "(Emitters panel setup); otherwise this is a no-op.",
+            "(Scenario Properties > FlightGear); otherwise this is a no-op.",
             8000,
         )
 
@@ -5631,28 +5658,54 @@ class MainWindow(QMainWindow):
         )
 
     def _on_platform_library_requested(self) -> None:
-        dialog = self._build_platform_library_dialog()
-        if dialog.exec() != QDialog.Accepted:
-            return
-        self._apply_platform_library(dialog)
+        """Tools > Platform Library, the emitter 3D Model page's button and
+        the emitter setup controls' Platform Library button: the Scenario
+        Properties window at its Platform Library page."""
+        self.open_scenario_properties(page=("Platform Library",))
 
-    def _build_platform_library_dialog(self) -> PlatformLibraryDialog:
-        """Builds (but doesn't show) the dialog from the saved profiles -
-        split from .exec() so verify scripts can drive it without the
-        blocking modal loop, same as _build_manage_sessions_dialog."""
-        return PlatformLibraryDialog(self._platform_profile_store.list_profiles(), self)
-
-    def _apply_platform_library(self, dialog: PlatformLibraryDialog) -> None:
-        """Saves every edited profile. Preset defaults apply to the next
-        emitter placed; model changes need the script re-installed and
+    def _apply_platform_profiles(self, profiles: list) -> None:
+        """Platform Library page Apply: saves every profile. Profiles are
+        app settings, not scenario content, so this doesn't mark the
+        scenario modified. Preset defaults apply to the next emitter
+        placed; model changes need the emitter script re-installed and
         FlightGear restarted, which the status bar says."""
-        for profile in dialog.profiles():
+        for profile in profiles:
             self._platform_profile_store.save(profile)
         self.statusBar().showMessage(
-            "Platform Library saved - for 3D model changes, click 'Install Emitter Control Script' "
-            "and restart FlightGear",
+            "Platform Library saved - for 3D model changes, use Install Emitter Control Script "
+            "(Scenario Properties > FlightGear) and restart FlightGear",
             10000,
         )
+
+    def open_scenario_properties(self, page: tuple[str, ...] | None = None) -> None:
+        """Opens (or raises) the Scenario Properties window, optionally at
+        one page. Does nothing while no scenario is open."""
+        if self._scenario_info is None:
+            return
+        self._properties_windows.open("scenario", lambda: build_scenario_properties_window(
+            lambda: self._scenario_info, self._apply_scenario_info,
+            self._platform_profile_store.list_profiles(), self._apply_platform_profiles,
+            self._environment_panel, [self._flightgear_launcher_panel, self._emitters_panel.setup_widget()],
+            self._hosted_widget_holder, self,
+        ), page)
+
+    def open_sut_properties(self, page: tuple[str, ...] | None = None) -> None:
+        """Opens (or raises) the SUT Properties window, optionally at one
+        page. Does nothing while no scenario is open."""
+        if self._scenario_info is None:
+            return
+        self._properties_windows.open("sut", lambda: build_sut_properties_window(
+            lambda: self._scenario_info, self._apply_scenario_info,
+            self._flightgear_launcher_panel.available_aircraft(), airport_choices(),
+            self._sut_signature_form, self._route_manager_panel, self._hosted_widget_holder, self,
+        ), page)
+
+    def _apply_scenario_info(self, info: ScenarioInfo) -> None:
+        """Scenario or SUT Properties Basic Apply. The new start time and
+        start position are used at the next start or Reset to Start."""
+        self._scenario_info = info
+        self._note_sut_aircraft(info.sut_aircraft)
+        self._set_scenario_modified(True)
 
     # -- FlightGear launch/stop -------------------------------------------------
 
@@ -5668,9 +5721,9 @@ class MainWindow(QMainWindow):
         aircraft_ids = discover_aircraft(fg_root, custom_dir)
         selected = self._flightgear_launcher_panel.aircraft() or self._settings_store.get_aircraft_id()
         self._flightgear_launcher_panel.set_available_aircraft(aircraft_ids, selected)
-        self._flightgear_launcher_panel.set_sut_rcs_preset(self._settings_store.get_sut_rcs_preset_id())
-        self._flightgear_launcher_panel.set_sut_radar_preset(self._settings_store.get_sut_radar_preset_id())
-        self._flightgear_launcher_panel.set_sut_eoir_signature(self._settings_store.get_sut_eoir_signature_preset_id())
+        self._sut_signature_form.set_sut_rcs_preset(self._settings_store.get_sut_rcs_preset_id())
+        self._sut_signature_form.set_sut_radar_preset(self._settings_store.get_sut_radar_preset_id())
+        self._sut_signature_form.set_sut_eoir_signature(self._settings_store.get_sut_eoir_signature_preset_id())
 
     def _on_flightgear_launch_requested(self) -> None:
         fgfs_path = self._flightgear_launcher_panel.fgfs_path()

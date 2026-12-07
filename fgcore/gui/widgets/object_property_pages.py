@@ -42,6 +42,11 @@ class EmitterBinding(EditBinding):
         form.set_from_marker(marker)
         form.changed.connect(lambda: self.set_dirty(True))
 
+    @property
+    def marker(self) -> MapMarker:
+        """The marker as last applied (its name feeds the window title)."""
+        return self._marker
+
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()
 
@@ -108,7 +113,10 @@ def build_emitter_properties_window(
             "Open Platform Library...", on_open_platform_library,
         ),
     ))
-    window = PropertiesWindow(f"{marker.name} - {marker.kind.display_name} Properties", pages, parent)
+    window = PropertiesWindow(
+        f"{marker.name} - {marker.kind.display_name} Properties", pages, parent,
+        title_for=lambda: f"{binding.marker.name} - {marker.kind.display_name} Properties",
+    )
     binding.setParent(window)
     form.setParent(window)
     return window
@@ -123,6 +131,11 @@ class _MapPointBinding(EditBinding):
         self._marker = marker
         self._on_apply = on_apply
         name_edit.textChanged.connect(lambda _text: self.set_dirty(True))
+
+    @property
+    def marker(self) -> MapMarker:
+        """The marker as last applied (its name feeds the window title)."""
+        return self._marker
 
     def validation_errors(self) -> dict[str, str]:
         return {"name": "Enter a name."} if not self._name_edit.text().strip() else {}
@@ -157,6 +170,7 @@ def build_map_point_properties_window(marker: MapMarker, on_apply: ApplyFields, 
     window = PropertiesWindow(
         f"{marker.name} - {marker.kind.display_name} Properties",
         [PropertyPage(("Basic",), body, binding)], parent,
+        title_for=lambda: f"{binding.marker.name} - {marker.kind.display_name} Properties",
     )
     binding.setParent(window)
     return window

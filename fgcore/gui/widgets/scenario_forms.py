@@ -130,6 +130,12 @@ class ScenarioBasicForm(QWidget):
         form.addRow("Description:", self.description_edit)
         if show_folder:
             form.addRow("Location:", _with_error(folder_row, self._error_labels["folder"]))
+        else:
+            # The folder row is never laid out, so give it (and the folder
+            # edit inside it) a parent: without one Python frees it as soon
+            # as __init__ returns and set_values would hit a deleted widget.
+            folder_row.setParent(self)
+            folder_row.hide()
         form.addRow("Start (UTC):", self.start_edit)
         form.addRow("Stop (UTC):", _with_error(self.stop_edit, self._error_labels["stop_utc"]))
 

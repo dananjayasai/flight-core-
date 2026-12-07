@@ -19,6 +19,8 @@ Pieces:
   launcher with the emitter setup controls). The panels must outlive the
   window, so release() hands them back to their holder widget when the
   window closes.
+- PropertiesWindow's optional title_for callback rebuilds the title after
+  each Apply (a renamed object shows its new name at once).
 - PropertiesWindowManager: one window per object key. open() raises an
   existing window instead of building a second one; close() is used when
   the object is deleted.
@@ -27,6 +29,7 @@ OK = Apply, then close (stays open if a field is invalid). Cancel and
 the title-bar X undo the unapplied edits and close. Apply with an invalid
 field shows the message under the field and switches to its page."""
 
+import logging
 from typing import Callable, Hashable
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -36,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 _ROLE_PAGE_INDEX = Qt.ItemDataRole.UserRole
+_logger = logging.getLogger(__name__)
 
 
 class EditBinding(QObject):
@@ -117,16 +121,25 @@ class HostedWidgetPage(PropertyPage):
 
     def release(self) -> None:
         """Moves the panels back into the hidden holder (addWidget
-        reparents them), so deleting the window doesn't delete them."""
-        for widget in self._hosted:
-            self._holder.layout().addWidget(widget)
-        self._hosted = []
+        reparents them), so deleting the window doesn't delete them. Each
+        panel is handed back on its own, so one failure is logged and the
+        remaining panels are still returned."""
+        hosted, self._hosted = self._hosted, []
+        for widget in hosted:
+            try:
+                self._holder.layout().addWidget(widget)
+            except Exception:
+                _logger.exception("Could not hand %r back to its holder", widget)
 
 
 class PropertiesWindow(QDialog):
-    def __init__(self, title: str, pages: list[PropertyPage], parent=None):
+    def __init__(
+        self, title: str, pages: list[PropertyPage], parent=None, title_for: Callable[[], str] | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(title)
+        # Called after every Apply, so a rename shows in the title bar.
+        self._title_for = title_for
         self.setModal(False)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.resize(780, 540)
@@ -217,6 +230,8 @@ class PropertiesWindow(QDialog):
         for binding in self._bindings:
             if binding.is_dirty():
                 binding.apply()
+        if self._title_for is not None:
+            self.setWindowTitle(self._title_for())
         self._update_apply_button()
         return True
 
@@ -233,12 +248,18 @@ class PropertiesWindow(QDialog):
     def done(self, result: int) -> None:
         """Every way the window closes ends here (OK, Cancel, X, and
         PropertiesWindowManager.close), so hosted panels are handed back
-        before Qt deletes the window."""
-        if not self._released:
-            self._released = True
-            for page in self._pages:
-                page.release()
-        super().done(result)
+        before Qt deletes the window. A release error is logged and never
+        keeps the window open or skips the other pages' panels."""
+        try:
+            if not self._released:
+                self._released = True
+                for page in self._pages:
+                    try:
+                        page.release()
+                    except Exception:
+                        _logger.exception("Properties page %r failed to release its panels", page.path)
+        finally:
+            super().done(result)
 
 
 class PropertiesWindowManager(QObject):

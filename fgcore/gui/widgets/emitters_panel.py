@@ -618,7 +618,7 @@ class EmittersPanel(QWidget):
         install_btn.clicked.connect(self.install_script_requested)
 
         # Platform Library: per-kind 3D model + default radar/EOIR preset
-        # (fgcore/gui/widgets/platform_library_dialog.py). MainWindow opens
+        # (fgcore/gui/widgets/platform_library_form.py). MainWindow opens
         # it - it owns the PlatformProfileStore. Model changes only reach
         # FlightGear through "Install Emitter Control Script" above.
         self._platform_library_button = QPushButton("Platform Library...")
