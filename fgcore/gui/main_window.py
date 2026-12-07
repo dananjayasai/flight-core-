@@ -4185,6 +4185,12 @@ class MainWindow(QMainWindow):
         self._scenario_toolbar.addAction(self._insert_object_action)
 
     def open_insert_object_dialog(self, kind: MarkerKind | None = None) -> None:
+        """Insert > Insert Object... (Ctrl+I, toolbar) and the per-type
+        Insert entries. With no scenario open it only says so in the status
+        bar. Otherwise it opens InsertObjectDialog with the airport list,
+        the 2D map's centre as the Define Properties default and kind
+        (None = Aircraft) chosen, and on Insert hands the chosen type,
+        method, position, altitude and airport to _insert_object."""
         if self._scenario_info is None:
             self.statusBar().showMessage("Create or open a scenario first.", 5000)
             return
@@ -4227,6 +4233,10 @@ class MainWindow(QMainWindow):
                                    open_properties=method != METHOD_DEFAULT)
 
     def _on_insert_map_click(self, lat: float, lon: float, kind: MarkerKind) -> None:
+        """MapView.insert_click_requested: the armed Click on 2D Map
+        insert landed at (lat, lon). Creates the object there with the
+        altitude _insert_object stored when it armed the map, then selects
+        it and opens its Properties as _create_object does."""
         self._create_object(kind, lat, lon, self._pending_insert_altitude_ft)
 
     def _create_object(

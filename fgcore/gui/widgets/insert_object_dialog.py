@@ -83,6 +83,9 @@ def methods_for_kind(kind: MarkerKind) -> tuple[str, ...]:
 
 
 def _coordinate_spin(minimum: float, maximum: float, value: float) -> QDoubleSpinBox:
+    """A latitude or longitude spin box for the Define Properties page:
+    limited to minimum..maximum degrees, six decimals (about 0.1 m), a
+    0.01 degree arrow step, and value filled in to start with."""
     spin = QDoubleSpinBox()
     spin.setRange(minimum, maximum)
     spin.setDecimals(6)
@@ -92,6 +95,15 @@ def _coordinate_spin(minimum: float, maximum: float, value: float) -> QDoubleSpi
 
 
 class InsertObjectDialog(QDialog):
+    """The Insert Object dialog. The left list holds the object types
+    (two bold, unselectable section headers, the six scenario object
+    types, then the greyed-out Phase 0b attachments); the right side holds
+    one radio button per insert method, a page of inputs for the chosen
+    method (a QStackedWidget), and the aircraft altitude. Choosing a type
+    enables only the methods that fit it. Insert checks the chosen method's
+    inputs and closes the dialog with Accepted; the caller then reads
+    selected_kind, method, position, altitude_ft and airport."""
+
     def __init__(
         self,
         airports: list[AirportChoice],
@@ -99,6 +111,12 @@ class InsertObjectDialog(QDialog):
         initial_kind: MarkerKind | None = None,
         parent=None,
     ):
+        """airports fills the From Airport Database box,
+        default_position (lat, lon) pre-fills the Define Properties
+        spin boxes (MainWindow passes the 2D map's centre), and
+        initial_kind is the type chosen when the dialog opens (Aircraft if
+        None), so the Insert menu's per-type entries can open it with
+        their type already chosen."""
         super().__init__(parent)
         self.setWindowTitle("Insert Object")
         self.setObjectName("insertObjectDialog")
@@ -216,17 +234,26 @@ class InsertObjectDialog(QDialog):
     # -- choice ----------------------------------------------------------------
 
     def select_kind(self, kind: MarkerKind) -> None:
+        """Makes kind's row the current one in the type list, which runs
+        _on_kind_changed (allowed methods, altitude) as a click would."""
         self._kind_list.setCurrentItem(self._kind_items[kind])
 
     def selected_kind(self) -> MarkerKind | None:
+        """The object type of the list's current row, or None when the
+        current row is a section header or nothing is current."""
         item = self._kind_list.currentItem()
         data = item.data(Qt.UserRole) if item is not None else None
         return data if isinstance(data, MarkerKind) else None
 
     def set_method(self, key: str) -> None:
+        """Checks key's radio button (one of the METHOD_* constants). The
+        button group unchecks the others, and _on_method_toggled shows
+        that method's input page and description."""
         self._method_buttons[key].setChecked(True)
 
     def method(self) -> str | None:
+        """The METHOD_* key of the checked radio button, or None if none
+        is checked (only possible before the first select_kind)."""
         return next((key for key, button in self._method_buttons.items() if button.isChecked()), None)
 
     def position(self) -> tuple[float, float]:
@@ -234,6 +261,9 @@ class InsertObjectDialog(QDialog):
         return self._lat_spin.value(), self._lon_spin.value()
 
     def altitude_ft(self) -> float:
+        """The Altitude (aircraft) value in feet. The caller uses it only
+        for an aircraft; it keeps its value while greyed out for other
+        types."""
         return self._altitude_spin.value()
 
     def airport(self) -> AirportChoice | None:
@@ -265,6 +295,10 @@ class InsertObjectDialog(QDialog):
         self._altitude_spin.setEnabled(kind is MarkerKind.EMITTER_AIRBORNE)
 
     def _on_method_toggled(self, checked: bool) -> None:
+        """Connected to every method radio button's toggled signal. On the
+        newly checked button (checked is True) it shows that method's
+        input page and its description; the matching unchecked call from
+        the previous button is ignored."""
         if not checked:
             return
         key = self.method()
@@ -277,6 +311,11 @@ class InsertObjectDialog(QDialog):
             self.accept()
 
     def accept(self) -> None:
+        """Insert (and a double-click on a type). For From Airport
+        Database it shows "Choose an airport from the list." under the
+        airport box and keeps the dialog open until the text matches an
+        airport; otherwise it clears that message and closes the dialog
+        with Accepted."""
         if self.method() == METHOD_AIRPORT and self.airport() is None:
             set_field_error(self._airport_combo, self._airport_error, "Choose an airport from the list.")
             return
