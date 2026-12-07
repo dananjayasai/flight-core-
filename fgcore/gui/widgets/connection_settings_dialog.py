@@ -52,6 +52,7 @@ class ConnectionSettingsDialog(QDialog):
             layout.addWidget(note)
             for widget in (self._host_edit, self._udp_spin, self._telnet_spin):
                 widget.setEnabled(False)
+                widget.setToolTip("Disconnect first to change these.")
         layout.addWidget(buttons)
 
     def settings(self) -> ConnectionSettings:

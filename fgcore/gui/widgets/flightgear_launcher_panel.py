@@ -129,6 +129,7 @@ class FlightGearLauncherPanel(QGroupBox):
         self._launch_button.clicked.connect(self.launch_requested)
         self._stop_button = QPushButton("Stop")
         self._stop_button.setEnabled(False)
+        self._stop_button.setToolTip("Stop - FlightGear isn't running")
         self._stop_button.clicked.connect(self.stop_requested)
 
         self._status_label = QLabel("Not Running")
@@ -240,7 +241,9 @@ class FlightGearLauncherPanel(QGroupBox):
         self._status_label.setText(status)
         running_or_starting = status in ("Running", "Starting")
         self._launch_button.setEnabled(not running_or_starting)
+        self._launch_button.setToolTip("Launch FlightGear - it is already starting or running" if running_or_starting else "")
         self._stop_button.setEnabled(running_or_starting)
+        self._stop_button.setToolTip("" if running_or_starting else "Stop - FlightGear isn't running")
         # Color-coded like a cockpit annunciator (theme.qss's
         # QLabel#apLiveReadout[status=...] rules) - a dynamic Qt stylesheet
         # property, so it needs an explicit unpolish/polish to make the

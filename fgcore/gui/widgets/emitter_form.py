@@ -162,8 +162,10 @@ class EmitterForm(QObject):
             "receiver_bandwidth_mhz": self.receiver_bandwidth_spin, "noise_figure_db": self.noise_figure_spin,
             "system_losses_db": self.system_losses_spin,
         }
-        for spin in self._rf_spins.values():
-            spin.setEnabled(False)
+        # Each RF spin's own description, kept so _on_rf_enabled_toggled
+        # can add (and later drop) the reason it is greyed out.
+        self._rf_tooltips = {spin: spin.toolTip() for spin in self._rf_spins.values()}
+        self._on_rf_enabled_toggled(False)
         self.prf_label = QLabel()
         self.prf_label.setToolTip("Pulse repetition frequency = 1 / PRI.")
         self.pfa_label = QLabel()
@@ -261,8 +263,13 @@ class EmitterForm(QObject):
         self._apply_rf_preset_defaults()
 
     def _on_rf_enabled_toggled(self, checked: bool) -> None:
+        """Enables the 8 RF spins only while "Use real RF values" is on.
+        While they are greyed out, each tooltip adds why (and the
+        checkbox is on the Radar page in the Properties window)."""
         for spin in self._rf_spins.values():
             spin.setEnabled(checked)
+            description = self._rf_tooltips[spin]
+            spin.setToolTip(description if checked else f"{description} - turn on Use real RF values (Radar) to edit")
 
     def _update_derived_labels(self, *_args) -> None:
         """PRF = 1 / PRI (PRI in µs, so PRF in Hz = 1e6 / PRI), and the

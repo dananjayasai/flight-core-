@@ -109,6 +109,7 @@ class FlightGearViewContainer(QWidget):
         """Enables the placeholder's Launch button; MainWindow disables it
         while FlightGear is starting or running."""
         self._launch_button.setEnabled(enabled)
+        self._launch_button.setToolTip("" if enabled else "Launch FlightGear - FlightGear is already starting or running")
 
     @property
     def is_active(self) -> bool:

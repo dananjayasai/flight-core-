@@ -1646,6 +1646,9 @@ class MainWindow(QMainWindow):
         self._properties_action.triggered.connect(
             lambda: self._on_object_properties_requested(self._selected_object_id)
         )
+        # Menus hide action tooltips by default; Edit shows them so a
+        # greyed-out entry can say why (_update_edit_actions).
+        edit.setToolTipsVisible(True)
         self._update_edit_actions()
 
         view = self._menus["view"]
@@ -1694,6 +1697,8 @@ class MainWindow(QMainWindow):
         tools.addAction("Platform Library...").triggered.connect(self._on_platform_library_requested)
         self._stop_flightgear_action = tools.addAction("Stop FlightGear")
         self._stop_flightgear_action.setEnabled(False)
+        self._stop_flightgear_action.setToolTip("Stop FlightGear - FlightGear isn't running")
+        tools.setToolTipsVisible(True)
         self._stop_flightgear_action.triggered.connect(self._flightgear_launcher.stop)
         tools.addSeparator()
         tools.addAction("Property Tree").triggered.connect(lambda: self._show_dock("propertyTreeDock"))
@@ -3296,9 +3301,14 @@ class MainWindow(QMainWindow):
         for the scenario, SUT and SUT route rows."""
         has_object = self._selected_object_id is not None
         is_marker = has_object and self._selected_object_id >= 1
-        self._rename_action.setEnabled(is_marker)
-        self._delete_action.setEnabled(is_marker)
-        self._properties_action.setEnabled(has_object)
+        # A greyed-out entry's tooltip says why: nothing is selected, or
+        # the scenario/SUT row (which can't be renamed or deleted) is.
+        reason = "select an object first" if not has_object else "the scenario and SUT can't be renamed or deleted"
+        for action, enabled, text in ((self._rename_action, is_marker, "Rename"),
+                                      (self._delete_action, is_marker, "Delete"),
+                                      (self._properties_action, has_object, "Properties")):
+            action.setEnabled(enabled)
+            action.setToolTip(text if enabled else f"{text} - {reason}")
 
     def _marker_by_id(self, marker_id: int) -> MapMarker | None:
         return next((m for m in self._marker_store.load_all() if m.id == marker_id), None)
@@ -6368,6 +6378,9 @@ class MainWindow(QMainWindow):
         running_or_starting = status in ("Running", "Starting")
         self._flightgear_view_container.set_launch_enabled(not running_or_starting)
         self._stop_flightgear_action.setEnabled(running_or_starting)
+        self._stop_flightgear_action.setToolTip(
+            "Stop FlightGear" if running_or_starting else "Stop FlightGear - FlightGear isn't running"
+        )
         self._fg_status_label.setText(f"FlightGear: {status}")
 
     def _set_active_target(

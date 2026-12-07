@@ -392,6 +392,7 @@ class MapPatternParamsDialog(QDialog):
         if not self._repeat_offered:
             self.repeat_checkbox.setChecked(False)
             self.repeat_checkbox.setEnabled(False)
+            self.repeat_checkbox.setToolTip("Repeat - this pattern doesn't end where it starts, so it flies once")
 
         # Only meaningful for the main aircraft (SUT) - a new airborne
         # emitter has no real flight dynamics to teleport in the first

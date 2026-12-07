@@ -30,6 +30,7 @@ class LoggingPanel(QGroupBox):
         self._start_button = QPushButton("Start Logging")
         self._stop_button = QPushButton("Stop Logging")
         self._stop_button.setEnabled(False)
+        self._stop_button.setToolTip("Stop Logging - not logging yet")
         self._status_label = QLabel("Not logging")
 
         self._start_button.clicked.connect(self._on_start)
@@ -129,10 +130,14 @@ class LoggingPanel(QGroupBox):
 
     def on_logging_started(self, session_id: int, name: str) -> None:
         self._start_button.setEnabled(False)
+        self._start_button.setToolTip("Start Logging - already logging; stop first")
         self._stop_button.setEnabled(True)
+        self._stop_button.setToolTip("")
         self._status_label.setText(f"Logging session #{session_id} '{name}'...")
 
     def on_logging_stopped(self) -> None:
         self._start_button.setEnabled(True)
+        self._start_button.setToolTip("")
         self._stop_button.setEnabled(False)
+        self._stop_button.setToolTip("Stop Logging - not logging yet")
         self._status_label.setText("Not logging")

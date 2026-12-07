@@ -246,7 +246,13 @@ class PropertiesWindow(QDialog):
         return any(binding.is_dirty() for binding in self._bindings)
 
     def _update_apply_button(self) -> None:
-        self._apply_button.setEnabled(self.is_dirty())
+        """Apply is enabled only while some page has unapplied changes;
+        its tooltip says what it does, or why it is greyed out."""
+        dirty = self.is_dirty()
+        self._apply_button.setEnabled(dirty)
+        self._apply_button.setToolTip(
+            "Apply the changes and keep this window open" if dirty else "Apply - nothing has changed yet"
+        )
 
     def apply(self) -> bool:
         """Validates every binding (showing each message under its field),
