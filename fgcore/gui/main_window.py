@@ -4209,10 +4209,18 @@ class MainWindow(QMainWindow):
     ) -> int | None:
         """Carries out an Insert Object choice. Click on 2D Map only arms
         the map (shown first if the layout hides it); the click finishes
-        in _on_insert_map_click. Returns the new marker id, or None when
-        nothing was created yet."""
+        in _on_insert_map_click. From Airport Database places the object at
+        airport's position and needs an airport: without one it says so in
+        the status bar and creates nothing. Insert Default places it at
+        the 2D map's centre; Define Properties uses lat and lon as given.
+        Returns the new marker id, or None when nothing was created yet."""
         if method not in methods_for_kind(kind):
             self.statusBar().showMessage(f"A {KIND_LABELS[kind].lower()} can't be inserted that way.", 5000)
+            return None
+        if method == METHOD_AIRPORT and airport is None:
+            self.statusBar().showMessage(
+                f"Choose an airport to insert the {KIND_LABELS[kind].lower()} at.", 5000
+            )
             return None
         if method == METHOD_MAP_CLICK:
             if self._layout_actions["3d"].isChecked():
