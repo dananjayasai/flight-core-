@@ -95,6 +95,12 @@ class PropertyPage(QWidget):
             layout.addWidget(note_label)
         layout.addWidget(self._scroll, stretch=1)
 
+    def body_minimum_width(self) -> int:
+        """The narrowest the page body can be without a sideways scroll
+        bar (its minimumSizeHint width); PropertiesWindow sizes itself to
+        the widest page."""
+        return self._scroll.widget().minimumSizeHint().width()
+
     def release(self) -> None:
         """Called once when the window closes. Plain pages own their body,
         which closes with them."""
@@ -190,6 +196,35 @@ class PropertiesWindow(QDialog):
         if pages:
             self._tree.setCurrentItem(self._items_by_path[pages[0].path])
         self._update_apply_button()
+        # Set once the first showEvent has sized the window to its widest page.
+        self._fitted = False
+
+    def showEvent(self, event) -> None:
+        """On the first show only, widens the window to its widest page
+        (_fit_widest_page). That waits for the show because the theme's
+        padding and fonts reach the page bodies only once they are
+        polished (show polishes the whole window first), and the minimum
+        widths change with them."""
+        if not self._fitted:
+            self._fitted = True
+            self._fit_widest_page()
+        super().showEvent(event)
+
+    def _fit_widest_page(self) -> None:
+        """Widens the window past its 780 px default when a page's body
+        needs more room (the hosted Fuel & Weather and FlightGear panels
+        and the Platform Library grid do), so no page opens with a
+        sideways scroll bar. The width is the page tree, the widest body's
+        minimum width and the page and window margins, capped at the
+        screen's available width."""
+        widest = max((page.body_minimum_width() for page in self._pages), default=0)
+        margins = 8 + 8 + 8 + 16 + 16 + 20  # window, tree-to-page gap, page margins, scroll bar
+        needed = self._tree.width() + widest + margins
+        screen = self.screen()
+        if screen is not None:
+            needed = min(needed, screen.availableGeometry().width())
+        if needed > self.width():
+            self.resize(needed, self.height())
 
     def page_paths(self) -> list[tuple[str, ...]]:
         return [page.path for page in self._pages]
