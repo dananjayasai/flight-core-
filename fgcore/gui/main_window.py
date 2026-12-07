@@ -108,6 +108,8 @@ from fgcore.gui.widgets.sut_signature_form import SutSignatureForm
 from fgcore.gui.widgets.rwr_scope_panel import RadarBlip, RwrScopePanel
 from fgcore.gui.widgets.simulation_start_dialog import SimulationStartDialog
 from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
+from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
+from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
 from fgcore.los.chains import ChainEvent, ChainTracker
@@ -1450,6 +1452,16 @@ class MainWindow(QMainWindow):
             lambda path, _value: self._autopilot_panel.set_custom_path(path)
         )
 
+        # Timeline dock (spec section 6). _timeline_model collects bars
+        # from each detection pass (_record_timeline_sample);
+        # _refresh_timeline pushes them to the view at 4 Hz.
+        # _timeline_shown_revision is the model revision last pushed (-1 =
+        # push on the next refresh, -2 = the "no scenario" text is shown).
+        self._timeline_model = TimelineModel()
+        self._timeline_panel = TimelinePanel()
+        self._timeline_panel.view.time_clicked.connect(self._on_timeline_time_clicked)
+        self._timeline_shown_revision = -1
+
         self._build_workspace()
 
         screenshot_button = QPushButton("Screenshot")
@@ -1528,12 +1540,13 @@ class MainWindow(QMainWindow):
             self._add_dock(key, title, widget, right, False, scroll=scroll)
             right_keys.append(key)
         bottom_keys = []
-        for key, title, widget, scroll in (
-            ("loggingDock", "Data Logging", self._logging_panel, True),
-            ("replayDock", "Replay", self._replay_panel, True),
-            ("consoleDock", "Console", self._console_panel, False),
+        for key, title, widget, scroll, visible in (
+            ("timelineDock", "Timeline", self._timeline_panel, False, True),
+            ("loggingDock", "Data Logging", self._logging_panel, True, False),
+            ("replayDock", "Replay", self._replay_panel, True, False),
+            ("consoleDock", "Console", self._console_panel, False, False),
         ):
-            self._add_dock(key, title, widget, bottom, False, scroll=scroll)
+            self._add_dock(key, title, widget, bottom, visible, scroll=scroll)
             bottom_keys.append(key)
         # Docks on one side share one tab group, so opening several never
         # squeezes the two tiles more than one dock's width.
@@ -1930,6 +1943,8 @@ class MainWindow(QMainWindow):
         # guard). Without this explicit call, an interval open at the
         # moment of a Disconnect would sit open in memory forever.
         self._chain_tracker.pause(time.time())
+        # The Timeline closes its open bars too, for the same reason.
+        self._timeline_model.pause()
         # Neither pause() above nor the _coverage_last_tick_mono reset a
         # few lines up actually update what's ON SCREEN - the only other
         # call site for both refresh functions lives inside
@@ -2366,6 +2381,7 @@ class MainWindow(QMainWindow):
         self._replay_ghost_slots.update(zip(emitter_trajectories.keys(), _REPLAY_EMITTER_GHOST_SLOTS))
         self._map_panel.set_replay_route([(s.lat, s.lon) for s in self._replay_samples])
         self._animation_toolbar.set_mode("replay", self._replay_panel.selected_session_label())
+        self._show_replay_timeline()
         self._animation_toolbar.set_speed_text(f"{self._replay_speed:g}x")
         self._replay_direction = 1
         self._show_replay_state(0.0, False)
@@ -2544,6 +2560,7 @@ class MainWindow(QMainWindow):
         and Play/Pause button."""
         if self._animation_toolbar.mode() != "replay":
             return
+        self._timeline_panel.view.set_cursor(position_sec)
         self._animation_toolbar.set_replay_position(position_sec, self._replay_duration_sec)
         self._animation_toolbar.set_playing(playing)
 
@@ -2553,6 +2570,8 @@ class MainWindow(QMainWindow):
         self._animation_toolbar.set_mode("live")
         self._animation_toolbar.set_playing(self._live_playing)
         self._animation_toolbar.set_speed_text(_format_speed(self._scenario_clock.rate))
+        # The live rows are pushed again on the next tick.
+        self._timeline_shown_revision = -1
         self._on_clock_display_tick()
 
     def _on_replay_seek_requested(self, fraction: float) -> None:
@@ -2695,6 +2714,8 @@ class MainWindow(QMainWindow):
         if self._scenario_info is None:
             return
         self._apply_scenario_start()
+        # Spec section 5: Reset to Start clears the Timeline.
+        self._timeline_model.clear()
         now = self._sim_elapsed_clock.now()
         for marker_id, state in self._airborne_emitter_state.items():
             if not state.get("segments"):
@@ -2724,9 +2745,11 @@ class MainWindow(QMainWindow):
         info = self._scenario_info
         if info is None:
             self._animation_toolbar.set_clock_text("No scenario")
+            self._refresh_timeline(None)
             return
         now = self._scenario_clock.now_utc()
         self._animation_toolbar.set_clock_text(format_utc(now))
+        self._refresh_timeline(now)
         if self._live_playing and self._stop_time_enabled and now >= info.stop_utc:
             self._set_live_playing(False)
             self._stop_time_bar.show_ended(info.stop_utc)
@@ -3826,6 +3849,8 @@ class MainWindow(QMainWindow):
                 # section for why pausing must close every open interval
                 # rather than silently leaving it open across the gap.
                 self._chain_tracker.pause(time.time())
+                # The Timeline closes its open bars for the same reason.
+                self._timeline_model.pause()
             else:
                 covered_marker_ids = {
                     marker.id
@@ -3849,8 +3874,85 @@ class MainWindow(QMainWindow):
                 # the design spec's own Architecture section.
                 if self._coverage_tracker.is_running:
                     self._chain_tracker.record_tick(covered_marker_ids, self._label_for_marker, time.time())
+                self._record_timeline_sample()
             self._refresh_coverage_readout()
             self._refresh_chain_readout()
+
+    # -- Timeline ----------------------------------------------------------------
+
+    def _record_timeline_sample(self) -> None:
+        """One Timeline sample from this detection pass (ruling 26): red =
+        this emitter detects the SUT (radar Pd or EOIR >= 0.5, Coverage
+        FoM's thresholds), amber = the SUT's RWR detects this emitter.
+        Stamped with the scenario clock, so bars don't grow while paused.
+        In Replay mode nothing is recorded and open bars are closed."""
+        if self._scenario_info is None:
+            return
+        if self._animation_toolbar.mode() != "live":
+            self._timeline_model.pause()
+            return
+        samples = {}
+        for marker in self._emitter_markers:
+            if marker.id is None:
+                continue
+            detected = (
+                (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+            )
+            samples[marker.id] = (marker.name, detected, bool(self._sut_rwr_by_marker_id.get(marker.id, False)))
+        self._timeline_model.record(self._scenario_clock.now_utc(), samples)
+
+    def _refresh_timeline(self, now: datetime | None) -> None:
+        """Pushes the live Timeline to its view (4 Hz, from
+        _on_clock_display_tick). The axis runs from the scenario start to
+        the later of its stop time and now, so it grows after Extend or
+        Keep flying. The cursor sits at now. Rows are rebuilt only when the
+        model changed."""
+        view = self._timeline_panel.view
+        info = self._scenario_info
+        if info is None or now is None:
+            if self._timeline_shown_revision != -2:
+                self._timeline_shown_revision = -2
+                view.set_rows([])
+                view.set_cursor(None)
+                view.set_empty_text("Open or create a scenario to see the Timeline.")
+            return
+        start = info.start_utc
+        view.set_axis((max(info.stop_utc, now) - start).total_seconds(), start)
+        view.set_cursor((now - start).total_seconds())
+        if self._timeline_model.revision == self._timeline_shown_revision:
+            return
+        self._timeline_shown_revision = self._timeline_model.revision
+
+        def seconds(intervals):
+            return tuple(((a - start).total_seconds(), (b - start).total_seconds()) for a, b in intervals)
+
+        rows = [ViewRow(row.name, seconds(row.detect), seconds(row.rwr)) for row in self._timeline_model.rows()]
+        view.set_rows(rows)
+        view.set_empty_text(
+            "" if rows else "Detection bars appear here while the scenario plays with FlightGear connected."
+        )
+
+    def _show_replay_timeline(self) -> None:
+        """Replay (ruling 11): the axis is the recording's span, one row
+        per recorded emitter reading "not recorded" (the flight log keeps
+        positions, not detection results)."""
+        view = self._timeline_panel.view
+        names = [trajectory["name"] for trajectory in self._replay_emitter_trajectories.values()]
+        view.set_axis(self._replay_duration_sec, None)
+        view.set_rows([ViewRow(name, note="not recorded") for name in names])
+        view.set_empty_text("" if names else "This recording has no emitters.")
+        view.set_cursor(0.0)
+        # The live rows are pushed again after Exit Replay.
+        self._timeline_shown_revision = -1
+
+    def _on_timeline_time_clicked(self, sec: float) -> None:
+        """Clicking the Timeline seeks in Replay. The live clock is
+        FlightGear's, so there it only explains why nothing happened."""
+        if self._animation_toolbar.mode() == "replay" and self._replay_duration_sec > 0:
+            self._on_replay_seek_requested(sec / self._replay_duration_sec)
+        else:
+            self.statusBar().showMessage("Seeking on the Timeline works in Replay. Use Reset to Start to rewind.", 4000)
 
     def _marker_name(self, marker_id: int) -> str:
         """Small shared lookup for pattern-event logging (database.py's
@@ -6480,6 +6582,8 @@ class MainWindow(QMainWindow):
         # Nothing of the old scenario stays selected.
         self._on_object_selection_cleared()
         self._object_browser_panel.set_selected_marker(None)
+        # The old scenario's detection bars don't carry over.
+        self._timeline_model.clear()
 
     def _populate_scenario(self, data: dict) -> bool:
         """Creates a validated scenario's emitters (routes and patterns
