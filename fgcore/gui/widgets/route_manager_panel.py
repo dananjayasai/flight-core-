@@ -46,6 +46,7 @@ from fgcore.autopilot.controller import (
     ROUTE_MANAGER_NEXT_WP_ID_PATH,
     ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
 )
+from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.mapping.airports import load_major_airports
 
 _WP_ROW_RE = re.compile(r"/autopilot/route-manager/route/wp\[(\d+)\]/(id|dist|eta)")
@@ -101,9 +102,14 @@ class RouteManagerPanel(QWidget):
         airport_row.addWidget(airport_add_route_btn)
         airport_row.addWidget(airport_set_dest_btn)
 
+        # Shown under the search row when Add to Route / Set as Destination
+        # finds no usable airport in it (set_field_error), cleared on the
+        # next valid use.
+        self._airport_error = make_error_label()
         airport_group = QGroupBox(f"Airports ({len(self._airports)} loaded)")
         airport_layout = QVBoxLayout(airport_group)
         airport_layout.addLayout(airport_row)
+        airport_layout.addWidget(self._airport_error)
         self._airport_group = airport_group
 
         # -- departure / destination -----------------------------------------
@@ -160,10 +166,20 @@ class RouteManagerPanel(QWidget):
         cruise_row.addWidget(QLabel("Altitude (ft):"))
         cruise_row.addWidget(self._cruise_altitude)
         cruise_row.addWidget(cruise_set_btn)
+        # Shown under the cruise row when Set finds a value that isn't a
+        # number (set_field_error marks both fields), cleared on the next
+        # valid Set.
+        self._cruise_error = make_error_label()
         cruise_group = QGroupBox("Cruise")
-        cruise_group.setLayout(cruise_row)
+        cruise_layout = QVBoxLayout(cruise_group)
+        cruise_layout.addLayout(cruise_row)
+        cruise_layout.addWidget(self._cruise_error)
 
-        top_row = QHBoxLayout()
+        # Departure, Destination and Cruise are stacked, not side by side:
+        # this panel is shown on the SUT Properties window's Route page,
+        # which is about 530 px wide, and three groups in a row need far
+        # more than that.
+        top_row = QVBoxLayout()
         top_row.addWidget(departure_group)
         top_row.addWidget(destination_group)
         top_row.addWidget(cruise_group)
@@ -259,16 +275,23 @@ class RouteManagerPanel(QWidget):
     # -- outgoing actions -------------------------------------------------------
 
     def _selected_airport_icao(self) -> str | None:
+        """The ICAO code in the airport search box: the first word of a
+        completer entry ("VABB Mumbai...") or a bare ICAO typed directly.
+        An empty box or a first word that isn't 3-4 letters/digits shows
+        the problem under the search box and returns None; a valid one
+        clears that message."""
         text = self._airport_search.text().strip()
         if not text:
-            QMessageBox.information(self, "Airports", "Search for and select an airport first.")
+            set_field_error(self._airport_search, self._airport_error, "Search for and select an airport first.")
             return None
-        # Accept either the full completer entry ("VABB Mumbai...") or a
-        # bare ICAO typed directly - first token either way.
         icao = text.split(" ", 1)[0].upper()
         if not (icao.isalnum() and 3 <= len(icao) <= 4):
-            QMessageBox.warning(self, "Airports", f"'{text}' doesn't look like a valid airport - pick one from the search list.")
+            set_field_error(
+                self._airport_search, self._airport_error,
+                f"'{text}' doesn't look like a valid airport - pick one from the search list.",
+            )
             return None
+        set_field_error(self._airport_search, self._airport_error, None)
         return icao
 
     def _on_airport_add_to_route(self) -> None:
@@ -283,13 +306,23 @@ class RouteManagerPanel(QWidget):
             self.destination_set_requested.emit(icao, "")
 
     def _on_cruise_set(self) -> None:
-        try:
-            speed = float(self._cruise_speed.text().strip() or 0)
-            altitude = float(self._cruise_altitude.text().strip() or 0)
-        except ValueError:
-            QMessageBox.warning(self, "Set Cruise", "Speed and altitude must be numbers.")
-            return
-        self.cruise_set_requested.emit(speed, altitude)
+        """Cruise Set: sends the speed and altitude (an empty field counts
+        as 0). A field that isn't a number gets a red border and the
+        message under the cruise row instead, and nothing is sent."""
+        values = []
+        for edit in (self._cruise_speed, self._cruise_altitude):
+            try:
+                values.append(float(edit.text().strip() or 0))
+            except ValueError:
+                values.append(None)
+        message = "Speed and altitude must be numbers." if None in values else None
+        # Each field's red border follows its own value; the one message
+        # label under the row shows whenever either is wrong.
+        for edit, value in zip((self._cruise_speed, self._cruise_altitude), values):
+            set_field_error(edit, self._cruise_error, message if value is None else None)
+        set_field_error(self._cruise_speed if values[0] is None else self._cruise_altitude, self._cruise_error, message)
+        if message is None:
+            self.cruise_set_requested.emit(*values)
 
     def _on_add_waypoint(self) -> None:
         text = self._waypoint_input.text().strip()
