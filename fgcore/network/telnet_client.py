@@ -9,7 +9,7 @@ doesn't get treated as text, everything else is plain line-based text:
     -> /position/altitude-ft = '3502.34' (double)
 
     set /autopilot/settings/target-altitude-ft 4500
-    -> (no reply on most FG versions)
+    -> /autopilot/settings/target-altitude-ft = '4500' (double) on 2024.1
 
 This client is synchronous/blocking by design - callers (e.g. the autopilot
 controller) are expected to invoke it from a worker thread, not the GUI
@@ -85,6 +85,13 @@ class TelnetPropertyClient:
         # See batch()'s own docstring for what this changes about set()'s
         # behavior.
         self._batching = False
+        # "/> " prompts FlightGear still owes for commands already sent.
+        # FlightGear 2024.1 ends every reply in prompt mode with one, `set`
+        # included (measured live 2026-12-09): a set inside batch() owes
+        # its whole reply, and a get()/run() whose reply line was read
+        # still owes the prompt after it. _settle() reads them all before
+        # the next command that needs its own reply.
+        self._unanswered = 0
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -149,7 +156,9 @@ class TelnetPropertyClient:
 
     def get(self, path: str) -> str:
         _require_single_line(path, "property path")
+        self._settle()
         self._send(f"get {path}")
+        self._unanswered = 1  # the prompt after the reply line
         line = self._read_line()
         match = _VALUE_RE.search(line)
         return match.group(1) if match else line.strip()
@@ -163,7 +172,9 @@ class TelnetPropertyClient:
         its reply line: <completed> when the command ran, <failed>
         otherwise. The caller decides what a failure means."""
         _require_single_line(command, "command")
+        self._settle()
         self._send(f"run {command}")
+        self._unanswered = 1  # the prompt after the reply line
         return self._read_line().strip()
 
     def set(self, path: str, value) -> None:
@@ -177,13 +188,13 @@ class TelnetPropertyClient:
         _require_single_line(path, "property path")
         _require_single_line(str(value), "property value")
         self._send(f"set {path} {value}")
-        # Most FlightGear versions don't reply to `set`. Do a quick
-        # best-effort drain so a stray reply doesn't corrupt the next read
-        # - skipped while inside a batch() block, which does exactly one
-        # shared drain for the whole burst instead (see batch()'s own
-        # docstring for why).
+        self._unanswered += 1
+        # Reads this set's reply (and anything else still owed) right away
+        # so it can't corrupt the next read - skipped inside a batch()
+        # block, which reads the whole burst's replies once at its end, or
+        # at the next get()/run() inside it (see batch() and _settle()).
         if not self._batching:
-            self._drain_pending()
+            self._settle()
 
     @contextmanager
     def batch(self):
@@ -228,7 +239,7 @@ class TelnetPropertyClient:
         finally:
             if not was_already_batching:
                 self._batching = False
-                self._drain_pending()
+                self._settle()
 
     def list_children(self, path: str) -> list["PropertyNode"]:
         """Lists path's direct children (FlightGear's `ls` command) - unlike
@@ -240,9 +251,12 @@ class TelnetPropertyClient:
         than silently dropped, so a reply variant this doesn't recognize
         yet still shows up instead of disappearing.
         """
+        self._settle()
         self._send(f"ls {path}")
         nodes: list[PropertyNode] = []
-        for line in self._read_multiline():
+        lines = self._read_multiline()
+        self._unanswered = 0  # _read_multiline reads until FlightGear goes quiet, prompt included
+        for line in lines:
             line = line.strip()
             if not line:
                 continue
@@ -264,57 +278,67 @@ class TelnetPropertyClient:
             raise TelnetError("not connected")
         self._sock.sendall((line + "\r\n").encode("ascii"))
 
-    def _drain_pending(self, quiet_for: float = 0.15) -> None:
+    def _settle(self) -> None:
+        """Reads and discards everything FlightGear still owes for commands
+        already sent (self._unanswered prompts), so the next command's read
+        gets its own reply. Without this, a get() or run() inside a batch
+        read a leftover set reply instead: every Reset to a runway reported
+        "FlightGear couldn't move the aircraft" although the move worked
+        (found live 2026-12-09)."""
+        if self._unanswered:
+            count, self._unanswered = self._unanswered, 0
+            self._drain_pending(prompts=count)
+
+    def _drain_pending(self, quiet_for: float = 0.15, prompts: int = 1) -> None:
         """Reads and discards whatever's waiting - used to eat FlightGear's
-        welcome banner (connect()) and any stray reply after set() (most
-        FlightGear versions don't send a value line for set, but per the
-        module-level _PROMPT comment they still send the dangling "/> "
-        prompt afterward). Genuinely discards: _feed() still has to run
+        welcome banner (connect()) and, through _settle(), the replies
+        still owed for commands already sent (FlightGear 2024.1 replies to
+        set too, with a value line and the dangling "/> " prompt). Genuinely discards: _feed() still has to run
         (it's what answers IAC option-negotiation sequences that arrive
         during this window), but the resulting text is thrown away
         afterward rather than left in _text_buffer.
 
-        Stops as soon as newly-received data makes the buffer end with that
-        prompt - the same definitive terminator _read_line()/
-        _read_multiline() already rely on - rather than guessing the
-        reply's finished from a quiet gap. The terminator is checked only
-        *after* receiving a chunk this call, never before: a dangling
-        prompt from the *previous* command is routinely still sitting
-        unconsumed in _text_buffer when this runs (see the module-level
-        _PROMPT comment), and checking on entry would mistake that stale
-        leftover for this call's own reply already being complete -
-        returning instantly without draining anything and leaving the real
-        reply to corrupt the next read.
+        Stops once the buffer holds `prompts` "/> " prompts - one per reply
+        still owed, the same definitive terminator _read_line()/
+        _read_multiline() rely on - rather than guessing the replies are
+        finished from a quiet gap. Prompts already in the buffer when this
+        starts count too: the caller (_settle) tracks exactly how many are
+        owed, including the one after a get()/run() reply line that often
+        arrives with that line. Stopping at the first prompt instead (the
+        old rule) left later replies of a batch in the socket, where the
+        next get() or run() read one as its own answer.
 
-        Uses a first-byte-vs-gap timeout split, the same one _read_multiline
-        uses: wait up to the full connection timeout for the first byte,
-        then only quiet_for between subsequent chunks. A flat quiet_for
-        timeout applied to every recv() (including the first) can expire
-        while FlightGear's reply is still in flight under load, ending the
-        drain early and leaving the reply sitting in the socket to corrupt
-        the next command's read. If a terminating prompt never shows up at
-        all (e.g. a test double that doesn't emit one), the quiet_for gap
-        still ends the wait so this can't hang indefinitely.
+        Waits up to the full connection timeout of silence for each next
+        chunk while prompts are still owed, so a slow FlightGear can't end
+        the drain between two replies of one burst. If the owed prompts
+        never arrive (a server that doesn't send them), that timeout of
+        silence still ends the wait, so this can't hang.
         """
         assert self._sock is not None
         prompt = _PROMPT.encode("ascii")
         deadline = time.monotonic() + self._timeout
-        got_any = False
+        # Prompts already sitting in the buffer (one that arrived together
+        # with a get()'s reply line, say) count toward `prompts`: the
+        # caller passes exactly how many replies are still owed.
+        # While prompts are still owed the wait goes on until the
+        # connection timeout passes with nothing received at all: a slow
+        # FlightGear (a small background window) can leave more than
+        # quiet_for between two replies of one burst, and giving up at that
+        # gap left the rest to be misread by the next command (live,
+        # 2026-12-09).
         self._sock.settimeout(quiet_for)
         try:
-            while True:
+            while bytes(self._text_buffer).count(prompt) < prompts:
                 try:
                     chunk = self._sock.recv(4096)
                 except socket.timeout:
-                    if got_any or time.monotonic() > deadline:
+                    if time.monotonic() > deadline:
                         break
                     continue
                 if not chunk:
                     break
-                got_any = True
+                deadline = time.monotonic() + self._timeout
                 self._feed(chunk)
-                if bytes(self._text_buffer).endswith(prompt):
-                    break
         finally:
             self._sock.settimeout(self._timeout)
         self._text_buffer = bytearray()

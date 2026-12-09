@@ -430,8 +430,8 @@ def _reposition_to_airport_action(client: TelnetPropertyClient, icao: str, runwa
     FlightGear's own airport dialog does, then runs the `reposition`
     command, which re-reads them. A blank runway lets FlightGear pick the
     active runway for the current wind. The lat/lon/altitude presets are
-    set to -9999 ("not given") so the airport and runway decide the
-    position. Raises TelnetError if FlightGear reports that the command
+    set to -9999 and the heading preset to 9999 ("not given") so the
+    airport and runway decide the position and heading. Raises TelnetError if FlightGear reports that the command
     failed, so the controller's error signal reaches the UI."""
     with client.batch():
         client.set("/sim/presets/airport-id", icao)
@@ -445,6 +445,12 @@ def _reposition_to_airport_action(client: TelnetPropertyClient, icao: str, runwa
         client.set("/sim/presets/offset-distance-nm", 0)
         client.set("/sim/presets/offset-azimuth-deg", 0)
         client.set("/sim/presets/glideslope-deg", 0)
+        # 9999 = "not given", as FlightGear's own airport dialog writes it,
+        # so the runway decides the heading. Left alone, the heading preset
+        # still held the launch --heading or an earlier move's heading and
+        # the aircraft sat on the runway pointing that way (live,
+        # 2026-12-09: KSFO 28L kept KOAK's 310 deg).
+        client.set("/sim/presets/heading-deg", 9999)
         client.set("/sim/presets/onground", "1")
     reply = client.run("reposition")
     if "completed" not in reply:
