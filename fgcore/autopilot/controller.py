@@ -457,6 +457,37 @@ def _reposition_to_airport_action(client: TelnetPropertyClient, icao: str, runwa
         raise TelnetError(f"FlightGear couldn't move the aircraft to {icao} {runway}".strip() + f": {reply!r}")
 
 
+def _reposition_in_air_action(
+    client: TelnetPropertyClient, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+) -> None:
+    """Puts the SUT in the air at lat/lon, altitude_ft, heading_deg and
+    speed_kt the way FlightGear's own "Position Aircraft In Air" dialog
+    does: it writes the /sim/presets/* fields (no airport, runway, carrier
+    or navaid; on-ground off; speed-set "knots" so airspeed-kt is used)
+    and runs `reposition`, which rebuilds the flight model at that state.
+    Writing /position/* and the body velocities directly
+    (_reposition_sut_action) leaves the flight model's velocity where it
+    was: moved from the ground into the air that way, a c172p pitched 70
+    deg nose-down and hit the ground within 15 s of Play, while this
+    route left it flying at the new altitude (live, 2026-12-09). Raises
+    TelnetError if FlightGear reports the command failed."""
+    with client.batch():
+        for path, value in (
+            ("/sim/presets/airport-id", ""), ("/sim/presets/runway", ""), ("/sim/presets/runway-requested", "0"),
+            ("/sim/presets/parkpos", ""), ("/sim/presets/carrier", ""), ("/sim/presets/vor-id", ""),
+            ("/sim/presets/ndb-id", ""), ("/sim/presets/fix", ""),
+            ("/sim/presets/latitude-deg", lat), ("/sim/presets/longitude-deg", lon),
+            ("/sim/presets/altitude-ft", altitude_ft), ("/sim/presets/heading-deg", heading_deg),
+            ("/sim/presets/airspeed-kt", speed_kt), ("/sim/presets/speed-set", "knots"),
+            ("/sim/presets/offset-distance-nm", 0), ("/sim/presets/offset-azimuth-deg", 0),
+            ("/sim/presets/glideslope-deg", 0), ("/sim/presets/onground", "0"),
+        ):
+            client.set(path, value)
+    reply = client.run("reposition")
+    if "completed" not in reply:
+        raise TelnetError(f"FlightGear couldn't move the aircraft to {lat:.5f}, {lon:.5f}: {reply!r}")
+
+
 _STOP = object()
 
 
@@ -596,6 +627,19 @@ class AutopilotController(QObject):
         )
 
     # -- airborne emitters ---------------------------------------------------
+
+    def reposition_in_air(
+        self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float,
+    ) -> None:
+        """Scenario in-air start and the map's Start Simulation Here: puts
+        the SUT in the air through FlightGear's own reposition (see
+        _reposition_in_air_action). Slower than reposition_aircraft (the
+        flight model is rebuilt) but never leaves the aircraft flying
+        with its old velocity."""
+        self._submit(
+            lambda client: _reposition_in_air_action(client, lat, lon, altitude_ft, heading_deg, speed_kt),
+            "reposition_in_air",
+        )
 
     def set_airborne_emitter_position(
         self, slot: int, lat_deg: float, lon_deg: float, altitude_ft: float, heading_deg: float,

@@ -49,8 +49,13 @@ these buttons:
 - **Create a Scenario...** opens the New Scenario wizard: name,
   description, folder, start and stop time (UTC), SUT aircraft, and the
   start position - either **on a runway** at an airport (an optional runway
-  field; blank lets FlightGear pick the active runway) or **in the air** at
-  a point with altitude, speed and heading. Fields with a problem are
+  field; blank lets FlightGear pick the active runway, and the aircraft
+  faces down that runway) or **in the air** at a point with altitude,
+  speed and heading. An in-air start uses FlightGear's own in-air
+  positioning, so the aircraft starts flying at that speed (since session
+  110; before, an in-air start from the ground could dive into the
+  ground). The autopilot is not engaged: the aircraft flies hands-off
+  until you or a route/pattern takes over. Fields with a problem are
   outlined in red with the reason underneath; the **Create** button saves
   the scenario file and opens the workspace.
 - **Open a Scenario...** and the **Recent scenarios** list open saved
@@ -147,10 +152,14 @@ What each entry does once armed and the map is clicked:
 
 The map's right-click menu offers **Move SUT Here...** first, always (it
 isn't tied to any mode any more). It sets the SUT's altitude/heading/speed
-and teleports it there instantly - no takeoff, no taxiing, no manual
-positioning first. This is the same teleport mechanism the "Fly Pattern
-Here > Main Aircraft (SUT)" submenu's "Teleport aircraft to start" checkbox
-uses - it still needs FlightGear connected (this app has no flight physics
+and moves it there - no takeoff, no taxiing, no manual positioning first.
+Since session 110 this uses FlightGear's own in-air positioning (the same
+as an in-air scenario start), which rebuilds the flight model at the new
+speed and heading and takes a moment; the earlier direct move left the
+aircraft with its old velocity. The "Fly Pattern Here > Main Aircraft
+(SUT)" submenu's "Teleport aircraft to start" checkbox still uses the
+direct move, which its pattern guidance relies on. It still needs
+FlightGear connected (this app has no flight physics
 of its own). Works for any kind of scenario afterward: add emitters, start a
 pattern, or just fly manually from that point. It is also the fallback when
 a runway start can't be placed: the status bar shows FlightGear's reply,

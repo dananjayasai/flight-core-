@@ -4631,7 +4631,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._on_clear_target()
-        self._autopilot.reposition_aircraft(
+        self._autopilot.reposition_in_air(
             lat, lon, dialog.altitude_ft(), dialog.heading_deg(), dialog.speed_kt()
         )
         self.statusBar().showMessage(
@@ -7130,7 +7130,7 @@ class MainWindow(QMainWindow):
         if position.mode == "runway" and position.airport_icao:
             self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
         elif position.lat is not None and position.lon is not None:
-            self._autopilot.reposition_aircraft(
+            self._autopilot.reposition_in_air(
                 position.lat, position.lon, position.altitude_ft, position.heading_deg, position.speed_kt,
             )
         self._send_fg_clock(info.start_utc)
