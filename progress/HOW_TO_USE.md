@@ -1742,11 +1742,13 @@ once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
   - check/uncheck it anytime - but it's forced back on the next time the
   connection comes up (e.g. after a reconnect). **Refuel All Tanks**
   (one-click, works whether or not unlimited fuel is on).
-- **Manual Weather Control**: check this *first* - it disables FlightGear's
-  own live-METAR/weather-scenario interpolation, which otherwise silently
-  drifts your manual values back within seconds (a real bug found and
-  fixed session 18 - values genuinely hold now once this is checked).
-  Uncheck to hand weather back to FlightGear's normal scenario.
+- **Manual Weather Control**: turns off FlightGear's own live-METAR/
+  weather-scenario updating, which would otherwise overwrite your values
+  within about 3 seconds. You don't need to tick it yourself: every
+  weather **Apply** and both presets turn it on in FlightGear and tick the
+  box (since session 110 - before that, an Apply with the box unticked
+  was silently undone). Uncheck it to hand weather back to FlightGear's
+  normal scenario.
 - **Clear Skies** / **Stormy Weather**: one-click presets (also turn
   Manual Weather Control on for you).
 - **Time of Day**: **Morning** / **Noon** / **Evening** / **Night** -
@@ -1760,7 +1762,12 @@ once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
   own "Environment > Time Settings" menu and its Shift+</Shift+> time-warp
   keys are themselves built on `/sim/time/warp` (a plain seconds-offset
   added to the real system clock), not `/sim/time/gmt` - these buttons now
-  drive that same confirmed mechanism instead.
+  drive that same confirmed mechanism instead. **Session 110**: FlightGear
+  resets its clock to the real time once while it finishes loading
+  (about 20-30 seconds after launch). For a minute after FlightCore sets
+  FlightGear's clock (a Time of Day button, a scenario start or Reset,
+  Quick Fly), FlightCore sends its time again if FlightGear reports a time
+  more than a minute different, so that reset no longer undoes it.
 - **Wind**, **Visibility**, **Temperature / Pressure**, **Turbulence**,
   **Clouds** (up to 3 layers, coverage/elevation/thickness each) - each
   group has its own **Apply** button, so you only push the values you

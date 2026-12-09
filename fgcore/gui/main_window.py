@@ -251,6 +251,14 @@ _AIRBORNE_EMITTER_TICK_INTERVAL_MS = 50
 # older than the command just sent (the same stale-read race as the SUT
 # teleport, ruling 23 of the workspace plan).
 _TIME_CONTROL_SETTLE_SEC = 1.5
+# FlightGear resets its clock to the real time once while it finishes
+# loading, about 20-30 s after launch (measured live 2026-12-09), which
+# throws away a scenario time sent when FlightCore connected. For this long
+# after FlightCore sets FlightGear's clock, a polled GMT more than
+# _FG_CLOCK_GUARD_TOLERANCE_SEC away from the scenario clock is treated as
+# that reset and the scenario time is sent again (_on_fg_time_property).
+_FG_CLOCK_GUARD_SEC = 60.0
+_FG_CLOCK_GUARD_TOLERANCE_SEC = 60.0
 
 
 def _format_speed(rate: float) -> str:
@@ -1233,6 +1241,9 @@ class MainWindow(QMainWindow):
         # poll reply older than it isn't taken as FlightGear's real state
         # (ruling 23).
         self._last_local_time_control = 0.0
+        # time.monotonic() until which _send_fg_clock's guard against
+        # FlightGear's startup clock reset is active (_FG_CLOCK_GUARD_SEC).
+        self._fg_clock_guard_until = 0.0
         self._clock_display_timer = QTimer(self)
         self._clock_display_timer.setInterval(250)
         self._clock_display_timer.timeout.connect(self._on_clock_display_tick)
@@ -2798,8 +2809,17 @@ class MainWindow(QMainWindow):
             return
         if path == FG_GMT_PATH:
             fg_utc = parse_fg_gmt(value)
-            if fg_utc is not None:
-                self._scenario_clock.sync_from_flightgear(fg_utc)
+            if fg_utc is None:
+                return
+            scenario_utc = self._scenario_clock.now_utc()
+            if (time.monotonic() < self._fg_clock_guard_until and self._autopilot is not None
+                    and abs((fg_utc - scenario_utc).total_seconds()) > _FG_CLOCK_GUARD_TOLERANCE_SEC):
+                # FlightGear's startup clock reset (see _FG_CLOCK_GUARD_SEC):
+                # send the scenario time again instead of adopting it.
+                self._autopilot.set_utc_time(scenario_utc)
+                self._last_local_time_control = time.monotonic()
+                return
+            self._scenario_clock.sync_from_flightgear(fg_utc)
             return
         if path == FULL_FREEZE_PATH:
             paused = value.strip().lower() in ("1", "true")
@@ -6010,6 +6030,17 @@ class MainWindow(QMainWindow):
         if entries:
             self._logger.log_emitter_snapshot(now, entries)
 
+    def _send_fg_clock(self, target_utc: datetime) -> None:
+        """Sets FlightGear's clock to target_utc. Marks a local time change,
+        so a GMT poll reply older than it doesn't pull the scenario clock
+        back, and starts the _FG_CLOCK_GUARD_SEC window in which a
+        FlightGear startup clock reset is corrected. The caller checks
+        self._autopilot isn't None."""
+        self._autopilot.set_utc_time(target_utc)
+        now = time.monotonic()
+        self._last_local_time_control = now
+        self._fg_clock_guard_until = now + _FG_CLOCK_GUARD_SEC
+
     def _on_time_of_day_requested(self, time_of_day: str) -> None:
         """Environment > Time of Day preset. Moves FlightGear's clock and the
         scenario clock to that local time of day at the SUT's longitude on
@@ -6027,9 +6058,8 @@ class MainWindow(QMainWindow):
         )
         on = self._scenario_clock.now_utc() if self._scenario_info is not None else datetime.now(timezone.utc)
         target = time_of_day_target_utc(time_of_day, longitude_deg, on)
-        self._autopilot.set_utc_time(target)
         self._scenario_clock.set_utc(target)
-        self._last_local_time_control = time.monotonic()
+        self._send_fg_clock(target)
         self.statusBar().showMessage(f"Time of day set to {time_of_day}", 5000)
 
     # Every Fuel & Weather "Apply" action below used to be a bare lambda
@@ -7048,7 +7078,7 @@ class MainWindow(QMainWindow):
         # flown before, which the 1 Hz GMT poll would then pull the toolbar
         # clock back to; setting it to now clears that warp.
         if self._autopilot is not None:
-            self._autopilot.set_utc_time(now)
+            self._send_fg_clock(now)
         # Quick Fly has no stop time.
         self._stop_time_enabled = False
         self._set_live_playing(True)
@@ -7103,7 +7133,7 @@ class MainWindow(QMainWindow):
             self._autopilot.reposition_aircraft(
                 position.lat, position.lon, position.altitude_ft, position.heading_deg, position.speed_kt,
             )
-        self._autopilot.set_utc_time(info.start_utc)
+        self._send_fg_clock(info.start_utc)
 
     def _write_scenario(self, path: str) -> bool:
         """Writes the live map to path as a scenario file. On success it

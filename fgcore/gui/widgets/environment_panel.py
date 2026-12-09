@@ -4,9 +4,9 @@ Fuel: a plain on/off toggle (/sim/freeze/fuel, one of FlightGear's own
 built-in freeze categories - the real "unlimited fuel" cheat) plus a
 one-click "Refuel All Tanks" button.
 
-Weather: a "Manual Weather Control" toggle first (must be on for anything
-below to actually stick - see AutopilotController.set_manual_weather's
-docstring for why), then simple, curated controls for wind/visibility/
+Weather: a "Manual Weather Control" toggle (manual weather must be on
+for anything below to stick - see AutopilotController.set_manual_weather's
+docstring for why; every Apply and preset turns it on by itself), then simple, curated controls for wind/visibility/
 clouds/temperature-pressure/turbulence - the individual FlightGear
 environment/* properties, not a raw METAR string, so nothing here needs
 aviation weather-code knowledge to use. Two one-click presets ("Clear
@@ -109,10 +109,18 @@ class EnvironmentPanel(QWidget):
         # -- Manual weather control toggle + presets ---------------------------
         self._manual_weather_check = QCheckBox("Manual Weather Control")
         self._manual_weather_check.setToolTip(
-            "Turn this on first - it stops FlightGear's own live/METAR weather from overwriting whatever "
-            "you set below. Turn it off to hand control back to FlightGear's normal weather."
+            "Stops FlightGear's own live/METAR weather from overwriting what you set below. Any Apply "
+            "or preset turns it on by itself. Turn it off to hand control back to FlightGear's normal weather."
         )
         self._manual_weather_check.toggled.connect(self.manual_weather_toggled)
+        # Every weather Apply makes FlightGear switch to manual weather on
+        # its own (AutopilotController's weather setters do it in the same
+        # command), so the box is only ticked here to match, with its
+        # toggled signal blocked so no second manual-weather command is sent.
+        for apply_signal in (self.wind_apply_requested, self.visibility_apply_requested,
+                             self.atmosphere_apply_requested, self.turbulence_apply_requested,
+                             self.clouds_apply_requested, self.clear_clouds_requested):
+            apply_signal.connect(lambda *_: self.set_manual_weather_checked(True))
 
         clear_preset_btn = QPushButton("Clear Skies")
         clear_preset_btn.setToolTip("One click: calm wind, no clouds, unlimited visibility.")
@@ -227,7 +235,7 @@ class EnvironmentPanel(QWidget):
         clouds_layout.addLayout(clouds_buttons_row)
 
         hint = QLabel(
-            "Turn on Manual Weather Control first, then Apply whatever you want changed - each section "
+            "Apply whatever you want changed - Manual Weather Control turns on by itself. Each section "
             "applies independently, so you can adjust just the wind without touching clouds, for example."
         )
         hint.setWordWrap(True)
@@ -274,8 +282,6 @@ class EnvironmentPanel(QWidget):
         self.turbulence_spin.setValue(0.0)
         for row in self._cloud_rows:
             row.set_value("clear", row.elevation_spin.value(), row.thickness_spin.value())
-        if not self._manual_weather_check.isChecked():
-            self._manual_weather_check.setChecked(True)
         self.wind_apply_requested.emit(self.wind_speed_spin.value(), self.wind_dir_spin.value())
         self.visibility_apply_requested.emit(self.visibility_spin.value())
         self.turbulence_apply_requested.emit(self.turbulence_spin.value())
@@ -289,8 +295,6 @@ class EnvironmentPanel(QWidget):
         self._cloud_rows[0].set_value("overcast", 800.0, 3000.0)
         self._cloud_rows[1].set_value("broken", 6000.0, 2000.0)
         self._cloud_rows[2].set_value("clear", self._cloud_rows[2].elevation_spin.value(), 1000.0)
-        if not self._manual_weather_check.isChecked():
-            self._manual_weather_check.setChecked(True)
         self.wind_apply_requested.emit(self.wind_speed_spin.value(), self.wind_dir_spin.value())
         self.visibility_apply_requested.emit(self.visibility_spin.value())
         self.turbulence_apply_requested.emit(self.turbulence_spin.value())

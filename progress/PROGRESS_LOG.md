@@ -7,6 +7,17 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-09 (session 110) - Environment bug sweep (sub-project A of 5)
+
+The user asked for offline Karnataka terrain, STK-style Scenario/Aircraft/Facility property pages, Insert Radar/Sensor/Receiver/Transmitter/Antenna, a Globe-Manager-style 3D graphics tree, and a UI bug sweep (weather options didn't work, Time of Day reported not working). Split into sub-projects A-E, done in that order: A bug sweep, B offline terrain, C attached objects, D property pages, E 3D graphics tree.
+
+Branch `fix/environment-sweep`. Both bugs were found against a real FlightGear 2024.1 started on telnet 5611 by throwaway probe scripts (not FlightCore's own launch):
+
+- **Weather Apply was undone within 3 s unless Manual Weather Control was ticked.** With manual weather off, FlightGear's weather system overwrote wind, visibility, temperature/pressure, turbulence and clouds within 3 s, while the status bar still said "applied". Only the two presets ticked the box. It also broke after a FlightGear restart while the box stayed ticked. Fix: every weather setter in `AutopilotController` writes the three manual-weather flags in the same telnet job (new `_set_manual_weather_action`), and the panel ticks the box on any Apply with its signal blocked. Live: wind 25 kt, visibility 2000 m, overcast layer all held 15 s with manual weather never turned on.
+- **FlightGear resets its clock once during startup.** `/sim/time/warp` writes stick normally (decimal values too; `warp-delta` and the `timeofday` command aren't needed), but FlightGear sets the warp back to 0 once around 17-30 s after launch, as the FDM and scenery finish. The scenario start time FlightCore sends on connect was lost, and the 1 Hz GMT poll then pulled the scenario clock to real time. Time of Day clicks after startup did work (controller driven live: Night put the sun at 165 deg from zenith, Noon brought it back). Fix: new `MainWindow._send_fg_clock` used by Time of Day, scenario start/Reset and Quick Fly. For 60 s after it, a polled GMT more than 60 s from the scenario clock is re-sent instead of adopted. Live: a time 9 h back sent at telnet connect was re-sent 7 times through the reset and ended 0 s off.
+
+Verify: `verify_env_sweep_a1.py` (new; failed on master first). Task 5, 7, 8, 12a, 12b, 13, 14, final-fixes and the workspace smoke test all pass. The task-13 GMT-adoption check now expires the new guard first: it fed a different FlightGear time right after scenario start, which is exactly the case the guard overrides.
+
 ## 2026-12-06/07 (session 109) - STK-style workspace (Phase 0a)
 
 Branch `feature/stk-workspace` (from master `e013599b`, tip `1593e6b3` at the time of writing), built task by task with a review after each. Not merged yet.

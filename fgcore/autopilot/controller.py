@@ -400,6 +400,16 @@ def compute_time_warp_for_utc(target_utc: datetime, now: datetime | None = None)
     return (target_utc - now).total_seconds()
 
 
+def _set_manual_weather_action(client: TelnetPropertyClient, enabled: bool) -> None:
+    """Turns FlightGear's own weather updating off (enabled=True, manual
+    weather) or back on, by writing all three flags described at
+    METAR_UPDATES_ENVIRONMENT_PATH: "0" for off, "1" for on."""
+    flag = "0" if enabled else "1"
+    client.set(METAR_UPDATES_ENVIRONMENT_PATH, flag)
+    client.set(REALWX_ENABLED_PATH, flag)
+    client.set(ENVIRONMENT_CONFIG_ENABLED_PATH, flag)
+
+
 def _set_paused_action(client: TelnetPropertyClient, paused: bool) -> None:
     """Freezes or releases both the flight dynamics (/sim/freeze/master)
     and the simulated clock (/sim/freeze/clock) in one burst. The flags go
@@ -915,31 +925,39 @@ class AutopilotController(QObject):
         realwx. Re-enabling all three hands control back to FlightGear's
         own weather system (real weather / a scenario / a typed METAR
         string via its own Weather dialog)."""
-        def action(client: TelnetPropertyClient) -> None:
-            client.set(METAR_UPDATES_ENVIRONMENT_PATH, "0" if enabled else "1")
-            client.set(REALWX_ENABLED_PATH, "0" if enabled else "1")
-            client.set(ENVIRONMENT_CONFIG_ENABLED_PATH, "0" if enabled else "1")
-        self._submit(action, "manual_weather")
+        self._submit(lambda client: _set_manual_weather_action(client, enabled), "manual_weather")
 
+    # Every weather setter below first switches FlightGear to manual
+    # weather in the same job (_set_manual_weather_action). Without that,
+    # FlightGear's own weather system overwrites the written value within
+    # about 3 seconds (measured live 2026-12-09) whenever manual weather is
+    # off - including after a FlightGear restart while the panel's Manual
+    # Weather box was still ticked.
     def set_wind(self, speed_kt: float, from_heading_deg: float) -> None:
         def action(client: TelnetPropertyClient) -> None:
+            _set_manual_weather_action(client, True)
             client.set(WIND_SPEED_KT_PATH, speed_kt)
             client.set(WIND_FROM_HEADING_DEG_PATH, from_heading_deg)
         self._submit(action, "set_wind")
 
     def set_visibility(self, visibility_m: float) -> None:
-        self._submit(lambda client: client.set(VISIBILITY_M_PATH, visibility_m), "set_visibility")
+        def action(client: TelnetPropertyClient) -> None:
+            _set_manual_weather_action(client, True)
+            client.set(VISIBILITY_M_PATH, visibility_m)
+        self._submit(action, "set_visibility")
 
     def set_atmosphere(self, temperature_degc: float, pressure_inhg: float) -> None:
         def action(client: TelnetPropertyClient) -> None:
+            _set_manual_weather_action(client, True)
             client.set(TEMPERATURE_SEA_LEVEL_DEGC_PATH, temperature_degc)
             client.set(PRESSURE_SEA_LEVEL_INHG_PATH, pressure_inhg)
         self._submit(action, "set_atmosphere")
 
     def set_turbulence(self, magnitude_norm: float) -> None:
-        self._submit(
-            lambda client: client.set(TURBULENCE_MAGNITUDE_NORM_PATH, magnitude_norm), "set_turbulence"
-        )
+        def action(client: TelnetPropertyClient) -> None:
+            _set_manual_weather_action(client, True)
+            client.set(TURBULENCE_MAGNITUDE_NORM_PATH, magnitude_norm)
+        self._submit(action, "set_turbulence")
 
     def set_cloud_layers(self, layers: list[tuple[str, float, float]]) -> None:
         """layers is up to CLOUD_LAYER_COUNT (coverage, elevation_ft,
@@ -949,6 +967,7 @@ class AutopilotController(QObject):
         CLOUD_COVERAGE_CLEAR so a shorter list actually clears the unused
         layers instead of leaving stale clouds from a previous Apply."""
         def action(client: TelnetPropertyClient) -> None:
+            _set_manual_weather_action(client, True)
             for index in range(CLOUD_LAYER_COUNT):
                 if index < len(layers):
                     coverage, elevation_ft, thickness_ft = layers[index]
