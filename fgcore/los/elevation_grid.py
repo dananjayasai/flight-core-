@@ -17,10 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
-# The only elevation data that exists today - the small Delhi validation
-# patch (see architecture.md). MainWindow loads this once; a future full-
-# India build would add more grids here (or one bigger one) rather than
-# changing how any of this module works.
+# The small Delhi validation patch (see architecture.md). Since session
+# 111 most terrain comes from DTED tiles instead (fgcore/los/dted.py,
+# terrain_data/dted/); MainWindow hands this grid to TerrainLibrary as
+# the fallback for points no DTED tile covers.
 DEFAULT_ELEVATION_GRID_PATH = Path(__file__).resolve().parent / "data" / "delhi_elevation.npz"
 
 

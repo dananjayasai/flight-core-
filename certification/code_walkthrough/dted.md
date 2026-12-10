@@ -1,0 +1,53 @@
+# Code Walkthrough: `fgcore/los/dted.py`
+
+**Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (same convention as the rest of this folder).
+**Lines of code (at time of writing):** 215
+**Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note, which applies to this file as to the rest of `fgcore/los/`.
+
+## 1. Purpose and Role
+
+Since session 111 this module is the terrain source for every line-of-sight calculation (`engine.py`'s `AzElMask` and `check_access_straight_line`, and through them detection, RWR, EO/IR, Coverage and Chains). It reads DTED Level 0/1/2 files (MIL-PRF-89020B) with plain numpy, and `TerrainLibrary` combines any number of them, plus the older `ElevationGrid` `.npz` patch, behind the same two calls `ElevationGrid` already had: `has_coverage(lat, lon)` and `height_m(lat, lon)`. No caller changed; `MainWindow._get_elevation_grid()` now builds a `TerrainLibrary` instead of an `ElevationGrid`.
+
+## 2. Walkthrough
+
+### 2.1 Module constants
+
+- **What they do:** `DTED_SUFFIXES` lists the accepted extensions. `DEFAULT_DTED_FOLDER` is `<project root>/terrain_data/dted`, a git-ignored folder (a state of Level 2 tiles is about 1 GB). `_DATA_OFFSET = 3428` is where data records start (80-byte UHL + 648-byte DSI + 2700-byte ACC). `_VOID = -32767` is DTED's no-data value.
+- **Observations:** `DEFAULT_DTED_FOLDER` is derived from the source file's location, so the data must sit beside the code it ships with; a deployment that installs code and data separately would need a setting. Not needed today (one machine, one project folder).
+
+### 2.2 `_parse_dms()`
+
+- **What it does:** Converts a UHL `DDDMMSSH` field to signed degrees; `S`/`W` hemispheres give negative values.
+- **Observations:** Correct for the fixed-width UHL format. A malformed field raises `ValueError`, which `TerrainLibrary` catches per file.
+
+### 2.3 `DtedTile.__init__()`
+
+- **What it does:** Reads the 80-byte UHL, rejects files not starting `UHL1`, and takes origin (south-west corner), post spacing (tenths of an arc-second) and column/row counts from the fixed byte offsets the format defines (4-11, 12-19, 20-23, 24-27, 47-50, 51-54). Derives the north-east post position. Does not open the data.
+- **Observations:** Offsets checked against MIL-PRF-89020B's UHL layout. Verified independently: 2,400 random points across 8 real Karnataka tiles read identically to GDAL's DTED driver (`verify_dted_reader_b1.py`).
+
+### 2.4 `DtedTile._open()` / `close()`
+
+- **What it does:** Memory-maps the data records as a `(cols, 6 + rows)` array of big-endian `uint16`: four header words, the posts, two checksum words, i.e. exactly one 12 + 2·rows byte record per column. `close()` drops the map.
+- **Why:** A Level 2 tile is 26 MB; mapping means only touched pages are read, so 39 open tiles cost little memory. `close()` exists because Windows refuses to replace a mapped file, which Import DTED does.
+- **Observations:** Record checksums are not verified. A corrupted post would read as a wrong height rather than raising. Acceptable for a simulation input, but a finding if this terrain path ever becomes certification-relevant.
+
+### 2.5 `DtedTile.height_m()`
+
+- **What it does:** Nearest post by rounding the fractional column/row, clamped to the tile; decodes signed-magnitude (top bit sign, 15-bit magnitude); a void post returns 0.0 m.
+- **Observations:** Nearest-post matches `ElevationGrid`'s existing behaviour. Void-as-sea-level is consistent with FlightCore's no-terrain convention, but it means a void inland reads as 0 m rather than "no data". Copernicus-derived tiles contain no voids, so this only matters for imported data.
+
+### 2.6 `TerrainLibrary`
+
+- **What it does:** Recursively scans folders for DTED files, indexing each valid tile by the whole-degree cell of its origin; on a collision the finer spacing wins. Invalid files go to `skipped` with a reason instead of raising. `has_coverage`/`height_m` ask the tile for `floor(lat), floor(lon)` first, then the fallback grids, then answer False / 0.0.
+- **Observations:** A point exactly on a whole-degree line is served by the tile to its north/east, whose edge row/column holds the same post as the neighbour's (DTED tiles share edges), so the answer doesn't depend on which tile serves it. Performance: building an `AzElMask` at Udupi took 0.21 s, the same as the old Delhi grid (`verify_los_karnataka_b3.py`).
+
+### 2.7 `level_name()` and `import_dted_files()`
+
+- **What they do:** `level_name` maps 1"/3"/30" latitude spacing to Level 2/1/0. `import_dted_files` validates each file by parsing its header, copies it to `imported/<lon>/<lat>.<ext>` named from the header (not the source name), via a `.part` file and `os.replace`, and returns written and skipped lists.
+- **Observations:** Renaming from the header means two different files for the same tile and level overwrite each other; the last import wins. That's the intended "replace" behaviour, stated in the docstring.
+
+## 3. Summary of findings
+
+1. No record checksum verification (§2.4).
+2. Void posts read as sea level, not "no data" (§2.5).
+3. No requirement IDs, as for all of `fgcore/los/` (INDEX scope gap).

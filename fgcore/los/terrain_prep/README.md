@@ -55,6 +55,28 @@ Once a new `.npz` exists under `fgcore/los/data/`, point
 `fgcore/los/elevation_grid.py`'s own loader at it (see that module's
 docstring) so the LOS engine actually reads it.
 
+## Building DTED Level 2 tiles for a region (session 111)
+
+FlightCore now reads DTED files directly (`fgcore/los/dted.py`) from
+`terrain_data/dted/` in the project root, so the usual route for a new
+region is DTED, not a new `.npz`:
+
+```
+.venv-terrain312\Scripts\python.exe fgcore\los\terrain_prep\build_dted_from_copernicus.py ^
+    --min-lon 74 --min-lat 11 --max-lon 79 --max-lat 19 --out terrain_data\dted
+```
+
+That's the exact command used for Karnataka: about 31 s and 26 MB per
+tile. It reads the Copernicus GLO-30 model from its public AWS mirror (no
+account) and writes one `.dt2` per 1-degree tile, built post for post
+from the Copernicus tile plus its east and south neighbours' edge posts
+(see the script's docstring). Tiles already written are skipped, so a
+stopped run resumes. Open sea has no Copernicus tile and is skipped.
+`terrain_data/` is git-ignored; copy it with the project folder.
+
+DTED from any other source can go straight in with FlightCore's **Tools >
+Terrain > Import DTED...**. No conversion needed.
+
 ## Doing this on a machine WITHOUT internet access
 
 If the target machine (or the machine you're setting this up on) can't

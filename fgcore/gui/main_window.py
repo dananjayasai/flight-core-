@@ -124,6 +124,8 @@ from fgcore.los.detection import compute_detection_probability, compute_detectio
 from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
 from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
+from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
+from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -1119,7 +1121,7 @@ class MainWindow(QMainWindow):
         # it (not eagerly in __init__) - False (not None) once a load has
         # been attempted, so a missing/corrupt grid file is retried at
         # most once per session rather than every single tick forever.
-        self._elevation_grid: ElevationGrid | None = None
+        self._elevation_grid: TerrainLibrary | None = None
         self._elevation_grid_load_attempted = False
         # One AzElMask per fixed ground/marine/ship emitter, keyed by
         # marker_id - built once (see _get_az_el_mask) since those
@@ -1461,6 +1463,8 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.set_airport(self._settings_store.get_default_airport())
         self._flightgear_launcher_panel.set_custom_aircraft_dir(self._settings_store.get_custom_aircraft_dir())
         self._flightgear_launcher_panel.set_auto_start_engine_enabled(self._settings_store.get_auto_start_engine_enabled())
+        self._flightgear_launcher_panel.set_offline_scenery_enabled(self._settings_store.get_offline_scenery_enabled())
+        self._flightgear_launcher_panel.offline_scenery_changed.connect(self._settings_store.set_offline_scenery_enabled)
         self._refresh_available_aircraft()
         self._flightgear_launcher.status_changed.connect(self._flightgear_launcher_panel.set_status)
         self._flightgear_launcher.status_changed.connect(self._on_flightgear_status_changed)
@@ -1711,6 +1715,10 @@ class MainWindow(QMainWindow):
         self._stop_flightgear_action.setToolTip("Stop FlightGear - FlightGear isn't running")
         tools.setToolTipsVisible(True)
         self._stop_flightgear_action.triggered.connect(self._flightgear_launcher.stop)
+        terrain = tools.addMenu("Terrain")
+        terrain.addAction("Download Region Scenery...").triggered.connect(self._on_download_scenery_requested)
+        terrain.addAction("Import DTED...").triggered.connect(self._on_import_dted_requested)
+        terrain.addAction("Terrain Status...").triggered.connect(self._on_terrain_status_requested)
         tools.addSeparator()
         tools.addAction("Property Tree").triggered.connect(lambda: self._show_dock("propertyTreeDock"))
         tools.addAction("Console").triggered.connect(lambda: self._show_dock("consoleDock"))
@@ -3491,19 +3499,37 @@ class MainWindow(QMainWindow):
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
         return marker.id
 
-    def _get_elevation_grid(self) -> ElevationGrid | None:
-        """Lazily loaded (not eagerly in __init__, since most sessions may
-        never place a ground emitter needing it) - attempted at most once
-        per session (self._elevation_grid_load_attempted) so a missing/
-        corrupt grid file doesn't retry the same failing disk read on
-        every single LOS check forever."""
+    def _get_elevation_grid(self) -> TerrainLibrary | None:
+        """Builds the terrain source every line-of-sight check reads: all
+        DTED tiles under DEFAULT_DTED_FOLDER (terrain_data/dted), plus the
+        bundled Delhi .npz grid as a fallback where no DTED tile covers a
+        point. Built lazily on the first LOS check, at most once per
+        session (self._elevation_grid_load_attempted), so a broken file
+        isn't re-read on every tick. Building only reads each tile's
+        80-byte header; heights are paged in on demand (see
+        fgcore/los/dted.py). _reload_terrain() clears it after an import."""
         if self._elevation_grid is None and not self._elevation_grid_load_attempted:
             self._elevation_grid_load_attempted = True
+            grids = []
             try:
-                self._elevation_grid = ElevationGrid(DEFAULT_ELEVATION_GRID_PATH)
+                grids.append(ElevationGrid(DEFAULT_ELEVATION_GRID_PATH))
             except (OSError, ValueError) as exc:
-                logger.warning("Could not load elevation grid for line-of-sight checks: %s", exc)
+                logger.warning("Could not load the bundled elevation grid: %s", exc)
+            self._elevation_grid = TerrainLibrary([DEFAULT_DTED_FOLDER], grids)
+            for path, reason in self._elevation_grid.skipped:
+                logger.warning("Skipped DTED file %s: %s", path, reason)
         return self._elevation_grid
+
+    def _reload_terrain(self) -> None:
+        """Drops the terrain library and everything computed from it, so
+        the next LOS check rebuilds from the files now on disk. The
+        AzElMask cache is cleared too: each fixed emitter's horizon mask
+        was traced against the old terrain."""
+        if self._elevation_grid is not None:
+            self._elevation_grid.close()
+        self._elevation_grid = None
+        self._elevation_grid_load_attempted = False
+        self._az_el_masks.clear()
 
     def _get_az_el_mask(self, marker: MapMarker, elevation_grid: ElevationGrid) -> AzElMask:
         """One mask per marker id, built on first use and cached.
@@ -6237,6 +6263,81 @@ class MainWindow(QMainWindow):
             + f"\nRestart FlightGear if it's already running - it loads this on startup.{feed_note}",
         )
 
+    def _on_download_scenery_requested(self) -> None:
+        """Tools > Terrain > Download Region Scenery...: opens the download
+        window for the TerraSync folder set in FlightGear Settings, the
+        same folder the launcher passes to FlightGear. Non-modal, so the
+        app stays usable while a region downloads; asking again raises the
+        open window instead of starting a second one."""
+        terrasync_dir = self._flightgear_launcher_panel.terrasync_dir_path()
+        if not terrasync_dir:
+            QMessageBox.warning(
+                self, "Download Region Scenery",
+                "Set the TerraSync scenery folder first (Tools > FlightGear Settings...). "
+                "Scenery is downloaded there, and FlightGear reads it from there.",
+            )
+            return
+        dialog = getattr(self, "_scenery_download_dialog", None)
+        if dialog is None or not dialog.isVisible():
+            dialog = SceneryDownloadDialog(terrasync_dir, self._flightgear_launcher_panel.fg_root_path(), self)
+            self._scenery_download_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_import_dted_requested(self) -> None:
+        """Tools > Terrain > Import DTED...: copies the chosen .dt0/.dt1/.dt2
+        files into terrain_data/dted/imported (see import_dted_files), then
+        rebuilds the terrain library so line-of-sight uses them at once.
+        The library is closed before copying, because Windows won't replace
+        a file that's still memory-mapped."""
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "Import DTED", "", "DTED files (*.dt0 *.dt1 *.dt2 *.DT0 *.DT1 *.DT2)"
+        )
+        if not paths:
+            return
+        self._reload_terrain()
+        written, skipped = import_dted_files(paths, DEFAULT_DTED_FOLDER)
+        lines = [f"Imported {len(written)} DTED file(s) into {DEFAULT_DTED_FOLDER / 'imported'}."]
+        if skipped:
+            lines.append(f"Skipped {len(skipped)}:")
+            lines += [f"  {path.name}: {reason}" for path, reason in skipped]
+        lines.append("Line-of-sight, detection, RWR and coverage now use the imported terrain.")
+        (QMessageBox.warning if skipped else QMessageBox.information)(self, "Import DTED", "\n".join(lines))
+
+    def _on_terrain_status_requested(self) -> None:
+        """Tools > Terrain > Terrain Status...: which DTED tiles the
+        line-of-sight engine is using, by level, with each tile listed in
+        the details pane."""
+        self._reload_terrain()
+        library = self._get_elevation_grid()
+        tiles = library.tiles if library is not None else []
+        if not tiles:
+            text = (
+                f"No DTED tiles found in {DEFAULT_DTED_FOLDER}.\n\n"
+                "Line-of-sight treats the ground as sea level everywhere except the bundled Delhi patch. "
+                "Use Tools > Terrain > Import DTED... to add tiles."
+            )
+        else:
+            by_level: dict[str, int] = {}
+            for tile in tiles:
+                by_level[level_name(tile)] = by_level.get(level_name(tile), 0) + 1
+            text = (
+                f"{len(tiles)} DTED tile(s) in use from {DEFAULT_DTED_FOLDER}:\n"
+                + "\n".join(f"  {level}: {count}" for level, count in sorted(by_level.items()))
+                + f"\n\nCovers lat {min(t.origin_lat for t in tiles):.0f} to {max(t.max_lat for t in tiles):.0f}, "
+                f"lon {min(t.origin_lon for t in tiles):.0f} to {max(t.max_lon for t in tiles):.0f} "
+                "(whole-degree tiles, gaps possible).\nOutside DTED, the bundled Delhi patch is used, "
+                "otherwise sea level."
+            )
+        box = QMessageBox(QMessageBox.Information, "Terrain Status", text, QMessageBox.Ok, self)
+        if tiles or (library is not None and library.skipped):
+            box.setDetailedText("\n".join(
+                [f"{t.path}  ({level_name(t)})" for t in tiles]
+                + [f"SKIPPED {path}: {reason}" for path, reason in (library.skipped if library else [])]
+            ))
+        box.exec()
+
     def _on_platform_library_requested(self) -> None:
         """Tools > Platform Library, the emitter 3D Model page's button and
         the emitter setup controls' Platform Library button: the Scenario
@@ -6346,6 +6447,7 @@ class MainWindow(QMainWindow):
             emitter_chase_view_config_path=chase_view_config_path,
             auto_start_engine=auto_start_engine,
             emitter_feed_enabled=self._settings_store.get_emitter_feed_enabled(),
+            offline_scenery=self._flightgear_launcher_panel.offline_scenery_enabled(),
         )
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:

@@ -64,6 +64,7 @@ _EMITTER_MODEL_PATH_KEY = "emitter_model_path"
 _EMITTER_CHASE_VIEW_ENABLED_KEY = "emitter_chase_view_enabled"
 _EMITTER_FEED_ENABLED_KEY = "emitter_feed_enabled"
 _AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
+_OFFLINE_SCENERY_KEY = "offline_scenery_enabled"
 _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
 _SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
@@ -203,6 +204,15 @@ class AppSettingsStore:
 
     def set_auto_start_engine_enabled(self, enabled: bool) -> None:
         self._set(_AUTO_START_ENGINE_ENABLED_KEY, "1" if enabled else "0")
+
+    def get_offline_scenery_enabled(self) -> bool:
+        """Whether FlightCore's launcher starts FlightGear with TerraSync
+        off and only the already-downloaded scenery (see
+        build_launch_args' offline_scenery). Off by default."""
+        return self._get(_OFFLINE_SCENERY_KEY) == "1"
+
+    def set_offline_scenery_enabled(self, enabled: bool) -> None:
+        self._set(_OFFLINE_SCENERY_KEY, "1" if enabled else "0")
 
     def get_sut_rcs_preset_id(self) -> str:
         """Which fgcore.los.rcs_presets.RCS_PRESETS entry represents the

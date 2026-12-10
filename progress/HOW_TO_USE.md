@@ -350,6 +350,12 @@ the same telemetry/telnet/TerraSync/airborne-start flags
    connecting ("Engine did not auto-start...") instead of it silently
    doing nothing - still can't force a start on every aircraft, just
    tells you honestly when it didn't happen.
+   **Offline scenery only** (off by default, session 111): starts FlightGear
+   with its scenery downloader switched off (`--disable-terrasync`) and
+   reads only the scenery already in the TerraSync folder
+   (`--fg-scenery=`). Tick it when there's no internet, after downloading
+   the region with **Tools > Terrain > Download Region Scenery...** (see
+   "Offline terrain" below). Launch-time only, like Auto Start Engine(s).
 4. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
    it to close (falls back to a forced kill after 5 seconds if it doesn't).
 5. Once FlightGear finishes loading, use the connection bar above as
@@ -365,6 +371,55 @@ now").
 
 The old `scripts\Launch-FlightGear-India.ps1` still works too, if you'd
 rather launch from a terminal.
+
+### Offline terrain (Tools > Terrain)
+
+Two separate things use terrain, and each has its own offline data:
+
+- **FlightGear's 3D view** draws the ground from FlightGear's own scenery
+  tiles. Normally FlightGear downloads them live while you fly.
+- **FlightCore's maths** (line-of-sight, radar detection, RWR, EO/IR,
+  Coverage, Chains) reads DTED elevation files from
+  `terrain_data\dted\` in the project folder.
+
+**Tools > Terrain > Download Region Scenery...** downloads FlightGear's
+scenery for a region ahead of time into the TerraSync folder set in
+FlightGear Settings: ground mesh, objects, the 3D models they use, and
+world airport data. Pick **Karnataka** or **Custom box** and type the
+south/west/north/east edges, then **Download**. Karnataka is 40 tiles,
+about 270 MB. Every file is checked against FlightGear's own checksum,
+files already there are skipped, and **Cancel** stops after the current
+file, so **Download** again resumes. Then tick **Offline scenery only**
+in the launcher and FlightGear flies there with no internet.
+
+**DTED for the maths.** Karnataka ships as DTED Level 2 (1 arc-second,
+about 30 m posts): 39 tiles, about 1 GB, in `terrain_data\dted\e074\` to
+`e078\` (the 40th tile, 11N 74E, is open sea). It's built from the
+Copernicus GLO-30 elevation model (ESA/EU, free, no login), copied post
+for post with no resampling. Git doesn't hold it (too big), so copy the
+project folder, `terrain_data` included, to move FlightCore to another
+machine. Everywhere else the bundled Delhi patch is used, and outside
+both the ground counts as sea level.
+
+**Tools > Terrain > Import DTED...** copies your own `.dt0`, `.dt1` or
+`.dt2` files into `terrain_data\dted\imported\`, renamed by the tile's
+own header (e.g. `imported\e077\n12.dt2`). Line-of-sight uses them
+straight away. Where two files cover the same 1-degree tile, the finer
+one wins (Level 2 over Level 1). A file that isn't valid DTED is skipped
+and named in the result message.
+
+**Tools > Terrain > Terrain Status...** shows how many DTED tiles are in
+use, by level, and the area they cover. **Show Details** lists every file.
+
+Not covered: FlightGear's 3D view doesn't use your DTED. It builds its
+ground from its own scenery tiles (made from SRTM elevation), and
+turning DTED into FlightGear scenery needs FlightGear's TerraGear
+toolchain. So DTED drives the maths and FlightGear's scenery drives the
+picture. Both come from satellite elevation data, so they agree closely,
+but not post for post.
+
+To build DTED for another region, see
+`fgcore\los\terrain_prep\README.md`.
 
 ### Replay
 

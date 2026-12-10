@@ -103,6 +103,7 @@ def build_launch_args(
     emitter_chase_view_config_path: str = "",
     auto_start_engine: bool = False,
     emitter_feed_enabled: bool = False,
+    offline_scenery: bool = False,
 ) -> list[str]:
     """Builds fgfs.exe's argument list - a pure function of its inputs, so
     it's directly testable without ever spawning a real process. Mirrors
@@ -125,12 +126,22 @@ def build_launch_args(
     emitter_feed_enabled adds a second --generic= flag (an "in" direction
     one, alongside the always-on "out" telemetry one) for the
     fast/experimental UDP emitter-position channel - see this function's
-    own handling of it below."""
+    own handling of it below.
+
+    offline_scenery (the launcher's "Offline scenery only" box) starts
+    FlightGear with its TerraSync downloader switched off, and adds the
+    TerraSync folder to the scenery path with --fg-scenery= so the tiles
+    already downloaded there (Tools > Terrain > Download Region Scenery)
+    still load. Without it, FlightGear keeps retrying the scenery server
+    when there's no network."""
+    if offline_scenery:
+        scenery_args = ["--disable-terrasync"] + ([f"--fg-scenery={terrasync_dir}"] if terrasync_dir else [])
+    else:
+        scenery_args = ["--enable-terrasync", f"--terrasync-dir={terrasync_dir}"]
     args = [
         f"--fg-root={fg_root}",
         f"--airport={airport}",
-        "--enable-terrasync",
-        f"--terrasync-dir={terrasync_dir}",
+        *scenery_args,
         f"--generic=socket,out,{connection.telemetry_rate_hz},{connection.fg_host},"
         f"{connection.telemetry_udp_port},udp,telemetry",
         f"--telnet={connection.telnet_port}",
@@ -218,6 +229,7 @@ class FlightGearLauncher(QObject):
         emitter_chase_view_config_path: str = "",
         auto_start_engine: bool = False,
         emitter_feed_enabled: bool = False,
+        offline_scenery: bool = False,
     ) -> None:
         if self.is_running:
             return
@@ -226,6 +238,7 @@ class FlightGearLauncher(QObject):
             emitter_chase_view_config_path=emitter_chase_view_config_path,
             auto_start_engine=auto_start_engine,
             emitter_feed_enabled=emitter_feed_enabled,
+            offline_scenery=offline_scenery,
         )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)

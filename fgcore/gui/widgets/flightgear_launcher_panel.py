@@ -55,6 +55,7 @@ class FlightGearLauncherPanel(QGroupBox):
     launch_requested = Signal()
     stop_requested = Signal()
     auto_start_engine_changed = Signal(bool)
+    offline_scenery_changed = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__("FlightGear", parent)
@@ -124,6 +125,15 @@ class FlightGearLauncherPanel(QGroupBox):
         )
         self._auto_start_engine_checkbox.toggled.connect(self.auto_start_engine_changed)
 
+        # Launch-time only, like Auto Start Engine(s): picks FlightGear's
+        # --disable-terrasync / --fg-scenery= flags (see build_launch_args).
+        self._offline_scenery_checkbox = QCheckBox("Offline scenery only")
+        self._offline_scenery_checkbox.setToolTip(
+            "Start FlightGear with its scenery downloader off, using only the scenery already in the "
+            "TerraSync folder (Tools > Terrain > Download Region Scenery...). Use this with no internet."
+        )
+        self._offline_scenery_checkbox.toggled.connect(self.offline_scenery_changed)
+
         self._launch_button = QPushButton("Launch FlightGear")
         self._launch_button.setObjectName("primaryButton")
         self._launch_button.clicked.connect(self.launch_requested)
@@ -146,6 +156,7 @@ class FlightGearLauncherPanel(QGroupBox):
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
         action_row.addWidget(self._auto_start_engine_checkbox)
+        action_row.addWidget(self._offline_scenery_checkbox)
         action_row.addStretch(1)
         action_row.addWidget(QLabel("Status:"))
         action_row.addWidget(self._status_label)
@@ -231,6 +242,12 @@ class FlightGearLauncherPanel(QGroupBox):
 
     def aircraft(self) -> str:
         return self._aircraft_combo.currentText().strip()
+
+    def set_offline_scenery_enabled(self, enabled: bool) -> None:
+        self._offline_scenery_checkbox.setChecked(enabled)
+
+    def offline_scenery_enabled(self) -> bool:
+        return self._offline_scenery_checkbox.isChecked()
 
     def auto_start_engine_enabled(self) -> bool:
         return self._auto_start_engine_checkbox.isChecked()
