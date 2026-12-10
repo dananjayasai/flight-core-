@@ -36,6 +36,7 @@ import os
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,7 @@ from typing import Callable
 DEFAULT_SERVER = "https://terrasync.b-cdn.net"
 AIRPORTS_ARCHIVE = "Airports_archive.tgz"
 _TIMEOUT_S = 60
+_RETRIES = 3
 # Files fetched at once. TerraSync tiles are many small files (Karnataka
 # is about 3,500), so one-at-a-time spends most of its time opening
 # connections: about 6 MB/min measured, against several times that with 8.
@@ -148,10 +150,24 @@ class SceneryDownloader:
         self._lock = threading.Lock()
 
     def _get(self, rel: str) -> bytes:
-        if self.cancelled:
-            raise DownloadCancelled()
-        with urllib.request.urlopen(f"{self.server}/{rel}", timeout=_TIMEOUT_S) as response:
-            return response.read()
+        """Fetches one server file. A timeout or dropped connection is
+        retried (_RETRIES tries in all, 2 s then 4 s apart): on a real
+        connection one file in a few thousand stalls, and that used to end
+        the whole region download. An HTTP error (404 and the like) is
+        the server's answer, so it isn't retried."""
+        for attempt in range(_RETRIES):
+            if self.cancelled:
+                raise DownloadCancelled()
+            try:
+                with urllib.request.urlopen(f"{self.server}/{rel}", timeout=_TIMEOUT_S) as response:
+                    return response.read()
+            except urllib.error.HTTPError:
+                raise
+            except (TimeoutError, urllib.error.URLError, ConnectionError):
+                if attempt == _RETRIES - 1:
+                    raise
+                time.sleep(2 * 2**attempt)
+        raise AssertionError("unreachable")
 
     def _fetch_index(self, rel_dir: str) -> DirIndex | None:
         """The server's .dirindex for rel_dir, or None if the folder
