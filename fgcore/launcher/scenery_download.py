@@ -97,6 +97,20 @@ def parse_dirindex(text: str) -> DirIndex:
     return index
 
 
+def _safe_name(name: str) -> bool:
+    """True for a plain file or folder name. Names come from the server's
+    .dirindex, so anything that could step out of the folder (empty, ".",
+    "..", a separator, a drive colon, NUL) is refused."""
+    return bool(name) and name not in (".", "..") and not any(c in name for c in "/\\:\0")
+
+
+def _safe_rel_path(rel: str) -> bool:
+    """True for a relative "a/b/c" path made only of safe names. Model
+    paths come from downloaded .stg files, so they're checked the same
+    way."""
+    return all(_safe_name(part) for part in rel.split("/"))
+
+
 def _sha1(path: Path) -> str:
     digest = hashlib.sha1()
     with open(path, "rb") as f:
@@ -153,10 +167,16 @@ class SceneryDownloader:
     def sync_folder(self, rel_dir: str, recursive: bool = True) -> bool:
         """Brings one server folder up to date locally. Returns False when
         the server has no such folder."""
+        if not _safe_rel_path(rel_dir):
+            raise OSError(f"unsafe folder name from server: {rel_dir!r}")
         index = self._fetch_index(rel_dir)
         if index is None:
             return False
         local_dir = self.root / rel_dir
+        # Belt and braces after the name checks: the folder must resolve
+        # inside the TerraSync folder.
+        if not local_dir.resolve().is_relative_to(self.root.resolve()):
+            raise OSError(f"unsafe folder from server: {rel_dir!r}")
         local_dir.mkdir(parents=True, exist_ok=True)
         # A run stopped mid-file (closed app, killed process) leaves a
         # .part file. It's never used, only cleared here.
@@ -164,6 +184,8 @@ class SceneryDownloader:
             leftover.unlink(missing_ok=True)
         needed = []
         for name, (sha1, size) in index.files.items():
+            if not _safe_name(name):
+                raise OSError(f"unsafe file name from server in {rel_dir}: {name!r}")
             target = local_dir / name
             if target.is_file() and target.stat().st_size == size and _sha1(target) == sha1:
                 self.files_current += 1
@@ -206,6 +228,8 @@ class SceneryDownloader:
                 if len(parts) < 2 or parts[0] != "OBJECT_SHARED":
                     continue
                 model = parts[1].replace("\\", "/")
+                if not model.startswith("Models/") or not _safe_rel_path(model):
+                    continue  # only shared models under Models/, never a path out of the folder
                 if (self.root / model).exists() or (self.fg_root and (self.fg_root / model).exists()):
                     continue
                 folders.add(model.rsplit("/", 1)[0])
