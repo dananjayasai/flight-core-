@@ -1,11 +1,11 @@
 """Properties windows for scenario objects (docs/superpowers/specs/
 2026-12-06-stk-style-workspace-design.md, section 4):
 
-- Emitters (Aircraft, Facility, Ship, Marine craft), in STK's radar page
-  structure: Basic, Radar (Mode, Antenna, Transmitter, Receiver), EOIR,
-  Route/Pattern (airborne only), 3D Model. All but the last two are
-  groups of one EmitterForm, committed together by one EmitterBinding.
-  Route/Pattern opens the aircraft's live flight-control dialog (routes
+- Emitters (Aircraft, Facility, Ship, Marine craft): Basic (the basic
+  group of one EmitterForm, committed by one EmitterBinding), Attachments
+  (the platform's radars and sensors, each edited in its own Properties
+  window - see attachment_property_pages), Route/Pattern (airborne
+  only), 3D Model. Route/Pattern opens the aircraft's live flight-control dialog (routes
   and patterns act immediately, so there is nothing to Apply). 3D Model
   shows the model its kind uses, read-only, with a button to the Platform
   Library where it is changed.
@@ -81,19 +81,15 @@ def _button_page_body(text: str, button_text: str, on_click: Callable[[], None])
 
 
 def build_emitter_properties_window(
-    marker: MapMarker, model_path: str, on_apply: ApplyFields,
+    marker: MapMarker, model_path: str, attachments_page: QWidget, on_apply: ApplyFields,
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
 ) -> PropertiesWindow:
     form = EmitterForm(marker.kind, show_position=True)
     binding = EmitterBinding(form, marker, on_apply)
     pages = [
         PropertyPage(("Basic",), form.group("basic"), binding),
-        PropertyPage(("Radar",), form.group("radar"), binding),
-        PropertyPage(("Radar", "Mode"), form.group("mode"), binding),
-        PropertyPage(("Radar", "Antenna"), form.group("antenna"), binding),
-        PropertyPage(("Radar", "Transmitter"), form.group("transmitter"), binding),
-        PropertyPage(("Radar", "Receiver"), form.group("receiver"), binding),
-        PropertyPage(("EOIR",), form.group("eoir"), binding),
+        PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on this platform. "
+                     "Add and Remove take effect at once; each one has its own Properties window."),
     ]
     if marker.kind is MarkerKind.EMITTER_AIRBORNE:
         pages.append(PropertyPage(

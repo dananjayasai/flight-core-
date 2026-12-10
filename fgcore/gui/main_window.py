@@ -10,7 +10,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -89,6 +89,9 @@ from fgcore.gui.widgets.object_browser_panel import (
     SUT_ROUTE_OBJECT_ID,
     ObjectBrowserPanel,
 )
+from fgcore.gui.widgets.attachment_property_pages import (
+    AttachmentsPage, build_radar_properties_window, build_sensor_properties_window,
+)
 from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window, build_map_point_properties_window
 from fgcore.gui.widgets.patterns_panel import (
     DEFAULT_PATTERN_ALTITUDE_FT,
@@ -119,7 +122,8 @@ from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
-    Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, legacy_attachments, target_marker_id,
+    POINT_FIXED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
+    legacy_attachments, next_attachment_name, target_marker_id,
 )
 from fgcore.los.attachment_detection import (
     REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, radar_detects, rwr_hears,
@@ -134,7 +138,7 @@ from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_fil
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
-from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -858,6 +862,9 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
 
 
 class MainWindow(QMainWindow):
+    # Emitted at the end of _reload_attachments; open Attachments pages
+    # re-read their lists from it.
+    attachments_changed = Signal()
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -1465,7 +1472,6 @@ class MainWindow(QMainWindow):
         self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
         self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
         self._sut_signature_form.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
-        self._sut_signature_form.sut_radar_preset_changed.connect(self._settings_store.set_sut_radar_preset_id)
         self._sut_signature_form.sut_eoir_signature_changed.connect(self._settings_store.set_sut_eoir_signature_preset_id)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(lambda _path: self._refresh_available_aircraft())
@@ -3388,7 +3394,8 @@ class MainWindow(QMainWindow):
         else:
             model_path = self._platform_profile_store.get(marker.kind).model_path
         return build_emitter_properties_window(
-            marker, model_path, self._apply_marker_fields, self._on_platform_library_requested,
+            marker, model_path, self._make_attachments_page(marker.id), self._apply_marker_fields,
+            self._on_platform_library_requested,
             self._emitters_panel.open_control_dialog_for_marker, self,
         )
 
@@ -3596,6 +3603,7 @@ class MainWindow(QMainWindow):
             by_owner.setdefault(attachment.owner_marker_id, []).append(attachment)
         self._attachments_by_owner = by_owner
         self._refresh_markers()
+        self.attachments_changed.emit()
 
     def _platform_end_state(self, marker: MapMarker, lat: float, lon: float, height_m: float) -> EndState:
         """One platform as a detection end: an aircraft is airborne with
@@ -4152,6 +4160,8 @@ class MainWindow(QMainWindow):
                 del self._airborne_slot_to_marker_id[state["slot"]]
         self._release_placed_slot(marker_id)
         self._az_el_masks.pop(marker_id, None)
+        for attachment in self._attachments_by_owner.get(marker_id, []):
+            self._properties_windows.close(("attachment", attachment.id))
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
         # kind, not just airborne) is keyed by marker_id, so it needs
@@ -4273,6 +4283,179 @@ class MainWindow(QMainWindow):
         Profile - MapPanel's provider for pre-filling AddEmitterDialog."""
         profile = self._platform_profile_store.get(kind)
         return profile.radar_preset_id, profile.eoir_preset_id
+
+    # -- attached radars and sensors (attached objects C1) ------------------------
+
+    def _owner_for_object(self, object_id: int) -> int | None:
+        """The attachments table's owner for an Object Browser / Insert
+        window object id: None for the SUT (SUT_OBJECT_ID), the marker id
+        for a platform (plan ruling 9)."""
+        return None if object_id == SUT_OBJECT_ID else object_id
+
+    def _attachment_by_id(self, attachment_id: int) -> Attachment | None:
+        return next(
+            (a for owned in self._attachments_by_owner.values() for a in owned if a.id == attachment_id), None,
+        )
+
+    def _owner_label(self, owner_marker_id: int | None) -> str:
+        if owner_marker_id is None:
+            return "SUT"
+        marker = self._marker_by_id(owner_marker_id)
+        return marker.name if marker is not None else f"object {owner_marker_id}"
+
+    def _owner_is_airborne(self, owner_marker_id: int | None) -> bool:
+        """True for the SUT and for Aircraft: their radar facing and fixed
+        sensor azimuth are relative to the nose."""
+        if owner_marker_id is None:
+            return True
+        marker = self._marker_by_id(owner_marker_id)
+        return marker is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE
+
+    def _fit_attachment_to_owner(self, attachment: Attachment, owner_marker_id: int | None) -> Attachment:
+        """Plan ruling 18: the attachment's name made unique on the owner,
+        and a sensor's target made valid for the owner (a platform's
+        sensor watches the SUT; the SUT's sensor watches a platform, or
+        points fixed ahead when there is none). Returns the adjusted
+        attachment (same object), with owner_marker_id set and id cleared."""
+        names = [a.name for a in self._attachments_by_owner.get(owner_marker_id, [])]
+        if attachment.name in names:
+            attachment.name = next_attachment_name(attachment.type, names)
+        attachment.owner_marker_id = owner_marker_id
+        attachment.id = None
+        sensor = attachment.sensor
+        if sensor is not None:
+            if owner_marker_id is not None and sensor.target_ref != TARGET_SUT:
+                sensor.target_ref = TARGET_SUT
+            elif owner_marker_id is None and sensor.target_ref == TARGET_SUT:
+                if self._emitter_markers:
+                    sensor.target_ref = f"marker:{self._emitter_markers[0].id}"
+                else:
+                    sensor.pointing, sensor.fixed_az_deg, sensor.fixed_el_deg = POINT_FIXED, 0.0, 0.0
+        return attachment
+
+    def _attach_copy(self, object_id: int, attachment: Attachment) -> Attachment | None:
+        """Stores attachment (a fresh copy, e.g. from the clipboard or a
+        library file) on object_id's owner after _fit_attachment_to_owner,
+        then refreshes everything. None when the platform no longer exists."""
+        owner = self._owner_for_object(object_id)
+        if owner is not None and self._marker_by_id(owner) is None:
+            return None
+        stored = self._marker_store.add_attachment(self._fit_attachment_to_owner(attachment, owner))
+        self._reload_attachments()
+        self._set_scenario_modified(True)
+        self.statusBar().showMessage(
+            f"Attached {stored.type.display_name.lower()} '{stored.name}' to {self._owner_label(owner)}", 5000,
+        )
+        return stored
+
+    def _add_attachment(self, object_id: int, kind: AttachmentType, open_properties: bool) -> Attachment | None:
+        """Insert Default / Define Properties / Add Radar / Add Sensor: a
+        default radar or sensor (default_attachment) on the object. A
+        platform uses its type's Platform Library presets; the SUT uses the
+        built-in defaults. Opens its Properties when open_properties."""
+        owner = self._owner_for_object(object_id)
+        if owner is None:
+            radar_preset, eoir_preset = None, None
+        else:
+            marker = self._marker_by_id(owner)
+            if marker is None:
+                return None
+            radar_preset, eoir_preset = self._platform_defaults_for_kind(marker.kind)
+        names = [a.name for a in self._attachments_by_owner.get(owner, [])]
+        stored = self._attach_copy(object_id, default_attachment(kind, radar_preset, eoir_preset, names))
+        if stored is not None and open_properties:
+            self._open_attachment_properties(stored.id)
+        return stored
+
+    def _apply_attachment(self, attachment: Attachment) -> None:
+        """A radar/sensor Properties window's Apply."""
+        self._marker_store.update_attachment(attachment)
+        self._reload_attachments()
+        self._set_scenario_modified(True)
+
+    def _toggle_attachment(self, attachment_id: int) -> None:
+        """Radiating / Active on or off from the Object Browser."""
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is None:
+            return
+        attachment.enabled = not attachment.enabled
+        self._apply_attachment(attachment)
+
+    def _rename_attachment(self, attachment_id: int) -> None:
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename", "Name:", text=attachment.name)
+        if ok and name.strip():
+            attachment.name = name.strip()
+            self._apply_attachment(attachment)
+
+    def _remove_attachment(self, attachment_id: int) -> None:
+        """Delete, after confirmation; closes its Properties window."""
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is None:
+            return
+        reply = QMessageBox.question(
+            self, "Delete attachment",
+            f'Delete {attachment.type.display_name.lower()} "{attachment.name}" from '
+            f"{self._owner_label(attachment.owner_marker_id)}?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self._properties_windows.close(("attachment", attachment_id))
+        self._marker_store.remove_attachment(attachment_id)
+        self._reload_attachments()
+        self._set_scenario_modified(True)
+
+    def _open_attachment_properties(self, attachment_id: int) -> None:
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is not None:
+            self._properties_windows.open(
+                ("attachment", attachment_id), lambda: self._build_attachment_properties_window(attachment),
+            )
+
+    def _performance_target(self, owner_marker_id: int | None) -> tuple[str, str, str]:
+        """(label, RCS preset id, IR signature preset id) of what an
+        attachment's Performance figures are computed against (plan ruling
+        17): the SUT for a platform's attachment, the Aircraft platform
+        type for the SUT's own."""
+        if owner_marker_id is not None:
+            return ("SUT", self._settings_store.get_sut_rcs_preset_id(),
+                    self._settings_store.get_sut_eoir_signature_preset_id())
+        profile = self._platform_profile_store.get(MarkerKind.EMITTER_AIRBORNE)
+        return "Aircraft", profile.rcs_preset_id, profile.ir_signature_preset_id
+
+    def _build_attachment_properties_window(self, attachment: Attachment):
+        owner = attachment.owner_marker_id
+        label, rcs_id, ir_id = self._performance_target(owner)
+        if attachment.type is AttachmentType.RADAR:
+            rcs_m2 = rcs_at_aspect(RCS_PRESETS[rcs_id], 0.0)  # head-on
+            return build_radar_properties_window(
+                attachment, self._owner_label(owner), self._owner_is_airborne(owner), label, rcs_m2,
+                self._apply_attachment, self,
+            )
+        if owner is None:
+            targets = [(m.name, f"marker:{m.id}") for m in self._emitter_markers]
+        else:
+            targets = [("SUT", TARGET_SUT)]
+        return build_sensor_properties_window(
+            attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets, label,
+            EOIR_SIGNATURE_PRESETS[ir_id], self._apply_attachment, self,
+        )
+
+    def _make_attachments_page(self, object_id: int) -> AttachmentsPage:
+        """The Attachments page for a platform's or the SUT's Properties
+        window, kept current through attachments_changed."""
+        owner = self._owner_for_object(object_id)
+        page = AttachmentsPage(lambda: list(self._attachments_by_owner.get(owner, [])))
+        page.add_requested.connect(
+            lambda type_value: self._add_attachment(object_id, AttachmentType(type_value), open_properties=True)
+        )
+        page.remove_requested.connect(self._remove_attachment)
+        page.properties_requested.connect(self._open_attachment_properties)
+        self.attachments_changed.connect(page.reload)
+        return page
 
     # -- Insert Object (spec section 7) -------------------------------------------
 
@@ -6429,7 +6612,8 @@ class MainWindow(QMainWindow):
         self._properties_windows.open("sut", lambda: build_sut_properties_window(
             lambda: self._scenario_info, self._apply_scenario_info,
             self._flightgear_launcher_panel.available_aircraft(), airport_choices(),
-            self._sut_signature_form, self._route_manager_panel, self._hosted_widget_holder, self,
+            self._sut_signature_form, self._route_manager_panel, self._hosted_widget_holder,
+            self._make_attachments_page(SUT_OBJECT_ID), self,
         ), page)
 
     def _apply_scenario_info(self, info: ScenarioInfo) -> None:
@@ -6454,7 +6638,6 @@ class MainWindow(QMainWindow):
         selected = self._flightgear_launcher_panel.aircraft() or self._settings_store.get_aircraft_id()
         self._flightgear_launcher_panel.set_available_aircraft(aircraft_ids, selected)
         self._sut_signature_form.set_sut_rcs_preset(self._settings_store.get_sut_rcs_preset_id())
-        self._sut_signature_form.set_sut_radar_preset(self._settings_store.get_sut_radar_preset_id())
         self._sut_signature_form.set_sut_eoir_signature(self._settings_store.get_sut_eoir_signature_preset_id())
 
     def _on_flightgear_launch_requested(self) -> None:

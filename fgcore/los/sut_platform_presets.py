@@ -4,8 +4,9 @@ its own signature" idea applied to the aircraft being tested:
 
 - rcs_preset_id: fgcore.los.rcs_presets - how it reflects radar
   (AppSettingsStore.get_sut_rcs_preset_id).
-- radar_preset_id: fgcore.los.radar_presets - its own transmitter, what an
-  emitter's RWR can passively pick up (get_sut_radar_preset_id).
+- radar_preset_id: fgcore.los.radar_presets - its own transmitter. Kept on
+  the dataclass but no longer applied or matched: the SUT's radars are
+  attachments now.
 - eoir_signature_preset_id: fgcore.los.eoir_presets - its IR/visual
   signature (get_sut_eoir_signature_preset_id).
 
@@ -34,12 +35,11 @@ SUT_PLATFORM_PRESETS: dict[str, SutPlatformPreset] = {
 }
 
 
-def match_sut_platform(rcs_preset_id: str, radar_preset_id: str, eoir_signature_preset_id: str) -> str | None:
-    """The bundle name whose three presets exactly equal these, or None
-    (shown as "Custom") if no bundle matches."""
+def match_sut_platform(rcs_preset_id: str, eoir_signature_preset_id: str) -> str | None:
+    """The bundle name whose RCS and IR signature presets exactly equal
+    these, or None (shown as "Custom") if no bundle matches. The radar
+    preset is not compared: the SUT's radars are attachments now."""
     for name, preset in SUT_PLATFORM_PRESETS.items():
-        if (preset.rcs_preset_id, preset.radar_preset_id, preset.eoir_signature_preset_id) == (
-            rcs_preset_id, radar_preset_id, eoir_signature_preset_id,
-        ):
+        if (preset.rcs_preset_id, preset.eoir_signature_preset_id) == (rcs_preset_id, eoir_signature_preset_id):
             return name
     return None

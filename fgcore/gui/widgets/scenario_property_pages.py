@@ -144,7 +144,8 @@ def build_scenario_properties_window(
 
 def build_sut_properties_window(
     get_info: GetInfo, on_apply_info: ApplyInfo, aircraft_ids: list[str], airports: list[AirportChoice],
-    signature_widget: QWidget, route_widget: QWidget, holder: QWidget, parent=None,
+    signature_widget: QWidget, route_widget: QWidget, holder: QWidget, attachments_page: QWidget,
+    parent=None,
 ) -> PropertiesWindow:
     start_form = StartPositionForm(aircraft_ids, airports)
     start = _InfoFormBinding(start_form, _START_ERROR_KEYS, get_info, on_apply_info)
@@ -154,6 +155,8 @@ def build_sut_properties_window(
             note="The start position is used when the scenario starts or is reset to its start.",
         ),
         HostedWidgetPage(("Signature",), [signature_widget], holder, note=_LIVE_NOTE),
+        PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on the SUT. "
+                     "Add and Remove take effect at once; each one has its own Properties window."),
         HostedWidgetPage(("Route",), [route_widget], holder, note=_LIVE_NOTE),
     ], parent)
     start.setParent(window)
