@@ -82,8 +82,10 @@ _TABLE_COLUMNS = (
     # Session 76: probability (fgcore.los.detection) that the SUT would
     # actually be detected by this emitter's radar right now, given real
     # terrain occlusion, slant range, and the SUT's own aspect-dependent
-    # RCS - "--" when either side has no detection configuration (see
-    # MainWindow._compute_sut_detection_probability). Appended at the
+    # RCS - "--" when either side has no detection configuration (the
+    # best Pd over this platform's radar attachments, see
+    # fgcore.los.attachment_detection.radar_detects and
+    # combine_platform). Appended at the
     # end for the same fixed-index reason as "Turn Radius (ft)" above.
     "Detection %",
     # Real received power in dBm (fgcore.los.detection.
@@ -937,8 +939,8 @@ class EmittersPanel(QWidget):
         detection_by_marker_id maps marker id -> the probability (0-1) that
         the SUT would be detected by that emitter's radar right now, or
         None if either side has no detection configuration (see
-        MainWindow._sut_detection_by_marker_id /
-        MainWindow._compute_sut_detection_probability). A marker missing
+        MainWindow._sut_detection_by_marker_id, filled per tick from
+        fgcore.los.attachment_detection.combine_platform). A marker missing
         from the dict entirely (detection never computed for it) renders
         the same as None - "--".
 

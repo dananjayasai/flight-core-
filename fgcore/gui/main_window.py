@@ -118,19 +118,21 @@ from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
 from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
+from fgcore.attachments.model import Attachment, AttachmentType, TARGET_SUT, legacy_attachments, target_marker_id
+from fgcore.los.attachment_detection import (
+    REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, radar_detects, rwr_hears,
+    sensor_detects, target_az_el_range,
+)
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
-from fgcore.los.detection import compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant
 from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
-from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
 from fgcore.los.radar_presets import RADAR_PRESETS
-from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
-from fgcore.los.rwr import check_rwr_detection
+from fgcore.los.rcs_presets import RCS_PRESETS
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -166,7 +168,7 @@ from fgcore.mapping.emitters import (
     time_remaining_in_current_segment_sec,
     waypoints_to_segments,
 )
-from fgcore.mapping.geo import angle_diff_deg, bearing_within_sector, haversine_distance_km, initial_bearing_deg
+from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
@@ -1133,10 +1135,24 @@ class MainWindow(QMainWindow):
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
         self._signal_dbm_by_marker_id: dict[int, float | None] = {}
         self._eoir_by_marker_id: dict[int, float | None] = {}
-        # One RadarBlip per emitter marker (true bearing/range from the
-        # SUT), rebuilt fresh every _update_los_readings tick - feeds the
-        # RWR Scope window's radar-style plot (see rwr_scope_panel.py).
-        self._radar_blips_by_marker_id: dict[int, RadarBlip] = {}
+        # Attached Radars/Sensors (docs/superpowers/specs/2026-12-10-attached-
+        # objects-c1-design.md): the cached rows from the attachments table,
+        # keyed by owner marker id (None = the SUT). Re-read only when an
+        # attachment or platform is added, changed or removed
+        # (_reload_attachments), never on the 250 ms tick.
+        self._attachments_by_owner: dict[int | None, list[Attachment]] = {}
+        # Per-tick results (rebuilt by every _update_los_readings pass):
+        # each platform attachment's own readout (attachment id ->
+        # AttachmentReadout), "does an SUT attachment detect this
+        # platform" (marker id -> bool) and "does a geometry-only sensor on
+        # this platform see the SUT" (marker id -> bool, counted by
+        # Coverage).
+        self._attachment_readouts: dict[int, AttachmentReadout] = {}
+        self._sut_detects_by_marker_id: dict[int, bool] = {}
+        self._sensor_seen_by_marker_id: dict[int, bool] = {}
+        # RWR scope blips, one per platform radar the SUT hears, keyed by
+        # attachment id.
+        self._rwr_blips_by_attachment_id: dict[int, RadarBlip] = {}
         # Coverage Figures of Merit (see docs/superpowers/specs/
         # 2026-10-07-coverage-figures-of-merit-design.md) - a live,
         # manually start/stop/reset-controlled stat, not persisted.
@@ -1157,7 +1173,6 @@ class MainWindow(QMainWindow):
         # own comment on why MainWindow must gate its record_tick calls
         # explicitly here.
         self._chain_tracker = ChainTracker()
-        self._radar_constant_cache: dict[str, float] = {}
         self._last_los_check_time = 0.0
         # time.monotonic() the map's marker layer was last actually
         # reloaded from MarkerStore - see _refresh_markers()'s call site
@@ -1505,7 +1520,7 @@ class MainWindow(QMainWindow):
         # sessions/telemetry themselves are untouched - only map_markers
         # is cleared.
         self._marker_store.remove_all()
-        self._refresh_markers()
+        self._reload_attachments()
         self._load_persisted_background()
 
     # -- workspace shell (spec section 3) ----------------------------------------
@@ -2011,7 +2026,10 @@ class MainWindow(QMainWindow):
         self._emitter_rwr_by_marker_id.clear()
         self._signal_dbm_by_marker_id.clear()
         self._eoir_by_marker_id.clear()
-        self._radar_blips_by_marker_id.clear()
+        self._rwr_blips_by_attachment_id.clear()
+        self._attachment_readouts.clear()
+        self._sut_detects_by_marker_id.clear()
+        self._sensor_seen_by_marker_id.clear()
         self._rwr_scope_panel.set_blips({})
         # A new connection starts its own latency history from scratch
         # rather than diffing against a stale timestamp from the previous
@@ -2067,9 +2085,9 @@ class MainWindow(QMainWindow):
                 self._eoir_by_marker_id,
                 self._signal_dbm_by_marker_id,
             )
-        self._rwr_scope_panel.set_blips(
-            {mid: blip for mid, blip in self._radar_blips_by_marker_id.items() if self._sut_rwr_by_marker_id.get(mid)}
-        )
+        # Already only the platform radars the SUT's RWR hears (one blip
+        # per radar, keyed by attachment id) - see _update_los_readings.
+        self._rwr_scope_panel.set_blips(dict(self._rwr_blips_by_attachment_id))
         if self._active_target is not None:
             tgt_lat, tgt_lon, tgt_name, _tgt_marker_id = self._active_target
             bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, tgt_lat, tgt_lon)
@@ -3573,87 +3591,59 @@ class MainWindow(QMainWindow):
         )
         return marker.lat, marker.lon, ground_height_m + mast_height_m
 
-    def _radar_constant_for_preset(self, preset_name: str) -> float | None:
-        """Cached per-preset radar-equation constant (fgcore.los.detection.
-        radar_equation_constant) - derived once per distinct preset name,
-        not recomputed on every detection check, matching this class's
-        existing self._az_el_masks caching discipline for the same
-        "expensive once, cheap forever after" reasoning. Returns None if
-        preset_name (persisted state - a MapMarker.radar_preset_id loaded
-        from the database) doesn't match any key in the current
-        RADAR_PRESETS - e.g. a stale value from before a future preset
-        rename - so a data-consistency drift degrades to "no detection
-        probability for this reading" instead of raising KeyError and
-        killing the whole 1Hz LOS tick (including the pre-existing 3D-view
-        LOS lines that don't depend on this feature at all)."""
-        if preset_name not in self._radar_constant_cache:
-            preset = RADAR_PRESETS.get(preset_name)
-            if preset is None:
-                return None
-            self._radar_constant_cache[preset_name] = radar_equation_constant(
-                preset.reference_range_km, preset.reference_rcs_m2, preset.pfa
-            )
-        return self._radar_constant_cache[preset_name]
+    def _reload_attachments(self) -> None:
+        """Re-reads every attachment from the store into
+        self._attachments_by_owner (owner marker id -> list in order, None
+        = the SUT), then refreshes the map and Object Browser through
+        _refresh_markers. Called after anything adds, changes or removes an
+        attachment or a platform; the 250 ms tick only reads the cache."""
+        by_owner: dict[int | None, list[Attachment]] = {}
+        for attachment in self._marker_store.load_attachments():
+            by_owner.setdefault(attachment.owner_marker_id, []).append(attachment)
+        self._attachments_by_owner = by_owner
+        self._refresh_markers()
 
-    def _compute_sut_detection_probability(
-        self, marker: MapMarker, reading: "AccessReading", sut_lat: float, sut_lon: float, emitter_lat: float, emitter_lon: float,
-    ) -> float | None:
-        """Detection probability for one SUT-vs-emitter reading - None if
-        either side lacks a detection configuration (the emitter has no
-        radar_preset_id, matching MapMarker's own "None = geometric-LOS-
-        only" convention), OR if either side's persisted preset id/name
-        doesn't resolve to a real preset any more (see
-        _radar_constant_for_preset's docstring - same "degrade, don't
-        crash the tick" reasoning applies to an unknown SUT RCS preset id
-        from AppSettingsStore.get_sut_rcs_preset_id()). An occluded
-        (visible=False) reading is a real computed 0.0, not None - see
-        AccessReading.detection_probability's own docstring for why (this
-        is fgcore/los/engine.py:39-50's newest field). A Static/Marine/
-        Ship emitter with the SUT outside its own facing/sector_width is
-        ALSO a real computed 0.0, the same "hard no" category as
-        occlusion - this emitter's own radar simply isn't pointed at the
-        SUT right now, regardless of range/RCS/line-of-sight. Airborne is
-        never gated this way (it has no facing_deg at all - see MapMarker's
-        own docstring)."""
-        if marker.radar_preset_id is None:
+    def _platform_end_state(self, marker: MapMarker, lat: float, lon: float, height_m: float) -> EndState:
+        """One platform as a detection end: an aircraft is airborne with
+        its tracked heading (0 when it has no state yet, as the old RWR
+        check assumed); a facility, ship or marine craft has no heading."""
+        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            state = self._airborne_emitter_state.get(marker.id)
+            return EndState(lat, lon, height_m, state["heading_deg"] if state else 0.0, True)
+        return EndState(lat, lon, height_m, None, False)
+
+    def _sut_end_state(self) -> EndState | None:
+        """The SUT as a detection end, or None before its first telemetry.
+        Its heading is the last telemetry heading, which can still be None;
+        _update_los_readings handles that case where the SUT is a radar
+        target."""
+        if self._last_aircraft_position is None or self._last_aircraft_altitude_ft is None:
             return None
-        if not reading.visible:
-            return 0.0
-        if marker.kind is not MarkerKind.EMITTER_AIRBORNE and marker.facing_deg is not None and marker.sector_width_deg is not None:
-            bearing_emitter_to_sut = initial_bearing_deg(emitter_lat, emitter_lon, sut_lat, sut_lon)
-            if not bearing_within_sector(marker.facing_deg, marker.sector_width_deg, bearing_emitter_to_sut):
-                return 0.0
-        rcs_preset_id = self._settings_store.get_sut_rcs_preset_id()
-        rcs_preset = RCS_PRESETS.get(rcs_preset_id)
-        if rcs_preset is None:
+        lat, lon = self._last_aircraft_position
+        return EndState(lat, lon, self._last_aircraft_altitude_ft * 0.3048, self._last_aircraft_heading_deg, True)
+
+    def _ref_az_el(
+        self, sensor: Attachment, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
+    ) -> tuple[float, float] | None:
+        """Azimuth/elevation from observer to a targeted sensor's target_ref
+        object ("sut" or "marker:<id>"), or None when that object isn't
+        known this tick (no SUT telemetry, platform deleted)."""
+        ref = sensor.sensor.target_ref
+        target = sut if ref == TARGET_SUT else platforms.get(target_marker_id(ref))
+        if target is None:
             return None
-        radar_preset = RADAR_PRESETS.get(marker.radar_preset_id)
-        radar_k = self._radar_constant_for_preset(marker.radar_preset_id)
-        if radar_preset is None or radar_k is None:
-            return None
-        bearing_sut_to_emitter = initial_bearing_deg(sut_lat, sut_lon, emitter_lat, emitter_lon)
-        heading = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else bearing_sut_to_emitter
-        aspect_deg = abs(angle_diff_deg(heading, bearing_sut_to_emitter))
-        rcs_m2 = rcs_at_aspect(rcs_preset, aspect_deg)
-        # Real-RF path (opt-in, all-8-fields-or-none - see
-        # docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-
-        # design.md section 5.2): when this marker has its own real RF
-        # parameters set, use them instead of the abstract radar_k. Only
-        # transmit_power_dbm is checked here because the Add Emitter
-        # dialog/scenario validator both write all 8 fields together or
-        # none - a marker with one set necessarily has all 8.
-        if marker.transmit_power_dbm is not None:
-            pd, signal_dbm = compute_detection_probability_from_rf(
-                reading.slant_range_km, rcs_m2, radar_preset.pfa,
-                marker.transmit_power_dbm, marker.antenna_gain_dbi, marker.frequency_mhz,
-                marker.receiver_bandwidth_mhz, marker.noise_figure_db, marker.system_losses_db,
-            )
-            if marker.id is not None:
-                self._signal_dbm_by_marker_id[marker.id] = signal_dbm
-            return pd
-        if marker.id is not None:
-            self._signal_dbm_by_marker_id.pop(marker.id, None)
-        return compute_detection_probability(reading.slant_range_km, rcs_m2, radar_k, radar_preset.pfa)
+        azimuth, elevation, _slant = target_az_el_range(observer, target)
+        return azimuth, elevation
+
+    def _rwr_blip_label(self, marker: MapMarker, radar: Attachment) -> str:
+        """The RWR scope label for one platform radar: the platform's label
+        ("S1") when it has one radar, "S1·R2" when it has several (R = the
+        radar's place among that platform's radars)."""
+        label = self._label_for_marker(marker.id)
+        radars = [a for a in self._attachments_by_owner.get(marker.id, []) if a.type is AttachmentType.RADAR]
+        if len(radars) <= 1:
+            return label
+        return f"{label}·R{radars.index(radar) + 1}"
 
     def _on_rwr_scope_range_changed(self, range_km: float) -> None:
         """RwrScopePanel's range dropdown - persisted so the chosen scope
@@ -3786,112 +3776,147 @@ class MainWindow(QMainWindow):
         if elevation_grid is None:
             return
 
-        if self._last_aircraft_position is not None and self._last_aircraft_altitude_ft is not None:
-            sut_lat, sut_lon = self._last_aircraft_position
-            sut_height_m = self._last_aircraft_altitude_ft * 0.3048
-            sut_radar_preset_id = self._settings_store.get_sut_radar_preset_id()
-            sut_radar_preset = RADAR_PRESETS.get(sut_radar_preset_id)
-            # Hoisted out of the loop below - doesn't depend on which
-            # marker is being processed, and used by BOTH branches now
-            # (previously computed redundantly, once per marker, inside
-            # only the Airborne branch).
-            sut_heading_deg = self._last_aircraft_heading_deg if self._last_aircraft_heading_deg is not None else 0.0
-            # Rebuilt from scratch every tick (not merged) - every current
-            # marker in self._emitter_markers gets exactly one entry below,
-            # so a removed marker naturally drops out with no separate
-            # cleanup needed, unlike the old octant-based dict this replaced.
-            radar_blips: dict[int, RadarBlip] = {}
+        sut = self._sut_end_state()
+        if sut is not None:
+            sut_lat, sut_lon, sut_height_m = sut.lat, sut.lon, sut.height_m
+            sut_attachments = self._attachments_by_owner.get(None, [])
+            sut_radars = [a for a in sut_attachments if a.type is AttachmentType.RADAR]
+            sut_rcs = RCS_PRESETS.get(self._settings_store.get_sut_rcs_preset_id())
+            sut_ir = EOIR_SIGNATURE_PRESETS.get(self._settings_store.get_sut_eoir_signature_preset_id())
+            profiles = {kind: self._platform_profile_store.get(kind) for kind in
+                        (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_AIRBORNE, MarkerKind.EMITTER_MARINE,
+                         MarkerKind.EMITTER_SHIP)}
+            now_s = self._sim_elapsed_clock.now()
+            # Pass 1: every platform's end state, so sensors targeted at a
+            # platform ("marker:<id>") can find it in pass 2.
+            platforms: dict[int, EndState] = {}
+            placed: list[tuple[MapMarker, EndState]] = []
             for marker in self._emitter_markers:
                 if marker.id is None:
                     continue
                 pos = self._emitter_lat_lon_height_m(marker, elevation_grid)
                 if pos is None:
                     continue
-                lat, lon, height_m = pos
-                if marker.kind is MarkerKind.EMITTER_AIRBORNE:
-                    reading = check_access_straight_line(sut_lat, sut_lon, sut_height_m, lat, lon, height_m, elevation_grid)
-                    emitter_state = self._airborne_emitter_state.get(marker.id)
-                    emitter_heading_deg = emitter_state["heading_deg"] if emitter_state else 0.0
-                    emitter_radar_preset = RADAR_PRESETS.get(marker.radar_preset_id) if marker.radar_preset_id else None
-                    if emitter_radar_preset is not None:
-                        sut_rwr_result = check_rwr_detection(
-                            sut_lat, sut_lon, sut_height_m, sut_heading_deg,
-                            lat, lon, height_m, emitter_radar_preset, elevation_grid,
-                        )
-                        self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
-                    if sut_radar_preset is not None:
-                        emitter_rwr_result = check_rwr_detection(
-                            lat, lon, height_m, emitter_heading_deg,
-                            sut_lat, sut_lon, sut_height_m, sut_radar_preset, elevation_grid,
-                        )
-                        self._emitter_rwr_by_marker_id[marker.id] = emitter_rwr_result.detected
-                    eoir_sensor_preset = EOIR_SENSOR_PRESETS.get(marker.eoir_sensor_preset_id) if marker.eoir_sensor_preset_id else None
-                    if eoir_sensor_preset is not None:
-                        sut_eoir_signature_id = self._settings_store.get_sut_eoir_signature_preset_id()
-                        sut_eoir_signature = EOIR_SIGNATURE_PRESETS.get(sut_eoir_signature_id)
-                        if sut_eoir_signature is not None:
-                            eoir_result = check_eoir_detection(
-                                lat, lon, height_m, sut_lat, sut_lon, sut_height_m,
-                                eoir_sensor_preset, sut_eoir_signature, elevation_grid,
-                            )
-                            self._eoir_by_marker_id[marker.id] = eoir_result.detection_probability
+                state = self._platform_end_state(marker, *pos)
+                platforms[marker.id] = state
+                placed.append((marker, state))
+            readouts: dict[int, AttachmentReadout] = {}
+            blips: dict[int, RadarBlip] = {}
+            for marker, platform in placed:
+                # Terrain line of sight between this platform and the SUT:
+                # an aircraft uses the straight-line check, a ground/sea
+                # platform its cached Az-El mask (whose reading is also the
+                # ground receiver's RWR reading in direction 3).
+                if platform.is_airborne:
+                    reading = check_access_straight_line(
+                        sut_lat, sut_lon, sut_height_m, platform.lat, platform.lon, platform.height_m, elevation_grid,
+                    )
+                    ground_reading = None
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
                     reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
-                    # "SUT detects emitter": the SUT's own already-shipped
-                    # antenna-array RWR check (fgcore.los.rwr/antenna_array)
-                    # already works correctly for ANY receiver/transmitter
-                    # pair - it never used the TRANSMITTING side's own
-                    # heading at all (confirmed by reading check_rwr_
-                    # detection's real signature). Running it here, for
-                    # Static/Marine/Ship too, is the ONLY change needed to
-                    # make the SUT's existing realistic perception apply to
-                    # every emitter kind, not just Airborne.
-                    emitter_radar_preset = RADAR_PRESETS.get(marker.radar_preset_id) if marker.radar_preset_id else None
-                    if emitter_radar_preset is not None:
-                        sut_rwr_result = check_rwr_detection(
-                            sut_lat, sut_lon, sut_height_m, sut_heading_deg,
-                            lat, lon, height_m, emitter_radar_preset, elevation_grid,
-                        )
-                        self._sut_rwr_by_marker_id[marker.id] = sut_rwr_result.detected
-                    # "emitter detects SUT": deliberately NOT routed
-                    # through check_rwr_detection/antenna_array - that
-                    # geometry is aircraft-mount-shaped (dorsal/ventral
-                    # elevation blind cones) and doesn't fit a ground/sea
-                    # radar. Instead: terrain LOS (already computed above
-                    # as `reading`) AND this emitter's own facing/sector
-                    # (omnidirectional if either is unset) AND slant range
-                    # within the SUT's own preset's intercept_range_km -
-                    # the same physical mechanism check_rwr_detection uses,
-                    # minus the one geometry term that doesn't apply here.
-                    if marker.facing_deg is not None and marker.sector_width_deg is not None:
-                        bearing_emitter_to_sut = initial_bearing_deg(lat, lon, sut_lat, sut_lon)
-                        in_sector = bearing_within_sector(marker.facing_deg, marker.sector_width_deg, bearing_emitter_to_sut)
+                    ground_reading = reading
+                attachments = self._attachments_by_owner.get(marker.id, [])
+                bearing_sut_to_platform = initial_bearing_deg(sut_lat, sut_lon, platform.lat, platform.lon)
+                # The SUT as this platform's radar target. Before its first
+                # telemetry heading arrives, the SUT is taken to point
+                # straight at this platform (heading = bearing SUT ->
+                # platform), so the RCS is read nose-on (aspect 0), as the
+                # old per-marker detection did; rcs_toward would otherwise
+                # use the mean RCS for a target with no heading.
+                sut_as_target = sut if sut.heading_deg is not None else replace(sut, heading_deg=bearing_sut_to_platform)
+                # Directions 1 and 2: each platform attachment detects the
+                # SUT; the SUT's RWR hears each radiating platform radar.
+                for attachment in attachments:
+                    if attachment.type is AttachmentType.RADAR:
+                        if sut_rcs is None:
+                            result = AttachmentResult(False, None, None, REASON_NO_SIGNATURE)
+                        else:
+                            result = radar_detects(attachment, platform, sut_as_target, sut_rcs, reading)
+                        heard = rwr_hears(sut, platform, attachment, elevation_grid)
+                        if heard:
+                            # True SUT-to-platform bearing, computed
+                            # independently of reading.azimuth_deg (see
+                            # RadarBlip's own docstring for why that field
+                            # can't be reused directly here).
+                            blips[attachment.id] = RadarBlip(
+                                azimuth_deg=bearing_sut_to_platform, range_km=reading.slant_range_km,
+                                label=self._rwr_blip_label(marker, attachment), kind=marker.kind,
+                            )
                     else:
-                        in_sector = True
-                    if sut_radar_preset is not None:
-                        self._emitter_rwr_by_marker_id[marker.id] = (
-                            reading.visible and in_sector and reading.slant_range_km <= sut_radar_preset.intercept_range_km
+                        result = sensor_detects(
+                            attachment, platform, sut, sut_ir, elevation_grid, now_s,
+                            self._ref_az_el(attachment, platform, sut, platforms),
                         )
-                detection_prob = self._compute_sut_detection_probability(
-                    marker, reading, sut_lat, sut_lon, lat, lon
-                )
-                reading.detection_probability = detection_prob
-                self._sut_detection_by_marker_id[marker.id] = detection_prob
-                # True SUT-to-emitter bearing, computed independently of
-                # reading.azimuth_deg (see RadarBlip's own docstring for
-                # why that field can't be reused directly here).
-                radar_blips[marker.id] = RadarBlip(
-                    azimuth_deg=initial_bearing_deg(sut_lat, sut_lon, lat, lon),
-                    range_km=reading.slant_range_km,
-                    label=self._label_for_marker(marker.id),
-                    kind=marker.kind,
-                )
-            self._radar_blips_by_marker_id = radar_blips
+                        heard = None
+                    readouts[attachment.id] = AttachmentReadout(
+                        result.pd, result.signal_dbm, heard, result.detected, result.reason,
+                    )
+                combined = combine_platform(attachments, readouts)
+                for target_dict, value in (
+                    (self._sut_detection_by_marker_id, combined.detection_pd),
+                    (self._signal_dbm_by_marker_id, combined.signal_dbm),
+                    (self._sut_rwr_by_marker_id, combined.sut_rwr),
+                    (self._eoir_by_marker_id, combined.eoir_pd),
+                    (self._sensor_seen_by_marker_id, combined.sensor_seen),
+                ):
+                    if value is None:
+                        target_dict.pop(marker.id, None)
+                    else:
+                        target_dict[marker.id] = value
+                # Direction 3: the platform's RWR hears any radiating SUT
+                # radar. A ground/sea platform passes its Az-El mask
+                # reading as ground_reading (line of sight AND sector AND
+                # the SUT radar's intercept range); its sector is its first
+                # radar's facing/sector (where the old platform-level
+                # facing migrated to); no radar = all-round. An aircraft
+                # uses the antenna-array model with its own heading.
+                if sut_radars:
+                    first_radar = next((a for a in attachments if a.type is AttachmentType.RADAR), None)
+                    sector = None
+                    if (first_radar is not None and first_radar.radar.facing_deg is not None
+                            and first_radar.radar.sector_width_deg is not None):
+                        sector = (first_radar.radar.facing_deg, first_radar.radar.sector_width_deg)
+                    self._emitter_rwr_by_marker_id[marker.id] = any(
+                        rwr_hears(platform, sut, radar, elevation_grid, ground_reading=ground_reading,
+                                  receiver_sector=sector)
+                        for radar in sut_radars
+                    )
+                else:
+                    self._emitter_rwr_by_marker_id.pop(marker.id, None)
+                # Direction 4: any SUT attachment detects this platform,
+                # using the platform type's RCS / IR signature.
+                if sut_attachments:
+                    profile = profiles[marker.kind]
+                    platform_rcs = RCS_PRESETS.get(profile.rcs_preset_id)
+                    platform_ir = EOIR_SIGNATURE_PRESETS.get(profile.ir_signature_preset_id)
+                    detects = False
+                    for attachment in sut_attachments:
+                        if attachment.type is AttachmentType.RADAR:
+                            if platform_rcs is not None:
+                                detects = detects or radar_detects(attachment, sut, platform, platform_rcs, reading).detected
+                        else:
+                            detects = detects or sensor_detects(
+                                attachment, sut, platform, platform_ir, elevation_grid, now_s,
+                                self._ref_az_el(attachment, sut, sut, platforms),
+                            ).detected
+                    self._sut_detects_by_marker_id[marker.id] = detects
+                else:
+                    self._sut_detects_by_marker_id.pop(marker.id, None)
+            # Drop entries for platforms that no longer exist.
+            live_ids = set(platforms)
+            for stale_dict in (self._sut_detection_by_marker_id, self._signal_dbm_by_marker_id,
+                               self._sut_rwr_by_marker_id, self._emitter_rwr_by_marker_id, self._eoir_by_marker_id,
+                               self._sensor_seen_by_marker_id, self._sut_detects_by_marker_id):
+                for stale_id in set(stale_dict) - live_ids:
+                    del stale_dict[stale_id]
+            self._attachment_readouts = readouts
+            self._rwr_blips_by_attachment_id = blips
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
-            # currently reads as detected by ANY of the three mechanisms
-            # just computed above, in this same pass. Deliberately still
+            # currently reads as detected by ANY of the four mechanisms
+            # just computed above (radar Pd, SUT RWR, EOIR Pd, or a
+            # geometry-only sensor seeing the SUT), in this same pass. Deliberately still
             # inside the aircraft-position guard above (NOT after it) -
             # that's what makes a FlightGear disconnect pause
             # accumulation for free, since no tick reaches here at all
@@ -3931,6 +3956,7 @@ class MainWindow(QMainWindow):
                         (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
                         or self._sut_rwr_by_marker_id.get(marker.id, False)
                         or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                        or self._sensor_seen_by_marker_id.get(marker.id, False)
                     )
                 }
                 now = time.monotonic()
@@ -4130,7 +4156,9 @@ class MainWindow(QMainWindow):
         # branch above) since every emitter kind gets an identity now,
         # not just airborne.
         self._emitter_identity_registry.release(marker_id)
-        self._refresh_markers()
+        # The store already deleted this marker's attachments with it, so
+        # the attachment cache is re-read (which also refreshes the map).
+        self._reload_attachments()
 
         self._waypoint_queue = [wp for wp in self._waypoint_queue if wp[3] != marker_id]
         if self._active_target is not None and self._active_target[3] == marker_id:
@@ -4200,6 +4228,15 @@ class MainWindow(QMainWindow):
                 **(radar_rf_params or {}),
             )
         )
+        # The dialog's radar/EOIR choice becomes this platform's Radar 1 /
+        # Sensor 1 attachments (fgcore.attachments.model.legacy_attachments
+        # - the same conversion the database migration uses, so a newly
+        # placed emitter behaves exactly like a migrated one).
+        for attachment in legacy_attachments(
+            radar_preset_id, eoir_sensor_preset_id, facing_deg, sector_width_deg, radar_rf_params,
+        ):
+            attachment.owner_marker_id = marker.id
+            self._marker_store.add_attachment(attachment)
         # Non-airborne kinds have no "_register_*" entry point of their
         # own, so this is the one place to assign their stable per-kind
         # label/color - before anything else (the map, the Emitters panel
@@ -4209,7 +4246,7 @@ class MainWindow(QMainWindow):
         # one doesn't cover (pattern-start, Fly-With-SUT).
         if marker.id is not None and kind is not MarkerKind.EMITTER_AIRBORNE:
             self._emitter_identity_registry.assign(marker.id, kind)
-        self._refresh_markers()
+        self._reload_attachments()
         if kind is MarkerKind.EMITTER_AIRBORNE and marker.id is not None:
             self._register_airborne_emitter(marker.id, lat, lon, altitude_ft=altitude_ft, heading_deg=0.0, speed_kt=0.0)
         self.statusBar().showMessage(f"Added {kind.display_name.lower()} '{name}'", 5000)
@@ -6927,7 +6964,7 @@ class MainWindow(QMainWindow):
         # any single emitter marker, so untouched by the loop above.
         self._on_clear_target()
         self._marker_store.remove_all()  # harmless backstop in case anything above was missed
-        self._refresh_markers()
+        self._reload_attachments()
         # Nothing of the old scenario stays selected.
         self._on_object_selection_cleared()
         self._object_browser_panel.set_selected_marker(None)
