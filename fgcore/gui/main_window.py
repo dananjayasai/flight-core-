@@ -1850,13 +1850,14 @@ class MainWindow(QMainWindow):
             self._connection_settings = dialog.settings()
 
     def _on_export_pdw_action(self) -> None:
-        """Analysis > Export PDW for the emitter selected in the Object
-        Browser."""
+        """Analysis > Export PDW for the platform selected in the Object
+        Browser (asks which radar when it has more than one)."""
         marker_id = self._object_browser_panel.selected_marker_id()
-        if marker_id is not None and self._emitters_panel.has_marker(marker_id):
-            self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id)
-        else:
-            self.statusBar().showMessage("Select an emitter in the Object Browser to export its PDW.", 6000)
+        if marker_id is None or not self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id):
+            self.statusBar().showMessage(
+                "Select a platform with a radar that uses real RF values in the Object Browser to export its PDW.",
+                6000,
+            )
 
     def _on_help_how_to_use(self) -> None:
         """Help > How to Use FlightCore: opens progress/HOW_TO_USE.md in the
@@ -2077,17 +2078,7 @@ class MainWindow(QMainWindow):
             sample.latitude_deg, sample.longitude_deg, sample.heading_deg
         )
         if self._emitter_markers:
-            self._emitters_panel.refresh(
-                compute_emitter_readings(
-                    sample.latitude_deg, sample.longitude_deg, sample.heading_deg, self._emitter_markers
-                ),
-                self._airborne_emitter_state,
-                self._sut_detection_by_marker_id,
-                self._sut_rwr_by_marker_id,
-                self._emitter_rwr_by_marker_id,
-                self._eoir_by_marker_id,
-                self._signal_dbm_by_marker_id,
-            )
+            self._refresh_emitters_panel(sample.latitude_deg, sample.longitude_deg, sample.heading_deg)
         # Already only the platform radars the SUT's RWR hears (one blip
         # per radar, keyed by attachment id) - see _update_los_readings.
         self._rwr_scope_panel.set_blips(dict(self._rwr_blips_by_attachment_id))
@@ -3733,16 +3724,36 @@ class MainWindow(QMainWindow):
             return
         QMessageBox.information(self, "Export complete", f"Exported {len(events)} chain log entries to:\n{out_path}")
 
-    def _on_pdw_export_requested(self, marker_id: int, session_id: int, save_path: str) -> None:
-        """Builds and writes a PDW CSV for marker_id from session_id's
-        recorded SUT/emitter positions - see docs/superpowers/specs/
-        2026-11-12-pdw-export-design.md. Read-only against the log
-        database (never writes a telemetry_samples/emitter_samples row),
-        same convention as _on_replay_session_load_requested."""
-        marker = next((m for m in self._marker_store.load_all() if m.id == marker_id), None)
-        if marker is None or marker.transmit_power_dbm is None:
-            self.statusBar().showMessage("Can't export: this emitter has no real-RF parameters set.", 8000)
+    def _refresh_emitters_panel(self, lat: float, lon: float, heading_deg: float) -> None:
+        """Pushes the latest readings and detection results into the
+        Emitters dock's results tree: one row per emitter (its combined
+        values), one child row per attached radar/sensor. Called from
+        _on_sample, once per telemetry packet."""
+        self._emitters_panel.refresh(
+            compute_emitter_readings(lat, lon, heading_deg, self._emitter_markers),
+            self._airborne_emitter_state,
+            self._sut_detection_by_marker_id,
+            self._sut_rwr_by_marker_id,
+            self._emitter_rwr_by_marker_id,
+            self._eoir_by_marker_id,
+            self._signal_dbm_by_marker_id,
+            sut_detects_by_marker_id=self._sut_detects_by_marker_id,
+            sensor_seen_by_marker_id=self._sensor_seen_by_marker_id,
+            attachments_by_owner=self._attachments_by_owner,
+            attachment_readouts=self._attachment_readouts,
+        )
+
+    def _on_pdw_export_requested(self, marker_id: int, attachment_id: int, session_id: int, save_path: str) -> None:
+        """Builds and writes a PDW CSV for one radar (attachment_id) on
+        marker_id from session_id's recorded SUT/emitter positions - see
+        docs/superpowers/specs/2026-11-12-pdw-export-design.md. The radar's
+        own real RF values drive the power timeline and pulse train.
+        Read-only against the log database."""
+        attachment = next((a for a in self._attachments_by_owner.get(marker_id, []) if a.id == attachment_id), None)
+        if attachment is None or attachment.radar is None or attachment.radar.rf is None:
+            self.statusBar().showMessage("Can't export: that radar has no real RF values set.", 8000)
             return
+        rf = attachment.radar.rf
         conn = database.connect(self._db_path)
         try:
             sut_rows = database.fetch_session_samples(conn, session_id)
@@ -3752,15 +3763,15 @@ class MainWindow(QMainWindow):
         emitter_rows = [row for row in all_emitter_rows if row["marker_id"] == marker_id]
         timeline = build_power_timeline(
             sut_rows, emitter_rows,
-            marker.transmit_power_dbm, marker.antenna_gain_dbi, marker.frequency_mhz, marker.system_losses_db,
+            rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"], rf["system_losses_db"],
         )
-        pulses = resample_to_pulses(timeline, marker.pri_us)
+        pulses = resample_to_pulses(timeline, rf["pri_us"])
         if not pulses:
             self.statusBar().showMessage(
                 f"Can't export: session #{session_id} has fewer than 2 logged positions for this emitter.", 8000,
             )
             return
-        write_pdw_csv(save_path, pulses, marker.frequency_mhz, marker.pulse_width_us)
+        write_pdw_csv(save_path, pulses, rf["frequency_mhz"], rf["pulse_width_us"])
         self.statusBar().showMessage(f"Exported {len(pulses):,} PDWs to {save_path}", 8000)
 
     def _update_los_readings(self) -> None:

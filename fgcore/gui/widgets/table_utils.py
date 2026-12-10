@@ -14,7 +14,7 @@ of risking multiple copies drifting apart.
 """
 
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QTableWidget, QTableWidgetItem, QTreeWidgetItem
 
 
 def readable_text_color(rgb: tuple[int, int, int]) -> QColor:
@@ -48,3 +48,21 @@ def set_cell(table: QTableWidget, row: int, col: int, text: str, bg_rgb: tuple[i
     elif item.background() != QBrush():
         item.setBackground(QBrush())
         item.setForeground(QBrush())
+
+
+def set_tree_cell(
+    item: QTreeWidgetItem, col: int, text: str, bg_rgb: tuple[int, int, int] | None = None,
+) -> None:
+    """set_cell for a QTreeWidget row: rewrites the text and background of
+    one column only when they differ from what is shown, so a refresh that
+    changes nothing costs no repaint."""
+    if item.text(col) != text:
+        item.setText(col, text)
+    if bg_rgb is not None:
+        color = QColor(*bg_rgb)
+        if item.background(col).color() != color:
+            item.setBackground(col, QBrush(color))
+            item.setForeground(col, readable_text_color(bg_rgb))
+    elif item.background(col) != QBrush():
+        item.setBackground(col, QBrush())
+        item.setForeground(col, QBrush())

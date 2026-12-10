@@ -36,15 +36,19 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QInputDialog,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
-from fgcore.gui.widgets.table_utils import set_cell
+from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     CrossReading,
@@ -111,10 +115,18 @@ _TABLE_COLUMNS = (
     # One-way-signature EOIR detection (fgcore.los.eoir) - a third,
     # physically distinct detection mechanism (resolution + radiometric/
     # atmospheric, no transmission involved at all) from both Detection %
-    # (monostatic radar) and SUT RWR/Emitter RWR (one-way RF). Airborne-
-    # only, "--" for Static/Marine/Ship. See
+    # (monostatic radar) and SUT RWR/Emitter RWR (one-way RF). Computed
+    # for every platform type: an EOIR sensor attachment shows its Pd, a
+    # platform with only geometry-only sensors shows Yes/No, and "--"
+    # means no sensor attachment. See
     # docs/superpowers/specs/2026-10-06-eoir-detection-design.md.
     "EOIR %",
+    # Does any radar or sensor attached to the SUT detect this platform
+    # right now (uses the platform type's target signature from the
+    # Platform Library) - Yes/No, "--" when the SUT has no attachments.
+    # The opposite direction from Detection %, which is this platform
+    # detecting the SUT.
+    "SUT detects",
 )
 # Plain-English tooltips for _TABLE_COLUMNS headers that aren't
 # self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
@@ -151,8 +163,34 @@ _TABLE_COLUMN_TOOLTIPS = {
     "Facing/Sector width - outside the sector this reads a hard \"No\" regardless of range or line-of-sight.",
     "EOIR %": "Electro-optical/infrared detection probability - a third, physically distinct mechanism from both Detection % "
     "(radar) and SUT/Emitter RWR (passive RF): resolution and atmospheric/radiometric, no radio transmission involved at all. "
-    "Airborne-only; \"--\" for Static/Marine/Ship.",
+    "Computed for every platform type; a platform with only geometry-only sensors shows Yes/No instead of a "
+    "percentage. \"--\" when it has no sensor attachment.",
+    "SUT detects": "Does any radar or sensor attached to the SUT detect this platform right now? Uses the platform "
+    "type's target signature from the Platform Library. \"--\" when the SUT has no attachments.",
 }
+_COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
+_COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
+_COL_SIGNAL = _TABLE_COLUMNS.index("Signal (dBm)")
+_COL_SUT_RWR = _TABLE_COLUMNS.index("SUT RWR")
+_COL_EMITTER_RWR = _TABLE_COLUMNS.index("Emitter RWR")
+_COL_EOIR = _TABLE_COLUMNS.index("EOIR %")
+_COL_SUT_DETECTS = _TABLE_COLUMNS.index("SUT detects")
+# Item data roles on the results tree: a platform row's marker id, an
+# attachment row's attachment id.
+_ROLE_MARKER_ID = Qt.ItemDataRole.UserRole
+_ROLE_ATTACHMENT_ID = Qt.ItemDataRole.UserRole + 1
+
+
+def _percent(value: float | None) -> str:
+    """0.57 -> "57%", None -> "--"."""
+    return f"{value * 100:.0f}%" if value is not None else "--"
+
+
+def _yes_no(value: bool | None) -> str:
+    """True -> "Yes", False -> "No", None -> "--"."""
+    return "--" if value is None else ("Yes" if value else "No")
+
+
 _ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
 _ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
 _CROSS_READING_COLUMNS = (
@@ -559,12 +597,15 @@ class EmittersPanel(QWidget):
     # (this panel opens the QFileDialog itself, matching LoggingPanel's
     # own export convention) - MainWindow does the actual writing.
     chain_log_export_requested = Signal(str)
-    pdw_export_requested = Signal(int, int, str)  # marker_id, session_id, save_path
+    pdw_export_requested = Signal(int, int, int, str)  # marker_id, attachment_id, session_id, save_path
+    attachment_properties_requested = Signal(int)  # attachment id
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._readings: list[EmitterReading] = []
+        self._platform_items: dict[int, QTreeWidgetItem] = {}
+        self._attachments_by_owner: dict = {}
         self._available_sessions: list[tuple[int, str]] = []
         self._airborne_state: dict[int, dict] = {}
         self._active_routes: list[dict] = []
@@ -706,22 +747,27 @@ class EmittersPanel(QWidget):
         self._hint.setWordWrap(True)
         self._hint.setObjectName("hoverReadout")
 
-        self._table = QTableWidget(0, len(_TABLE_COLUMNS))
-        self._table.setHorizontalHeaderLabels(_TABLE_COLUMNS)
+        # One top-level row per emitter (its combined values) with one
+        # child row per attached radar/sensor (that attachment's own
+        # values). Rows are reused across refreshes (_sync_platform_items),
+        # so an expanded platform stays expanded.
+        self._tree = QTreeWidget()
+        self._tree.setColumnCount(len(_TABLE_COLUMNS))
+        self._tree.setHeaderLabels(list(_TABLE_COLUMNS))
         for col, label in enumerate(_TABLE_COLUMNS):
             tooltip = _TABLE_COLUMN_TOOLTIPS.get(label)
             if tooltip:
-                self._table.horizontalHeaderItem(col).setToolTip(tooltip)
-        self._table.verticalHeader().setVisible(False)
-        self._table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self._table.setSelectionMode(QTableWidget.NoSelection)
-        self._table.cellDoubleClicked.connect(self._on_row_double_clicked)
-        self._table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._table.customContextMenuRequested.connect(self._on_table_context_menu)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
+                self._tree.headerItem().setToolTip(col, tooltip)
+        self._tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self._tree.setSelectionMode(QTreeWidget.NoSelection)
+        self._tree.setRootIsDecorated(True)
+        self._tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        header = self._tree.header()
+        header.setSectionResizeMode(_COL_ID, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(_COL_KIND, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(_COL_NAME, QHeaderView.Stretch)
         for col in range(3, len(_TABLE_COLUMNS)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
 
@@ -817,7 +863,7 @@ class EmittersPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(self._hint)
         layout.addLayout(coverage_row)
-        layout.addWidget(self._table)
+        layout.addWidget(self._tree)
         layout.addWidget(active_routes_group)
         layout.addWidget(chain_log_group)
         layout.addWidget(cross_group)
@@ -926,8 +972,15 @@ class EmittersPanel(QWidget):
         emitter_rwr_by_marker_id: dict[int, bool] | None = None,
         eoir_by_marker_id: dict[int, float | None] | None = None,
         signal_dbm_by_marker_id: dict[int, float | None] | None = None,
+        *, sut_detects_by_marker_id: dict[int, bool] | None = None,
+        sensor_seen_by_marker_id: dict[int, bool] | None = None,
+        attachments_by_owner: dict | None = None,
+        attachment_readouts: dict | None = None,
     ) -> None:
-        """airborne_state maps marker id -> {"altitude_ft", "heading_deg",
+        """Each emitter is one top-level row holding its combined values
+        (plan ruling 5: the best radar's Pd, any radar heard by the SUT,
+        and so on) with one child row per attached radar or sensor holding
+        that attachment's own values. airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
         source for those three fields, since MapMarker only ever persists
         lat/lon. Static/Marine/Ship rows (and any airborne row not yet
@@ -968,29 +1021,39 @@ class EmittersPanel(QWidget):
         path, or with no detection configuration at all) renders "--",
         same missing-key convention as detection_by_marker_id.
 
-        Called from MainWindow._on_sample, i.e. once per telemetry packet
-        (10Hz default). Rebuilding every QTableWidgetItem for every cell on
+        sut_detects_by_marker_id maps marker id -> whether any radar or
+        sensor attached to the SUT detects that platform (the "SUT detects"
+        column). sensor_seen_by_marker_id maps marker id -> whether any of
+        its geometry-only sensors sees the SUT; it fills the EOIR % cell as
+        Yes/No when the platform has no EOIR sensor Pd. attachments_by_owner
+        maps marker id -> that platform's Attachment list (in display
+        order), and attachment_readouts maps attachment id -> its
+        AttachmentReadout; together they fill the child rows. Missing keys
+        render "--" (or an empty child cell), as everywhere else.
+
+        Called from MainWindow._refresh_emitters_panel, i.e. once per telemetry packet
+        (10Hz default). Rebuilding every QTreeWidgetItem for every cell on
         every call would scale badly with emitter count, so each cell is
-        updated in place via _set_cell (a no-op when the text/color hasn't
-        actually changed), and the table is only resized when the row count
-        itself changed rather than unconditionally on every call."""
+        updated in place via set_tree_cell (a no-op when the text/color
+        hasn't actually changed), and the rows are only rebuilt when the
+        list of emitters or attachments itself changed rather than
+        unconditionally on every call."""
         airborne_state = airborne_state or {}
         detection_by_marker_id = detection_by_marker_id or {}
         sut_rwr_by_marker_id = sut_rwr_by_marker_id or {}
         emitter_rwr_by_marker_id = emitter_rwr_by_marker_id or {}
         eoir_by_marker_id = eoir_by_marker_id or {}
         signal_dbm_by_marker_id = signal_dbm_by_marker_id or {}
+        sut_detects_by_marker_id = sut_detects_by_marker_id or {}
+        sensor_seen_by_marker_id = sensor_seen_by_marker_id or {}
+        attachments_by_owner = attachments_by_owner or {}
+        attachment_readouts = attachment_readouts or {}
         self._airborne_state = airborne_state
         self._readings = readings
-        if self._table.rowCount() != len(readings):
-            self._table.setRowCount(len(readings))
+        self._attachments_by_owner = attachments_by_owner
+        items = self._sync_platform_items(readings)
 
-        def rwr_cell_text(rwr_dict: dict[int, bool]) -> str:
-            if marker.id is None or marker.id not in rwr_dict:
-                return "--"
-            return "Yes" if rwr_dict[marker.id] else "No"
-
-        for row, reading in enumerate(readings):
+        for index, (item, reading) in enumerate(zip(items, readings)):
             marker = reading.marker
             state = airborne_state.get(marker.id) if marker.id is not None else None
             identity = (
@@ -1001,16 +1064,16 @@ class EmittersPanel(QWidget):
             # "#" column: the persistent per-kind identity badge
             # ("A1"/"S1"/"M1"/"SH1"/...) for an emitter with one assigned,
             # a plain 1-based row number for anything without one.
-            set_cell(self._table, row, 0, identity.label if identity else str(row + 1), identity.color_rgb if identity else None)
-            set_cell(self._table, row, 1, marker.kind.display_name)
-            set_cell(self._table, row, 2, marker.name)
-            set_cell(self._table, row, 3, f"{marker.lat:.5f}")
-            set_cell(self._table, row, 4, f"{marker.lon:.5f}")
-            set_cell(self._table, row, 5, f"{state['altitude_ft']:.0f}" if state else "--")
-            set_cell(self._table, row, 6, f"{state['heading_deg']:.0f}" if state else "--")
-            set_cell(self._table, row, 7, f"{state['speed_kt']:.0f}" if state else "--")
-            set_cell(self._table, row, 8, f"{reading.range_km:.2f}")
-            set_cell(self._table, row, 9, f"{reading.aoa_deg:+.1f}")
+            set_tree_cell(item, 0, identity.label if identity else str(index + 1), identity.color_rgb if identity else None)
+            set_tree_cell(item, 1, marker.kind.display_name)
+            set_tree_cell(item, 2, marker.name)
+            set_tree_cell(item, 3, f"{marker.lat:.5f}")
+            set_tree_cell(item, 4, f"{marker.lon:.5f}")
+            set_tree_cell(item, 5, f"{state['altitude_ft']:.0f}" if state else "--")
+            set_tree_cell(item, 6, f"{state['heading_deg']:.0f}" if state else "--")
+            set_tree_cell(item, 7, f"{state['speed_kt']:.0f}" if state else "--")
+            set_tree_cell(item, 8, f"{reading.range_km:.2f}")
+            set_tree_cell(item, 9, f"{reading.aoa_deg:+.1f}")
             # Roll/turn radius are first-class columns here (not only in a
             # control dialog's text blob) but are only meaningful for an
             # airborne emitter actually flying a route/pattern - bank_deg is
@@ -1025,9 +1088,9 @@ class EmittersPanel(QWidget):
             pitch_deg = state.get("pitch_deg", 0.0) if state else None
             speed_kt = state.get("speed_kt", 0.0) if state else 0.0
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
-            set_cell(self._table, row, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
-            set_cell(self._table, row, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
-            set_cell(self._table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            set_tree_cell(item, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
+            set_tree_cell(item, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
+            set_tree_cell(item, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
             # Real telnet round-trip latency (see
             # MainWindow._on_command_timed) - "--" for a static/marine/
             # ship row (state is None - never goes through telnet at all)
@@ -1036,8 +1099,8 @@ class EmittersPanel(QWidget):
             rtt_ms = state.get("last_update_rtt_ms") if state else None
             last_update_wall_time = state.get("last_update_wall_time") if state else None
             data_age_ms = (time.time() - last_update_wall_time) * 1000.0 if last_update_wall_time is not None else None
-            set_cell(self._table, row, 13, f"{rtt_ms:.0f}" if rtt_ms is not None else "--")
-            set_cell(self._table, row, 14, f"{data_age_ms:.0f}" if data_age_ms is not None else "--")
+            set_tree_cell(item, 13, f"{rtt_ms:.0f}" if rtt_ms is not None else "--")
+            set_tree_cell(item, 14, f"{data_age_ms:.0f}" if data_age_ms is not None else "--")
             # Live "is a pattern running" readout (see this column's own
             # header comment). Running iff it's tagged AND
             # actually moving (speed_kt > 0) - a Stop Pattern click zeroes
@@ -1049,69 +1112,174 @@ class EmittersPanel(QWidget):
                 pattern_text = f"{pattern_kind_label} ({'Running' if speed_kt > 0 else 'Stopped'})"
             else:
                 pattern_text = "--"
-            set_cell(self._table, row, 15, pattern_text)
+            set_tree_cell(item, 15, pattern_text)
             turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt) if bank_deg is not None else None
-            set_cell(self._table, row, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
-            detection_prob = detection_by_marker_id.get(marker.id) if marker.id is not None else None
-            set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 5,
-                f"{detection_prob * 100:.0f}%" if detection_prob is not None else "--",
-            )
-
-            signal_dbm = signal_dbm_by_marker_id.get(marker.id) if marker.id is not None else None
-            set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 4,
-                f"{signal_dbm:.1f}" if signal_dbm is not None else "--",
-            )
-
-            set_cell(self._table, row, len(_TABLE_COLUMNS) - 3, rwr_cell_text(sut_rwr_by_marker_id))
-            set_cell(self._table, row, len(_TABLE_COLUMNS) - 2, rwr_cell_text(emitter_rwr_by_marker_id))
-
-            eoir_prob = eoir_by_marker_id.get(marker.id) if marker.id is not None else None
-            set_cell(
-                self._table, row, len(_TABLE_COLUMNS) - 1,
-                f"{eoir_prob * 100:.0f}%" if eoir_prob is not None else "--",
-            )
+            set_tree_cell(item, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
+            marker_id = marker.id
+            set_tree_cell(item, _COL_DETECTION, _percent(detection_by_marker_id.get(marker_id)))
+            signal_dbm = signal_dbm_by_marker_id.get(marker_id)
+            set_tree_cell(item, _COL_SIGNAL, f"{signal_dbm:.1f}" if signal_dbm is not None else "--")
+            set_tree_cell(item, _COL_SUT_RWR, _yes_no(sut_rwr_by_marker_id.get(marker_id)))
+            set_tree_cell(item, _COL_EMITTER_RWR, _yes_no(emitter_rwr_by_marker_id.get(marker_id)))
+            # EOIR %: the best EOIR sensor's Pd; with only geometry-only
+            # sensors, whether any of them sees the SUT (ruling 5).
+            eoir_prob = eoir_by_marker_id.get(marker_id)
+            if eoir_prob is None and marker_id in sensor_seen_by_marker_id:
+                set_tree_cell(item, _COL_EOIR, _yes_no(sensor_seen_by_marker_id[marker_id]))
+            else:
+                set_tree_cell(item, _COL_EOIR, _percent(eoir_prob))
+            set_tree_cell(item, _COL_SUT_DETECTS, _yes_no(sut_detects_by_marker_id.get(marker_id)))
+            attachments = attachments_by_owner.get(marker_id, [])
+            self._sync_attachment_items(item, attachments)
+            for child_index, attachment in enumerate(attachments):
+                self._fill_attachment_item(
+                    item.child(child_index), attachment, attachment_readouts.get(attachment.id),
+                )
 
     def clear(self) -> None:
         self._readings = []
-        self._table.setRowCount(0)
+        self._tree.clear()
+        self._platform_items = {}
 
-    def _on_row_double_clicked(self, row: int, _column: int) -> None:
-        if row < 0 or row >= len(self._readings):
-            return
-        marker = self._readings[row].marker
-        if marker.kind is not MarkerKind.EMITTER_AIRBORNE or marker.id is None:
-            return
-        self._open_control_dialog(marker)
+    def _sync_platform_items(self, readings: list[EmitterReading]) -> list[QTreeWidgetItem]:
+        """Makes the tree's top-level rows match readings (one row per
+        emitter, same order) and returns them in that order. An emitter
+        that already had a row keeps the same QTreeWidgetItem, so its cells
+        and children survive. Rows move only when the list of emitters or
+        their order changed; then the expanded rows are re-expanded, since
+        taking a row out of the tree forgets its expanded state."""
+        wanted = [reading.marker.id for reading in readings]
+        current = [self._tree.topLevelItem(i).data(0, _ROLE_MARKER_ID) for i in range(self._tree.topLevelItemCount())]
+        if wanted != current:
+            expanded = {marker_id for marker_id, item in self._platform_items.items() if item.isExpanded()}
+            while self._tree.topLevelItemCount():
+                self._tree.takeTopLevelItem(0)
+            items = {}
+            for marker_id in wanted:
+                item = self._platform_items.get(marker_id) or QTreeWidgetItem()
+                item.setData(0, _ROLE_MARKER_ID, marker_id)
+                items[marker_id] = item
+                self._tree.addTopLevelItem(item)
+                item.setExpanded(marker_id in expanded)
+            self._platform_items = items
+        return [self._platform_items[marker_id] for marker_id in wanted]
 
-    def _on_table_context_menu(self, pos) -> None:
-        row = self._table.rowAt(pos.y())
-        if row < 0 or row >= len(self._readings):
+    @staticmethod
+    def _sync_attachment_items(item: QTreeWidgetItem, attachments: list[Attachment]) -> None:
+        """Makes item's children one row per attachment, in list order,
+        rebuilding them only when the attachment ids or their order
+        changed."""
+        wanted = [attachment.id for attachment in attachments]
+        current = [item.child(i).data(0, _ROLE_ATTACHMENT_ID) for i in range(item.childCount())]
+        if wanted == current:
             return
-        marker = self._readings[row].marker
+        item.takeChildren()
+        for attachment in attachments:
+            child = QTreeWidgetItem()
+            child.setData(0, _ROLE_ATTACHMENT_ID, attachment.id)
+            item.addChild(child)
+
+    @staticmethod
+    def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout) -> None:
+        """One attachment's own values. A radar fills Detection %, Signal
+        and SUT RWR (whether the SUT hears it). A sensor fills EOIR %: its
+        Pd for an EOIR sensor, Yes/No for a geometry-only one. Cells that
+        don't apply to the type stay empty. "--" = not computed yet (no
+        SUT telemetry). Every cell's tooltip is the readout's reason, such
+        as "out of sector"."""
+        set_tree_cell(child, _COL_KIND, attachment.type.display_name)
+        set_tree_cell(child, _COL_NAME, attachment.name if attachment.enabled else f"{attachment.name} (off)")
+        if attachment.type is AttachmentType.RADAR:
+            set_tree_cell(child, _COL_DETECTION, _percent(readout.pd if readout else None))
+            signal = readout.signal_dbm if readout else None
+            set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
+            set_tree_cell(child, _COL_SUT_RWR, _yes_no(readout.heard_by_sut if readout else None))
+        elif readout is not None and readout.pd is not None:
+            set_tree_cell(child, _COL_EOIR, _percent(readout.pd))
+        else:
+            set_tree_cell(child, _COL_EOIR, _yes_no(readout.detected if readout else None))
+        reason = readout.reason if readout else ""
+        if child.toolTip(_COL_NAME) != reason:
+            for col in range(len(_TABLE_COLUMNS)):
+                child.setToolTip(col, reason)
+
+    def platform_item(self, marker_id: int) -> QTreeWidgetItem | None:
+        """The top-level row for one emitter, or None when it isn't listed."""
+        return self._platform_items.get(marker_id)
+
+    def _marker_for_item(self, item: QTreeWidgetItem) -> MapMarker | None:
+        """The emitter a platform row (top level) belongs to."""
+        marker_id = item.data(0, _ROLE_MARKER_ID)
+        return next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
+
+    def _rf_radars(self, marker_id: int, attachment_id: int | None = None) -> list[Attachment]:
+        """The radars with real RF values on one platform (only
+        attachment_id's radar when given): the ones a PDW list can be built
+        from."""
+        return [
+            a for a in self._attachments_by_owner.get(marker_id, [])
+            if a.type is AttachmentType.RADAR and a.radar.rf is not None
+            and (attachment_id is None or a.id == attachment_id)
+        ]
+
+    def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        """An attachment row asks for that attachment's Properties; an
+        airborne emitter's row opens its live control dialog, as before."""
+        if item.parent() is not None:
+            self.attachment_properties_requested.emit(item.data(0, _ROLE_ATTACHMENT_ID))
+            return
+        marker = self._marker_for_item(item)
+        if marker is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            self._open_control_dialog(marker)
+
+    def _on_tree_context_menu(self, pos) -> None:
+        """Right-click menu. A platform row: Export PDW list... from any of
+        its real-RF radars. An attachment row: Export PDW list... (a radar
+        with real RF values only) and Properties.... A greyed-out export
+        says why in its tooltip."""
+        item = self._tree.itemAt(pos)
+        if item is None:
+            return
+        platform_item = item.parent() or item
+        marker = self._marker_for_item(platform_item)
+        if marker is None:
+            return
+        attachment_id = item.data(0, _ROLE_ATTACHMENT_ID) if item.parent() is not None else None
+        radars = self._rf_radars(marker.id, attachment_id)
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         export_action = menu.addAction("Export PDW list...")
-        export_action.setEnabled(marker.transmit_power_dbm is not None)
-        if marker.transmit_power_dbm is None:
+        export_action.setEnabled(bool(radars))
+        if not radars:
             export_action.setToolTip(
-                "This emitter isn't using real-RF parameters - check \"Enable real-RF "
-                "parameters\" in its Add Emitter dialog (or re-place it with that box "
-                "checked) before exporting a PDW list."
+                "No radar here uses real RF values - turn on \"Use real RF values\" in the radar's Properties first."
             )
-        chosen = menu.exec(self._table.viewport().mapToGlobal(pos))
-        if chosen is export_action and marker.id is not None:
-            self._open_pdw_export_dialog(marker)
+        properties_action = menu.addAction("Properties...") if attachment_id is not None else None
+        chosen = menu.exec(self._tree.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if chosen is export_action:
+            self._open_pdw_export_dialog(marker, radars)
+        elif properties_action is not None and chosen is properties_action:
+            self.attachment_properties_requested.emit(attachment_id)
 
-    def _open_pdw_export_dialog(self, marker: MapMarker) -> None:
-        dialog = ExportPdwDialog(marker.name, self._available_sessions, self)
+    def _open_pdw_export_dialog(self, marker: MapMarker, radars: list[Attachment]) -> None:
+        """Asks which radar when there is more than one (spec 2.4), then the
+        session and file, and emits pdw_export_requested for that radar."""
+        radar = radars[0]
+        if len(radars) > 1:
+            names = [a.name for a in radars]
+            name, ok = QInputDialog.getItem(self, "Export PDW list", f"Radar on {marker.name}:", names, 0, False)
+            if not ok:
+                return
+            radar = radars[names.index(name)]
+        dialog = ExportPdwDialog(f"{marker.name} - {radar.name}", self._available_sessions, self)
         if dialog.exec() != QDialog.Accepted:
             return
         session_id = dialog.selected_session_id()
         save_path = dialog.selected_save_path()
         if session_id is None or save_path is None:
             return
-        self.pdw_export_requested.emit(marker.id, session_id, save_path)
+        self.pdw_export_requested.emit(marker.id, radar.id, session_id, save_path)
 
     def _open_control_dialog(self, marker: MapMarker) -> None:
         """Opens marker's live control dialog, or raises it if already
@@ -1162,12 +1330,16 @@ class EmittersPanel(QWidget):
         """True when marker_id is one of the emitters this panel lists."""
         return any(reading.marker.id == marker_id for reading in self._readings)
 
-    def open_pdw_export_dialog_for_marker(self, marker_id: int) -> None:
-        """Analysis > Export PDW for one emitter: the same dialog the
-        emitter rows already open. No-op for an id this panel doesn't list."""
+    def open_pdw_export_dialog_for_marker(self, marker_id: int) -> bool:
+        """Analysis > Export PDW for one platform. Returns False (and opens
+        nothing) when this panel doesn't list it or it has no radar with
+        real RF values."""
         marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
-        if marker is not None:
-            self._open_pdw_export_dialog(marker)
+        radars = self._rf_radars(marker_id)
+        if marker is None or not radars:
+            return False
+        self._open_pdw_export_dialog(marker, radars)
+        return True
 
     def open_control_dialog_for_marker(self, marker_id: int) -> None:
         """Public entry point for opening/raising marker_id's live control
