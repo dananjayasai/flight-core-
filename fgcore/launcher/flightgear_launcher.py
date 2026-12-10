@@ -12,6 +12,8 @@ window's handle once launched; the actual embedding lives in the two
 files above.
 """
 
+import gzip
+import re
 import time
 from pathlib import Path
 
@@ -87,6 +89,24 @@ def discover_aircraft(fg_root: str, extra_dir: str = "") -> list[str]:
         for set_xml in aircraft_dir.glob("*/*-set.xml"):
             ids.add(set_xml.name[: -len(_AIRCRAFT_SET_SUFFIX)])
     return sorted(ids)
+
+
+def airport_known(fg_root: str, icao: str) -> bool | None:
+    """Whether FlightGear's own airport database (FG_ROOT/Airports/
+    apt.dat.gz) has this ICAO code as an airport, seaplane base or
+    heliport header (row codes 1, 16, 17). FlightGear given an unknown
+    --airport= doesn't fail: it logs "seems to be unknown" and starts at
+    KSFO. FlightGear 2024.1's database has no VOBL (Kempegowda) for one;
+    Bengaluru is VOBG (HAL). Returns None when apt.dat.gz can't be read,
+    so the caller doesn't block a launch on a check it couldn't make.
+    Reads the whole 100 MB file, about 0.2-0.5 s."""
+    try:
+        with gzip.open(Path(fg_root) / "Airports" / "apt.dat.gz", "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    pattern = rb"^(?:1|16|17)[ \t]+\S+[ \t]+\S+[ \t]+\S+[ \t]+" + re.escape(icao.upper().encode()) + rb"\b"
+    return re.search(pattern, data, re.MULTILINE) is not None
 
 
 def build_launch_args(

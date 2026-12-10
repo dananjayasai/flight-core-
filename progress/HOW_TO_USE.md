@@ -338,7 +338,11 @@ the same telemetry/telnet/TerraSync/airborne-start flags
 1. Open **Scenario Properties > FlightGear** (or **Tools > FlightGear Settings...**) and set **fgfs.exe** and **FG_ROOT** (the data folder) via Browse - these
    persist across restarts, same as the Emitters section's FG_HOME field.
    **TerraSync scenery cache** is optional (created automatically if set).
-2. Set the **Airport** (ICAO, defaults to `VABB`).
+2. Set the **Airport** (ICAO, defaults to `VABB`). FlightGear 2024.1's
+   airport database has no **VOBL** (Kempegowda), Mysuru or Hubballi; for
+   Bengaluru use **VOBG** (HAL). Given a code it doesn't know, FlightGear
+   quietly starts at KSFO (San Francisco), so since session 111
+   FlightCore asks before launching with one.
 3. **Auto Start Engine(s)** (off by default): check this to launch with
    engine(s) already running instead of cold-and-dark
    (`--prop:/sim/presets/running=true`). Launch-time only - there's no
@@ -390,7 +394,10 @@ south/west/north/east edges, then **Download**. Karnataka is 40 tiles,
 about 270 MB. Every file is checked against FlightGear's own checksum,
 files already there are skipped, and **Cancel** stops after the current
 file, so **Download** again resumes. Then tick **Offline scenery only**
-in the launcher and FlightGear flies there with no internet.
+in the launcher and FlightGear flies there with no internet. Checked
+live: launched offline at VOBG, the scenery loaded in 36 s, and
+FlightGear's ground height there was 881.4 m against 881.0 m from the
+DTED.
 
 **DTED for the maths.** Karnataka ships as DTED Level 2 (1 arc-second,
 about 30 m posts): 39 tiles, about 1 GB, in `terrain_data\dted\e074\` to

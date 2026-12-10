@@ -7,6 +7,21 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-10 (session 111) - Offline Karnataka terrain (sub-project B of 5)
+
+Branch `feature/offline-terrain`. The user couldn't get DTED from Bhoonidhi; FlightGear's TerraSync folder turned out to be empty (FlightGear downloaded scenery live every flight) and line-of-sight only had the small Delhi `.npz` patch, so everywhere in Karnataka radar, RWR, EO/IR, Coverage and Chains treated the ground as sea level.
+
+- **DTED Level 2 for Karnataka** (user chose Level 2 over Level 1): new `terrain_prep/build_dted_from_copernicus.py` (Python 3.12 venv, rasterio) reads Copernicus GLO-30 from its public AWS mirror (no login) and writes one `.dt2` per 1-degree tile. A Copernicus tile is 3600x3600 posts without its east/south edges; each DTED tile is that tile copied post for post plus the neighbours' edge column/row, no resampling (checked: the 3600x3600 core equals Copernicus exactly). 39 land tiles, 967 MB, ~31 s each, in git-ignored `terrain_data/dted/` (11N 74E is open sea).
+- **`fgcore/los/dted.py`**: numpy DTED reader (UHL header, memory-mapped signed-magnitude records) and `TerrainLibrary` (finest tile per cell, Delhi grid as fallback, sea level outside), same `has_coverage`/`height_m` interface, so `engine.py` etc. didn't change. Matches GDAL's DTED driver on 2,400 random points across 8 real tiles. Udupi-coast radar: a target 50 m over the ground behind the Ghats is masked, at 6000 m it's visible; mask build 0.21 s (Delhi grid 0.21 s before).
+- **Tools > Terrain**: Download Region Scenery (new `fgcore/launcher/scenery_download.py`, TerraSync's `.dirindex` protocol against `terrasync.b-cdn.net`, the ws2 server from the terrasync.flightgear.org NAPTR record; Terrain + Objects per tile, shared models FG_ROOT lacks, `Airports_archive.tgz`; SHA-1 checked, resumable, 8 files at a time, 3 tries per request), Import DTED (copies into `terrain_data/dted/imported/`, named from the header; library closed first because Windows won't replace a mapped file), Terrain Status.
+- **Launcher "Offline scenery only"**: `--disable-terrasync --fg-scenery=<TerraSync folder>`.
+- Karnataka scenery downloaded into the user's TerraSync folder: 6,403 files. Live: FlightGear launched with the offline flags at VOBG loaded scenery in 36 s with TerraSync off; ground 881.4 m vs DTED 881.0 m.
+- Found while testing: the downloader first went one file at a time (~6 MB/min; now 8 parallel, ~46 MB/min), and a single stalled request ended the whole run (now retried). A security review flagged that server-supplied names could write outside the folder; names and model paths are now validated and contained.
+- **Found: FlightGear 2024.1 has no VOBL** (Kempegowda), VOMY or VOHB in `apt.dat.gz`; given an unknown `--airport=` it logs "seems to be unknown" and starts at KSFO. The launcher now checks the code against FlightGear's database (`airport_known`, ~0.8 s) and asks before launching. FlightCore's own airport list is built from the same file, so it never offered VOBL.
+- Not done (told the user): FlightGear's 3D view doesn't use the DTED; that needs TerraGear.
+
+Verify: `verify_dted_reader_b1.py`, `verify_scenery_download_b2.py` (fake TerraSync server: download, resume, repair, checksum refusal, 404, cancel, path traversal, retry), `verify_los_karnataka_b3.py`, `verify_terrain_ui_b4.py` (real MainWindow), workspace smoke test and every earlier verify pass. `verify_bug_leftovers_t3.py` builds its client with `__new__` and now sets `_unanswered` itself (session 110 drift).
+
 ## 2026-12-09 (session 110) - Environment bug sweep (sub-project A of 5)
 
 The user asked for offline Karnataka terrain, STK-style Scenario/Aircraft/Facility property pages, Insert Radar/Sensor/Receiver/Transmitter/Antenna, a Globe-Manager-style 3D graphics tree, and a UI bug sweep (weather options didn't work, Time of Day reported not working). Split into sub-projects A-E, done in that order: A bug sweep, B offline terrain, C attached objects, D property pages, E 3D graphics tree.

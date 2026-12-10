@@ -117,7 +117,7 @@ from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
 from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
-from fgcore.launcher.flightgear_launcher import FlightGearLauncher, discover_aircraft
+from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
 from fgcore.los.detection import compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant
@@ -6428,6 +6428,17 @@ class MainWindow(QMainWindow):
         if not Path(fg_root).is_dir():
             QMessageBox.warning(self, "Launch FlightGear", f"FG_ROOT data folder not found at:\n{fg_root}")
             return
+        # FlightGear silently starts at KSFO for an airport code it doesn't
+        # know (its 2024.1 database has no VOBL, for one), so ask first.
+        if airport_known(fg_root, airport) is False:
+            answer = QMessageBox.question(
+                self, "Launch FlightGear",
+                f"FlightGear's airport database has no airport '{airport}', so FlightGear would start at "
+                "KSFO (San Francisco) instead.\n\nFor Bengaluru use VOBG (HAL). Launch anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         if terrasync_dir:
             try:
                 Path(terrasync_dir).mkdir(parents=True, exist_ok=True)
