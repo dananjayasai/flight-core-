@@ -9,6 +9,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from fgcore.attachments.model import attachment_to_dict, legacy_attachments
 from fgcore.models.telemetry import FIELD_ORDER, TelemetrySample
 
 SCHEMA_SQL = """
@@ -158,6 +159,33 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+# The attachments table (docs/superpowers/specs/2026-12-10-attached-
+# objects-c1-design.md, section 1.4). Created by _migrate rather than
+# SCHEMA_SQL: its first creation is also the one-time trigger for
+# converting the old flat radar/EOIR columns into attachment rows
+# (_migrate_flat_columns_to_attachments). owner_marker_id NULL = the SUT.
+# The foreign key documents the link; SQLite foreign keys are off on these
+# connections, so delete_marker/delete_all_markers delete attachments
+# explicitly. settings_json holds the "radar" or "sensor" object of
+# fgcore.attachments.model.attachment_to_dict.
+ATTACHMENTS_TABLE_SQL = """
+CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_marker_id INTEGER REFERENCES map_markers(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    settings_json TEXT NOT NULL
+)
+"""
+_LEGACY_SUT_RADAR_KEY = "sut_radar_preset_id"
+_LEGACY_SUT_RADAR_DEFAULT = "Fire-control radar"
+_RF_COLUMNS = (
+    "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "pulse_width_us",
+    "pri_us", "receiver_bandwidth_mhz", "noise_figure_db", "system_losses_db",
+)
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Adds columns introduced after a database may already have been
     created, since CREATE TABLE IF NOT EXISTS doesn't alter an existing
@@ -239,6 +267,60 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for profile_column in ("radar_preset_id", "eoir_preset_id"):
         if profile_column not in profile_columns:
             conn.execute(f"ALTER TABLE model_assignments ADD COLUMN {profile_column} TEXT")
+    # rcs_preset_id/ir_signature_preset_id on model_assignments: each
+    # platform type's own radar cross-section and IR signature, the target
+    # side of "SUT radar/sensor detects this platform" (attached objects
+    # C1). NULL = that type's default (platform_profiles.DEFAULT_SIGNATURES).
+    for signature_column in ("rcs_preset_id", "ir_signature_preset_id"):
+        if signature_column not in profile_columns:
+            conn.execute(f"ALTER TABLE model_assignments ADD COLUMN {signature_column} TEXT")
+    has_attachments = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachments'"
+    ).fetchone()
+    if not has_attachments:
+        conn.execute(ATTACHMENTS_TABLE_SQL)
+        _migrate_flat_columns_to_attachments(conn)
+
+
+def _attachment_settings_json(attachment) -> str:
+    """The settings_json column value: the "radar" or "sensor" object of
+    attachment_to_dict."""
+    data = attachment_to_dict(attachment)
+    return json.dumps(data["radar"] if "radar" in data else data["sensor"])
+
+
+def _migrate_flat_columns_to_attachments(conn: sqlite3.Connection) -> None:
+    """One-time conversion, run when the attachments table is first
+    created. Every emitter marker's radar preset (with its RF values,
+    facing and sector) and EOIR preset become Radar 1 / Sensor 1 through
+    fgcore.attachments.model.legacy_attachments, which makes them behave
+    exactly as before. The SUT's radar (the sut_radar_preset_id setting,
+    or its default when unset) becomes the SUT's Radar 1. Old columns are
+    left in place (SQLite can't drop them cleanly) and are no longer read
+    once the app stops using them. Columns are read by position, because
+    another caller may have set this connection's row_factory."""
+    rows = conn.execute(
+        "SELECT id, radar_preset_id, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
+        + ", ".join(_RF_COLUMNS)
+        + " FROM map_markers WHERE kind LIKE 'emitter_%' ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        rf_values = tuple(row[5:13])
+        rf = dict(zip(_RF_COLUMNS, rf_values)) if rf_values[0] is not None else None
+        for position, attachment in enumerate(legacy_attachments(row[1], row[2], row[3], row[4], rf)):
+            conn.execute(
+                "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (row[0], position, attachment.type.value, attachment.name, 1, _attachment_settings_json(attachment)),
+            )
+    sut_row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (_LEGACY_SUT_RADAR_KEY,)).fetchone()
+    sut_preset = sut_row[0] if sut_row is not None and sut_row[0] else _LEGACY_SUT_RADAR_DEFAULT
+    for position, attachment in enumerate(legacy_attachments(sut_preset, None, None, None, None)):
+        conn.execute(
+            "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json) "
+            "VALUES (NULL, ?, ?, ?, ?, ?)",
+            (position, attachment.type.value, attachment.name, 1, _attachment_settings_json(attachment)),
+        )
 
 
 def start_session(conn: sqlite3.Connection, name: str, started_at: float) -> int:
@@ -498,12 +580,66 @@ def update_markers_batch(conn: sqlite3.Connection, updates: list[tuple[int, floa
 
 
 def delete_marker(conn: sqlite3.Connection, marker_id: int) -> None:
+    """Deletes one marker and the attachments it owns (explicitly: foreign
+    keys are off on this connection, so ON DELETE CASCADE does nothing)."""
+    conn.execute("DELETE FROM attachments WHERE owner_marker_id = ?", (marker_id,))
     conn.execute("DELETE FROM map_markers WHERE id = ?", (marker_id,))
     conn.commit()
 
 
 def delete_all_markers(conn: sqlite3.Connection) -> None:
+    """Deletes every marker and every platform's attachments. The SUT's
+    attachments (owner_marker_id NULL) stay: the SUT isn't a marker."""
+    conn.execute("DELETE FROM attachments WHERE owner_marker_id IS NOT NULL")
     conn.execute("DELETE FROM map_markers")
+    conn.commit()
+
+
+def list_attachments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Every attachment, the SUT's first (NULL owner), then by owner,
+    position and id."""
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT id, owner_marker_id, position, type, name, enabled, settings_json FROM attachments "
+        "ORDER BY owner_marker_id IS NOT NULL, owner_marker_id, position, id"
+    ).fetchall()
+
+
+def insert_attachment(
+    conn: sqlite3.Connection, owner_marker_id: int | None, position: int, type_value: str, name: str,
+    enabled: bool, settings_json: str,
+) -> int:
+    """Adds one attachment row and returns its id."""
+    cur = conn.execute(
+        "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (owner_marker_id, position, type_value, name, int(enabled), settings_json),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def update_attachment(conn: sqlite3.Connection, attachment_id: int, name: str, enabled: bool, settings_json: str) -> None:
+    """Rewrites one attachment's name, on/off state and settings."""
+    conn.execute(
+        "UPDATE attachments SET name = ?, enabled = ?, settings_json = ? WHERE id = ?",
+        (name, int(enabled), settings_json, attachment_id),
+    )
+    conn.commit()
+
+
+def delete_attachment(conn: sqlite3.Connection, attachment_id: int) -> None:
+    """Deletes one attachment row."""
+    conn.execute("DELETE FROM attachments WHERE id = ?", (attachment_id,))
+    conn.commit()
+
+
+def delete_attachments_for_owner(conn: sqlite3.Connection, owner_marker_id: int | None) -> None:
+    """Deletes every attachment of one owner; None = the SUT's."""
+    if owner_marker_id is None:
+        conn.execute("DELETE FROM attachments WHERE owner_marker_id IS NULL")
+    else:
+        conn.execute("DELETE FROM attachments WHERE owner_marker_id = ?", (owner_marker_id,))
     conn.commit()
 
 
@@ -521,19 +657,24 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def upsert_model_assignment(
     conn: sqlite3.Connection, kind: str, model_path: str, scale: float, is_default: bool,
     radar_preset_id: str | None = None, eoir_preset_id: str | None = None,
+    rcs_preset_id: str | None = None, ir_signature_preset_id: str | None = None,
 ) -> None:
     """Inserts a new model_assignments row, or updates the existing one for
     this kind - a kind always has at most one row (PRIMARY KEY), so this
     is the only write path callers need (no separate insert/update).
     radar_preset_id/eoir_preset_id are that kind's Platform Profile preset
-    defaults (see _migrate's comment on these two columns)."""
+    defaults (see _migrate's comment on these two columns);
+    rcs_preset_id/ir_signature_preset_id are its target signatures."""
     conn.execute(
-        "INSERT INTO model_assignments (kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id) "
-        "VALUES (?, ?, ?, ?, ?, ?) "
+        "INSERT INTO model_assignments (kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id, "
+        "rcs_preset_id, ir_signature_preset_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(kind) DO UPDATE SET model_path = excluded.model_path, "
         "scale = excluded.scale, is_default = excluded.is_default, "
-        "radar_preset_id = excluded.radar_preset_id, eoir_preset_id = excluded.eoir_preset_id",
-        (kind, model_path, scale, int(is_default), radar_preset_id, eoir_preset_id),
+        "radar_preset_id = excluded.radar_preset_id, eoir_preset_id = excluded.eoir_preset_id, "
+        "rcs_preset_id = excluded.rcs_preset_id, ir_signature_preset_id = excluded.ir_signature_preset_id",
+        (kind, model_path, scale, int(is_default), radar_preset_id, eoir_preset_id,
+         rcs_preset_id, ir_signature_preset_id),
     )
     conn.commit()
 
@@ -541,7 +682,8 @@ def upsert_model_assignment(
 def list_model_assignments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
-        "SELECT kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id "
+        "SELECT kind, model_path, scale, is_default, radar_preset_id, eoir_preset_id, "
+        "rcs_preset_id, ir_signature_preset_id "
         "FROM model_assignments ORDER BY kind"
     ).fetchall()
 

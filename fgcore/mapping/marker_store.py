@@ -23,6 +23,7 @@ thread, instead of silently corrupting shared state.
 import json
 from pathlib import Path
 
+from fgcore.attachments.model import Attachment, attachment_from_dict, attachment_to_dict
 from fgcore.flightlog import database
 from fgcore.mapping.models import MapMarker, MarkerKind
 
@@ -101,6 +102,64 @@ class MarkerStore:
 
     def remove_all(self) -> None:
         database.delete_all_markers(self._conn)
+
+    # -- attachments (docs/superpowers/specs/2026-12-10-attached-objects-c1-design.md) --
+
+    @staticmethod
+    def _attachment_from_row(row) -> Attachment:
+        """Rebuilds an Attachment from one attachments-table row: the
+        type/name/enabled columns plus settings_json (the "radar" or
+        "sensor" object of attachment_to_dict)."""
+        data = {"type": row["type"], "name": row["name"], "enabled": bool(row["enabled"]),
+                row["type"]: json.loads(row["settings_json"])}
+        attachment = attachment_from_dict(data)
+        attachment.id = row["id"]
+        attachment.owner_marker_id = row["owner_marker_id"]
+        return attachment
+
+    @staticmethod
+    def _settings_json(attachment: Attachment) -> str:
+        """The settings_json column value for one attachment."""
+        data = attachment_to_dict(attachment)
+        return json.dumps(data[attachment.type.value])
+
+    def load_attachments(self) -> list[Attachment]:
+        """Every attachment: the SUT's first, then each platform's in list order."""
+        return [self._attachment_from_row(row) for row in database.list_attachments(self._conn)]
+
+    def attachments_for(self, owner_marker_id: int | None) -> list[Attachment]:
+        """One owner's attachments in list order; None = the SUT's."""
+        return [a for a in self.load_attachments() if a.owner_marker_id == owner_marker_id]
+
+    def add_attachment(self, attachment: Attachment) -> Attachment:
+        """Stores a new attachment at the end of its owner's list and sets its id."""
+        position = len(self.attachments_for(attachment.owner_marker_id))
+        attachment.id = database.insert_attachment(
+            self._conn, attachment.owner_marker_id, position, attachment.type.value, attachment.name,
+            attachment.enabled, self._settings_json(attachment),
+        )
+        return attachment
+
+    def update_attachment(self, attachment: Attachment) -> None:
+        """Writes an existing attachment's name, on/off state and settings."""
+        database.update_attachment(
+            self._conn, attachment.id, attachment.name, attachment.enabled, self._settings_json(attachment),
+        )
+
+    def remove_attachment(self, attachment_id: int) -> None:
+        """Deletes one attachment."""
+        database.delete_attachment(self._conn, attachment_id)
+
+    def replace_attachments(self, owner_marker_id: int | None, attachments: list[Attachment]) -> list[Attachment]:
+        """Deletes the owner's attachments and stores these instead, in
+        order (scenario load). Returns them with their new ids set."""
+        database.delete_attachments_for_owner(self._conn, owner_marker_id)
+        stored = []
+        for attachment in attachments:
+            attachment.owner_marker_id = owner_marker_id
+            attachment.id = None
+            stored.append(self.add_attachment(attachment))
+        return stored
 
     def close(self) -> None:
         self._conn.close()
