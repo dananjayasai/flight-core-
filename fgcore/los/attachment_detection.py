@@ -340,6 +340,27 @@ def range_at_pd(radar: RadarSettings, rcs_m2: float, pd: float) -> float:
     return range_m / 1000.0
 
 
+def pd_at_range(radar: RadarSettings, rcs_m2: float, range_km: float) -> float:
+    """This radar's detection probability against a target of rcs_m2 at
+    range_km, from the same two models radar_detects uses: the dBm link
+    budget when rf is set, else the preset's abstract reference-range
+    model. No gates (terrain, sector): it is the curve the Performance
+    page plots. An unknown preset id or a target with no radar cross
+    section (rcs_m2 <= 0) can never be detected, so both give 0.0 instead
+    of raising."""
+    preset = RADAR_PRESETS.get(radar.preset_id)
+    if preset is None or rcs_m2 <= 0.0:
+        return 0.0
+    if radar.rf is not None:
+        rf = radar.rf
+        pd, _signal_dbm = compute_detection_probability_from_rf(
+            range_km, rcs_m2, preset.pfa, rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"],
+            rf["receiver_bandwidth_mhz"], rf["noise_figure_db"], rf["system_losses_db"],
+        )
+        return pd
+    return compute_detection_probability(range_km, rcs_m2, _radar_k(radar.preset_id), preset.pfa)
+
+
 class _FlatEarth:
     """A sea-level smooth earth with the two methods
     check_access_straight_line calls on an elevation grid."""
