@@ -118,7 +118,9 @@ from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
 from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
-from fgcore.attachments.model import Attachment, AttachmentType, TARGET_SUT, legacy_attachments, target_marker_id
+from fgcore.attachments.model import (
+    Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, legacy_attachments, target_marker_id,
+)
 from fgcore.los.attachment_detection import (
     REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, radar_detects, rwr_hears,
     sensor_detects, target_az_el_range,
@@ -175,6 +177,7 @@ from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
+    emitter_attachment_dicts,
     load_scenario_file,
     route_intent_from_state,
     save_scenario_file,
@@ -6845,12 +6848,12 @@ class MainWindow(QMainWindow):
             emitters.append({
                 "kind": marker.kind.value, "name": marker.name, "lat": lat, "lon": lon,
                 "range_km": marker.range_km, "mast_height_agl_m": marker.mast_height_agl_m,
-                "radar_preset_id": marker.radar_preset_id, "eoir_sensor_preset_id": marker.eoir_sensor_preset_id,
-                "facing_deg": marker.facing_deg, "sector_width_deg": marker.sector_width_deg,
-                "transmit_power_dbm": marker.transmit_power_dbm, "antenna_gain_dbi": marker.antenna_gain_dbi,
-                "frequency_mhz": marker.frequency_mhz, "pulse_width_us": marker.pulse_width_us,
-                "pri_us": marker.pri_us, "receiver_bandwidth_mhz": marker.receiver_bandwidth_mhz,
-                "noise_figure_db": marker.noise_figure_db, "system_losses_db": marker.system_losses_db,
+                # facing_deg is the platform's own heading (plan ruling 16);
+                # its radars and sensors are the "attachments" list. save_id
+                # lets the loader re-point sensor targets at the new ids.
+                "facing_deg": marker.facing_deg,
+                "attachments": [attachment_to_dict(a) for a in self._attachments_by_owner.get(marker.id, [])],
+                "save_id": marker.id,
                 "route": route,
             })
 
@@ -6876,7 +6879,8 @@ class MainWindow(QMainWindow):
         info = self._scenario_info
         name = info.name if info is not None else "Untitled"
         meta = scenario_meta_dict(info) if info is not None else None
-        return build_scenario_dict(name, emitters, sut, background, meta=meta)
+        sut_attachments = [attachment_to_dict(a) for a in self._attachments_by_owner.get(None, [])]
+        return build_scenario_dict(name, emitters, sut, background, meta=meta, sut_attachments=sut_attachments)
 
     def _read_valid_scenario(self, path: str) -> dict | None:
         """Reads and validates a scenario file before anything on the live
@@ -6978,9 +6982,13 @@ class MainWindow(QMainWindow):
         old files included. Returns False after showing a message if
         anything still failed part-way."""
         try:
+            # Saved platform id -> the id the reloaded platform got, so
+            # sensor targets can be re-pointed once every platform exists.
+            new_ids_by_save_id: dict[int, int] = {}
             for emitter in data["emitters"]:
                 kind = MarkerKind(emitter["kind"])
                 route = emitter.get("route")
+                attachment_dicts = emitter_attachment_dicts(emitter)
 
                 # A "pattern" route is reconstructed by _on_pattern_start_requested
                 # alone, the SAME entry point a live "Fly Pattern Here" uses -
@@ -6998,42 +7006,21 @@ class MainWindow(QMainWindow):
                 # losing data.
                 if route is not None and route["mode"] == "pattern":
                     self._on_pattern_start_requested(route["pattern_kind"], route["params"])
+                    marker_id = self._marker_store.load_all()[-1].id
+                    self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
                     continue
 
-                radar_preset_id = emitter.get("radar_preset_id")
-                if radar_preset_id is not None and radar_preset_id not in RADAR_PRESETS:
-                    radar_preset_id = None  # stale reference - skip just this field, keep the emitter
-                eoir_sensor_preset_id = emitter.get("eoir_sensor_preset_id")
-                if eoir_sensor_preset_id is not None and eoir_sensor_preset_id not in EOIR_SENSOR_PRESETS:
-                    eoir_sensor_preset_id = None
-
-                rf_fields = {
-                    "transmit_power_dbm": emitter.get("transmit_power_dbm"),
-                    "antenna_gain_dbi": emitter.get("antenna_gain_dbi"),
-                    "frequency_mhz": emitter.get("frequency_mhz"),
-                    "pulse_width_us": emitter.get("pulse_width_us"),
-                    "pri_us": emitter.get("pri_us"),
-                    "receiver_bandwidth_mhz": emitter.get("receiver_bandwidth_mhz"),
-                    "noise_figure_db": emitter.get("noise_figure_db"),
-                    "system_losses_db": emitter.get("system_losses_db"),
-                }
-                radar_rf_params = rf_fields if rf_fields["transmit_power_dbm"] is not None else None
-
-                self._on_emitter_added(
+                # No presets are passed: the entry's attachments are stored
+                # below instead. facing_deg only sets the platform heading.
+                marker_id = self._on_emitter_added(
                     emitter["lat"], emitter["lon"], kind, emitter["name"],
                     emitter.get("range_km"), emitter.get("mast_height_agl_m"),
-                    radar_preset_id, eoir_sensor_preset_id,
-                    emitter.get("facing_deg"), emitter.get("sector_width_deg"),
-                    radar_rf_params,
+                    None, None, emitter.get("facing_deg"), None, None,
                 )
+                self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
                     continue
-                # The marker _on_emitter_added just created is the most
-                # recently added one - re-read it from the store rather than
-                # guessing an id, since _on_emitter_added doesn't return the
-                # marker it created.
-                marker_id = self._marker_store.load_all()[-1].id
                 if marker_id is None:
                     continue
                 if route["mode"] == "waypoints":
@@ -7055,6 +7042,13 @@ class MainWindow(QMainWindow):
                     self._on_airborne_route_set(marker_id, points, route["repeat"], route["speed_kt"])
                     self._on_airborne_route_start(marker_id)
 
+            # Version 1 files have no "sut_attachments", so the SUT's own
+            # attachments are left alone (plan ruling 11).
+            if "sut_attachments" in data:
+                self._marker_store.replace_attachments(None, [attachment_from_dict(d) for d in data["sut_attachments"]])
+            self._remap_sensor_targets(new_ids_by_save_id)
+            self._reload_attachments()
+
             background = data.get("background")
             if background is not None:
                 bounds = {k: background[k] for k in ("min_lat", "max_lat", "min_lon", "max_lon")}
@@ -7073,6 +7067,35 @@ class MainWindow(QMainWindow):
             return False
 
         return True
+
+    def _store_loaded_attachments(
+        self, marker_id: int | None, attachment_dicts: list[dict], emitter: dict, new_ids_by_save_id: dict[int, int],
+    ) -> None:
+        """Saves one loaded scenario entry's attachments on its new marker and
+        records which new id replaces the entry's saved "save_id"."""
+        if marker_id is None:
+            return
+        self._marker_store.replace_attachments(marker_id, [attachment_from_dict(d) for d in attachment_dicts])
+        if isinstance(emitter.get("save_id"), int):
+            new_ids_by_save_id[emitter["save_id"]] = marker_id
+
+    def _remap_sensor_targets(self, new_ids_by_save_id: dict[int, int]) -> None:
+        """After a scenario load, points every sensor's "marker:<id>" target
+        at the reloaded platform's new id (scenario files remember each
+        platform's id at save time as "save_id"; ruling 15). A reference
+        to an id the file didn't contain becomes "sut". Writes only the
+        sensors that changed."""
+        for attachment in self._marker_store.load_attachments():
+            if attachment.type is not AttachmentType.SENSOR:
+                continue
+            old_id = target_marker_id(attachment.sensor.target_ref)
+            if old_id is None:
+                continue
+            new_id = new_ids_by_save_id.get(old_id)
+            new_ref = f"marker:{new_id}" if new_id is not None else TARGET_SUT
+            if new_ref != attachment.sensor.target_ref:
+                attachment.sensor.target_ref = new_ref
+                self._marker_store.update_attachment(attachment)
 
     # -- scenario lifecycle (Welcome window and File menu) ---------------------
 

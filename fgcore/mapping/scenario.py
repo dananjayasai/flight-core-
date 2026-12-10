@@ -18,9 +18,15 @@ import json
 import re
 from datetime import datetime
 
+from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
 
-SCHEMA_VERSION = 1
+# Version 2 stores each emitter's radars and sensors as an "attachments"
+# list and the SUT's as a top-level "sut_attachments" list. Version 1 files
+# (flat radar/EOIR/RF fields per emitter) are still read; see
+# emitter_attachment_dicts.
+SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -47,7 +53,7 @@ def sanitize_scenario_name(name: str) -> str:
 
 
 def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, background: dict | None,
-                        meta: dict | None = None) -> dict:
+                        meta: dict | None = None, sut_attachments: list[dict] | None = None) -> dict:
     """emitters is already a list of plain dicts (see this module's own
     docstring for the shape) - building MapMarker-to-dict conversion is
     the caller's (MainWindow's) job, since it needs live app state this
@@ -56,7 +62,10 @@ def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, backg
     design spec's own "sut is always present... simply omits teleport"
     vs. background being entirely absent distinction. meta is the optional
     scenario metadata object from fgcore.mapping.scenario_info.scenario_meta_dict;
-    omitted when None, so a file without it looks exactly like before."""
+    omitted when None, so a file without it looks exactly like before.
+    sut_attachments is the SUT's own attachment dict list, stored top-level
+    (not inside "sut", which is omitted before telemetry arrives); omitted
+    when None."""
     data: dict = {"schema_version": SCHEMA_VERSION, "name": name, "emitters": emitters}
     if sut is not None:
         data["sut"] = sut
@@ -64,6 +73,8 @@ def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, backg
         data["background"] = background
     if meta is not None:
         data["meta"] = meta
+    if sut_attachments is not None:
+        data["sut_attachments"] = sut_attachments
     return data
 
 
@@ -77,8 +88,8 @@ def validate_scenario_dict(data: object) -> list[str]:
         return ["scenario file is not a JSON object"]
 
     schema_version = data.get("schema_version")
-    if schema_version != SCHEMA_VERSION:
-        errors.append(f"unsupported schema_version: {schema_version!r} (this version of FlightCore understands {SCHEMA_VERSION})")
+    if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+        errors.append(f"unsupported schema_version: {schema_version!r} (this version of FlightCore understands {', '.join(map(str, SUPPORTED_SCHEMA_VERSIONS))})")
 
     if not isinstance(data.get("name"), str):
         errors.append("missing or non-string 'name'")
@@ -88,7 +99,7 @@ def validate_scenario_dict(data: object) -> list[str]:
         errors.append("missing or non-list 'emitters'")
         emitters = []
     for index, emitter in enumerate(emitters):
-        errors.extend(_validate_emitter(emitter, index))
+        errors.extend(_validate_emitter(emitter, index, schema_version))
 
     sut = data.get("sut")
     if sut is not None:
@@ -114,10 +125,37 @@ def validate_scenario_dict(data: object) -> list[str]:
     meta = data.get("meta")
     if meta is not None:
         errors.extend(_validate_meta(meta))
+
+    sut_attachments = data.get("sut_attachments")
+    if sut_attachments is not None:
+        if not isinstance(sut_attachments, list):
+            errors.append("'sut_attachments' must be a list")
+        else:
+            for index, item in enumerate(sut_attachments):
+                errors.extend(validate_attachment_dict(item, f"sut_attachments[{index}]"))
     return errors
 
 
-def _validate_emitter(emitter: object, index: int) -> list[str]:
+def emitter_attachment_dicts(emitter: dict) -> list[dict]:
+    """The attachment dicts for one validated scenario emitter entry: a
+    version 2 entry's own "attachments" list, or a version 1 entry's flat
+    radar/EOIR/RF/facing/sector fields converted with
+    fgcore.attachments.model.legacy_attachments (unknown preset names are
+    dropped, as the version 1 loader always did)."""
+    if "attachments" in emitter:
+        return list(emitter["attachments"])
+    rf_values = {name: emitter.get(name) for name in RF_FIELD_NAMES}
+    rf = rf_values if rf_values["transmit_power_dbm"] is not None else None
+    return [
+        attachment_to_dict(attachment)
+        for attachment in legacy_attachments(
+            emitter.get("radar_preset_id"), emitter.get("eoir_sensor_preset_id"),
+            emitter.get("facing_deg"), emitter.get("sector_width_deg"), rf,
+        )
+    ]
+
+
+def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[str]:
     prefix = f"emitters[{index}]"
     if not isinstance(emitter, dict):
         return [f"{prefix} is not a JSON object"]
@@ -132,7 +170,9 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
     # omnidirectional, same backward-compatible convention as every
     # other optional emitter field below) - present and numeric, or
     # simply absent, is all that's required.
-    for optional_numeric_field in ("facing_deg", "sector_width_deg"):
+    # Version 2 entries keep only facing_deg (the platform heading); the
+    # sector width lives inside each radar attachment.
+    for optional_numeric_field in (("facing_deg", "sector_width_deg") if schema_version == 1 else ("facing_deg",)):
         value = emitter.get(optional_numeric_field)
         if value is None:
             continue
@@ -143,33 +183,43 @@ def _validate_emitter(emitter: object, index: int) -> list[str]:
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
         elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
             errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
-    # transmit_power_dbm and friends: all-8-or-none (see docs/superpowers/
-    # specs/2026-11-11-dbm-radar-link-budget-design.md section 5.2 - a
-    # partially-filled set can't produce a real dBm number). Absent
-    # entirely is valid (today's existing behavior, pre-dating this
-    # feature); present, every one of the 8 must be numeric and present.
-    rf_field_names = (
-        "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "pulse_width_us",
-        "pri_us", "receiver_bandwidth_mhz", "noise_figure_db", "system_losses_db",
-    )
-    rf_values = {name: emitter.get(name) for name in rf_field_names}
-    rf_present_count = sum(1 for v in rf_values.values() if v is not None)
-    if 0 < rf_present_count < len(rf_field_names):
-        errors.append(f"{prefix}: real-RF fields must all be present or all absent, not a partial set")
-    elif rf_present_count == len(rf_field_names):
-        for name, value in rf_values.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                errors.append(f"{prefix}: '{name}' must be numeric")
-        if isinstance(rf_values["frequency_mhz"], (int, float)) and not isinstance(rf_values["frequency_mhz"], bool) and rf_values["frequency_mhz"] <= 0:
-            errors.append(f"{prefix}: 'frequency_mhz' must be > 0")
-        if isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool) and rf_values["pulse_width_us"] <= 0:
-            errors.append(f"{prefix}: 'pulse_width_us' must be > 0")
-        if (
-            isinstance(rf_values["pri_us"], (int, float)) and not isinstance(rf_values["pri_us"], bool)
-            and isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool)
-            and rf_values["pri_us"] <= rf_values["pulse_width_us"]
-        ):
-            errors.append(f"{prefix}: 'pri_us' must be greater than 'pulse_width_us' (a pulse can't be longer than its own repetition interval)")
+    # An optional integer "save_id" records the marker's database id at save
+    # time, so the loader can re-point sensor targets at the reloaded ids.
+    save_id = emitter.get("save_id")
+    if save_id is not None and (isinstance(save_id, bool) or not isinstance(save_id, int)):
+        errors.append(f"{prefix}: 'save_id' must be an integer if present")
+    if schema_version == 2:
+        attachments = emitter.get("attachments")
+        if not isinstance(attachments, list):
+            errors.append(f"{prefix}: missing or non-list 'attachments'")
+        else:
+            for item_index, item in enumerate(attachments):
+                errors.extend(validate_attachment_dict(item, f"{prefix}.attachments[{item_index}]"))
+    else:
+        # transmit_power_dbm and friends: all-8-or-none (see docs/superpowers/
+        # specs/2026-11-11-dbm-radar-link-budget-design.md section 5.2 - a
+        # partially-filled set can't produce a real dBm number). Absent
+        # entirely is valid (today's existing behavior, pre-dating this
+        # feature); present, every one of the 8 must be numeric and present.
+        rf_field_names = RF_FIELD_NAMES
+        rf_values = {name: emitter.get(name) for name in rf_field_names}
+        rf_present_count = sum(1 for v in rf_values.values() if v is not None)
+        if 0 < rf_present_count < len(rf_field_names):
+            errors.append(f"{prefix}: real-RF fields must all be present or all absent, not a partial set")
+        elif rf_present_count == len(rf_field_names):
+            for name, value in rf_values.items():
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    errors.append(f"{prefix}: '{name}' must be numeric")
+            if isinstance(rf_values["frequency_mhz"], (int, float)) and not isinstance(rf_values["frequency_mhz"], bool) and rf_values["frequency_mhz"] <= 0:
+                errors.append(f"{prefix}: 'frequency_mhz' must be > 0")
+            if isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool) and rf_values["pulse_width_us"] <= 0:
+                errors.append(f"{prefix}: 'pulse_width_us' must be > 0")
+            if (
+                isinstance(rf_values["pri_us"], (int, float)) and not isinstance(rf_values["pri_us"], bool)
+                and isinstance(rf_values["pulse_width_us"], (int, float)) and not isinstance(rf_values["pulse_width_us"], bool)
+                and rf_values["pri_us"] <= rf_values["pulse_width_us"]
+            ):
+                errors.append(f"{prefix}: 'pri_us' must be greater than 'pulse_width_us' (a pulse can't be longer than its own repetition interval)")
     route = emitter.get("route")
     if route is not None:
         # Only an airborne emitter can actually fly a route/pattern live
