@@ -13,6 +13,10 @@ view and range limits) in front of it:
   (fgcore.los.rwr.check_rwr_detection for an airborne receiver; for a
   ground or sea receiver, terrain line of sight AND its sector AND the
   transmitter's intercept range - the same gate MainWindow used before).
+- radar_result / rwr_result: the same two checks with the radar's resolved
+  antenna - C1's sector path unchanged, or the gain pattern (fgcore.antennas),
+  evaluated per sweep for a scanning beam (spec docs/superpowers/specs/
+  2026-12-11-antenna-patterns-c2-design.md, section 2).
 - sensor_detects: field of view and range gates, then either terrain line
   of sight (geometry only) or fgcore.los.eoir.check_eoir_detection (EOIR).
 Every result carries a reason, shown as the results table's tooltip.
@@ -23,13 +27,16 @@ are relative to the nose (heading + value), elsewhere they are compass
 bearings. Plain Python, no Qt."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from fgcore.attachments.model import (
-    DETECT_EOIR, FOV_CONIC, POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType,
-    RadarSettings, SensorSettings, antenna_sector,
+    DETECT_EOIR, FOV_CONIC, MODEL_CSC2, MODEL_DIPOLE, MODEL_PHASED_ARRAY, MODEL_SECTOR, POINT_FIXED,
+    POINT_TARGETED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK, UNSTEERED_MODELS, AntennaSettings, Attachment,
+    AttachmentType, RadarSettings, SensorSettings, antenna_sector, sector_antenna,
 )
+from fgcore.antennas.patterns import MAIN_LOBE_DB, beamwidths_deg, gain_dbi, peak_gain_dbi
+from fgcore.antennas.scan import SweepTracker, beam_azimuth
 from fgcore.los.detection import (
     compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant,
     receiver_noise_floor_dbm, required_snr_for_pd, wavelength_m,
@@ -84,23 +91,37 @@ class AttachmentResult:
     (geometry-only sensor, or the attachment is off/unknown). A gate that
     blocks a radar or EOIR sensor gives a computed 0.0, the same "hard no"
     the old engine reported for an occluded reading. signal_dbm: received
-    power, only for a radar with real RF values that got past its gates."""
+    power, only for a radar with real RF values that got past its gates.
+    gain_rel_db / main_lobe: a pattern antenna's gain toward the target
+    relative to its peak, and whether that is within 3 dB (None for sensors
+    and sector antennas); painted_age_s: seconds since a scanning beam last
+    painted the target (None when not scanning)."""
     detected: bool
     pd: float | None
     signal_dbm: float | None
     reason: str
+    gain_rel_db: float | None = None
+    main_lobe: bool | None = None
+    painted_age_s: float | None = None
 
 
 @dataclass
 class AttachmentReadout:
     """One attachment's numbers for the results table: its own detection
     of the SUT (pd, signal, detected, reason) and, for a radar, whether
-    the SUT's RWR hears it (None for a sensor)."""
+    the SUT's RWR hears it (None for a sensor). gain_rel_db / main_lobe:
+    a pattern antenna's gain toward the target relative to its peak, and
+    whether that is within 3 dB (None for sensors and sector antennas);
+    painted_age_s: seconds since a scanning beam last painted the target
+    (None when not scanning)."""
     pd: float | None
     signal_dbm: float | None
     heard_by_sut: bool | None
     detected: bool
     reason: str
+    gain_rel_db: float | None = None
+    main_lobe: bool | None = None
+    painted_age_s: float | None = None
 
 
 @dataclass
@@ -166,13 +187,24 @@ def _radar_k(preset_id: str) -> float:
 
 def radar_detects(
     radar: Attachment, observer: EndState, target: EndState, target_rcs: RcsPreset, reading: AccessReading,
+    antenna: AntennaSettings | None = None, beam: "BeamGain | None" = None,
 ) -> AttachmentResult:
-    """Does this radar on the observer detect the target? Gates in order:
-    off (no result), unknown preset (no result), reading not visible
-    (terrain, 0.0), target outside facing/sector (0.0). Then the target's
-    RCS toward the observer (rcs_toward) feeds either the dBm link budget
-    (rf set) or the abstract model, at reading.slant_range_km. Detected =
-    Pd of at least 0.5."""
+    """Does this radar on the observer detect the target? antenna: the
+    radar's resolved antenna (None = its embedded antenna). Gates in
+    order: off (no result), unknown preset (no result), reading not
+    visible (terrain, 0.0). Then:
+    - a sector antenna (C1's path, numbers unchanged): target outside the
+      sector gives 0.0; otherwise the target's RCS toward the observer
+      (rcs_toward) feeds the dBm link budget with the RF antenna gain, or
+      the abstract model.
+    - a pattern antenna: beam is its gain toward the target (None = no
+      direction this tick, e.g. a track target that isn't known: "target
+      not found"). The dBm link budget uses beam.gain_dbi as the antenna
+      gain (it transmits and receives through the same antenna); the
+      abstract model, calibrated at the beam peak, takes the RCS times
+      10^(2 rel_db / 10). No sector gate. The result carries gain_rel_db
+      and main_lobe.
+    Detected = Pd of at least 0.5."""
     if not radar.enabled:
         return AttachmentResult(False, None, None, REASON_OFF)
     settings = radar.radar
@@ -181,44 +213,77 @@ def radar_detects(
         return AttachmentResult(False, None, None, REASON_UNKNOWN)
     if not reading.visible:
         return AttachmentResult(False, 0.0, None, REASON_TERRAIN)
-    sector = antenna_sector(settings.antenna)
-    if sector is not None:
-        facing = _nose_relative(sector[0], observer)
-        bearing = initial_bearing_deg(observer.lat, observer.lon, target.lat, target.lon)
-        if not bearing_within_sector(facing, sector[1], bearing):
-            return AttachmentResult(False, 0.0, None, REASON_SECTOR)
+    if antenna is None:
+        antenna = settings.antenna
+    if not is_pattern_antenna(antenna):
+        sector = antenna_sector(antenna)
+        if sector is not None:
+            facing = _nose_relative(sector[0], observer)
+            bearing = initial_bearing_deg(observer.lat, observer.lon, target.lat, target.lon)
+            if not bearing_within_sector(facing, sector[1], bearing):
+                return AttachmentResult(False, 0.0, None, REASON_SECTOR)
+        rcs_m2 = rcs_toward(target_rcs, target, observer)
+        signal_dbm = None
+        if settings.rf is not None:
+            rf = settings.rf
+            pd, signal_dbm = compute_detection_probability_from_rf(
+                reading.slant_range_km, rcs_m2, preset.pfa,
+                rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"],
+                rf["receiver_bandwidth_mhz"], rf["noise_figure_db"], rf["system_losses_db"],
+            )
+        else:
+            pd = compute_detection_probability(reading.slant_range_km, rcs_m2, _radar_k(settings.preset_id), preset.pfa)
+        detected = pd >= 0.5
+        return AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD)
+    if beam is None:
+        return AttachmentResult(False, None, None, REASON_NO_TARGET)
     rcs_m2 = rcs_toward(target_rcs, target, observer)
     signal_dbm = None
     if settings.rf is not None:
         rf = settings.rf
         pd, signal_dbm = compute_detection_probability_from_rf(
             reading.slant_range_km, rcs_m2, preset.pfa,
-            rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"],
+            rf["transmit_power_dbm"], beam.gain_dbi, rf["frequency_mhz"],
             rf["receiver_bandwidth_mhz"], rf["noise_figure_db"], rf["system_losses_db"],
         )
     else:
-        pd = compute_detection_probability(reading.slant_range_km, rcs_m2, _radar_k(settings.preset_id), preset.pfa)
+        pd = compute_detection_probability(
+            reading.slant_range_km, rcs_m2 * 10 ** (2.0 * beam.rel_db / 10.0), _radar_k(settings.preset_id), preset.pfa,
+        )
     detected = pd >= 0.5
-    return AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD)
+    return AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD,
+                            beam.rel_db, beam.main_lobe)
 
 
 def rwr_hears(
     receiver: EndState, transmitter: EndState, radar: Attachment, elevation_grid,
     ground_reading: AccessReading | None = None, receiver_sector: tuple[float, float] | None = None,
+    antenna: AntennaSettings | None = None, rel_db: float | None = None,
 ) -> bool:
     """Does the receiver's RWR hear this radiating radar on the
-    transmitter? Off or unknown radars are silent. An airborne receiver
-    (or any call without ground_reading) uses check_rwr_detection, the
-    antenna-array model, with the receiver's heading (0 if unknown, as
-    before). A ground or sea receiver uses the line-of-sight reading
-    MainWindow already has from its Az-El mask: visible AND the
-    transmitter inside receiver_sector (facing, width - None = all-round)
-    AND within the radar preset's intercept_range_km."""
+    transmitter? Off or unknown radars are silent. antenna: the radar's
+    resolved antenna (None = its embedded antenna). A pattern antenna
+    scales the preset's intercept range by 10^(rel_db / 20), rel_db being
+    its gain toward the receiver relative to peak (None = no direction
+    this tick: the floor, -floor_db, applies) - the one-way range scaling
+    of spec 2.4; a sector antenna leaves it unchanged. An airborne
+    receiver (or any call without ground_reading) then uses
+    check_rwr_detection, the antenna-array model, with the receiver's
+    heading (0 if unknown, as before) and that (scaled) preset. A ground
+    or sea receiver uses the line-of-sight reading MainWindow already has
+    from its Az-El mask: visible AND the transmitter inside
+    receiver_sector (facing, width - None = all-round) AND within the
+    (scaled) intercept range."""
     if not radar.enabled:
         return False
     preset = RADAR_PRESETS.get(radar.radar.preset_id)
     if preset is None:
         return False
+    if antenna is None:
+        antenna = radar.radar.antenna
+    if is_pattern_antenna(antenna):
+        effective_rel_db = rel_db if rel_db is not None else -antenna.floor_db
+        preset = replace(preset, intercept_range_km=preset.intercept_range_km * 10 ** (effective_rel_db / 20.0))
     if receiver.is_airborne or ground_reading is None:
         return check_rwr_detection(
             receiver.lat, receiver.lon, receiver.height_m, receiver.heading_deg or 0.0,
@@ -230,6 +295,227 @@ def rwr_hears(
         bearing = initial_bearing_deg(receiver.lat, receiver.lon, transmitter.lat, transmitter.lon)
         in_sector = bearing_within_sector(facing, width, bearing)
     return ground_reading.visible and in_sector and ground_reading.slant_range_km <= preset.intercept_range_km
+
+
+REASON_NOT_PAINTED = "not painted"
+
+
+@dataclass
+class BeamGain:
+    """An antenna's gain toward one direction and its peak gain, both dBi.
+    rel_db (gain - peak) is what scales an abstract radar's RCS and an
+    RWR's intercept range; main_lobe means within 3 dB of the peak."""
+    gain_dbi: float
+    peak_dbi: float
+
+    @property
+    def rel_db(self) -> float:
+        return self.gain_dbi - self.peak_dbi
+
+    @property
+    def main_lobe(self) -> bool:
+        return self.rel_db >= MAIN_LOBE_DB
+
+
+def is_pattern_antenna(antenna: AntennaSettings | None) -> bool:
+    """True for every antenna model except the legacy sector (and except
+    no antenna at all): those go through the gain pattern, the sector and
+    None go through C1's code path unchanged."""
+    return antenna is not None and antenna.model != MODEL_SECTOR
+
+
+def is_scanning(antenna: AntennaSettings | None) -> bool:
+    """True for a pattern antenna that rotates or sector-scans (and can be
+    steered at all - a dipole cannot), which is evaluated per sweep."""
+    return (
+        is_pattern_antenna(antenna) and antenna.scan in (SCAN_ROTATING, SCAN_SECTOR)
+        and antenna.model not in UNSTEERED_MODELS
+    )
+
+
+def antenna_frequency_mhz(radar: RadarSettings | None, antenna: AntennaSettings) -> float | None:
+    """The frequency an antenna is evaluated at (plan ruling 11): the
+    radar's RF frequency when it has real RF values, else the antenna's
+    own frequency_mhz (None when it has none)."""
+    if radar is not None and radar.rf is not None:
+        return radar.rf["frequency_mhz"]
+    return antenna.frequency_mhz
+
+
+def _frame_heading(observer: EndState) -> float:
+    """The heading that turns antenna-frame azimuths into compass
+    bearings: an aircraft's known heading, else 0 (ground and sea
+    antennas are already in compass bearings)."""
+    if observer.is_airborne and observer.heading_deg is not None:
+        return observer.heading_deg
+    return 0.0
+
+
+def boresight_elevation(antenna: AntennaSettings) -> float:
+    """The beam's elevation: csc2_el_min_deg for a cosecant-squared fan
+    beam (its pattern starts there), 0 for a dipole (its pattern reads the
+    target's absolute elevation), el_deg for everything else (plan ruling 5)."""
+    if antenna.model == MODEL_CSC2:
+        return antenna.csc2_el_min_deg
+    if antenna.model == MODEL_DIPOLE:
+        return 0.0
+    return antenna.el_deg
+
+
+def antenna_boresight(
+    antenna: AntennaSettings, observer: EndState, now_s: float, track_az_el: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """Where a pattern antenna's beam points - for a phased array, where
+    its face points - as (compass azimuth, elevation) in degrees. Dipole:
+    (0, 0). Track (any model but a phased array): the track target's
+    azimuth and elevation (csc2 keeps its own elevation), or None when the
+    target isn't known this tick. Everything else: beam_azimuth (fixed
+    az_deg, a rotating or sector-scanning position at now_s, or a phased
+    array's fixed face for track) turned into a compass bearing on an
+    aircraft, at boresight_elevation."""
+    if antenna.model == MODEL_DIPOLE:
+        return 0.0, 0.0
+    elevation = boresight_elevation(antenna)
+    if antenna.scan == SCAN_TRACK and antenna.model != MODEL_PHASED_ARRAY:
+        if track_az_el is None:
+            return None
+        return track_az_el[0], (elevation if antenna.model == MODEL_CSC2 else track_az_el[1])
+    return _nose_relative(beam_azimuth(antenna, now_s), observer), elevation
+
+
+def _steering(
+    antenna: AntennaSettings, face: tuple[float, float], track_az_el: tuple[float, float] | None,
+) -> tuple[float, float]:
+    """A tracking phased array's electronic steering (plan ruling 3): the
+    track target's azimuth and elevation offsets from the face normal,
+    each clamped to +-steer_limit_deg. (0, 0) for every other antenna and
+    for a tracking array whose target isn't known this tick."""
+    if antenna.model != MODEL_PHASED_ARRAY or antenna.scan != SCAN_TRACK or track_az_el is None:
+        return 0.0, 0.0
+    limit = antenna.steer_limit_deg
+    d_az = ((track_az_el[0] - face[0] + 180.0) % 360.0) - 180.0
+    d_el = track_az_el[1] - face[1]
+    return max(-limit, min(limit, d_az)), max(-limit, min(limit, d_el))
+
+
+def beam_gain(
+    antenna: AntennaSettings, frequency_mhz: float | None, boresight: tuple[float, float],
+    target_az: float, target_el: float, track_az_el: tuple[float, float] | None = None,
+) -> BeamGain:
+    """The antenna's gain toward (target_az, target_el) with its beam (or
+    face) at boresight, plus its peak, via fgcore.antennas.patterns. A
+    tracking phased array is steered toward track_az_el first."""
+    steer_az, steer_el = _steering(antenna, boresight, track_az_el)
+    return BeamGain(
+        gain_dbi(antenna, boresight[0], boresight[1], target_az, target_el, frequency_mhz, steer_az, steer_el),
+        peak_gain_dbi(antenna, frequency_mhz),
+    )
+
+
+def beam_direction(
+    antenna: AntennaSettings, observer: EndState, now_s: float, track_az_el: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """Where the main beam actually points, for the map's wedge and sweep
+    line: the boresight, plus the clamped electronic steering for a
+    tracking phased array. None when a track target isn't known."""
+    boresight = antenna_boresight(antenna, observer, now_s, track_az_el)
+    if boresight is None:
+        return None
+    steer_az, steer_el = _steering(antenna, boresight, track_az_el)
+    return (boresight[0] + steer_az) % 360.0, boresight[1] + steer_el
+
+
+def scan_coverage(antenna: AntennaSettings, observer: EndState) -> tuple[float, float] | None:
+    """The area a scanning antenna covers over a full scan, as (centre
+    compass azimuth, half width): a rotating beam the full circle
+    (0, 180), a sector scan its centre and half its width. None for an
+    antenna that doesn't scan."""
+    if not is_scanning(antenna):
+        return None
+    if antenna.scan == SCAN_ROTATING:
+        return 0.0, 180.0
+    return _nose_relative(antenna.az_deg, observer), antenna.scan_width_deg / 2.0
+
+
+def radar_result(
+    radar: Attachment, antenna: AntennaSettings | None, observer: EndState, target: EndState, target_key,
+    target_rcs: RcsPreset, reading: AccessReading, now_s: float, track_az_el: tuple[float, float] | None,
+    tracker: SweepTracker,
+) -> AttachmentResult:
+    """One radar's detection of one target with its resolved antenna,
+    the single call MainWindow's tick makes. antenna None (a dangling
+    link, plan ruling 9) is treated as an all-round sector. A sector
+    antenna, a radar that is off, and an unknown preset go straight to
+    radar_detects (C1's path and reasons). A scanning pattern antenna is
+    evaluated per sweep: tracker.update (key ("det", radar.id,
+    target_key)) asks whether the beam swept past the target since the
+    last tick; on a paint the detection is computed with the beam's
+    azimuth on the target at its own elevation and held; the held result
+    is returned with painted_age_s, until 2T + 2 s pass without a paint,
+    which gives Pd 0 with "not painted". Fixed and track antennas are
+    evaluated on every tick at their current boresight."""
+    if antenna is None:
+        antenna = sector_antenna(None, None)
+    if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
+        return radar_detects(radar, observer, target, target_rcs, reading, antenna)
+    frequency = antenna_frequency_mhz(radar.radar, antenna)
+    target_az, target_el, _range_km = target_az_el_range(observer, target)
+    if is_scanning(antenna):
+        half_bw = beamwidths_deg(antenna, frequency)[0] / 2.0
+
+        def on_paint() -> AttachmentResult:
+            boresight = (target_az, boresight_elevation(antenna))
+            beam = beam_gain(antenna, frequency, boresight, target_az, target_el)
+            return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam)
+
+        held, age = tracker.update(
+            ("det", radar.id, target_key), antenna, now_s, half_bw,
+            (target_az - _frame_heading(observer)) % 360.0, 2.0 * antenna.scan_period_s + 2.0, on_paint,
+        )
+        if held is None:
+            return AttachmentResult(False, 0.0, None, REASON_NOT_PAINTED)
+        return replace(held, painted_age_s=age)
+    boresight = antenna_boresight(antenna, observer, now_s, track_az_el)
+    beam = None if boresight is None else beam_gain(antenna, frequency, boresight, target_az, target_el, track_az_el)
+    return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam)
+
+
+def rwr_result(
+    receiver: EndState, transmitter: EndState, radar: Attachment, antenna: AntennaSettings | None,
+    elevation_grid, now_s: float, track_az_el: tuple[float, float] | None, tracker: SweepTracker, receiver_key,
+    ground_reading: AccessReading | None = None, receiver_sector: tuple[float, float] | None = None,
+) -> bool:
+    """Does the receiver's RWR hear this radar, with the radar's resolved
+    antenna (spec 2.4)? A sector antenna (or None, plan ruling 9) and a
+    radar that is off go to rwr_hears unchanged. A pattern antenna scales
+    the intercept range by its gain toward the receiver relative to peak,
+    at the beam's current position. A scanning antenna also asks
+    tracker.update (key ("rwr", radar.id, receiver_key), hold T + 1 s)
+    whether the beam swept past the receiver; while that paint is held
+    the gain at the paint (azimuth on the receiver, the beam's own
+    elevation - plan ruling 7) applies when it is higher."""
+    if antenna is None:
+        antenna = sector_antenna(None, None)
+    if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
+        return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna)
+    frequency = antenna_frequency_mhz(radar.radar, antenna)
+    receiver_az, receiver_el, _range_km = target_az_el_range(transmitter, receiver)
+    boresight = antenna_boresight(antenna, transmitter, now_s, track_az_el)
+    rel_db = None
+    if boresight is not None:
+        rel_db = beam_gain(antenna, frequency, boresight, receiver_az, receiver_el, track_az_el).rel_db
+    if is_scanning(antenna):
+        half_bw = beamwidths_deg(antenna, frequency)[0] / 2.0
+        held, _age = tracker.update(
+            ("rwr", radar.id, receiver_key), antenna, now_s, half_bw,
+            (receiver_az - _frame_heading(transmitter)) % 360.0, antenna.scan_period_s + 1.0,
+            lambda: beam_gain(
+                antenna, frequency, (receiver_az, boresight_elevation(antenna)), receiver_az, receiver_el,
+            ).rel_db,
+        )
+        if held is not None:
+            rel_db = held if rel_db is None else max(rel_db, held)
+    return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna, rel_db)
 
 
 def sensor_boresight(
@@ -322,7 +608,17 @@ def sensor_detects(
     )
 
 
-def range_at_pd(radar: RadarSettings, rcs_m2: float, pd: float) -> float:
+def _rf_with_antenna(radar: RadarSettings, antenna: AntennaSettings | None) -> dict | None:
+    """The radar's RF values for the Performance figures: unchanged for a
+    sector antenna (or none), else a copy whose antenna_gain_dbi is the
+    pattern antenna's peak gain at the radar's frequency (the beam on the
+    target, spec 3.2)."""
+    if radar.rf is None or not is_pattern_antenna(antenna):
+        return radar.rf
+    return dict(radar.rf, antenna_gain_dbi=peak_gain_dbi(antenna, radar.rf["frequency_mhz"]))
+
+
+def range_at_pd(radar: RadarSettings, rcs_m2: float, pd: float, antenna: AntennaSettings | None = None) -> float:
     """The range (km) at which this radar reaches detection probability pd
     against a target of rcs_m2, solved in closed form from the same
     equations the detection uses. Required SNR = ln(Pfa)/ln(Pd) - 1
@@ -330,13 +626,16 @@ def range_at_pd(radar: RadarSettings, rcs_m2: float, pd: float) -> float:
     R = (K*sigma/SNR)^(1/4). Real RF: the radar equation in dB,
     Pr = A - 40*log10(R) with A = Pt + 2G + 20*log10(lambda) +
     10*log10(sigma) - 30*log10(4*pi) - L, must equal the noise floor Pn
-    plus 10*log10(SNR), so R = 10^((A - Pn - 10*log10(SNR)) / 40)."""
+    plus 10*log10(SNR), so R = 10^((A - Pn - 10*log10(SNR)) / 40). antenna: the
+    radar's resolved antenna (None = its embedded antenna); a pattern
+    antenna's peak gain replaces the RF antenna gain (_rf_with_antenna)."""
+    antenna = antenna if antenna is not None else radar.antenna
+    rf = _rf_with_antenna(radar, antenna)
     preset = RADAR_PRESETS[radar.preset_id]
     snr_required = required_snr_for_pd(pd, preset.pfa)
-    if radar.rf is None:
+    if rf is None:
         range_m = (_radar_k(radar.preset_id) * rcs_m2 / snr_required) ** 0.25
         return range_m / 1000.0
-    rf = radar.rf
     a_db = (
         rf["transmit_power_dbm"] + 2 * rf["antenna_gain_dbi"] + 20 * math.log10(wavelength_m(rf["frequency_mhz"]))
         + 10 * math.log10(rcs_m2) - 30 * math.log10(4 * math.pi) - rf["system_losses_db"]
@@ -346,19 +645,22 @@ def range_at_pd(radar: RadarSettings, rcs_m2: float, pd: float) -> float:
     return range_m / 1000.0
 
 
-def pd_at_range(radar: RadarSettings, rcs_m2: float, range_km: float) -> float:
+def pd_at_range(radar: RadarSettings, rcs_m2: float, range_km: float, antenna: AntennaSettings | None = None) -> float:
     """This radar's detection probability against a target of rcs_m2 at
     range_km, from the same two models radar_detects uses: the dBm link
     budget when rf is set, else the preset's abstract reference-range
     model. No gates (terrain, sector): it is the curve the Performance
     page plots. An unknown preset id or a target with no radar cross
     section (rcs_m2 <= 0) can never be detected, so both give 0.0 instead
-    of raising."""
+    of raising. antenna: the radar's resolved antenna (None = its embedded
+    antenna); a pattern antenna's peak gain replaces the RF antenna gain
+    (_rf_with_antenna)."""
+    antenna = antenna if antenna is not None else radar.antenna
+    rf = _rf_with_antenna(radar, antenna)
     preset = RADAR_PRESETS.get(radar.preset_id)
     if preset is None or rcs_m2 <= 0.0:
         return 0.0
-    if radar.rf is not None:
-        rf = radar.rf
+    if rf is not None:
         pd, _signal_dbm = compute_detection_probability_from_rf(
             range_km, rcs_m2, preset.pfa, rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"],
             rf["receiver_bandwidth_mhz"], rf["noise_figure_db"], rf["system_losses_db"],
@@ -439,20 +741,38 @@ def combine_platform(attachments: list[Attachment], readouts: dict[int, Attachme
 
 def fov_wedge(
     attachment: Attachment, observer: EndState, now_s: float, ref_az_el: tuple[float, float] | None,
+    antenna: AntennaSettings | None = None,
 ) -> tuple[float, float] | None:
     """The 2D map wedge for an attachment as (centre compass azimuth,
     half width) in degrees, or None when there is nothing narrower than
-    all-round to draw: a radar without facing/sector or with a 360°
-    sector; a sensor with a 180° cone or an unknown boresight. A
-    rectangular sensor's wedge uses its horizontal half angle. An antenna
-    attachment has no wedge of its own."""
+    all-round to draw. Antenna attachments draw nothing themselves (their
+    radars do). A radar's antenna (None = its embedded antenna): a sector
+    narrower than 360 draws its sector, as in C1; a pattern antenna draws
+    half its azimuth -3 dB beamwidth either side of where the beam points
+    now (beam_direction; ref_az_el is its track target's direction),
+    nothing when that beamwidth is all-round or the direction is unknown,
+    and nothing when its values can't be evaluated (a physical size with
+    no frequency). A sensor: its boresight and half angle, nothing for a
+    180 degree cone or an unknown boresight; a rectangular sensor uses
+    its horizontal half angle."""
     if attachment.type is AttachmentType.ANTENNA:
         return None
     if attachment.type is AttachmentType.RADAR:
-        sector = antenna_sector(attachment.radar.antenna)
-        if sector is None or sector[1] >= 360.0:
+        settings = attachment.radar
+        antenna = antenna if antenna is not None else settings.antenna
+        if not is_pattern_antenna(antenna):
+            sector = antenna_sector(antenna)
+            if sector is None or sector[1] >= 360.0:
+                return None
+            return _nose_relative(sector[0], observer), sector[1] / 2.0
+        try:
+            direction = beam_direction(antenna, observer, now_s, ref_az_el)
+            half = beamwidths_deg(antenna, antenna_frequency_mhz(settings, antenna))[0] / 2.0
+        except (ValueError, OverflowError, ZeroDivisionError):
             return None
-        return _nose_relative(sector[0], observer), sector[1] / 2.0
+        if direction is None or half >= 180.0:
+            return None
+        return direction[0], half
     settings = attachment.sensor
     boresight = sensor_boresight(attachment, observer, now_s, ref_az_el)
     if boresight is None:
