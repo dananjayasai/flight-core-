@@ -28,9 +28,11 @@ from fgcore.mapping.models import MarkerKind
 # emitter_attachment_dicts. Version 3 (C2) keeps version 2's layout; a
 # radar's dict carries `antenna` or `antenna_link` instead of
 # `facing_deg`/`sector_width_deg`. Older radar dicts convert to a sector
-# antenna in `attachment_from_dict`.
-SCHEMA_VERSION = 3
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
+# antenna in `attachment_from_dict`. Version 4 (C3a) adds Transmitter and
+# Receiver attachments; a receiver's `link_from` owner is `"sut"` or
+# `"marker:<save_id>"`.
+SCHEMA_VERSION = 4
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only

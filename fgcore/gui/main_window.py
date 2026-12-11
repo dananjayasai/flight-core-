@@ -125,8 +125,10 @@ from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_know
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
     antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment,
-    antenna_sector, legacy_attachments, next_attachment_name, resolve_antenna, target_marker_id,
+    MODEL_SECTOR, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
+    resolve_antenna, target_marker_id,
 )
+from fgcore.comms.links import owner_ref
 from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
@@ -235,6 +237,11 @@ def _dir_has_content(path: Path) -> bool:
     return path.is_dir() and next(path.iterdir(), None) is not None
 
 
+# Attachment types whose names other attachments refer to (an Antenna by
+# antenna_link, a Transmitter by link_from, a Receiver by relay_of): their
+# names are unique per owner and type, and renaming one re-points every
+# reference to it (C2 spec 1.3, C3 spec 1.4).
+_REFERENCED_TYPES = (AttachmentType.ANTENNA, AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)
 _AUTOPILOT_POLL_INTERVAL_MS = 1000
 # Safe to run faster than 1Hz for two reasons: (1) _on_airborne_emitter_tick
 # evaluates a route/pattern's exact position directly from elapsed time
@@ -4551,22 +4558,26 @@ class MainWindow(QMainWindow):
         marker = self._marker_by_id(owner_marker_id)
         return marker is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE
 
-    def _antenna_name_taken(self, owner_marker_id: int | None, name: str, exclude_id: int | None) -> bool:
-        """True when the owner already has an Antenna called name, other
-        than the attachment exclude_id (the one being renamed). Antenna
-        names are unique per owner (spec 1.3), because radars link to an
-        antenna by name."""
+    def _name_taken(
+        self, owner_marker_id: int | None, name: str, exclude_id: int | None,
+        kind: AttachmentType = AttachmentType.ANTENNA,
+    ) -> bool:
+        """True when the owner already has an attachment of type kind
+        called name, other than the attachment exclude_id (the one being
+        renamed). Antenna, Transmitter and Receiver names are unique per
+        owner and type (C2 spec 1.3, C3 plan ruling 6), because
+        antenna_link, link_from and relay_of name them."""
         return any(
-            a.type is AttachmentType.ANTENNA and a.name == name and a.id != exclude_id
+            a.type is kind and a.name == name and a.id != exclude_id
             for a in self._attachments_by_owner.get(owner_marker_id, [])
         )
 
     def _antenna_users(self, antenna_attachment: Attachment) -> list[Attachment]:
-        """The radars on the antenna's owner whose antenna_link names it,
-        in list order."""
+        """The radars, transmitters and receivers on the antenna's owner
+        whose antenna_link names it, in list order."""
         return [
             a for a in self._attachments_by_owner.get(antenna_attachment.owner_marker_id, [])
-            if a.type is AttachmentType.RADAR and a.radar.antenna_link == antenna_attachment.name
+            if (holder := antenna_settings_holder(a)) is not None and holder.antenna_link == antenna_attachment.name
         ]
 
     def _fit_attachment_to_owner(self, attachment: Attachment, owner_marker_id: int | None) -> Attachment:
@@ -4626,13 +4637,37 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _antennas_in(attachment: Attachment) -> list[AntennaSettings]:
         """The antenna settings an attachment carries: an Antenna's own
-        settings, or a radar's embedded antenna. Empty for a linked radar
-        (its antenna lives in the Antenna attachment) and for sensors."""
+        settings, or the embedded antenna of a radar, transmitter or
+        receiver. Empty for a linked one (its antenna lives in the Antenna
+        attachment) and for sensors."""
         if attachment.type is AttachmentType.ANTENNA:
             return [attachment.antenna]
-        if attachment.type is AttachmentType.RADAR and attachment.radar.antenna is not None:
-            return [attachment.radar.antenna]
+        holder = antenna_settings_holder(attachment)
+        if holder is not None and holder.antenna is not None:
+            return [holder.antenna]
         return []
+
+    @staticmethod
+    def _with_antenna(attachment: Attachment, antenna: AntennaSettings | None, antenna_link: str | None) -> Attachment:
+        """A copy of a radar, transmitter or receiver whose settings hold
+        antenna and antenna_link instead (exactly one of them set). The
+        settings field is named after the type's value ("radar",
+        "transmitter", "receiver")."""
+        holder = antenna_settings_holder(attachment)
+        return replace(attachment, **{attachment.type.value: replace(holder, antenna=antenna, antenna_link=antenna_link)})
+
+    @staticmethod
+    def _embeddable_antenna(attachment: Attachment, source: AntennaSettings | None) -> AntennaSettings:
+        """The antenna a linked radar, transmitter or receiver embeds in
+        place of its link: a copy of source (the antenna the link resolved
+        to) or, with no source, the type's default - default_antenna() for
+        a radar, comm_antenna() (isotropic) for a transmitter or receiver.
+        A transmitter or receiver never embeds a legacy sector antenna,
+        which has no gain of its own: comm_antenna() replaces it."""
+        is_radar = attachment.type is AttachmentType.RADAR
+        if source is not None and (is_radar or source.model != MODEL_SECTOR):
+            return copy.deepcopy(source)
+        return default_antenna() if is_radar else comm_antenna()
 
     @staticmethod
     def _aim_sut_antenna_at_first_platform(antenna: AntennaSettings, platform_ids: list[int]) -> None:
@@ -4650,21 +4685,22 @@ class MainWindow(QMainWindow):
     def _settle_antenna_link(
         self, attachment: Attachment, owner_marker_id: int | None, source_antenna: AntennaSettings | None = None,
     ) -> str | None:
-        """Spec 1.3 / plan ruling 15: a radar linked to an antenna name its
-        new owner has no Antenna of gets an embedded antenna instead - a
-        copy of source_antenna (the antenna a clipboard copy resolved to)
-        when given, else default_antenna(). Changes attachment in place and
+        """C2 spec 1.3 / plan ruling 15, C3 ruling 3: a radar, transmitter
+        or receiver linked to an antenna name its new owner has no Antenna
+        of gets an embedded antenna instead (_embeddable_antenna: a copy of
+        source_antenna, the antenna a clipboard copy resolved to, when
+        given, else the type's default). Changes attachment in place and
         returns the status-bar note describing the substitution, or None
-        when nothing changed (not a linked radar, or the owner has that
+        when nothing changed (no antenna link, or the owner has that
         antenna)."""
-        radar = attachment.radar
-        if radar is None or radar.antenna_link is None:
+        holder = antenna_settings_holder(attachment)
+        if holder is None or holder.antenna_link is None:
             return None
-        if self._antenna_name_taken(owner_marker_id, radar.antenna_link, None):
+        if self._name_taken(owner_marker_id, holder.antenna_link, None):
             return None
-        missing = radar.antenna_link
-        radar.antenna = copy.deepcopy(source_antenna) if source_antenna is not None else default_antenna()
-        radar.antenna_link = None
+        missing = holder.antenna_link
+        holder.antenna = self._embeddable_antenna(attachment, source_antenna)
+        holder.antenna_link = None
         what = f"a copy of antenna '{missing}'" if source_antenna is not None else "the default antenna"
         return f"{self._owner_label(owner_marker_id)} has no antenna '{missing}', so '{attachment.name}' got {what}."
 
@@ -4698,10 +4734,12 @@ class MainWindow(QMainWindow):
         if attachment is None:
             return
         self._attachment_clipboard = attachment_to_dict(attachment)
-        # A linked radar also carries a copy of the antenna it resolves to
-        # now, so a paste onto an owner without that antenna can embed it.
+        # A linked radar, transmitter or receiver also carries a copy of the
+        # antenna it resolves to now, so a paste onto an owner without that
+        # antenna can embed it.
         self._attachment_clipboard_antenna = None
-        if attachment.type is AttachmentType.RADAR and attachment.radar.antenna_link is not None:
+        holder = antenna_settings_holder(attachment)
+        if holder is not None and holder.antenna_link is not None:
             source = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
             if source is not None:
                 self._attachment_clipboard_antenna = antenna_to_dict(source)
@@ -4722,17 +4760,17 @@ class MainWindow(QMainWindow):
         )
 
     def _library_copy(self, attachment: Attachment) -> Attachment:
-        """What Save to Library writes (plan ruling 16): the attachment
-        itself, except that a linked radar is written with its antenna
-        embedded - the antenna it resolves to, or the default antenna when
-        the link dangles - so the file never depends on an antenna that
-        isn't in it. The stored attachment is not changed."""
-        radar = attachment.radar
-        if radar is None or radar.antenna_link is None:
+        """What Save to Library writes (C2 plan ruling 16): the attachment
+        itself, except that a linked radar, transmitter or receiver is
+        written with its antenna embedded (_embeddable_antenna of the
+        antenna it resolves to, or the type's default when the link
+        dangles), so the file never depends on an antenna that isn't in
+        it. The stored attachment is not changed."""
+        holder = antenna_settings_holder(attachment)
+        if holder is None or holder.antenna_link is None:
             return attachment
         resolved = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
-        embedded = copy.deepcopy(resolved) if resolved is not None else default_antenna()
-        return replace(attachment, radar=replace(radar, antenna=embedded, antenna_link=None))
+        return self._with_antenna(attachment, self._embeddable_antenna(attachment, resolved), None)
 
     def _save_attachment_to_library(self, attachment_id: int) -> None:
         """Save to Library...: a save dialog opened in the attachment
@@ -4789,36 +4827,56 @@ class MainWindow(QMainWindow):
 
     def _apply_attachment(self, attachment: Attachment) -> bool:
         """A Properties window's Apply, an Object Browser toggle or a
-        rename. An Antenna whose new name is already used by another
-        antenna on the same owner is refused: a warning says so and
-        nothing is stored (returns False). Renaming an Antenna also
-        re-points every radar on the owner whose antenna_link named the
-        old name; the antenna and those radars are written in one database
-        transaction (spec 1.3). Returns True when stored."""
-        if attachment.type is AttachmentType.ANTENNA:
-            old = self._attachment_by_id(attachment.id)
-            renamed = old is None or old.name != attachment.name
-            # Only a rename is checked, so a hand-edited file's duplicate
-            # names (ruling 17) can still be toggled or edited.
-            if renamed and self._antenna_name_taken(attachment.owner_marker_id, attachment.name, attachment.id):
-                QMessageBox.warning(
-                    self, "Name in use",
-                    f'{self._owner_label(attachment.owner_marker_id)} already has an antenna named '
-                    f'"{attachment.name}". Choose another name.',
-                )
-                return False
-            changed = [attachment]
-            if old is not None and renamed:
-                changed += [
-                    replace(radar, radar=replace(radar.radar, antenna_link=attachment.name))
-                    for radar in self._antenna_users(old)
-                ]
-            self._marker_store.update_attachments(changed)
-        else:
-            self._marker_store.update_attachment(attachment)
+        rename. An Antenna, Transmitter or Receiver whose new name is
+        already used by another of the same type on the same owner is
+        refused: a warning says so and nothing is stored (returns False).
+        Renaming one also re-points everything that names it
+        (_renamed_references); the attachment and those references are
+        written in one database transaction (C2 spec 1.3, C3 spec 1.4).
+        Returns True when stored."""
+        old = self._attachment_by_id(attachment.id)
+        renamed = old is None or old.name != attachment.name
+        # Only a rename is checked, so a hand-edited file's duplicate
+        # names (C2 ruling 17) can still be toggled or edited.
+        if (attachment.type in _REFERENCED_TYPES and renamed
+                and self._name_taken(attachment.owner_marker_id, attachment.name, attachment.id, attachment.type)):
+            QMessageBox.warning(
+                self, "Name in use",
+                f'{self._owner_label(attachment.owner_marker_id)} already has a '
+                f'{attachment.type.display_name.lower()} named "{attachment.name}". Choose another name.',
+            )
+            return False
+        changed = [attachment]
+        if old is not None and renamed:
+            changed += self._renamed_references(old, attachment.name)
+        self._marker_store.update_attachments(changed)
         self._reload_attachments()
         self._set_scenario_modified(True)
         return True
+
+    def _renamed_references(self, old: Attachment, new_name: str) -> list[Attachment]:
+        """Copies of every attachment that names old, re-pointed at
+        new_name: for an Antenna, the radars, transmitters and receivers
+        on its owner linked to it (antenna_link); for a Transmitter, every
+        Receiver on any owner whose link_from names it; for a Receiver,
+        every Transmitter on its owner relaying it (relay_of). Empty for
+        any other type."""
+        if old.type is AttachmentType.ANTENNA:
+            return [self._with_antenna(user, None, new_name) for user in self._antenna_users(old)]
+        if old.type is AttachmentType.TRANSMITTER:
+            reference = {"owner": owner_ref(old.owner_marker_id), "name": old.name}
+            return [
+                replace(a, receiver=replace(a.receiver, link_from={"owner": reference["owner"], "name": new_name}))
+                for attachments in self._attachments_by_owner.values() for a in attachments
+                if a.type is AttachmentType.RECEIVER and a.receiver.link_from == reference
+            ]
+        if old.type is AttachmentType.RECEIVER:
+            return [
+                replace(a, transmitter=replace(a.transmitter, relay_of=new_name))
+                for a in self._attachments_by_owner.get(old.owner_marker_id, [])
+                if a.type is AttachmentType.TRANSMITTER and a.transmitter.relay_of == old.name
+            ]
+        return []
 
     def _toggle_attachment(self, attachment_id: int) -> None:
         """Radiating / Active on or off from the Object Browser."""
@@ -4837,8 +4895,10 @@ class MainWindow(QMainWindow):
 
     def _remove_attachment(self, attachment_id: int) -> None:
         """Delete, after confirmation; closes its Properties window.
-        Deleting an Antenna that radars link to says how many, and those
-        radars get an embedded copy of it first (spec 1.3)."""
+        Deleting an Antenna that radars, transmitters or receivers link to
+        says how many, and those get an embedded copy of it first (spec
+        1.3). Deleting a Transmitter or Receiver leaves references to it
+        dangling (C3 spec 1.4)."""
         attachment = self._attachment_by_id(attachment_id)
         if attachment is None:
             return
@@ -4847,17 +4907,19 @@ class MainWindow(QMainWindow):
                 f"{self._owner_label(attachment.owner_marker_id)}?")
         if users:
             count = len(users)
-            text += (f"\n\n{count} radar{'s' if count != 1 else ''} use{'s' if count == 1 else ''} this antenna. "
+            noun = "radar" if all(a.type is AttachmentType.RADAR for a in users) else "attachment"
+            text += (f"\n\n{count} {noun}{'s' if count != 1 else ''} use{'s' if count == 1 else ''} this antenna. "
                      f"Their antennas will become embedded copies.")
         reply = QMessageBox.question(self, "Delete attachment", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if reply != QMessageBox.Yes:
             return
         if users:
-            # Each linked radar gets its own copy of the antenna, written in
-            # one transaction, before the antenna itself is deleted.
+            # Each linked radar, transmitter or receiver gets its own copy of
+            # the antenna (comm_antenna() instead of a legacy sector antenna
+            # for a transmitter or receiver), written in one transaction,
+            # before the antenna itself is deleted.
             self._marker_store.update_attachments([
-                replace(radar, radar=replace(radar.radar, antenna=copy.deepcopy(attachment.antenna), antenna_link=None))
-                for radar in users
+                self._with_antenna(user, self._embeddable_antenna(user, attachment.antenna), None) for user in users
             ])
         self._properties_windows.close(("attachment", attachment_id))
         self._marker_store.remove_attachment(attachment_id)
@@ -4897,8 +4959,9 @@ class MainWindow(QMainWindow):
         window = self._build_attachment_window_body(attachment)
         binding = window.attachment_binding
         binding.fetch = lambda: self._attachment_by_id(attachment.id)
-        if attachment.type is AttachmentType.ANTENNA:
-            binding.name_taken = lambda name: self._antenna_name_taken(attachment.owner_marker_id, name, attachment.id)
+        if attachment.type in _REFERENCED_TYPES:
+            binding.name_taken = lambda name: self._name_taken(
+                attachment.owner_marker_id, name, attachment.id, attachment.type)
         form = window.attachment_form
         if attachment.type is AttachmentType.RADAR and form.antenna_form is not None:
             form.open_antenna_requested.connect(
@@ -7829,7 +7892,9 @@ class MainWindow(QMainWindow):
         there is a platform, so its own fixed or spinning pointing is
         never reset. Antenna track targets (an Antenna's own, or a radar's
         embedded antenna) are remapped the same way, with
-        _aim_sut_antenna_at_first_platform for the SUT's. Writes only the
+        _aim_sut_antenna_at_first_platform for the SUT's. A receiver's
+        link_from owner is remapped the same way; an id the file didn't
+        contain becomes "marker:0". Writes only the
         attachments that changed."""
         platform_ids = [marker.id for marker in self._marker_store.load_all() if marker.kind.is_emitter]
         for attachment in self._marker_store.load_attachments():
@@ -7856,24 +7921,35 @@ class MainWindow(QMainWindow):
                     antenna.target_ref = TARGET_SUT
                 else:
                     self._aim_sut_antenna_at_first_platform(antenna, platform_ids)
+            # A receiver's link_from owner (spec 1.4, plan ruling 2):
+            # "marker:<saved id>" becomes the reloaded platform's id; an id
+            # the file didn't contain becomes "marker:0", which never
+            # resolves (database ids start at 1), so the receiver shows "no
+            # transmitter" instead of silently picking another one. "sut"
+            # is left alone. A new dict is assigned, so `before` keeps the
+            # old one to compare with.
+            link = attachment.receiver.link_from if attachment.type is AttachmentType.RECEIVER else None
+            old_id = target_marker_id(link["owner"]) if link is not None else None
+            if old_id is not None:
+                attachment.receiver.link_from = {**link, "owner": f"marker:{new_ids_by_save_id.get(old_id, 0)}"}
             if attachment_to_dict(attachment) != before:
                 self._marker_store.update_attachment(attachment)
 
     def _repair_dangling_links(self) -> None:
-        """After a scenario load (plan ruling 15): every radar whose
-        antenna_link names no Antenna on its owner gets the default antenna
-        embedded. The changed radars are written in one transaction, and
+        """After a scenario load (plan ruling 15): every radar, transmitter or receiver whose
+        antenna_link names no Antenna on its owner gets its type's default antenna
+        embedded. The changed attachments are written in one transaction, and
         the status bar names them. A file saved by FlightCore never has a
         dangling link; a hand-edited one can."""
         stored = self._marker_store.load_attachments()
         antennas = {(a.owner_marker_id, a.name) for a in stored if a.type is AttachmentType.ANTENNA}
         repaired = []
         for attachment in stored:
-            radar = attachment.radar
-            if radar is not None and radar.antenna_link is not None and (
-                attachment.owner_marker_id, radar.antenna_link
+            holder = antenna_settings_holder(attachment)
+            if holder is not None and holder.antenna_link is not None and (
+                attachment.owner_marker_id, holder.antenna_link
             ) not in antennas:
-                radar.antenna, radar.antenna_link = default_antenna(), None
+                holder.antenna, holder.antenna_link = self._embeddable_antenna(attachment, None), None
                 repaired.append(attachment)
         if repaired:
             self._marker_store.update_attachments(repaired)

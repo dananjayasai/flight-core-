@@ -111,7 +111,8 @@ class AttachmentBinding(EditBinding):
         # hand-edited duplicate name must stay editable (plan ruling 17).
         if (self.name_taken is not None and self._form.name() and self._form.name() != self._attachment.name
                 and self.name_taken(self._form.name())):
-            errors["name"] = "Another antenna on this platform already has this name."
+            errors["name"] = (f"Another {self._attachment.type.display_name.lower()} on this platform "
+                              f"already has this name.")
         return errors
 
     def show_errors(self, errors: dict[str, str]) -> None:
