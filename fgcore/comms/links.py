@@ -149,6 +149,7 @@ class _Evaluator:
         self.los_memo: dict = {}
         self.results: dict[int, LinkResult] = {}
         self.in_progress: set[int] = set()
+        self.invalid_ids: set[int] = set()
 
     # -- geometry and gains ---------------------------------------------------
 
@@ -270,14 +271,26 @@ class _Evaluator:
     def result_for(self, receiver: Attachment) -> LinkResult:
         """The receiver's LinkResult, computed once per tick (memoised).
         A receiver met again while its own chain is being followed is a
-        relay loop."""
+        relay loop. If the maths for this receiver raises ValueError,
+        OverflowError or ZeroDivisionError, the exception is caught here,
+        not in the caller, so the receiver that raised is the one marked
+        Down "invalid values" and added to invalid_ids, and it is memoised
+        that way. A downstream relay receiver that reaches this one through
+        its relay input then sees a Down input and reports "relay input
+        down", whatever order the receivers were evaluated in. The
+        in_progress entry is removed in the finally block either way, so
+        cycle detection is unaffected."""
         if receiver.id in self.results:
             return self.results[receiver.id]
         if receiver.id in self.in_progress:
             return LinkResult(STATUS_DOWN, REASON_RELAY_LOOP)
         self.in_progress.add(receiver.id)
         try:
-            result = self._compute(receiver)
+            try:
+                result = self._compute(receiver)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                result = LinkResult(STATUS_DOWN, REASON_INVALID)
+                self.invalid_ids.add(receiver.id)
         finally:
             self.in_progress.discard(receiver.id)
         self.results[receiver.id] = result
@@ -395,21 +408,17 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
     draws one line, for its own last hop, so a chain draws each hop
     exactly once, coloured by the status at that hop's receiver."""
     evaluator = _Evaluator(owners, attachments_by_owner, los, now_s)
-    invalid_ids: set[int] = set()
     for owner, attachments in attachments_by_owner.items():
         if owner not in owners:
             continue
         for attachment in attachments:
             if attachment.type is AttachmentType.RECEIVER and attachment.receiver.role == ROLE_COMM:
-                # Values the maths can't take (they passed validation but
-                # still overflow, or a log of zero) blank only this
-                # receiver, as MainWindow._evaluate_attachment does for a
+                # result_for does the per-receiver isolation: values the
+                # maths can't take (they passed validation but still
+                # overflow, or a log of zero) blank only the receiver that
+                # raised, as MainWindow._evaluate_attachment does for a
                 # radar; every other link is still computed.
-                try:
-                    evaluator.result_for(attachment)
-                except (ValueError, OverflowError, ZeroDivisionError):
-                    evaluator.results[attachment.id] = LinkResult(STATUS_DOWN, REASON_INVALID)
-                    invalid_ids.add(attachment.id)
+                evaluator.result_for(attachment)
     transmitters: dict[int, str] = {}
     for owner, attachments in attachments_by_owner.items():
         for attachment in attachments:
@@ -431,4 +440,4 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
                  not result.hops[-1].visible)
         for result in evaluator.results.values() if result.hops
     ]
-    return LinkTick(evaluator.results, transmitters, lines, invalid_ids)
+    return LinkTick(evaluator.results, transmitters, lines, evaluator.invalid_ids)
