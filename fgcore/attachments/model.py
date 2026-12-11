@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
+from fgcore.comms.modulation import MODULATIONS
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 
@@ -109,6 +110,43 @@ SCAN_ROTATING = "rotating"
 SCAN_SECTOR = "sector_scan"
 SCAN_TRACK = "track"
 SCAN_MODES = (SCAN_FIXED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK)
+
+# Transmitter and Receiver keywords (spec sections 1.2 and 1.3). C3b
+# adds the "jammer" and "esm" roles.
+ROLE_COMM = "comm"
+COMM_SIMPLE = "simple"
+COMM_COMPLEX = "complex"
+RELAY_BENT_PIPE = "bent_pipe"
+RELAY_REGENERATIVE = "regenerative"
+NOISE_NF = "nf"
+NOISE_TSYS = "tsys"
+BANDWIDTH_AUTO = "auto"
+BANDWIDTH_MANUAL = "manual"
+
+# (minimum, maximum), inclusive, of every numeric Transmitter and
+# Receiver field: transmitter_field_errors and receiver_field_errors
+# reject anything outside, and the Properties forms take their spin box
+# ranges from here, so a form, a scenario file and a library file face
+# the same limits.
+TRANSMITTER_FIELD_RANGES = {
+    "frequency_mhz": (1.0, 100000.0),
+    "eirp_dbm": (-50.0, 150.0),
+    "power_dbm": (-50.0, 120.0),
+    "line_loss_db": (0.0, 30.0),
+    "data_rate_kbps": (0.001, 10000000.0),
+    "coding_gain_db": (0.0, 15.0),
+}
+RECEIVER_FIELD_RANGES = {
+    "gt_dbk": (-60.0, 40.0),
+    "noise_figure_db": (0.0, 30.0),
+    "antenna_temp_k": (1.0, 10000.0),
+    "tsys_k": (1.0, 100000.0),
+    "line_loss_db": (0.0, 30.0),
+    "frequency_mhz": (1.0, 100000.0),
+    "bandwidth_mhz": (0.001, 20000.0),
+    "target_ber": (1e-12, 1e-2),
+    "marginal_below_db": (0.0, 20.0),
+}
 
 
 @dataclass
@@ -394,12 +432,15 @@ class AttachmentType(Enum):
     RADAR = "radar"
     SENSOR = "sensor"
     ANTENNA = "antenna"
+    TRANSMITTER = "transmitter"
+    RECEIVER = "receiver"
 
     @property
     def display_name(self) -> str:
         """The type's name in the GUI and the base of new names ("Radar 1")."""
         return {AttachmentType.RADAR: "Radar", AttachmentType.SENSOR: "Sensor",
-                AttachmentType.ANTENNA: "Antenna"}[self]
+                AttachmentType.ANTENNA: "Antenna", AttachmentType.TRANSMITTER: "Transmitter",
+                AttachmentType.RECEIVER: "Receiver"}[self]
 
 
 @dataclass
@@ -446,14 +487,82 @@ class SensorSettings:
     eoir_preset_id: str | None = None
 
 
+def comm_antenna() -> AntennaSettings:
+    """The embedded antenna a new Transmitter or Receiver carries: an
+    isotropic (0 dBi, every direction) antenna. Only the Complex model
+    reads it; Simple ignores it but keeps it, so switching models loses
+    nothing."""
+    return AntennaSettings(model=MODEL_ISOTROPIC)
+
+
+@dataclass
+class TransmitterSettings:
+    """A communication transmitter (spec section 1.2). role: "comm" (C3b
+    adds "jammer"). model: "simple" (eirp_dbm in every direction) or
+    "complex" (power_dbm - line_loss_db + the antenna's gain toward the
+    receiver). The signal is data_rate_kbps of modulation (a MODULATIONS
+    name) with coding_gain_db of forward error correction. relay_of: the
+    name of a RECEIVER on the same owner whose signal this transmitter
+    re-sends (None = an ordinary transmitter), in relay_mode
+    "bent_pipe" or "regenerative". Exactly one of antenna (embedded) and
+    antenna_link (the name of an ANTENNA on the same owner) is set, as
+    for a radar."""
+    role: str = "comm"
+    model: str = "simple"
+    frequency_mhz: float = 1000.0
+    eirp_dbm: float = 50.0
+    power_dbm: float = 40.0
+    line_loss_db: float = 1.0
+    data_rate_kbps: float = 1000.0
+    modulation: str = "QPSK"
+    coding_gain_db: float = 0.0
+    relay_of: str | None = None
+    relay_mode: str = "bent_pipe"
+    antenna: AntennaSettings | None = field(default_factory=comm_antenna)
+    antenna_link: str | None = None
+
+
+@dataclass
+class ReceiverSettings:
+    """A communication receiver (spec section 1.3). role: "comm" (C3b
+    adds "esm"). model: "simple" (gt_dbk) or "complex" (the antenna's
+    gain toward the transmitter and a system temperature from
+    noise_mode "nf" - noise_figure_db, antenna_temp_k and line_loss_db -
+    or "tsys" - tsys_k typed in, line_loss_db then taken off the gain).
+    link_from: None for "Auto: strongest in band" (centred on
+    frequency_mhz), or {"owner": "sut" | "marker:<id>", "name": <the
+    transmitter's name>}. bandwidth_mode "auto" uses the linked signal's
+    own bandwidth, "manual" uses bandwidth_mhz. target_ber sets the
+    required Eb/N0; a margin below marginal_below_db reads Marginal.
+    antenna / antenna_link as for a transmitter."""
+    role: str = "comm"
+    model: str = "simple"
+    gt_dbk: float = -28.0
+    noise_mode: str = "nf"
+    noise_figure_db: float = 3.0
+    antenna_temp_k: float = 290.0
+    tsys_k: float = 580.0
+    line_loss_db: float = 0.0
+    link_from: dict | None = None
+    frequency_mhz: float = 1000.0
+    bandwidth_mode: str = "auto"
+    bandwidth_mhz: float = 1.0
+    target_ber: float = 1e-6
+    marginal_below_db: float = 3.0
+    antenna: AntennaSettings | None = field(default_factory=comm_antenna)
+    antenna_link: str | None = None
+
+
 @dataclass
 class Attachment:
-    """One attached Radar, Sensor or Antenna. radar is set exactly when
-    type is RADAR, sensor exactly when SENSOR, antenna exactly when
-    ANTENNA. An Antenna detects nothing itself; its enabled flag has no
-    effect on detection. enabled: a radar is
+    """One attached Radar, Sensor, Antenna, Transmitter or Receiver. radar
+    is set exactly when type is RADAR, sensor exactly when SENSOR, antenna
+    exactly when ANTENNA, transmitter exactly when TRANSMITTER, receiver
+    exactly when RECEIVER. An Antenna detects nothing itself; its enabled
+    flag has no effect on detection. enabled: a radar is
     radiating (off = emission control: it neither detects nor is heard by
-    any RWR), a sensor is active. owner_marker_id None = owned by the SUT.
+    any RWR), a sensor is active, a transmitter transmits, a receiver
+    listens. owner_marker_id None = owned by the SUT.
     id and owner_marker_id come from the attachments table and are never
     written to a scenario or library dict."""
     type: AttachmentType
@@ -462,6 +571,8 @@ class Attachment:
     radar: RadarSettings | None = None
     sensor: SensorSettings | None = None
     antenna: AntennaSettings | None = None
+    transmitter: TransmitterSettings | None = None
+    receiver: ReceiverSettings | None = None
     id: int | None = None
     owner_marker_id: int | None = None
 
@@ -491,9 +602,44 @@ def attachment_to_dict(attachment: Attachment) -> dict:
         }
     elif attachment.type is AttachmentType.ANTENNA:
         data["antenna"] = antenna_to_dict(attachment.antenna)
+    elif attachment.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER):
+        key = attachment.type.value
+        settings = attachment.transmitter if attachment.type is AttachmentType.TRANSMITTER else attachment.receiver
+        data[key] = _comm_to_dict(settings)
     else:
         data["sensor"] = dict(vars(attachment.sensor))
     return data
+
+
+def _comm_to_dict(settings) -> dict:
+    """A TransmitterSettings or ReceiverSettings as plain JSON: every
+    field, with the embedded antenna as its own dict (or None) and a
+    receiver's link_from copied so the dict and the settings never share
+    it."""
+    data = dict(vars(settings))
+    data["antenna"] = antenna_to_dict(settings.antenna) if settings.antenna is not None else None
+    if "link_from" in data and data["link_from"] is not None:
+        data["link_from"] = dict(data["link_from"])
+    return data
+
+
+def _comm_from_dict(cls, data: dict):
+    """The inverse of _comm_to_dict for cls (TransmitterSettings or
+    ReceiverSettings). Unknown keys are ignored and missing keys take the
+    dataclass defaults; an "antenna" object becomes the embedded antenna,
+    and a dict with a non-empty "antenna_link" and no antenna object
+    links instead. Call validate_attachment_dict first."""
+    known = cls.__dataclass_fields__
+    values = {key: value for key, value in data.items() if key in known and key != "antenna"}
+    if isinstance(values.get("link_from"), dict):
+        values["link_from"] = dict(values["link_from"])
+    antenna_data = data.get("antenna")
+    if antenna_data is not None:
+        values["antenna"] = antenna_from_dict(antenna_data)
+        values["antenna_link"] = None
+    elif data.get("antenna_link"):
+        values["antenna"] = None
+    return cls(**values)
 
 
 def attachment_from_dict(data: dict) -> Attachment:
@@ -527,6 +673,12 @@ def attachment_from_dict(data: dict) -> Attachment:
     if kind is AttachmentType.ANTENNA:
         return Attachment(type=kind, name=data["name"], enabled=data["enabled"],
                           antenna=antenna_from_dict(data["antenna"]))
+    if kind is AttachmentType.TRANSMITTER:
+        return Attachment(type=kind, name=data["name"], enabled=data["enabled"],
+                          transmitter=_comm_from_dict(TransmitterSettings, data["transmitter"]))
+    if kind is AttachmentType.RECEIVER:
+        return Attachment(type=kind, name=data["name"], enabled=data["enabled"],
+                          receiver=_comm_from_dict(ReceiverSettings, data["receiver"]))
     known = SensorSettings.__dataclass_fields__
     return Attachment(
         type=kind, name=data["name"], enabled=data["enabled"],
@@ -627,6 +779,127 @@ def sensor_field_errors(settings: SensorSettings) -> dict[str, str]:
     return errors
 
 
+def _range_errors(settings, ranges: dict) -> dict[str, str]:
+    """Field name -> message for every numeric field of settings outside
+    its (minimum, maximum) in ranges, or not a finite number."""
+    errors = {}
+    for name, (minimum, maximum) in ranges.items():
+        value = getattr(settings, name)
+        if not (_is_number(value) and minimum <= value <= maximum):
+            errors[name] = f"Must be between {minimum:g} and {maximum:g}."
+    return errors
+
+
+def _comm_antenna_errors(settings) -> dict[str, str]:
+    """The antenna rule shared by transmitters and receivers: exactly one
+    of an embedded antenna and an antenna_link; the embedded antenna
+    passes antenna_field_errors and is not the legacy sector model
+    (which has no gain of its own, spec 1.2); a physical-size antenna
+    needs no frequency check here because the comm frequency is always
+    known; a link is a non-empty name."""
+    errors: dict[str, str] = {}
+    if (settings.antenna is None) == (settings.antenna_link is None):
+        errors["antenna"] = "Needs either its own antenna or a link to one antenna, not both."
+    elif settings.antenna is not None:
+        errors.update(antenna_field_errors(settings.antenna))
+        if settings.antenna.model == MODEL_SECTOR:
+            errors["antenna"] = "Sector antennas are for radars only."
+    elif not isinstance(settings.antenna_link, str) or not settings.antenna_link.strip():
+        errors["antenna_link"] = "The linked antenna's name is empty."
+    return errors
+
+
+def transmitter_field_errors(settings: TransmitterSettings) -> dict[str, str]:
+    """Field name -> message for every invalid transmitter value: role
+    "comm" (C3a), model simple/complex, every number inside
+    TRANSMITTER_FIELD_RANGES, a known modulation, relay_of None or a
+    non-empty name, relay_mode bent_pipe/regenerative, and the antenna
+    rule (_comm_antenna_errors)."""
+    errors = _range_errors(settings, TRANSMITTER_FIELD_RANGES)
+    if settings.role != ROLE_COMM:
+        errors["role"] = "Role must be communication."
+    if settings.model not in (COMM_SIMPLE, COMM_COMPLEX):
+        errors["model"] = "Model must be simple or complex."
+    if settings.modulation not in MODULATIONS:
+        errors["modulation"] = f"Unknown modulation {settings.modulation!r}."
+    if settings.relay_of is not None and not (isinstance(settings.relay_of, str) and settings.relay_of.strip()):
+        errors["relay_of"] = "The relay's input receiver name is empty."
+    if settings.relay_mode not in (RELAY_BENT_PIPE, RELAY_REGENERATIVE):
+        errors["relay_mode"] = "Relay mode must be bent-pipe or regenerative."
+    errors.update(_comm_antenna_errors(settings))
+    return errors
+
+
+def link_from_errors(link_from) -> str | None:
+    """The message for an invalid receiver link_from, or None when it is
+    valid: None (Auto), or a dict whose "owner" is "sut" or
+    "marker:<id>" and whose "name" is non-empty text."""
+    if link_from is None:
+        return None
+    if not isinstance(link_from, dict):
+        return "Link must name a transmitter or be Auto."
+    owner = link_from.get("owner")
+    if owner != TARGET_SUT and (not isinstance(owner, str) or target_marker_id(owner) is None):
+        return "Link must be to a transmitter on the SUT or a platform."
+    name = link_from.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return "Link must name a transmitter."
+    return None
+
+
+def receiver_field_errors(settings: ReceiverSettings) -> dict[str, str]:
+    """Field name -> message for every invalid receiver value: role
+    "comm" (C3a), model simple/complex, noise_mode nf/tsys,
+    bandwidth_mode auto/manual, every number inside
+    RECEIVER_FIELD_RANGES, a valid link_from (link_from_errors), and the
+    antenna rule (_comm_antenna_errors)."""
+    errors = _range_errors(settings, RECEIVER_FIELD_RANGES)
+    if settings.role != ROLE_COMM:
+        errors["role"] = "Role must be communication."
+    if settings.model not in (COMM_SIMPLE, COMM_COMPLEX):
+        errors["model"] = "Model must be simple or complex."
+    if settings.noise_mode not in (NOISE_NF, NOISE_TSYS):
+        errors["noise_mode"] = "Noise must be a noise figure or a system temperature."
+    if settings.bandwidth_mode not in (BANDWIDTH_AUTO, BANDWIDTH_MANUAL):
+        errors["bandwidth_mode"] = "Bandwidth must be automatic or manual."
+    message = link_from_errors(settings.link_from)
+    if message is not None:
+        errors["link_from"] = message
+    errors.update(_comm_antenna_errors(settings))
+    return errors
+
+
+def _comm_dict_type_errors(data: object, cls, prefix: str) -> list[str]:
+    """JSON type problems in a transmitter or receiver dict, checked
+    before any settings object is built: each known key's JSON type
+    follows the dataclass default (text for str fields, a number for
+    float fields); relay_of and antenna_link are text or null;
+    link_from is an object or null; antenna is null or an antenna
+    object (_antenna_dict_type_errors)."""
+    if not isinstance(data, dict):
+        return [f"{prefix} is not a JSON object"]
+    errors = []
+    known = cls.__dataclass_fields__
+    for key, value in data.items():
+        if key not in known:
+            continue
+        if key == "antenna":
+            if value is not None:
+                errors.extend(_antenna_dict_type_errors(value, f"{prefix}.antenna"))
+        elif key in ("relay_of", "antenna_link"):
+            if value is not None and not isinstance(value, str):
+                errors.append(f"{prefix}: '{key}' must be text or null")
+        elif key == "link_from":
+            if value is not None and not isinstance(value, dict):
+                errors.append(f"{prefix}: 'link_from' must be an object or null")
+        elif isinstance(known[key].default, str):
+            if not isinstance(value, str):
+                errors.append(f"{prefix}: '{key}' must be text")
+        elif isinstance(known[key].default, float) and not _is_number(value):
+            errors.append(f"{prefix}: '{key}' must be numeric")
+    return errors
+
+
 def validate_attachment_dict(data: object, prefix: str) -> list[str]:
     """Every problem in one attachment dict (a scenario file entry or a
     library file's "attachment"), each message starting with prefix.
@@ -639,7 +912,7 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
         return [f"{prefix} is not a JSON object"]
     errors: list[str] = []
     type_value = data.get("type")
-    if type_value not in (AttachmentType.RADAR.value, AttachmentType.SENSOR.value, AttachmentType.ANTENNA.value):
+    if type_value not in {kind.value for kind in AttachmentType}:
         return [f"{prefix}: unknown type {type_value!r}"]
     if not isinstance(data.get("name"), str) or not data["name"].strip():
         errors.append(f"{prefix}: missing or empty 'name'")
@@ -683,6 +956,18 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
             return errors
         errors.extend(f"{prefix}.antenna.{key}: {message}"
                       for key, message in antenna_field_errors(antenna_from_dict(antenna_data)).items())
+        return errors
+    if type_value in (AttachmentType.TRANSMITTER.value, AttachmentType.RECEIVER.value):
+        cls, check = ((TransmitterSettings, transmitter_field_errors) if type_value == AttachmentType.TRANSMITTER.value
+                      else (ReceiverSettings, receiver_field_errors))
+        settings_data = data.get(type_value)
+        if not isinstance(settings_data, dict):
+            return errors + [f"{prefix}: missing '{type_value}' object"]
+        errors.extend(_comm_dict_type_errors(settings_data, cls, f"{prefix}.{type_value}"))
+        if errors:
+            return errors
+        errors.extend(f"{prefix}.{type_value}.{key}: {message}"
+                      for key, message in check(_comm_from_dict(cls, settings_data)).items())
         return errors
     sensor = data.get("sensor")
     if not isinstance(sensor, dict):
@@ -783,6 +1068,10 @@ def default_attachment(
         return Attachment(type=kind, name=name, radar=RadarSettings(preset, antenna=default_radar_antenna()))
     if kind is AttachmentType.ANTENNA:
         return Attachment(type=kind, name=name, antenna=default_antenna())
+    if kind is AttachmentType.TRANSMITTER:
+        return Attachment(type=kind, name=name, transmitter=TransmitterSettings())
+    if kind is AttachmentType.RECEIVER:
+        return Attachment(type=kind, name=name, receiver=ReceiverSettings())
     preset = eoir_preset_id if eoir_preset_id in EOIR_SENSOR_PRESETS else DEFAULT_EOIR_PRESET_ID
     return Attachment(type=kind, name=name, sensor=SensorSettings(
         cone_half_angle_deg=DEFAULT_SENSOR_HALF_ANGLE_DEG, pointing=POINT_TARGETED, target_ref=TARGET_SUT,
@@ -790,12 +1079,21 @@ def default_attachment(
     ))
 
 
+def antenna_settings_holder(attachment: Attachment):
+    """The settings object that carries an attachment's antenna and
+    antenna_link: its RadarSettings, TransmitterSettings or
+    ReceiverSettings; None for a sensor or an antenna."""
+    return attachment.radar or attachment.transmitter or attachment.receiver
+
+
 def resolve_antenna(radar: Attachment, owner_attachments) -> AntennaSettings | None:
-    """The antenna a radar uses: its embedded antenna, or the settings of
-    the ANTENNA attachment on the same owner whose name is the radar's
-    antenna_link. None when the link names no antenna there (plan ruling
-    9: detection then treats the radar as all-round, C1's behaviour)."""
-    settings = radar.radar
+    """The antenna a radar, transmitter or receiver uses: its embedded
+    antenna, or the settings of the ANTENNA attachment on the same owner
+    whose name is its antenna_link. None when the link names no antenna
+    there (plan ruling 9: detection then treats a radar as all-round,
+    C1's behaviour; a transmitter or receiver as isotropic, C3 plan
+    ruling 3)."""
+    settings = antenna_settings_holder(radar)
     if settings.antenna is not None:
         return settings.antenna
     for other in owner_attachments:
