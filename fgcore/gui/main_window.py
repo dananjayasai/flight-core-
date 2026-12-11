@@ -4565,12 +4565,23 @@ class MainWindow(QMainWindow):
                 sensor.target_ref = TARGET_SUT
             elif owner_marker_id is None and target_marker_id(sensor.target_ref) not in platform_ids:
                 self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
+        self._fit_antenna_targets(attachment, owner_marker_id)
+        return attachment
+
+    def _fit_antenna_targets(self, attachment: Attachment, owner_marker_id: int | None) -> None:
+        """Makes the track target of every antenna the attachment carries
+        valid for the owner: a platform's antenna targets "sut"; the SUT's
+        keeps a current platform and otherwise is re-aimed by
+        _aim_sut_antenna_at_first_platform. _attach_copy runs it a second
+        time after _settle_antenna_link embeds a copied antenna (the default
+        antenna has no old owner's target to fix), because that copy arrives
+        with the old owner's target."""
+        platform_ids = [marker.id for marker in self._emitter_markers]
         for antenna in self._antennas_in(attachment):
             if owner_marker_id is not None:
                 antenna.target_ref = TARGET_SUT
             elif target_marker_id(antenna.target_ref) not in platform_ids:
                 self._aim_sut_antenna_at_first_platform(antenna, platform_ids)
-        return attachment
 
     @staticmethod
     def _aim_sut_sensor_at_first_platform(sensor, platform_ids: list[int]) -> None:
@@ -4643,6 +4654,8 @@ class MainWindow(QMainWindow):
             return None
         fitted = self._fit_attachment_to_owner(attachment, owner)
         note = self._settle_antenna_link(fitted, owner, source_antenna)
+        if note is not None and source_antenna is not None:
+            self._fit_antenna_targets(fitted, owner)
         stored = self._marker_store.add_attachment(fitted)
         self._reload_attachments()
         self._set_scenario_modified(True)
@@ -4755,7 +4768,11 @@ class MainWindow(QMainWindow):
         old name; the antenna and those radars are written in one database
         transaction (spec 1.3). Returns True when stored."""
         if attachment.type is AttachmentType.ANTENNA:
-            if self._antenna_name_taken(attachment.owner_marker_id, attachment.name, attachment.id):
+            old = self._attachment_by_id(attachment.id)
+            renamed = old is None or old.name != attachment.name
+            # Only a rename is checked, so a hand-edited file's duplicate
+            # names (ruling 17) can still be toggled or edited.
+            if renamed and self._antenna_name_taken(attachment.owner_marker_id, attachment.name, attachment.id):
                 QMessageBox.warning(
                     self, "Name in use",
                     f'{self._owner_label(attachment.owner_marker_id)} already has an antenna named '
@@ -4763,8 +4780,7 @@ class MainWindow(QMainWindow):
                 )
                 return False
             changed = [attachment]
-            old = self._attachment_by_id(attachment.id)
-            if old is not None and old.name != attachment.name:
+            if old is not None and renamed:
                 changed += [
                     replace(radar, radar=replace(radar.radar, antenna_link=attachment.name))
                     for radar in self._antenna_users(old)
