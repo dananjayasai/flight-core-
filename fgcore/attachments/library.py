@@ -80,5 +80,5 @@ def load_from_file(path: Path) -> Attachment:
         if errors:
             raise LibraryFileError("; ".join(errors))
         return attachment_from_dict(body)
-    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
         raise LibraryFileError(f"{path.name}: attachment is malformed ({exc}).") from exc

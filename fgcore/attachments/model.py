@@ -168,7 +168,13 @@ def attachment_from_dict(data: dict) -> Attachment:
 def _is_number(value) -> bool:
     """True for an int or float that is finite. bool is an int subclass in
     Python, so it is rejected explicitly."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An integer too large to convert to a float (hundreds of digits).
+        return False
 
 
 def radar_field_errors(settings: RadarSettings) -> dict[str, str]:
