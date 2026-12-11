@@ -27,6 +27,30 @@ RF_FIELD_NAMES = (
     "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "pulse_width_us", "pri_us",
     "receiver_bandwidth_mhz", "noise_figure_db", "system_losses_db",
 )
+# The allowed (minimum, maximum) of each RF field, inclusive. This dict is
+# the one source of truth: radar_field_errors rejects any value outside it,
+# and RadarForm's spin boxes (fgcore/gui/widgets/attachment_forms.py) take
+# their ranges from it, so a value typed in a form, a library file and a
+# scenario file all face the same limits. Every minimum of a field the
+# detection maths divides by or takes a logarithm of (frequency, pulse
+# width, PRI, receiver bandwidth) is above 0, and the transmit power
+# maximum keeps 10^(dBm/10) well inside a float.
+RF_FIELD_RANGES = {
+    "transmit_power_dbm": (-50.0, 120.0),
+    "antenna_gain_dbi": (-10.0, 60.0),
+    "frequency_mhz": (1.0, 100000.0),
+    "pulse_width_us": (0.001, 1000.0),
+    "pri_us": (0.01, 1000000.0),
+    "receiver_bandwidth_mhz": (0.001, 1000.0),
+    "noise_figure_db": (0.0, 30.0),
+    "system_losses_db": (0.0, 30.0),
+}
+_RF_FIELD_LABELS = {
+    "transmit_power_dbm": ("Peak power", "dBm"), "antenna_gain_dbi": ("Antenna gain", "dBi"),
+    "frequency_mhz": ("Frequency", "MHz"), "pulse_width_us": ("Pulse width", "µs"), "pri_us": ("PRI", "µs"),
+    "receiver_bandwidth_mhz": ("Receiver bandwidth", "MHz"), "noise_figure_db": ("Noise figure", "dB"),
+    "system_losses_db": ("System losses", "dB"),
+}
 
 FOV_CONIC = "conic"
 FOV_RECTANGULAR = "rectangular"
@@ -179,10 +203,13 @@ def _is_number(value) -> bool:
 
 def radar_field_errors(settings: RadarSettings) -> dict[str, str]:
     """Field name -> message for every invalid radar value. Rules: the
-    preset must exist; rf is None or has all 8 numeric RF fields, with
-    frequency and pulse width above 0 and PRI longer than the pulse width
-    (a pulse can't outlast its own repetition interval); sector width,
-    when set, is above 0 and at most 360."""
+    preset must exist; rf is None or has all 8 numeric RF fields, each
+    within its RF_FIELD_RANGES minimum and maximum (the same limits as
+    RadarForm's spin boxes; this keeps, for example, a receiver bandwidth
+    of 0 or a transmit power of 10^6 dBm out of the detection maths, where
+    they would raise), and PRI longer than the pulse width (a pulse can't
+    outlast its own repetition interval); sector width, when set, is above
+    0 and at most 360."""
     errors: dict[str, str] = {}
     if settings.preset_id not in RADAR_PRESETS:
         errors["preset_id"] = f"Unknown radar type {settings.preset_id!r}."
@@ -191,11 +218,11 @@ def radar_field_errors(settings: RadarSettings) -> dict[str, str]:
         if set(rf) != set(RF_FIELD_NAMES) or not all(_is_number(rf[name]) for name in RF_FIELD_NAMES):
             errors["rf"] = "Real RF values need all 8 numbers (or none)."
         else:
-            if rf["frequency_mhz"] <= 0:
-                errors["frequency_mhz"] = "Frequency must be above 0 MHz."
-            if rf["pulse_width_us"] <= 0:
-                errors["pulse_width_us"] = "Pulse width must be above 0 µs."
-            if rf["pri_us"] <= rf["pulse_width_us"]:
+            for name, (minimum, maximum) in RF_FIELD_RANGES.items():
+                if not minimum <= rf[name] <= maximum:
+                    label, unit = _RF_FIELD_LABELS[name]
+                    errors[name] = f"{label} must be between {minimum:g} and {maximum:g} {unit}."
+            if "pri_us" not in errors and rf["pri_us"] <= rf["pulse_width_us"]:
                 errors["pri_us"] = "PRI must be longer than the pulse width."
     if settings.facing_deg is not None and not _is_number(settings.facing_deg):
         errors["facing_deg"] = "Facing must be a number."

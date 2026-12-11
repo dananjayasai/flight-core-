@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.attachments.model import (
     DETECT_EOIR, DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, POINT_FIXED, POINT_SPINNING, POINT_TARGETED,
-    RadarSettings, SensorSettings, radar_field_errors, radar_warnings, sensor_field_errors,
+    RF_FIELD_RANGES, RadarSettings, SensorSettings, radar_field_errors, radar_warnings, sensor_field_errors,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.attachment_detection import pd_at_range, range_at_pd
@@ -109,15 +109,22 @@ class RadarForm(QObject):
             "Drive detection from the transmitter, antenna and receiver values (dBm link budget) "
             "instead of the radar type's abstract reference range."
         )
-        self.transmit_power_spin = make_spin(-50.0, 120.0, 1, 0.0, "Peak transmit power, dBm.")
-        self.antenna_gain_spin = make_spin(-10.0, 60.0, 1, 0.0, "Antenna gain, dBi (assumed equal transmit/receive).")
-        self.frequency_spin = make_spin(1.0, 100000.0, 1, 1.0, "Carrier frequency, MHz.")
-        self.pulse_width_spin = make_spin(0.001, 1000.0, 3, 0.001, "Pulse width, microseconds.")
-        self.pri_spin = make_spin(0.01, 1000000.0, 2, 0.01, "Pulse repetition interval, microseconds.")
-        self.receiver_bandwidth_spin = make_spin(0.001, 1000.0, 3, 0.001, "Receiver (matched-filter) bandwidth, MHz.")
-        self.noise_figure_spin = make_spin(0.0, 30.0, 1, 0.0, "Receiver noise figure, dB.")
-        self.system_losses_spin = make_spin(
-            0.0, 30.0, 1, 0.0, "Lumped non-free-space losses (feeder, atmospheric, etc.), dB."
+        # Each RF spin's minimum and maximum come from RF_FIELD_RANGES, the
+        # same limits radar_field_errors enforces on files; the spin starts
+        # at its minimum until _apply_rf_preset_defaults fills it.
+        def rf_spin(field_name: str, decimals: int, tooltip: str) -> QDoubleSpinBox:
+            minimum, maximum = RF_FIELD_RANGES[field_name]
+            return make_spin(minimum, maximum, decimals, minimum, tooltip)
+
+        self.transmit_power_spin = rf_spin("transmit_power_dbm", 1, "Peak transmit power, dBm.")
+        self.antenna_gain_spin = rf_spin("antenna_gain_dbi", 1, "Antenna gain, dBi (assumed equal transmit/receive).")
+        self.frequency_spin = rf_spin("frequency_mhz", 1, "Carrier frequency, MHz.")
+        self.pulse_width_spin = rf_spin("pulse_width_us", 3, "Pulse width, microseconds.")
+        self.pri_spin = rf_spin("pri_us", 2, "Pulse repetition interval, microseconds.")
+        self.receiver_bandwidth_spin = rf_spin("receiver_bandwidth_mhz", 3, "Receiver (matched-filter) bandwidth, MHz.")
+        self.noise_figure_spin = rf_spin("noise_figure_db", 1, "Receiver noise figure, dB.")
+        self.system_losses_spin = rf_spin(
+            "system_losses_db", 1, "Lumped non-free-space losses (feeder, atmospheric, etc.), dB."
         )
         self._rf_spins = {
             "transmit_power_dbm": self.transmit_power_spin, "antenna_gain_dbi": self.antenna_gain_spin,
@@ -580,6 +587,12 @@ class PdRangeGraph(QWidget):
             painter.drawText(plot, Qt.AlignCenter, "No curve")
             return
         max_range = self._points[-1][0]
+        # The x axis divides by max_range, so a curve that ends at 0 km or
+        # at a non-finite range (infinity or NaN from extreme radar values)
+        # draws as "No curve" instead of raising inside paintEvent.
+        if not (math.isfinite(max_range) and max_range > 0.0):
+            painter.drawText(plot, Qt.AlignCenter, "No curve")
+            return
         painter.drawText(QPointF(plot.right() - 60, plot.bottom() + 16), f"{max_range:.1f} km")
 
         def to_px(range_km: float, pd: float) -> QPointF:
@@ -659,21 +672,26 @@ class RadarPerformancePanel(QWidget):
             self._set("range_pd90", "")
             self._graph.set_curve([], [])
             return
-        # range_at_pd raises KeyError for an unknown radar type and
-        # ZeroDivisionError/ValueError for a target with no radar cross
-        # section; those show "--" and an empty graph.
+        # range_at_pd and pd_at_range raise KeyError for an unknown radar
+        # type, ZeroDivisionError/ValueError for a target with no radar
+        # cross section and OverflowError for extreme RF values (such as a
+        # huge transmit power); those show "--" and an empty graph. The
+        # graph's points are computed inside the same try, because
+        # pd_at_range can raise the same way.
         try:
             r50 = range_at_pd(settings, target_rcs_m2, 0.5)
             r90 = range_at_pd(settings, target_rcs_m2, 0.9)
             r10 = range_at_pd(settings, target_rcs_m2, 0.1)
-        except (KeyError, ZeroDivisionError, ValueError):
+            top = 1.5 * r10
+            points = [
+                (top * i / _GRAPH_SAMPLES, pd_at_range(settings, target_rcs_m2, max(top * i / _GRAPH_SAMPLES, 1e-3)))
+                for i in range(_GRAPH_SAMPLES + 1)
+            ]
+        except (KeyError, ZeroDivisionError, ValueError, OverflowError):
             self._set("range_pd50", "--")
             self._set("range_pd90", "--")
             self._graph.set_curve([], [])
             return
         self._set("range_pd50", f"{r50:.1f} km against {target_label}")
         self._set("range_pd90", f"{r90:.1f} km against {target_label}")
-        top = 1.5 * r10
-        points = [(top * i / _GRAPH_SAMPLES, pd_at_range(settings, target_rcs_m2, max(top * i / _GRAPH_SAMPLES, 1e-3)))
-                  for i in range(_GRAPH_SAMPLES + 1)]
         self._graph.set_curve(points, [(r90, "Pd 90%"), (r50, "Pd 50%")])

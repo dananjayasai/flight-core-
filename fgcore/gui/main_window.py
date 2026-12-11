@@ -127,18 +127,17 @@ from fgcore.attachments.model import (
 )
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
-    REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, fov_wedge, radar_detects,
+    REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, fov_wedge, radar_detects,
     rwr_hears, sensor_detects, target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
 from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
-from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
+from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
 from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
-from fgcore.los.radar_presets import RADAR_PRESETS
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
@@ -317,6 +316,10 @@ _LOS_DEFAULT_MAST_HEIGHT_M = 10.0
 # Wedge length on the 2D map for a radar or sensor whose platform has no
 # range ring and (for a sensor) no max range of its own.
 _DEFAULT_WEDGE_RADIUS_KM = 50.0
+# The blank result _evaluate_attachment returns for a radar or sensor whose
+# values made the detection maths raise: not detected, no Pd, no signal,
+# reason "invalid values" (shown as the results tree's tooltip).
+_INVALID_ATTACHMENT_RESULT = AttachmentResult(False, None, None, REASON_INVALID)
 # _log_emitter_snapshot's throttle skips logging an emitter whose state is
 # unchanged since its last snapshot, but forces one anyway at least this
 # often even when nothing changed - bounds how long an idle span can go
@@ -1181,6 +1184,10 @@ class MainWindow(QMainWindow):
         self._attachment_readouts: dict[int, AttachmentReadout] = {}
         self._sut_detects_by_marker_id: dict[int, bool] = {}
         self._sensor_seen_by_marker_id: dict[int, bool] = {}
+        # Ids of attachments whose evaluation raised in the LOS tick
+        # (_evaluate_attachment), so each one is logged only once rather
+        # than on every 1 Hz tick.
+        self._logged_invalid_attachment_ids: set[int | None] = set()
         # RWR scope blips, one per platform radar the SUT hears, keyed by
         # attachment id.
         self._rwr_blips_by_attachment_id: dict[int, RadarBlip] = {}
@@ -3699,15 +3706,38 @@ class MainWindow(QMainWindow):
                                             attachment.type is AttachmentType.RADAR))
         return wedges
 
+    def _evaluate_attachment(self, attachment: Attachment, evaluate, fallback):
+        """Returns evaluate() (one radar_detects, rwr_hears or
+        sensor_detects call for attachment). If it raises ValueError,
+        OverflowError or ZeroDivisionError - values the detection maths
+        can't take, such as a receiver bandwidth of 0 or a huge transmit
+        power that reached the cache without validation - it returns
+        fallback instead, so only this attachment's result is blank and
+        every other attachment and platform is still computed this tick.
+        The error is logged once per attachment id, not on every tick.
+        Any other exception still propagates."""
+        try:
+            return evaluate()
+        except (ValueError, OverflowError, ZeroDivisionError):
+            if attachment.id not in self._logged_invalid_attachment_ids:
+                self._logged_invalid_attachment_ids.add(attachment.id)
+                logger.exception("Detection skipped for attachment %r (id %s): invalid values",
+                                 attachment.name, attachment.id)
+            return fallback
+
     def _ref_az_el(
         self, sensor: Attachment, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
     ) -> tuple[float, float] | None:
         """Azimuth/elevation from observer to a targeted sensor's target_ref
         object ("sut" or "marker:<id>"), or None when that object isn't
-        known this tick (no SUT telemetry, platform deleted)."""
+        known this tick (no SUT telemetry, platform deleted) or is the
+        observer itself (a sensor on the SUT aimed at "sut", or a platform
+        sensor aimed at its own platform). There is no direction from an
+        object to itself, so sensor_detects then reports "target not
+        found" instead of silently looking due north and level."""
         ref = sensor.sensor.target_ref
         target = sut if ref == TARGET_SUT else platforms.get(target_marker_id(ref))
-        if target is None:
+        if target is None or target is observer:
             return None
         azimuth, elevation, _slant = target_az_el_range(observer, target)
         return azimuth, elevation
@@ -3928,13 +3958,21 @@ class MainWindow(QMainWindow):
                 sut_as_target = sut if sut.heading_deg is not None else replace(sut, heading_deg=bearing_sut_to_platform)
                 # Directions 1 and 2: each platform attachment detects the
                 # SUT; the SUT's RWR hears each radiating platform radar.
+                # Each call goes through _evaluate_attachment, so one
+                # attachment with values the maths can't take blanks only
+                # its own readout instead of stopping the whole tick.
                 for attachment in attachments:
                     if attachment.type is AttachmentType.RADAR:
                         if sut_rcs is None:
                             result = AttachmentResult(False, None, None, REASON_NO_SIGNATURE)
                         else:
-                            result = radar_detects(attachment, platform, sut_as_target, sut_rcs, reading)
-                        heard = rwr_hears(sut, platform, attachment, elevation_grid)
+                            result = self._evaluate_attachment(
+                                attachment, lambda: radar_detects(attachment, platform, sut_as_target, sut_rcs, reading),
+                                _INVALID_ATTACHMENT_RESULT,
+                            )
+                        heard = self._evaluate_attachment(
+                            attachment, lambda: rwr_hears(sut, platform, attachment, elevation_grid), False,
+                        )
                         if heard:
                             # True SUT-to-platform bearing, computed
                             # independently of reading.azimuth_deg (see
@@ -3945,9 +3983,13 @@ class MainWindow(QMainWindow):
                                 label=self._rwr_blip_label(marker, attachment), kind=marker.kind,
                             )
                     else:
-                        result = sensor_detects(
-                            attachment, platform, sut, sut_ir, elevation_grid, now_s,
-                            self._ref_az_el(attachment, platform, sut, platforms),
+                        result = self._evaluate_attachment(
+                            attachment,
+                            lambda: sensor_detects(
+                                attachment, platform, sut, sut_ir, elevation_grid, now_s,
+                                self._ref_az_el(attachment, platform, sut, platforms),
+                            ),
+                            _INVALID_ATTACHMENT_RESULT,
                         )
                         heard = None
                     readouts[attachment.id] = AttachmentReadout(
@@ -3979,8 +4021,12 @@ class MainWindow(QMainWindow):
                             and first_radar.radar.sector_width_deg is not None):
                         sector = (first_radar.radar.facing_deg, first_radar.radar.sector_width_deg)
                     self._emitter_rwr_by_marker_id[marker.id] = any(
-                        rwr_hears(platform, sut, radar, elevation_grid, ground_reading=ground_reading,
-                                  receiver_sector=sector)
+                        self._evaluate_attachment(
+                            radar,
+                            lambda: rwr_hears(platform, sut, radar, elevation_grid, ground_reading=ground_reading,
+                                              receiver_sector=sector),
+                            False,
+                        )
                         for radar in sut_radars
                     )
                 else:
@@ -3995,11 +4041,18 @@ class MainWindow(QMainWindow):
                     for attachment in sut_attachments:
                         if attachment.type is AttachmentType.RADAR:
                             if platform_rcs is not None:
-                                detects = detects or radar_detects(attachment, sut, platform, platform_rcs, reading).detected
+                                detects = detects or self._evaluate_attachment(
+                                    attachment, lambda: radar_detects(attachment, sut, platform, platform_rcs, reading),
+                                    _INVALID_ATTACHMENT_RESULT,
+                                ).detected
                         else:
-                            detects = detects or sensor_detects(
-                                attachment, sut, platform, platform_ir, elevation_grid, now_s,
-                                self._ref_az_el(attachment, sut, sut, platforms),
+                            detects = detects or self._evaluate_attachment(
+                                attachment,
+                                lambda: sensor_detects(
+                                    attachment, sut, platform, platform_ir, elevation_grid, now_s,
+                                    self._ref_az_el(attachment, sut, sut, platforms),
+                                ),
+                                _INVALID_ATTACHMENT_RESULT,
                             ).detected
                     self._sut_detects_by_marker_id[marker.id] = detects
                 else:

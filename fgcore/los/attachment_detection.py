@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from fgcore.attachments.model import (
-    DETECT_EOIR, FOV_CONIC, POINT_FIXED, POINT_SPINNING, POINT_TARGETED, Attachment, AttachmentType,
+    DETECT_EOIR, FOV_CONIC, POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType,
     RadarSettings, SensorSettings,
 )
 from fgcore.los.detection import (
@@ -53,6 +53,11 @@ REASON_PD = "too far for Pd"
 REASON_UNKNOWN = "unknown preset"
 REASON_NO_TARGET = "target not found"
 REASON_NO_SIGNATURE = "no target signature"
+# Set by MainWindow's line-of-sight tick, not by this module: the
+# attachment's values made one of the functions below raise ValueError,
+# OverflowError or ZeroDivisionError (for example a receiver bandwidth of 0
+# stored before validation existed), so its result is left blank.
+REASON_INVALID = "invalid values"
 
 # Bisection bounds and fixed heights for eoir_range_at_pd: both ends at
 # 1000 m over a sea-level smooth earth, where the radio horizon (about
