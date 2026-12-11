@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.los.attachment_detection import REASON_NOT_PAINTED
 from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
@@ -127,6 +128,13 @@ _TABLE_COLUMNS = (
     # The opposite direction from Detection %, which is this platform
     # detecting the SUT.
     "SUT detects",
+    # C2 antenna patterns (docs/superpowers/specs/2026-12-11-antenna-patterns-
+    # c2-design.md section 3.6), filled on a radar's own child row only: the
+    # radar antenna's gain toward the SUT relative to its peak, and for a
+    # scanning antenna how long ago its beam last painted the SUT. Appended
+    # at the end for the same fixed-index reason as "Turn Radius (ft)".
+    "Gain to target",
+    "Painted",
 )
 # Plain-English tooltips for _TABLE_COLUMNS headers that aren't
 # self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
@@ -168,6 +176,11 @@ _TABLE_COLUMN_TOOLTIPS = {
     "percentage. \"--\" when it has no sensor attachment.",
     "SUT detects": "Does any radar or sensor attached to the SUT detect this platform right now? Uses the platform "
     "type's target signature from the Platform Library. \"--\" when the SUT has no attachments.",
+    "Gain to target": "A radar's antenna gain toward the SUT, in dB relative to the beam's peak, and whether the SUT "
+    "is inside the -3 dB main lobe or in a sidelobe. Blank for a legacy sector antenna, which has no pattern.",
+    "Painted": "For a rotating or sector-scanning radar: how long ago its beam last swept over the SUT. Its Detection % "
+    "is held from that paint; \"not painted\" means the beam hasn't reached the SUT recently (for example, the SUT is "
+    "outside a sector scan). Blank for a fixed or tracking antenna.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
@@ -176,6 +189,8 @@ _COL_SUT_RWR = _TABLE_COLUMNS.index("SUT RWR")
 _COL_EMITTER_RWR = _TABLE_COLUMNS.index("Emitter RWR")
 _COL_EOIR = _TABLE_COLUMNS.index("EOIR %")
 _COL_SUT_DETECTS = _TABLE_COLUMNS.index("SUT detects")
+_COL_GAIN = _TABLE_COLUMNS.index("Gain to target")
+_COL_PAINTED = _TABLE_COLUMNS.index("Painted")
 # Item data roles on the results tree: a platform row's marker id, an
 # attachment row's attachment id.
 _ROLE_MARKER_ID = Qt.ItemDataRole.UserRole
@@ -1186,7 +1201,9 @@ class EmittersPanel(QWidget):
     @staticmethod
     def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout) -> None:
         """One attachment's own values. A radar fills Detection %, Signal
-        and SUT RWR (whether the SUT hears it). A sensor fills EOIR %: its
+        and SUT RWR (whether the SUT hears it). A radar also fills Gain to target
+        (relative to peak, main lobe or sidelobe; blank for a sector antenna)
+        and Painted (a scanning antenna's paint age, or "not painted"). A sensor fills EOIR %: its
         Pd for an EOIR sensor, Yes/No for a geometry-only one. Cells that
         don't apply to the type stay empty. "--" = not computed yet (no
         SUT telemetry). Every cell's tooltip is the readout's reason, such
@@ -1198,6 +1215,16 @@ class EmittersPanel(QWidget):
             signal = readout.signal_dbm if readout else None
             set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
             set_tree_cell(child, _COL_SUT_RWR, _yes_no(readout.heard_by_sut if readout else None))
+            gain = readout.gain_rel_db if readout else None
+            set_tree_cell(child, _COL_GAIN, "" if gain is None else
+                          f"{gain:.1f} dB, {'main lobe' if readout.main_lobe else 'sidelobe'}")
+            if readout is not None and readout.reason == REASON_NOT_PAINTED:
+                painted = "not painted"
+            elif readout is not None and readout.painted_age_s is not None:
+                painted = f"painted {readout.painted_age_s:.0f} s ago"
+            else:
+                painted = ""
+            set_tree_cell(child, _COL_PAINTED, painted)
         elif readout is not None and readout.pd is not None:
             set_tree_cell(child, _COL_EOIR, _percent(readout.pd))
         else:

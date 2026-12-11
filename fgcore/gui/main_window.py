@@ -4206,6 +4206,26 @@ class MainWindow(QMainWindow):
                 self._record_timeline_sample()
             self._refresh_coverage_readout()
             self._refresh_chain_readout()
+            self._update_pattern_markers()
+
+    def _update_pattern_markers(self) -> None:
+        """Marks the current gain toward the SUT (this tick's readout, in
+        dB relative to peak) on the pattern plots of every open Properties
+        window of a platform radar (spec 3.1). No marker (None) for a
+        sector antenna or before the first reading. The SUT's own radars
+        have no single target, so their plots show no marker."""
+        for owner, attachments in self._attachments_by_owner.items():
+            if owner is None:
+                continue
+            for attachment in attachments:
+                if attachment.type is not AttachmentType.RADAR:
+                    continue
+                window = self._properties_windows.window(("attachment", attachment.id))
+                if window is None:
+                    continue
+                readout = self._attachment_readouts.get(attachment.id)
+                for plot in getattr(window, "pattern_plots", []):
+                    plot.set_marker_db(readout.gain_rel_db if readout is not None else None)
 
     # -- Timeline ----------------------------------------------------------------
 
