@@ -15,6 +15,7 @@ and a live readout that keeps updating while the dialog stays open
 (non-modal, unlike a typical Qt dialog).
 """
 
+import math
 import time
 
 from PySide6.QtCore import Qt, Signal
@@ -1216,8 +1217,13 @@ class EmittersPanel(QWidget):
             set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
             set_tree_cell(child, _COL_SUT_RWR, _yes_no(readout.heard_by_sut if readout else None))
             gain = readout.gain_rel_db if readout else None
-            set_tree_cell(child, _COL_GAIN, "" if gain is None else
-                          f"{gain:.1f} dB, {'main lobe' if readout.main_lobe else 'sidelobe'}")
+            if gain is None:
+                gain_text = ""
+            elif not math.isfinite(gain):
+                gain_text = "below floor"  # -inf: gain is zero or negative linear
+            else:
+                gain_text = f"{gain:.1f} dB, {'main lobe' if readout.main_lobe else 'sidelobe'}"
+            set_tree_cell(child, _COL_GAIN, gain_text)
             if readout is not None and readout.reason == REASON_NOT_PAINTED:
                 painted = "not painted"
             elif readout is not None and readout.painted_age_s is not None:

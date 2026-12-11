@@ -2082,6 +2082,9 @@ class MainWindow(QMainWindow):
         self._eoir_by_marker_id.clear()
         self._rwr_blips_by_attachment_id.clear()
         self._attachment_readouts.clear()
+        # Open radar windows' pattern plots drop their SUT marker with the
+        # readouts, so they agree with the emptied results table.
+        self._update_pattern_markers()
         self._sweep_tracker.clear()
         self._logged_dangling_link_ids.clear()
         self._sut_detects_by_marker_id.clear()
@@ -4224,8 +4227,13 @@ class MainWindow(QMainWindow):
                 if window is None:
                     continue
                 readout = self._attachment_readouts.get(attachment.id)
+                gain = readout.gain_rel_db if readout is not None else None
+                # A non-finite gain (-inf below the pattern floor) has no
+                # place on the plot, so it shows no marker.
+                if gain is not None and not math.isfinite(gain):
+                    gain = None
                 for plot in getattr(window, "pattern_plots", []):
-                    plot.set_marker_db(readout.gain_rel_db if readout is not None else None)
+                    plot.set_marker_db(gain)
 
     # -- Timeline ----------------------------------------------------------------
 
