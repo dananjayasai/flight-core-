@@ -4134,7 +4134,8 @@ class MainWindow(QMainWindow):
     def _record_timeline_sample(self) -> None:
         """One Timeline sample from this detection pass (ruling 26): red =
         this emitter detects the SUT (radar Pd or EOIR >= 0.5, Coverage
-        FoM's thresholds), amber = the SUT's RWR detects this emitter.
+        FoM's thresholds, or a geometry-only sensor on it sees the SUT, as
+        Coverage also counts), amber = the SUT's RWR detects this emitter.
         Stamped with the scenario clock, so bars don't grow while paused.
         In Replay mode nothing is recorded and open bars are closed."""
         if self._scenario_info is None:
@@ -4149,6 +4150,7 @@ class MainWindow(QMainWindow):
             detected = (
                 (self._sut_detection_by_marker_id.get(marker.id) or 0.0) >= 0.5
                 or (self._eoir_by_marker_id.get(marker.id) or 0.0) >= 0.5
+                or self._sensor_seen_by_marker_id.get(marker.id, False)
             )
             samples[marker.id] = (marker.name, detected, bool(self._sut_rwr_by_marker_id.get(marker.id, False)))
         self._timeline_model.record(self._scenario_clock.now_utc(), samples)

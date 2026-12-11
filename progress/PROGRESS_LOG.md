@@ -63,6 +63,16 @@ Branch `feature/attached-objects-c1`, built task by task with a review after eac
 
 **Regression against the Task 1 baseline.** All 38 verify scripts pass (the workspace smoke test, the 12 C1 scripts and 25 older ones), each printing `ALL_CHECKS_PASSED` or its own pass line; `verify_env_sweep_a1.py` and several GUI scripts exit 127 after printing their OK lines, a known sandbox quirk. Re-running the Task 1 capture script on the final code gives the same numbers for all seven placements (Detection %, Signal, SUT RWR, Emitter RWR, EOIR) except EOIR on the three non-aircraft placements - Facility 0.99999 (was --), Ship with RF 1.0 (was --), Marine craft 0.0 (was --) - which is the EOIR fix above. Five older scripts (emitter form t11, properties window t12a, SUT properties t12b, Object Browser t10, Insert Object t15) were updated to assert the new behaviour: emitter Properties pages Basic / Attachments / 3D Model, attachment rows under platforms, Insert's Radar and Sensor selectable and Insert Default creating Radar 1 / Sensor 1.
 
+**Final review fix wave (12 findings, each reproduced on temp databases first).**
+- The one-time database migration now runs in one transaction. Before, a failure part-way through (for example a locked database) left an empty `attachments` table, so the migration never ran again and every platform lost its radar and EOIR without a message. Now it rolls back and retries on the next start.
+- A sensor on the SUT whose target platform is gone is aimed at the first platform, or fixed straight ahead when there are none. This applies after a version 1 load, From File and Paste; before, it was aimed at the SUT itself and looked due north. A sensor aimed at its own owner now reports "target not found". This replaces ruling 15's "becomes sut" for sensors on the SUT.
+- Each of the 8 RF fields is checked against the radar form's own min/max, now one dict (`RF_FIELD_RANGES`). A radar with values the maths can't take (bandwidth 0, Pt 10^6 dBm) now blanks only its own result in the LOS tick. Before, it stopped line of sight for every platform.
+- Version 1 scenario files are validated when they carry an `attachments` list. NaN and Infinity facing are rejected, and the map skips a non-finite wedge.
+- A read-only folder or a full disk while saving to the library now shows a message instead of a traceback.
+- An Aircraft's stray old facing/sector no longer gates its migrated Radar 1 (master never applied them).
+- Smaller fixes: Pd graph hardening, the Timeline red bar counts geometry sensors, the PDW chooser picks by index, the Detection % tooltip, and unused imports and stale comments.
+- The Task 1 regression is still identical, and all C1 scripts, the smoke test and the five updated older scripts pass.
+
 **Left for the user to check live:** the seven FlightGear checks in `docs/superpowers/plans/2026-12-10-attached-objects-c1-live-checklist.md` (two radars and sectors on the RWR scope, emission control, SUT detects, spinning sensor wedge, EOIR on a Facility, an old scenario, PDW per radar). Nothing in C1 was run against a live FlightGear.
 
 **Next:** C2 (antenna patterns), then C3 (Transmitter/Receiver objects, comms and jammer link budgets).

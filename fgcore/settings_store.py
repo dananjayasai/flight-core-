@@ -83,7 +83,6 @@ DEFAULT_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml"
 # anything.
 DEFAULT_SUT_RCS_PRESET_ID = "Large aircraft"
 
-# fgcore.los.radar_presets.RADAR_PRESETS' own middle-ground preset - the
 # fgcore.los.eoir_presets.EOIR_SIGNATURE_PRESETS' own middle-ground
 # preset - the SUT's own IR/visual signature for EOIR detection
 # (fgcore.los.eoir), distinct from DEFAULT_SUT_RCS_PRESET_ID (reflective
@@ -229,8 +228,7 @@ class AppSettingsStore:
 
     def get_sut_rcs_overrides(self) -> dict | None:
         """Optional per-field overrides on top of the named RCS preset -
-        stored but not yet editable from any dialog (same deferred-UI
-        scope line as the radar attachments' own overrides)."""
+        stored but not yet editable from any dialog."""
         raw = self._get(_SUT_RCS_OVERRIDES_KEY)
         return json.loads(raw) if raw else None
 

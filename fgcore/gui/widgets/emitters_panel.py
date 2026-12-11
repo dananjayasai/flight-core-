@@ -147,8 +147,9 @@ _TABLE_COLUMN_TOOLTIPS = {
     "Data Age (ms)": "How long ago that last position update happened. \"--\" for a static/marine/ship emitter.",
     "Pattern": "The pattern this airborne emitter is currently flying (circle/racetrack/figure-8), if any. "
     "\"--\" for manual control or a plain hand-built route.",
-    "Detection %": "Probability the SUT's own radar would detect THIS emitter right now (monostatic/reflection-based, "
-    "accounts for terrain occlusion, range, and the SUT's RCS). \"--\" if either side has no detection configuration.",
+    "Detection %": "The best probability, over this platform's own radars, that one of them detects the SUT right now "
+    "(monostatic/reflection-based; accounts for terrain occlusion, range, each radar's sector and the SUT's RCS). "
+    "\"--\" if this platform has no radiating radar or the SUT has no radar cross-section set.",
     "Signal (dBm)": "Real received power at the SUT, computed from this emitter's own real transmit power/antenna "
     "gain/frequency via the standard radar range equation - only shown when one of this emitter's radars has \"Use real RF "
     "values\" checked. \"--\" means this emitter is still using the older, "
@@ -980,12 +981,14 @@ class EmittersPanel(QWidget):
         """Each emitter is one top-level row holding its combined values
         (plan ruling 5: the best radar's Pd, any radar heard by the SUT,
         and so on) with one child row per attached radar or sensor holding
-        that attachment's own values. airborne_state maps marker id -> {"altitude_ft", "heading_deg",
+        that attachment's own values.
+
+        airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
         source for those three fields, since MapMarker only ever persists
         lat/lon. Static/Marine/Ship rows (and any airborne row not yet
         registered there) show "--" for them instead. Kept as
-        self._airborne_state too, so _on_row_double_clicked can open the
+        self._airborne_state too, so _on_item_double_clicked can open the
         control dialog pre-filled with the real last-known values instead
         of placeholder defaults.
 
@@ -1267,11 +1270,18 @@ class EmittersPanel(QWidget):
         session and file, and emits pdw_export_requested for that radar."""
         radar = radars[0]
         if len(radars) > 1:
-            names = [a.name for a in radars]
-            name, ok = QInputDialog.getItem(self, "Export PDW list", f"Radar on {marker.name}:", names, 0, False)
+            # The choices are the radars' names. When two radars share a
+            # name, every choice is numbered instead ("1: Radar", "2:
+            # Radar"), so each label is unique; the chosen label's position
+            # then picks the radar by index, never the first radar that
+            # merely has the same name.
+            labels = [a.name for a in radars]
+            if len(set(labels)) < len(labels):
+                labels = [f"{index}: {name}" for index, name in enumerate(labels, start=1)]
+            label, ok = QInputDialog.getItem(self, "Export PDW list", f"Radar on {marker.name}:", labels, 0, False)
             if not ok:
                 return
-            radar = radars[names.index(name)]
+            radar = radars[labels.index(label)]
         dialog = ExportPdwDialog(f"{marker.name} - {radar.name}", self._available_sessions, self)
         if dialog.exec() != QDialog.Accepted:
             return
