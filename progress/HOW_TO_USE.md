@@ -1998,7 +1998,7 @@ Fixed, Rotating, Sector scan and Track, on the Antenna form:
 - A **rotating or sector-scanning** radar paints the SUT only when its beam
   passes over it. Its **Detection %** is **refreshed each time the beam passes**
   and then **held** until the next pass. The results table's **Painted** column
-  shows the age of the held value in seconds (0 at the moment of a pass).
+  reads "painted N s ago" (0 s at the moment of a pass) for the held value.
 - If no pass has painted the SUT for two scan periods plus 2 seconds (the beam
   scans the other way, the SUT left the scan, or the radar was just switched
   on and hasn't swept yet), the row reads **"not painted"** with Detection 0%.
@@ -2032,13 +2032,15 @@ Fixed, Rotating, Sector scan and Track, on the Antenna form:
 
 - Two columns are added **at the end** of the table:
   - **Gain to target** - the radar's antenna gain toward the SUT in dB relative to
-    peak, and "main lobe" (within 3 dB of peak) or "sidelobe". Blank for a legacy
-    sector antenna.
-  - **Painted** - for rotating or sector-scanning radars, seconds since the beam
-    last passed the SUT ("not painted" when it hasn't recently). Blank for fixed
+    peak, and "main lobe" (within 3 dB of peak) or "sidelobe". Reads "below
+    floor" when the gain is so low it can't be given as a number. Blank for a
+    legacy sector antenna.
+  - **Painted** - for rotating or sector-scanning radars, "painted N s ago" since the beam
+    last passed the SUT, or "not painted" when it hasn't recently. Blank for fixed
     beams.
 - An open radar Properties window marks the **live gain toward the SUT** as a
-  point on its pattern plot.
+  point on its pattern plot. The marker disappears when there is no live reading
+  (disconnected, no SUT) or when the gain is below the floor.
 
 ### Importing a measured pattern
 
