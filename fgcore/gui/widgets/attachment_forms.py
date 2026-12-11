@@ -795,6 +795,8 @@ def antenna_summary_text(antenna: AntennaSettings, frequency_mhz: float | None) 
         if sector is None:
             return "Legacy sector antenna: all-round"
         return f"Legacy sector antenna: {sector[1]:g}° wide, facing {sector[0]:g}°"
+    if antenna.model == MODEL_FILE and antenna.pattern is None:
+        return "Import a pattern file"
     try:
         peak = peak_gain_dbi(antenna, frequency_mhz)
         width_az, width_el = beamwidths_deg(antenna, frequency_mhz)
@@ -1271,6 +1273,8 @@ class PatternPlot(QWidget):
             self.message = "No antenna"
         elif antenna.model == MODEL_SECTOR:
             self.message = "Sector antenna: full gain inside the sector, none outside it"
+        elif antenna.model == MODEL_FILE and antenna.pattern is None:
+            self.message = "Import a pattern file"
         else:
             try:
                 self.cuts = pattern_cuts(antenna, frequency_mhz, self._STEP_DEG)

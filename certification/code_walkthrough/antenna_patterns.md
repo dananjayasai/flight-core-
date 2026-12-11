@@ -98,10 +98,10 @@ Its callers are `attachment_detection.beam_gain` (the live detection and RWR gai
 
 ### 2.13 `beamwidths_deg()` and `_measured_width()`
 
-- **What it does:** The (azimuth, elevation) −3 dB widths: isotropic (360, 360); dipole (360, 78); sector (its width or 360, 360); Gaussian and csc² the entered values; parabolic, rectangular and cosine `constant·λ/size`; phased array `50.8/(N·d)` per axis (the uniform-array broadside value); helix Kraus's HPBW both ways; file measured by stepping 0.05° out from boresight on each side until the gain drops 3 dB below the peak (up to 180°).
+- **What it does:** The (azimuth, elevation) −3 dB widths: isotropic (360, 360); dipole (360, 78); sector (its width or 360, 360); Gaussian and csc² the entered values; parabolic, rectangular and cosine `constant·λ/size`; phased array `50.8/(N·d)` per axis (the uniform-array broadside value); helix Kraus's HPBW both ways; file measured by stepping 0.05° out from boresight on each side until the gain drops 3 dB below the peak (up to 180°). Both axes are measured once per pattern and remembered in `_WIDTH_CACHE` (at most 32 entries, keyed on `id(pattern)`; the entry keeps the pattern and is reused only if it is the same object, so a recycled id can't return stale widths). `_wrap_bracket` and `_clamp_bracket` find the bracketing grid pair with `bisect.bisect_left`, returning the same pair the earlier front-to-back scan did.
 - **Why it's built this way:** The summary line and the wedge on the map need a single number per axis; a file pattern has no formula so it is measured.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** `_measured_width` makes up to 7200 `gain_dbi` calls per axis (0.05° steps to 180° on each of two sides), which is acceptable for a form summary but not for a per-tick call; the tick calls it only for scanning radars and the map wedge. A table whose gain never falls 3 dB returns 360.
+- **Observations:** `_measured_width` makes up to 7200 `gain_dbi` calls per axis (0.05° steps to 180° on each of two sides), which was too slow for a per-tick call (about 0.2 s on a 360x91 table); the memo makes every call after the first about 0.001 ms. A table whose gain never falls 3 dB returns 360.
 
 ### 2.14 `first_sidelobe_db()`, `grating_lobe_warning()`
 

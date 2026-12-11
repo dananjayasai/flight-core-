@@ -1971,7 +1971,10 @@ beam, sidelobes, and an optional rotating or scanning beam.
   keep working.
 - **Paste** or a **library load** of a linked radar onto a platform that has no
   antenna of that name embeds a copy (or the default antenna if none can be
-  found). **Save to Library** always embeds the antenna in the file.
+  found). **Save to Library** always embeds the antenna in the file. A library
+  file can be at most 4 MiB (an embedded imported pattern of up to 100 000
+  points fits); a larger save is refused with a message. A File-model antenna with
+  no pattern yet shows "Import a pattern file".
 - A linked radar's **Performance** figures (range at Pd, Pd graph) follow edits to
   its antenna.
 
@@ -2050,7 +2053,8 @@ is read offline; a pattern that can't be used is refused with a message that
 names the line.
 
 - **MSI Planet** (`.msi`, `.pln`): header lines `KEY value`; **GAIN** is required
-  and is in **dBd unless it is followed by `dBi`** (dBd + 2.15 = dBi); NAME and
+  and is in **dBd unless it is followed by `dBi` or `dBic`** (dBd + 2.15 = dBi; dBic is
+  read as dBi; any other unit is refused with its line number); NAME and
   FREQUENCY are optional. Then a **HORIZONTAL 360** block and a **VERTICAL 360**
   block, each exactly 360 lines of `angle attenuation_dB` (whole degrees 0 to
   359, each once, attenuation 0 dB or more below the peak). **Vertical angles

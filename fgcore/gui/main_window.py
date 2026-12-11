@@ -7706,6 +7706,10 @@ class MainWindow(QMainWindow):
         self._object_browser_panel.set_selected_marker(None)
         # The old scenario's detection bars don't carry over.
         self._timeline_model.clear()
+        # Nor does sweep memory (ids may be reused) or the once-only
+        # dangling-link log record.
+        self._sweep_tracker.clear()
+        self._logged_dangling_link_ids.clear()
 
     def _populate_scenario(self, data: dict) -> bool:
         """Creates a validated scenario's emitters (routes and patterns

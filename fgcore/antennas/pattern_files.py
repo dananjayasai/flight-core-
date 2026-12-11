@@ -39,7 +39,13 @@ def _read_lines(path: str) -> list[str]:
         if size > MAX_PATTERN_FILE_BYTES:
             raise PatternFileError(f"File is {size} bytes; the limit is {MAX_PATTERN_FILE_BYTES} bytes (1 MiB).")
         with open(path, "r", encoding="latin-1") as handle:
-            return handle.read().splitlines()
+            lines = handle.read().splitlines()
+        # A UTF-8 byte-order mark (Excel writes one) reads as "\xef\xbb\xbf"
+        # in latin-1; strip it, and the decoded "\ufeff" form, so the first
+        # line's key (NAME, GAIN...) is recognised.
+        if lines:
+            lines[0] = lines[0].removeprefix("\xef\xbb\xbf").removeprefix("\ufeff")
+        return lines
     except OSError as error:
         raise PatternFileError(f"Can't read the file: {error}") from error
 
@@ -103,7 +109,11 @@ def read_msi(path: str) -> dict:
     if not gain_parts:
         raise PatternFileError(f"Line {gain_line}: GAIN has no value.")
     gain = _number(gain_parts[0], gain_line, "gain")
-    is_dbi = len(gain_parts) > 1 and gain_parts[1].lower() == "dbi"
+    unit = gain_parts[1].lower() if len(gain_parts) > 1 else "dbd"
+    if unit not in ("dbd", "dbi", "dbic"):
+        raise PatternFileError(f"Line {gain_line}: gain unit {gain_parts[1]!r} is not dBd, dBi or dBic.")
+    # dBic (circular-polarised isotropic) is taken as dBi; no unit means dBd.
+    is_dbi = unit != "dbd"
     peak_dbi = gain if is_dbi else gain + DBD_TO_DBI
     if not -10.0 <= peak_dbi <= 60.0:
         raise PatternFileError(f"Line {gain_line}: gain must give a peak between -10 and 60 dBi.")

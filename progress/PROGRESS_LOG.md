@@ -51,9 +51,17 @@ Branch `feature/antenna-patterns-c2`, commits `2f84acbf..HEAD` (plan `docs/super
 
 **Verify scripts:** 48 scripts, all pass (the A-series scripts `verify_env_sweep_a1` and `verify_telnet_batch_replies_a2` print their own pass word "OK", `verify_scenery_download_b2` prints "PASS", the rest print `ALL_CHECKS_PASSED`; the three terrain scripts pass only with the main checkout's absolute `terrain_data/dted` path, since a worktree has no tiles) (the C2 scripts `verify_patterns_c2t2`, `verify_scan_c2t3`, `verify_pattern_files_c2t4`, `verify_antenna_detection_c2t5`, `verify_tick_antennas_c2t6`, `verify_antenna_links_c2t7`, `verify_antenna_form_c2t8`, `verify_antenna_properties_c2t9`, `verify_insert_antenna_c2t10`, `verify_results_gain_c2t11`, plus every C1 and older script, several of which were updated for deliberate C2 behaviour changes). The three DTED terrain scripts need the main checkout's `terrain_data/dted` (git-ignored, not in a worktree).
 
+**Final-review fixes:**
+- Library files (`.fcatt.json`) are now written as compact JSON and the load cap is 4 MiB, so a radar or antenna with a ~65k-point imported CSV saves and loads back (before: 1.3 MB written, refused on load at 1 MiB). A save whose file would exceed 4 MiB is refused with an error message and writes nothing. Scenario files have no size cap (checked `fgcore/mapping/scenario.py`), so they needed no change.
+- A File-model antenna no longer stalls the 1 Hz tick: `_measured_width` results are remembered per pattern (bounded cache keyed on `id(pattern)` that keeps the pattern and checks identity), and `_wrap_bracket` / `_clamp_bracket` use `bisect`. Cached `beamwidths_deg` ~0.001 ms, `gain_dbi` ~0.004 ms on a 720x91 table; widths and gains are bit-identical to the linear-scan version.
+- MSI `GAIN` accepts `dBd` (+2.15), `dBi` and `dBic` (taken as dBi); no unit means dBd; any other unit is an error naming the line (was silently dBd).
+- Scenario/library load errors for a radar, antenna or sensor now carry the field name (`...radar.beamwidth_az_deg: Must be between ...`).
+- Opening or starting a scenario clears the per-sweep memory and the once-only dangling-link log record, not just a disconnect.
+- A leading UTF-8 byte-order mark in an MSI/CSV file is stripped; a File antenna with no pattern shows "Import a pattern file" in the summary and the plot.
+
 **Open:**
 - The live checklist (`docs/superpowers/plans/2026-12-11-antenna-patterns-c2-live-checklist.md`) has not been run against FlightGear yet.
-- A linked, standalone, physical-size antenna with no frequency on a radar without real RF values evaluates to no result (caught, no crash); pending final review.
+- A linked, standalone, physical-size antenna with no frequency on a radar without real RF values evaluates to no result (caught, no crash).
 - C3 (Transmitters and Receivers using antennas): the SUT's RWR receiving-side patterns are unchanged until then; C4 and C5 are not started.
 - Not merged to master.
 

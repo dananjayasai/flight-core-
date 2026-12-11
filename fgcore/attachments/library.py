@@ -25,9 +25,11 @@ LIBRARY_DIR = Path(__file__).resolve().parents[2] / "attachment_library"
 FILE_SUFFIX = ".fcatt.json"
 FILE_FORMAT = "flightcore-attachment"
 FILE_VERSION = 1
-# A real attachment file is a few kilobytes; anything past this is not one,
-# and is refused before it is read into memory.
-MAX_FILE_BYTES = 1024 * 1024
+# A real attachment file is a few kilobytes, but an embedded imported
+# pattern (up to 100k points) can reach a few MiB as compact JSON; anything
+# past this is not an attachment file, and is refused before it is read
+# into memory (and before it is written).
+MAX_FILE_BYTES = 4 * 1024 * 1024
 # Characters Windows does not allow in file names.
 _FORBIDDEN_CHARACTERS = '<>:"/\\|?*'
 
@@ -45,12 +47,19 @@ def library_path_for(name: str) -> Path:
 
 
 def save_to_library(attachment: Attachment, path: Path) -> None:
-    """Writes attachment to path (UTF-8 JSON, indented), creating the
-    folder if needed."""
+    """Writes attachment to path (UTF-8 compact JSON), creating the folder
+    if needed. Raises OSError (which the GUI already reports) when the
+    result would exceed MAX_FILE_BYTES, since load_from_file would refuse
+    to read it back; nothing is written then."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     data = {"format": FILE_FORMAT, "version": FILE_VERSION, "attachment": attachment_to_dict(attachment)}
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    text = json.dumps(data, separators=(",", ":"))
+    size = len(text.encode("utf-8"))
+    if size > MAX_FILE_BYTES:
+        raise OSError(f"The attachment is {size} bytes as a file; the limit is {MAX_FILE_BYTES} bytes "
+                      f"({MAX_FILE_BYTES // (1024 * 1024)} MiB). Use a smaller imported pattern.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
 def load_from_file(path: Path) -> Attachment:

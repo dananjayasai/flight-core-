@@ -14,6 +14,7 @@ separately and add their two patterns in dB. Every model returns at
 least peak - floor_db, and anything more than 90 degrees behind an
 aperture's boresight gets the floor (an aperture radiates forward)."""
 
+import bisect
 import math
 
 from fgcore.attachments.model import (
@@ -226,10 +227,15 @@ def _wrap_bracket(axis: list[float], angle_deg: float) -> tuple[int, int, float]
     n = len(axis)
     if n == 1:
         return 0, 0, 0.0
-    for index in range(n - 1):
-        if axis[index] <= a <= axis[index + 1]:
-            span = axis[index + 1] - axis[index]
-            return index, index + 1, (a - axis[index]) / span if span else 0.0
+    # bisect_left finds the first axis value >= a; the pair just below it
+    # brackets a (the same pair a front-to-back scan finds first).
+    i = bisect.bisect_left(axis, a)
+    if i == 0 and a == axis[0]:
+        i = 1
+    if 0 < i < n:
+        index = i - 1
+        span = axis[index + 1] - axis[index]
+        return index, index + 1, (a - axis[index]) / span if span else 0.0
     span = axis[0] + 360.0 - axis[-1]
     offset = a - axis[-1] if a >= axis[-1] else a + 360.0 - axis[-1]
     return n - 1, 0, offset / span if span else 0.0
@@ -242,10 +248,9 @@ def _clamp_bracket(axis: list[float], value: float) -> tuple[int, int, float]:
         return 0, 0, 0.0
     if value >= axis[-1]:
         return len(axis) - 1, len(axis) - 1, 0.0
-    for index in range(len(axis) - 1):
-        if axis[index] <= value <= axis[index + 1]:
-            return index, index + 1, (value - axis[index]) / (axis[index + 1] - axis[index])
-    return len(axis) - 1, len(axis) - 1, 0.0
+    # axis[0] < value < axis[-1] here, so bisect_left lands in 1..n-1.
+    index = bisect.bisect_left(axis, value) - 1
+    return index, index + 1, (value - axis[index]) / (axis[index + 1] - axis[index])
 
 
 def gain_dbi(
@@ -355,9 +360,31 @@ def beamwidths_deg(s: AntennaSettings, frequency_mhz: float | None) -> tuple[flo
     return _measured_width(s, frequency_mhz, axis_az=True), _measured_width(s, frequency_mhz, axis_az=False)
 
 
+# Measured -3 dB widths of imported tables, keyed on id(pattern) (the pattern
+# is a dict, so unhashable). Each entry keeps the pattern object itself and
+# is reused only when `cached is pattern`, so a recycled id can't return
+# another pattern's widths. Bounded: the oldest entry goes first.
+_WIDTH_CACHE: dict[tuple[int, float], tuple[dict, tuple[float, float]]] = {}
+_WIDTH_CACHE_MAX = 32
+
+
 def _measured_width(s: AntennaSettings, frequency_mhz: float | None, axis_az: bool) -> float:
     """Full -3 dB width along one axis of a table pattern, stepping out
-    0.05 degrees at a time on each side of boresight (up to 180)."""
+    0.05 degrees at a time on each side of boresight (up to 180). The
+    stepping costs thousands of gain evaluations, so both axes are
+    measured once per (pattern, floor) and remembered in _WIDTH_CACHE."""
+    key = (id(s.pattern), s.floor_db)
+    cached = _WIDTH_CACHE.get(key)
+    if cached is None or cached[0] is not s.pattern:
+        widths = (_step_out_width(s, frequency_mhz, True), _step_out_width(s, frequency_mhz, False))
+        if len(_WIDTH_CACHE) >= _WIDTH_CACHE_MAX:
+            _WIDTH_CACHE.pop(next(iter(_WIDTH_CACHE)))
+        _WIDTH_CACHE[key] = cached = (s.pattern, widths)
+    return cached[1][0 if axis_az else 1]
+
+
+def _step_out_width(s: AntennaSettings, frequency_mhz: float | None, axis_az: bool) -> float:
+    """The uncached measurement behind _measured_width."""
     threshold = peak_gain_dbi(s, frequency_mhz) + MAIN_LOBE_DB
     total = 0.0
     for sign in (1.0, -1.0):

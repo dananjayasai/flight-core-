@@ -672,7 +672,7 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
         else:
             antenna, antenna_link = sector_antenna(radar.get("facing_deg"), radar.get("sector_width_deg")), None
         settings = RadarSettings(radar["preset_id"], rf, antenna, antenna_link)
-        errors.extend(f"{prefix}.radar: {message}" for message in radar_field_errors(settings).values())
+        errors.extend(f"{prefix}.radar.{key}: {message}" for key, message in radar_field_errors(settings).items())
         return errors
     if type_value == AttachmentType.ANTENNA.value:
         antenna_data = data.get("antenna")
@@ -681,8 +681,8 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
         errors.extend(_antenna_dict_type_errors(antenna_data, f"{prefix}.antenna"))
         if errors:
             return errors
-        errors.extend(f"{prefix}.antenna: {message}"
-                      for message in antenna_field_errors(antenna_from_dict(antenna_data)).values())
+        errors.extend(f"{prefix}.antenna.{key}: {message}"
+                      for key, message in antenna_field_errors(antenna_from_dict(antenna_data)).items())
         return errors
     sensor = data.get("sensor")
     if not isinstance(sensor, dict):
@@ -703,7 +703,7 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
     if errors:
         return errors
     settings = SensorSettings(**{key: value for key, value in sensor.items() if key in known})
-    errors.extend(f"{prefix}.sensor: {message}" for message in sensor_field_errors(settings).values())
+    errors.extend(f"{prefix}.sensor.{key}: {message}" for key, message in sensor_field_errors(settings).items())
     return errors
 
 
