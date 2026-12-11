@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (
 
 from fgcore.attachments.model import (
     DETECT_EOIR, DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, POINT_FIXED, POINT_SPINNING, POINT_TARGETED,
-    RF_FIELD_RANGES, RadarSettings, SensorSettings, radar_field_errors, radar_warnings, sensor_field_errors,
+    RF_FIELD_RANGES, RadarSettings, SensorSettings, antenna_sector, radar_field_errors, radar_warnings,
+    sector_antenna, sensor_field_errors,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.attachment_detection import pd_at_range, range_at_pd
@@ -290,7 +291,7 @@ class RadarForm(QObject):
         facing = sector = None
         if self.sector_width_spin is not None and self.sector_width_spin.value() < 360.0:
             facing, sector = self.facing_spin.value(), self.sector_width_spin.value()
-        return RadarSettings(preset_id, self.rf_params(), facing, sector)
+        return RadarSettings(preset_id, self.rf_params(), sector_antenna(facing, sector))
 
     def set_settings(self, settings: RadarSettings | None) -> None:
         """Shows settings (None selects the "None" type). The type is
@@ -306,9 +307,10 @@ class RadarForm(QObject):
                 for field_name, spin in self._rf_spins.items():
                     spin.setValue(rf[field_name])
             if self.facing_spin is not None:
-                all_round = settings is None or settings.facing_deg is None or settings.sector_width_deg is None
-                self.facing_spin.setValue(0.0 if all_round else settings.facing_deg)
-                self.sector_width_spin.setValue(360.0 if all_round else settings.sector_width_deg)
+                sector = antenna_sector(settings.antenna) if settings is not None else None
+                all_round = sector is None
+                self.facing_spin.setValue(0.0 if all_round else sector[0])
+                self.sector_width_spin.setValue(360.0 if all_round else sector[1])
             self._update_derived_labels()
         finally:
             self._loading = False

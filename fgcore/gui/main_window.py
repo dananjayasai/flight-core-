@@ -123,7 +123,7 @@ from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
-    legacy_attachments, next_attachment_name, target_marker_id,
+    antenna_sector, legacy_attachments, next_attachment_name, target_marker_id,
 )
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
@@ -3962,6 +3962,9 @@ class MainWindow(QMainWindow):
                 # attachment with values the maths can't take blanks only
                 # its own readout instead of stopping the whole tick.
                 for attachment in attachments:
+                    if attachment.type is AttachmentType.ANTENNA:
+                        # An antenna detects nothing and has no readout.
+                        continue
                     if attachment.type is AttachmentType.RADAR:
                         if sut_rcs is None:
                             result = AttachmentResult(False, None, None, REASON_NO_SIGNATURE)
@@ -3982,7 +3985,7 @@ class MainWindow(QMainWindow):
                                 azimuth_deg=bearing_sut_to_platform, range_km=reading.slant_range_km,
                                 label=self._rwr_blip_label(marker, attachment), kind=marker.kind,
                             )
-                    else:
+                    elif attachment.type is AttachmentType.SENSOR:
                         result = self._evaluate_attachment(
                             attachment,
                             lambda: sensor_detects(
@@ -4016,10 +4019,7 @@ class MainWindow(QMainWindow):
                 # uses the antenna-array model with its own heading.
                 if sut_radars:
                     first_radar = next((a for a in attachments if a.type is AttachmentType.RADAR), None)
-                    sector = None
-                    if (first_radar is not None and first_radar.radar.facing_deg is not None
-                            and first_radar.radar.sector_width_deg is not None):
-                        sector = (first_radar.radar.facing_deg, first_radar.radar.sector_width_deg)
+                    sector = antenna_sector(first_radar.radar.antenna) if first_radar is not None else None
                     self._emitter_rwr_by_marker_id[marker.id] = any(
                         self._evaluate_attachment(
                             radar,
@@ -4045,7 +4045,7 @@ class MainWindow(QMainWindow):
                                     attachment, lambda: radar_detects(attachment, sut, platform, platform_rcs, reading),
                                     _INVALID_ATTACHMENT_RESULT,
                                 ).detected
-                        else:
+                        elif attachment.type is AttachmentType.SENSOR:
                             detects = detects or self._evaluate_attachment(
                                 attachment,
                                 lambda: sensor_detects(
@@ -4606,6 +4606,8 @@ class MainWindow(QMainWindow):
 
     def _open_attachment_properties(self, attachment_id: int) -> None:
         attachment = self._attachment_by_id(attachment_id)
+        if attachment is not None and attachment.type is AttachmentType.ANTENNA:
+            return  # The Antenna Properties window arrives with the antenna forms (C2 Task 9).
         if attachment is not None:
             self._properties_windows.open(
                 ("attachment", attachment_id), lambda: self._build_attachment_properties_window(attachment),

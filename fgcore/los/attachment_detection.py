@@ -28,7 +28,7 @@ from functools import lru_cache
 
 from fgcore.attachments.model import (
     DETECT_EOIR, FOV_CONIC, POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType,
-    RadarSettings, SensorSettings,
+    RadarSettings, SensorSettings, antenna_sector,
 )
 from fgcore.los.detection import (
     compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant,
@@ -181,10 +181,11 @@ def radar_detects(
         return AttachmentResult(False, None, None, REASON_UNKNOWN)
     if not reading.visible:
         return AttachmentResult(False, 0.0, None, REASON_TERRAIN)
-    if settings.facing_deg is not None and settings.sector_width_deg is not None:
-        facing = _nose_relative(settings.facing_deg, observer)
+    sector = antenna_sector(settings.antenna)
+    if sector is not None:
+        facing = _nose_relative(sector[0], observer)
         bearing = initial_bearing_deg(observer.lat, observer.lon, target.lat, target.lon)
-        if not bearing_within_sector(facing, settings.sector_width_deg, bearing):
+        if not bearing_within_sector(facing, sector[1], bearing):
             return AttachmentResult(False, 0.0, None, REASON_SECTOR)
     rcs_m2 = rcs_toward(target_rcs, target, observer)
     signal_dbm = None
@@ -443,12 +444,15 @@ def fov_wedge(
     half width) in degrees, or None when there is nothing narrower than
     all-round to draw: a radar without facing/sector or with a 360°
     sector; a sensor with a 180° cone or an unknown boresight. A
-    rectangular sensor's wedge uses its horizontal half angle."""
+    rectangular sensor's wedge uses its horizontal half angle. An antenna
+    attachment has no wedge of its own."""
+    if attachment.type is AttachmentType.ANTENNA:
+        return None
     if attachment.type is AttachmentType.RADAR:
-        settings = attachment.radar
-        if settings.facing_deg is None or settings.sector_width_deg is None or settings.sector_width_deg >= 360.0:
+        sector = antenna_sector(attachment.radar.antenna)
+        if sector is None or sector[1] >= 360.0:
             return None
-        return _nose_relative(settings.facing_deg, observer), settings.sector_width_deg / 2.0
+        return _nose_relative(sector[0], observer), sector[1] / 2.0
     settings = attachment.sensor
     boresight = sensor_boresight(attachment, observer, now_s, ref_az_el)
     if boresight is None:

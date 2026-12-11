@@ -80,8 +80,10 @@ class AttachmentBinding(EditBinding):
 
     def _load(self) -> None:
         self._form.set_identity(self._attachment.name, self._attachment.enabled)
-        is_radar = self._attachment.type is AttachmentType.RADAR
-        self._form.set_settings(self._attachment.radar if is_radar else self._attachment.sensor)
+        if self._attachment.type is AttachmentType.RADAR:
+            self._form.set_settings(self._attachment.radar)
+        elif self._attachment.type is AttachmentType.SENSOR:
+            self._form.set_settings(self._attachment.sensor)
 
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()

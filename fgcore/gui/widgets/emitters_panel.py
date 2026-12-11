@@ -1132,7 +1132,8 @@ class EmittersPanel(QWidget):
             else:
                 set_tree_cell(item, _COL_EOIR, _percent(eoir_prob))
             set_tree_cell(item, _COL_SUT_DETECTS, _yes_no(sut_detects_by_marker_id.get(marker_id)))
-            attachments = attachments_by_owner.get(marker_id, [])
+            # An antenna detects nothing, so it has no results row.
+            attachments = [a for a in attachments_by_owner.get(marker_id, []) if a.type is not AttachmentType.ANTENNA]
             self._sync_attachment_items(item, attachments)
             for child_index, attachment in enumerate(attachments):
                 self._fill_attachment_item(
