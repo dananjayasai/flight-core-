@@ -45,8 +45,33 @@ class AttachmentBinding(EditBinding):
         self._form = form
         self._attachment = attachment
         self._on_apply = on_apply
+        # Set by MainWindow: returns this attachment's current stored copy
+        # (or None once removed), so refresh_from_store can pick up a
+        # toggle or rename made elsewhere while this window is open.
+        self.fetch: Callable[[], Attachment | None] | None = None
+        # True once the user has typed a name or clicked Radiating in
+        # this window; those widgets then keep the user's value.
+        self._identity_edited = False
         self._load()
         form.changed.connect(lambda: self.set_dirty(True))
+        form.name_edit.textEdited.connect(self._note_identity_edit)
+        form.enabled_checkbox.clicked.connect(self._note_identity_edit)
+
+    def _note_identity_edit(self, *_args) -> None:
+        self._identity_edited = True
+
+    def refresh_from_store(self) -> None:
+        """Called when attachments changed anywhere: adopts the stored
+        copy's name and enabled flag (a toggle or rename made from the
+        Object Browser) so a later Apply does not write the stale values
+        back. The name and Radiating widgets follow too, unless the user
+        has edited them in this window."""
+        latest = self.fetch() if self.fetch is not None else None
+        if latest is None:
+            return
+        self._attachment = replace(self._attachment, name=latest.name, enabled=latest.enabled)
+        if not self._identity_edited:
+            self._form.set_identity(latest.name, latest.enabled)
 
     @property
     def attachment(self) -> Attachment:
@@ -73,11 +98,13 @@ class AttachmentBinding(EditBinding):
         )
         self._on_apply(edited)
         self._attachment = edited
+        self._identity_edited = False
         self.set_dirty(False)
 
     def revert(self) -> None:
         self._load()
         self._form.show_errors({})
+        self._identity_edited = False
         self.set_dirty(False)
 
 
@@ -125,6 +152,7 @@ def build_radar_properties_window(
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
+    window.attachment_binding = binding
     window.performance_panel = performance
     return window
 
@@ -170,6 +198,7 @@ def build_sensor_properties_window(
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
+    window.attachment_binding = binding
     return window
 
 

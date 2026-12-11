@@ -190,7 +190,9 @@ from fgcore.mapping.scenario import (
 from fgcore.models.telemetry import TelemetrySample
 from fgcore.network.udp_emitter_feed import UdpEmitterFeedSender
 from fgcore.network.udp_telemetry import UdpTelemetryReceiver
-from fgcore.settings_store import AppSettingsStore
+from fgcore.settings_store import (
+    DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID, DEFAULT_SUT_RCS_PRESET_ID, AppSettingsStore,
+)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -4378,8 +4380,7 @@ class MainWindow(QMainWindow):
         attachment = self._attachment_by_id(attachment_id)
         if attachment is None:
             return
-        attachment.enabled = not attachment.enabled
-        self._apply_attachment(attachment)
+        self._apply_attachment(replace(attachment, enabled=not attachment.enabled))
 
     def _rename_attachment(self, attachment_id: int) -> None:
         attachment = self._attachment_by_id(attachment_id)
@@ -4387,8 +4388,7 @@ class MainWindow(QMainWindow):
             return
         name, ok = QInputDialog.getText(self, "Rename", "Name:", text=attachment.name)
         if ok and name.strip():
-            attachment.name = name.strip()
-            self._apply_attachment(attachment)
+            self._apply_attachment(replace(attachment, name=name.strip()))
 
     def _remove_attachment(self, attachment_id: int) -> None:
         """Delete, after confirmation; closes its Properties window."""
@@ -4427,10 +4427,24 @@ class MainWindow(QMainWindow):
         return "Aircraft", profile.rcs_preset_id, profile.ir_signature_preset_id
 
     def _build_attachment_properties_window(self, attachment: Attachment):
+        """Builds a radar or sensor Properties window and keeps it in step
+        with toggles and renames made elsewhere (attachments_changed ->
+        AttachmentBinding.refresh_from_store)."""
+        window = self._build_attachment_window_body(attachment)
+        binding = window.attachment_binding
+        binding.fetch = lambda: self._attachment_by_id(attachment.id)
+        self.attachments_changed.connect(binding.refresh_from_store)
+        return window
+
+    def _build_attachment_window_body(self, attachment: Attachment):
         owner = attachment.owner_marker_id
         label, rcs_id, ir_id = self._performance_target(owner)
+        # A stored SUT signature id can be stale (a renamed preset), so an
+        # unknown id falls back to the default rather than blocking the window.
+        rcs_preset = RCS_PRESETS.get(rcs_id) or RCS_PRESETS[DEFAULT_SUT_RCS_PRESET_ID]
+        ir_preset = EOIR_SIGNATURE_PRESETS.get(ir_id) or EOIR_SIGNATURE_PRESETS[DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID]
         if attachment.type is AttachmentType.RADAR:
-            rcs_m2 = rcs_at_aspect(RCS_PRESETS[rcs_id], 0.0)  # head-on
+            rcs_m2 = rcs_at_aspect(rcs_preset, 0.0)  # head-on
             return build_radar_properties_window(
                 attachment, self._owner_label(owner), self._owner_is_airborne(owner), label, rcs_m2,
                 self._apply_attachment, self,
@@ -4441,7 +4455,7 @@ class MainWindow(QMainWindow):
             targets = [("SUT", TARGET_SUT)]
         return build_sensor_properties_window(
             attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets, label,
-            EOIR_SIGNATURE_PRESETS[ir_id], self._apply_attachment, self,
+            ir_preset, self._apply_attachment, self,
         )
 
     def _make_attachments_page(self, object_id: int) -> AttachmentsPage:
