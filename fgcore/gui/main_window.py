@@ -91,7 +91,7 @@ from fgcore.gui.widgets.object_browser_panel import (
     ObjectBrowserPanel,
 )
 from fgcore.gui.widgets.attachment_property_pages import (
-    AttachmentsPage, build_radar_properties_window, build_sensor_properties_window,
+    AttachmentsPage, build_antenna_properties_window, build_radar_properties_window, build_sensor_properties_window,
 )
 from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window, build_map_point_properties_window
 from fgcore.gui.widgets.patterns_panel import (
@@ -4838,12 +4838,18 @@ class MainWindow(QMainWindow):
 
     def _open_attachment_properties(self, attachment_id: int) -> None:
         attachment = self._attachment_by_id(attachment_id)
-        if attachment is not None and attachment.type is AttachmentType.ANTENNA:
-            return  # The Antenna Properties window arrives with the antenna forms (C2 Task 9).
         if attachment is not None:
             self._properties_windows.open(
                 ("attachment", attachment_id), lambda: self._build_attachment_properties_window(attachment),
             )
+
+    def _open_antenna_by_name(self, owner_marker_id: int | None, name: str) -> None:
+        """A radar window's Open antenna...: opens (or raises) the
+        Properties of the owner's Antenna called name."""
+        for attachment in self._attachments_by_owner.get(owner_marker_id, []):
+            if attachment.type is AttachmentType.ANTENNA and attachment.name == name:
+                self._open_attachment_properties(attachment.id)
+                return
 
     def _performance_target(self, owner_marker_id: int | None) -> tuple[str, str, str]:
         """(label, RCS preset id, IR signature preset id) of what an
@@ -4857,12 +4863,19 @@ class MainWindow(QMainWindow):
         return "Aircraft", profile.rcs_preset_id, profile.ir_signature_preset_id
 
     def _build_attachment_properties_window(self, attachment: Attachment):
-        """Builds a radar or sensor Properties window and keeps it in step
-        with toggles and renames made elsewhere (attachments_changed ->
-        AttachmentBinding.refresh_from_store)."""
+        """Builds a radar, sensor or antenna Properties window and keeps it
+        in step with toggles and renames made elsewhere (attachments_changed
+        -> AttachmentBinding.refresh_from_store)."""
         window = self._build_attachment_window_body(attachment)
         binding = window.attachment_binding
         binding.fetch = lambda: self._attachment_by_id(attachment.id)
+        if attachment.type is AttachmentType.ANTENNA:
+            binding.name_taken = lambda name: self._antenna_name_taken(attachment.owner_marker_id, name, attachment.id)
+        form = window.attachment_form
+        if attachment.type is AttachmentType.RADAR and form.antenna_form is not None:
+            form.open_antenna_requested.connect(
+                lambda name: self._open_antenna_by_name(attachment.owner_marker_id, name)
+            )
         self.attachments_changed.connect(binding.refresh_from_store)
         return window
 
@@ -4873,16 +4886,27 @@ class MainWindow(QMainWindow):
         # unknown id falls back to the default rather than blocking the window.
         rcs_preset = RCS_PRESETS.get(rcs_id) or RCS_PRESETS[DEFAULT_SUT_RCS_PRESET_ID]
         ir_preset = EOIR_SIGNATURE_PRESETS.get(ir_id) or EOIR_SIGNATURE_PRESETS[DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID]
+        if owner is None:
+            targets = [(m.name, f"marker:{m.id}") for m in self._emitter_markers]
+        else:
+            targets = [("SUT", TARGET_SUT)]
+        if attachment.type is AttachmentType.ANTENNA:
+            return build_antenna_properties_window(
+                attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
+                self._apply_attachment, self,
+            )
         if attachment.type is AttachmentType.RADAR:
             rcs_m2 = rcs_at_aspect(rcs_preset, 0.0)  # head-on
             return build_radar_properties_window(
                 attachment, self._owner_label(owner), self._owner_is_airborne(owner), label, rcs_m2,
                 self._apply_attachment, self,
+                antenna_targets=targets,
+                antenna_choices=lambda: [a.name for a in self._attachments_by_owner.get(owner, [])
+                                         if a.type is AttachmentType.ANTENNA],
+                resolve_antenna_name=lambda name: next(
+                    (a.antenna for a in self._attachments_by_owner.get(owner, [])
+                     if a.type is AttachmentType.ANTENNA and a.name == name), None),
             )
-        if owner is None:
-            targets = [(m.name, f"marker:{m.id}") for m in self._emitter_markers]
-        else:
-            targets = [("SUT", TARGET_SUT)]
         return build_sensor_properties_window(
             attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets, label,
             ir_preset, self._apply_attachment, self,

@@ -7,6 +7,8 @@ Attachments page that platform and SUT Properties windows show
   Antenna, Transmitter, Receiver - one RadarForm committed by one
   AttachmentBinding - plus a read-only Performance page that follows the
   form as it is edited.
+- Antenna: Basic, Model, Pointing, Pattern - one AntennaForm. A radar's own
+  Antenna page offers Embedded or Linked (spec 3.2).
 - Sensor: Basic, Field of View, Pointing, Constraints, Detection - one
   SensorForm. The Detection page shows the EOIR range at Pd 50% against
   the target signature; the Constraints page warns (without blocking
@@ -27,12 +29,14 @@ from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QPushBu
 
 from fgcore.attachments.model import Attachment, AttachmentType, DETECT_EOIR
 from fgcore.gui.icons import icon
-from fgcore.gui.widgets.attachment_forms import RadarForm, RadarPerformancePanel, SensorForm
+from fgcore.gui.widgets.attachment_forms import (
+    AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
+)
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.los.attachment_detection import eoir_range_at_pd
 from fgcore.los.eoir_presets import EoirSignaturePreset
 
-ApplyAttachment = Callable[[Attachment], None]
+ApplyAttachment = Callable[[Attachment], bool | None]
 _LIVE_NOTE = "Changes on this page take effect at once."
 
 
@@ -49,6 +53,9 @@ class AttachmentBinding(EditBinding):
         # (or None once removed), so refresh_from_store can pick up a
         # toggle or rename made elsewhere while this window is open.
         self.fetch: Callable[[], Attachment | None] | None = None
+        # Set by MainWindow for an Antenna: True when another antenna on the
+        # owner already has this name (spec 1.3).
+        self.name_taken: Callable[[str], bool] | None = None
         # True once the user has typed a name or clicked Radiating in
         # this window; those widgets then keep the user's value.
         self._identity_edited = False
@@ -65,10 +72,17 @@ class AttachmentBinding(EditBinding):
         copy's name and enabled flag (a toggle or rename made from the
         Object Browser) so a later Apply does not write the stale values
         back. The name and Radiating widgets follow too, unless the user
-        has edited them in this window."""
+        has edited them in this window. For a radar it also adopts the
+        owner's antenna names and its stored antenna source
+        (RadarForm.refresh_links), so an antenna renamed or deleted
+        elsewhere isn't written back under its old name."""
         latest = self.fetch() if self.fetch is not None else None
         if latest is None:
             return
+        if latest.type is AttachmentType.RADAR and getattr(self._form, "antenna_form", None) is not None:
+            self._form.refresh_links(self._attachment.radar.antenna_link, latest.radar)
+            self._attachment = replace(self._attachment, radar=replace(
+                self._attachment.radar, antenna=latest.radar.antenna, antenna_link=latest.radar.antenna_link))
         self._attachment = replace(self._attachment, name=latest.name, enabled=latest.enabled)
         if not self._identity_edited:
             self._form.set_identity(latest.name, latest.enabled)
@@ -80,25 +94,36 @@ class AttachmentBinding(EditBinding):
 
     def _load(self) -> None:
         self._form.set_identity(self._attachment.name, self._attachment.enabled)
-        if self._attachment.type is AttachmentType.RADAR:
-            self._form.set_settings(self._attachment.radar)
-        elif self._attachment.type is AttachmentType.SENSOR:
-            self._form.set_settings(self._attachment.sensor)
+        self._form.set_settings(self._settings_of(self._attachment))
+
+    @staticmethod
+    def _settings_of(attachment: Attachment):
+        """The attachment's own settings object: radar, sensor or antenna."""
+        return {
+            AttachmentType.RADAR: attachment.radar, AttachmentType.SENSOR: attachment.sensor,
+            AttachmentType.ANTENNA: attachment.antenna,
+        }[attachment.type]
 
     def validation_errors(self) -> dict[str, str]:
-        return self._form.validation_errors()
+        errors = self._form.validation_errors()
+        if self.name_taken is not None and self._form.name() and self.name_taken(self._form.name()):
+            errors["name"] = "Another antenna on this platform already has this name."
+        return errors
 
     def show_errors(self, errors: dict[str, str]) -> None:
         self._form.show_errors(errors)
 
     def apply(self) -> None:
-        is_radar = self._attachment.type is AttachmentType.RADAR
+        kind = self._attachment.type
+        settings = self._form.settings()
         edited = replace(
             self._attachment, name=self._form.name(), enabled=self._form.is_enabled(),
-            radar=self._form.settings() if is_radar else None,
-            sensor=None if is_radar else self._form.settings(),
+            radar=settings if kind is AttachmentType.RADAR else None,
+            sensor=settings if kind is AttachmentType.SENSOR else None,
+            antenna=settings if kind is AttachmentType.ANTENNA else None,
         )
-        self._on_apply(edited)
+        if self._on_apply(edited) is False:
+            return
         self._attachment = edited
         self._identity_edited = False
         self.set_dirty(False)
@@ -129,16 +154,18 @@ def _stack(*widgets: QWidget) -> QWidget:
 
 def build_radar_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, target_label: str, target_rcs_m2: float,
-    on_apply: ApplyAttachment, parent=None,
+    on_apply: ApplyAttachment, parent=None, *, antenna_targets=None, antenna_choices=None,
+    resolve_antenna_name=None,
 ) -> PropertiesWindow:
-    form = RadarForm(airborne=airborne)
+    form = RadarForm(airborne=airborne, antenna_targets=antenna_targets, antenna_choices=antenna_choices,
+                     resolve_antenna_name=resolve_antenna_name)
     binding = AttachmentBinding(form, attachment, on_apply)
     performance = RadarPerformancePanel()
 
     def update_performance() -> None:
         settings = form.settings()
         if settings is not None and not form.validation_errors():
-            performance.update_from(settings, target_rcs_m2, target_label)
+            performance.update_from(settings, target_rcs_m2, target_label, form.resolved_antenna())
 
     form.changed.connect(update_performance)
     update_performance()
@@ -156,6 +183,41 @@ def build_radar_properties_window(
     window.attachment_form = form
     window.attachment_binding = binding
     window.performance_panel = performance
+    window.performance_target_rcs_m2 = target_rcs_m2
+    window.pattern_plots = [form.embedded_plot, form.linked_plot] if form.antenna_form is not None else []
+    return window
+
+
+def build_antenna_properties_window(
+    attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
+    on_apply: ApplyAttachment, parent=None,
+) -> PropertiesWindow:
+    """An Antenna attachment's Properties (spec 3.2): Basic (name,
+    Enabled, frequency), Model (the model and its fields, the legacy
+    sector fields for the sector model), Pointing, and Pattern (the polar
+    plot and the derived line), one AntennaForm committed by one
+    AttachmentBinding. The plot follows the form as it is edited."""
+    form = AntennaForm(airborne=airborne, targets=targets, show_identity=True)
+    binding = AttachmentBinding(form, attachment, on_apply)
+    plot = PatternPlot()
+
+    def update_plot() -> None:
+        plot.set_antenna(form.settings(), form.effective_frequency())
+
+    form.changed.connect(update_plot)
+    update_plot()
+    window = PropertiesWindow(_title(binding, owner_label), [
+        PropertyPage(("Basic",), _stack(form.group("identity"), form.group("frequency")), binding),
+        PropertyPage(("Model",), _stack(form.group("model"), form.group("sector")), binding),
+        PropertyPage(("Pointing",), form.group("pointing"), binding),
+        PropertyPage(("Pattern",), _stack(plot, form.group("derived")), binding,
+                     note="The plot follows this window's current values, before Apply."),
+    ], parent, title_for=lambda: _title(binding, owner_label))
+    binding.setParent(window)
+    form.setParent(window)
+    window.attachment_form = form
+    window.attachment_binding = binding
+    window.pattern_plot = plot
     return window
 
 

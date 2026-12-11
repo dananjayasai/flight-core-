@@ -257,7 +257,8 @@ class PropertiesWindow(QDialog):
     def apply(self) -> bool:
         """Validates every binding (showing each message under its field),
         and commits the changed ones only if all are valid. Returns False,
-        showing the first page with a problem, otherwise True."""
+        showing the first page with a problem, or when a commit was refused
+        (the binding stays dirty); otherwise True."""
         first_invalid = None
         for binding in self._bindings:
             errors = binding.validation_errors()
@@ -274,7 +275,10 @@ class PropertiesWindow(QDialog):
         if self._title_for is not None:
             self.setWindowTitle(self._title_for())
         self._update_apply_button()
-        return True
+        # A binding whose commit was refused (AttachmentBinding.apply when
+        # MainWindow._apply_attachment returns False) stays dirty: report
+        # failure so OK keeps the window open.
+        return not self.is_dirty()
 
     def accept(self) -> None:
         if self.apply():

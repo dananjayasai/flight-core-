@@ -28,6 +28,8 @@ field). Styling comes only from theme.qss."""
 
 import copy
 import math
+from dataclasses import replace
+from typing import Callable
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPalette, QPen
@@ -44,7 +46,7 @@ from fgcore.attachments.model import (
     MODEL_HELIX, MODEL_ISOTROPIC, MODEL_PARABOLIC, MODEL_PHASED_ARRAY, MODEL_RECTANGULAR, MODEL_SECTOR,
     POINT_FIXED, POINT_SPINNING, POINT_TARGETED, RF_FIELD_RANGES, SCAN_FIXED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK,
     SIZE_BEAMWIDTH, SIZE_PHYSICAL, TARGET_SUT, UNSTEERED_MODELS, AntennaSettings, RadarSettings, SensorSettings,
-    antenna_field_errors, antenna_sector, radar_field_errors, radar_warnings, sector_antenna, sensor_field_errors,
+    antenna_field_errors, antenna_sector, default_radar_antenna, radar_field_errors, radar_warnings, sector_antenna, sensor_field_errors,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.attachment_detection import pd_at_range, range_at_pd
@@ -91,13 +93,32 @@ class RadarForm(QObject):
     show_identity: build the name/Radiating group (an attachment's
     Properties; the Add Emitter dialog names the platform instead).
     show_pointing: build Facing and Sector width (the Add Emitter dialog
-    leaves them out for an aircraft, as it always did)."""
+    leaves them out for an aircraft, as it always did).
+
+    antenna_targets (a radar's Properties window): antenna editor mode. The
+    Antenna page offers Embedded (a full AntennaForm and its plot) or
+    Linked to one of the owner's antennas (antenna_choices() gives their
+    names, resolve_antenna_name(name) their current settings; the page
+    shows that antenna's summary and plot read-only, plus Open antenna...).
+    The facing/sector spins are then not built; the AntennaForm's sector
+    group replaces them. Without antenna_targets (the Add Emitter dialog)
+    the antenna stays a sector antenna built from Facing and Sector width
+    (plan ruling 10)."""
 
     changed = Signal()
+    open_antenna_requested = Signal(str)
 
     def __init__(self, airborne: bool, allow_none: bool = False, show_identity: bool = True,
-                 show_pointing: bool = True, parent=None):
+                 show_pointing: bool = True, parent=None, *,
+                 antenna_targets: list[tuple[str, str]] | None = None,
+                 antenna_choices: Callable[[], list[str]] | None = None,
+                 resolve_antenna_name: Callable[[str], AntennaSettings | None] | None = None):
         super().__init__(parent)
+        self.antenna_form: AntennaForm | None = None
+        self._antenna_choices = antenna_choices or (lambda: [])
+        self._resolve_antenna_name = resolve_antenna_name or (lambda _name: None)
+        if antenna_targets is not None:
+            show_pointing = False
         self._loading = False
         self._show_identity = show_identity
 
@@ -173,10 +194,32 @@ class RadarForm(QObject):
         # after every widget they read exists.
         self._on_rf_enabled_toggled(False)
 
+        if antenna_targets is not None:
+            self.antenna_form = AntennaForm(airborne, antenna_targets, show_identity=False, parent=self)
+            self.source_combo = QComboBox()
+            self.source_combo.setToolTip(
+                "Embedded: this radar's own antenna. Linked: use one of this platform's Antenna "
+                "attachments; editing that antenna changes every radar linked to it."
+            )
+            self.linked_label = QLabel()
+            self.linked_label.setWordWrap(True)
+            self._link_error = make_error_label()
+            self.linked_plot = PatternPlot()
+            self.embedded_plot = PatternPlot()
+            self.open_antenna_button = QPushButton("Open antenna...")
+            self.open_antenna_button.clicked.connect(
+                lambda: self.open_antenna_requested.emit(self.source_combo.currentData() or "")
+            )
+            self._fill_source_combo(None)
+            self.source_combo.currentIndexChanged.connect(self._on_source_changed)
+            self.antenna_form.changed.connect(self._on_antenna_edited)
+
         self._groups = self._build_groups()
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
         self.enable_rf_checkbox.toggled.connect(self._on_rf_enabled_toggled)
+        self.enable_rf_checkbox.toggled.connect(self._push_radar_frequency)
+        self.frequency_spin.valueChanged.connect(self._push_radar_frequency)
         self.pri_spin.valueChanged.connect(self._update_derived_labels)
         self.pulse_width_spin.valueChanged.connect(self._update_derived_labels)
         self.name_edit.textChanged.connect(self._emit_changed)
@@ -212,16 +255,21 @@ class RadarForm(QObject):
         form.addRow("Probability of false alarm:", self.pfa_label)
         form.addRow("", self.warning_label)
         groups["mode"] = widget
-        widget, form = form_widget()
-        form.addRow("Gain (dBi):", self.antenna_gain_spin)
-        if self.facing_spin is not None:
-            form.addRow(self._facing_label, self.facing_spin)
-            form.addRow("Sector width (°):", self.sector_width_spin)
-        groups["antenna"] = widget
+        if self.antenna_form is not None:
+            groups["antenna"] = self._build_antenna_editor()
+        else:
+            widget, form = form_widget()
+            form.addRow("Gain (dBi):", self.antenna_gain_spin)
+            if self.facing_spin is not None:
+                form.addRow(self._facing_label, self.facing_spin)
+                form.addRow("Sector width (°):", self.sector_width_spin)
+            groups["antenna"] = widget
         widget, form = form_widget()
         form.addRow("Frequency (MHz):", self.frequency_spin)
         form.addRow("", self._rf_errors["frequency_mhz"])
         form.addRow("Peak power (dBm):", self.transmit_power_spin)
+        if self.antenna_form is not None:
+            form.addRow("Antenna gain (dBi):", self.antenna_gain_spin)
         groups["transmitter"] = widget
         widget, form = form_widget()
         form.addRow("Bandwidth (MHz):", self.receiver_bandwidth_spin)
@@ -235,6 +283,140 @@ class RadarForm(QObject):
 
     # -- behaviour ---------------------------------------------------------------
 
+    def _build_antenna_editor(self) -> QWidget:
+        """The Antenna page in editor mode: the source choice, then either
+        the embedded AntennaForm's groups and plot or the linked antenna's
+        summary, plot and Open antenna... button."""
+        source_row, source_form = form_widget()
+        source_form.addRow("Antenna:", self.source_combo)
+        source_form.addRow("", self._link_error)
+        self._embedded_box = QWidget()
+        embedded_layout = QVBoxLayout(self._embedded_box)
+        embedded_layout.setContentsMargins(0, 0, 0, 0)
+        for name in ("model", "frequency", "derived", "pointing", "sector"):
+            embedded_layout.addWidget(self.antenna_form.group(name))
+        embedded_layout.addWidget(self.embedded_plot)
+        self._linked_box = QWidget()
+        linked_layout = QVBoxLayout(self._linked_box)
+        linked_layout.setContentsMargins(0, 0, 0, 0)
+        linked_layout.addWidget(self.linked_label)
+        linked_layout.addWidget(self.linked_plot)
+        linked_layout.addWidget(self.open_antenna_button, alignment=Qt.AlignLeft)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(source_row)
+        layout.addWidget(self._embedded_box)
+        layout.addWidget(self._linked_box)
+        layout.addStretch(1)
+        self._show_source()
+        return body
+
+    def _fill_source_combo(self, selected: str | None) -> None:
+        """Embedded first, then "Linked to <name>" for each of the owner's
+        antennas; selects selected (None = Embedded), or Embedded when that
+        antenna is gone."""
+        self.source_combo.blockSignals(True)
+        try:
+            self.source_combo.clear()
+            self.source_combo.addItem("Embedded (this radar's own antenna)", None)
+            for name in self._antenna_choices():
+                self.source_combo.addItem(f"Linked to {name}", name)
+            select_data(self.source_combo, selected)
+        finally:
+            self.source_combo.blockSignals(False)
+        if hasattr(self, "_embedded_box"):
+            self._show_source()
+
+    def _show_source(self) -> None:
+        """Shows the embedded or the linked part of the page, refreshes the
+        linked summary and both plots, and updates the Transmitter gain."""
+        link = self.source_combo.currentData()
+        self._embedded_box.setVisible(link is None)
+        self._linked_box.setVisible(link is not None)
+        frequency = self.antenna_form.effective_frequency()
+        if link is not None:
+            linked = self._resolve_antenna_name(link)
+            self.linked_label.setText(
+                antenna_summary_text(linked, frequency) if linked is not None
+                else f"The antenna '{link}' no longer exists."
+            )
+            self.linked_plot.set_antenna(linked, frequency)
+        self.embedded_plot.set_antenna(self.antenna_form.settings(), frequency)
+        self._sync_antenna_gain()
+
+    def _on_source_changed(self, _index: int) -> None:
+        self._show_source()
+        self._emit_changed()
+
+    def _on_antenna_edited(self) -> None:
+        self._show_source()
+        self._emit_changed()
+
+    def resolved_antenna(self) -> AntennaSettings | None:
+        """The antenna this form's radar would use: the embedded form's
+        settings, or the linked antenna's current settings (None when it no
+        longer exists). The sector antenna from Facing/Sector width outside
+        editor mode."""
+        if self.antenna_form is None:
+            settings = self.settings()
+            return settings.antenna if settings is not None else None
+        link = self.source_combo.currentData()
+        return self.antenna_form.settings() if link is None else self._resolve_antenna_name(link)
+
+    def refresh_links(self, applied_link: str | None, latest: RadarSettings) -> None:
+        """Called when attachments changed anywhere (through
+        AttachmentBinding.refresh_from_store). applied_link is the link
+        this window last loaded or applied; latest is the radar's stored
+        settings now. Re-reads the owner's antenna names. While the window
+        still shows applied_link (the user hasn't picked another source
+        here), it adopts the stored source: an antenna renamed elsewhere
+        re-points the choice to the new name, and an antenna deleted
+        elsewhere (which gave the radar an embedded copy) switches to
+        Embedded showing that copy. A source the user picked here is kept
+        while its antenna still exists, else Embedded."""
+        if self.antenna_form is None:
+            return
+        current = self.source_combo.currentData()
+        follow = current == applied_link
+        self._loading = True
+        try:
+            self._fill_source_combo(latest.antenna_link if follow else current)
+            if follow and applied_link is not None and latest.antenna_link is None and latest.antenna is not None:
+                self.antenna_form.set_settings(latest.antenna)
+            self._show_source()
+        finally:
+            self._loading = False
+
+    def _sync_antenna_gain(self) -> None:
+        """Spec 1.3: for every antenna model except sector, the Transmitter
+        page's Antenna gain is read-only and shows the antenna's derived
+        peak (the radar's detection uses the antenna, not this field). For
+        a sector antenna it is editable while Use real RF values is on."""
+        if self.antenna_form is None:
+            return
+        antenna = self.resolved_antenna()
+        if antenna is None or antenna.model == MODEL_SECTOR:
+            self.antenna_gain_spin.setEnabled(self.enable_rf_checkbox.isChecked())
+            return
+        self.antenna_gain_spin.setEnabled(False)
+        try:
+            self.antenna_gain_spin.setValue(peak_gain_dbi(antenna, self.antenna_form.effective_frequency()))
+            self.antenna_gain_spin.setToolTip("Set by the antenna: its peak gain.")
+        except (ValueError, OverflowError, ZeroDivisionError):
+            self.antenna_gain_spin.setToolTip("Set by the antenna, which can't be evaluated yet.")
+
+    def _push_radar_frequency(self, *_args) -> None:
+        """Tells the embedded AntennaForm the radar's RF frequency while
+        Use real RF values is on (it then wins over the antenna's own,
+        plan ruling 11), and refreshes the page."""
+        if self.antenna_form is None:
+            return
+        rf_on = self.enable_rf_checkbox.isChecked()
+        self.antenna_form.set_radar_frequency(self.frequency_spin.value() if rf_on else None)
+        if hasattr(self, "_embedded_box"):
+            self._show_source()
+
     def _emit_changed(self, *_args) -> None:
         if not self._loading:
             self.changed.emit()
@@ -247,6 +429,7 @@ class RadarForm(QObject):
         for field_name, spin in self._rf_spins.items():
             spin.setValue(getattr(preset, field_name))
         self._update_derived_labels()
+        self._sync_antenna_gain()
 
     def _on_preset_changed(self, _index: int) -> None:
         self._apply_rf_preset_defaults()
@@ -300,6 +483,11 @@ class RadarForm(QObject):
         preset_id = self.preset_combo.currentData()
         if preset_id is None:
             return None
+        if self.antenna_form is not None:
+            link = self.source_combo.currentData()
+            if link is None:
+                return RadarSettings(preset_id, self.rf_params(), self.antenna_form.settings(), None)
+            return RadarSettings(preset_id, self.rf_params(), None, link)
         facing = sector = None
         if self.sector_width_spin is not None and self.sector_width_spin.value() < 360.0:
             facing, sector = self.facing_spin.value(), self.sector_width_spin.value()
@@ -318,7 +506,12 @@ class RadarForm(QObject):
             if rf is not None:
                 for field_name, spin in self._rf_spins.items():
                     spin.setValue(rf[field_name])
-            if self.facing_spin is not None:
+            if self.antenna_form is not None:
+                self._fill_source_combo(settings.antenna_link if settings is not None else None)
+                embedded = settings.antenna if settings is not None and settings.antenna is not None else None
+                self.antenna_form.set_settings(embedded if embedded is not None else default_radar_antenna())
+                self._push_radar_frequency()
+            elif self.facing_spin is not None:
                 sector = antenna_sector(settings.antenna) if settings is not None else None
                 all_round = sector is None
                 self.facing_spin.setValue(0.0 if all_round else sector[0])
@@ -335,11 +528,28 @@ class RadarForm(QObject):
         if self._show_identity and not self.name():
             errors["name"] = "Enter a name."
         settings = self.settings()
-        if settings is not None:
+        if settings is None:
+            return errors
+        if self.antenna_form is None:
             errors.update(radar_field_errors(settings))
+            return errors
+        # Editor mode: radar_field_errors merges the antenna's errors
+        # unprefixed (its frequency_mhz would land on the RF frequency
+        # field), so check the radar part against a neutral antenna and
+        # report the embedded antenna's own errors as "antenna.<field>".
+        errors.update(radar_field_errors(replace(settings, antenna=sector_antenna(None, None), antenna_link=None)))
+        if settings.antenna is not None:
+            errors.update({f"antenna.{key}": msg for key, msg in self.antenna_form.validation_errors().items()})
+        elif self._resolve_antenna_name(settings.antenna_link) is None:
+            errors["antenna_link"] = "That antenna no longer exists."
         return errors
 
     def show_errors(self, errors: dict[str, str]) -> None:
+        if self.antenna_form is not None:
+            self.antenna_form.show_errors(
+                {key[len("antenna."):]: msg for key, msg in errors.items() if key.startswith("antenna.")}
+            )
+            set_field_error(self.source_combo, self._link_error, errors.get("antenna_link"))
         set_field_error(self.name_edit, self._name_error, errors.get("name"))
         for key, spin in (("frequency_mhz", self.frequency_spin), ("pulse_width_us", self.pulse_width_spin),
                           ("pri_us", self.pri_spin)):
@@ -1181,7 +1391,9 @@ class RadarPerformancePanel(QWidget):
     c·τ/2. Always: range at Pd 50% and 90% against the target (range_at_pd)
     and a Pd-vs-range graph from 0 to 1.5 × the range at Pd 10%. On the
     abstract path the RF-only rows are hidden. values holds each row's
-    shown text ("" when hidden), for tests."""
+    shown text ("" when hidden), for tests. antenna (update_from): the
+    radar's resolved antenna (a linked radar's Antenna); None uses the
+    embedded one."""
 
     _ROWS = (
         ("prf", "PRF:"), ("duty", "Duty cycle:"), ("average_power", "Average power:"),
@@ -1229,7 +1441,8 @@ class RadarPerformancePanel(QWidget):
             for key in self._RF_ONLY:
                 self._set(key, "--")
 
-    def update_from(self, settings: RadarSettings | None, target_rcs_m2: float, target_label: str) -> None:
+    def update_from(self, settings: RadarSettings | None, target_rcs_m2: float, target_label: str,
+                    antenna: AntennaSettings | None = None) -> None:
         self._set_rf_rows(settings.rf if settings is not None else None)
         if settings is None:
             self._set("range_pd50", "")
@@ -1243,15 +1456,15 @@ class RadarPerformancePanel(QWidget):
         # graph's points are computed inside the same try, because
         # pd_at_range can raise the same way.
         try:
-            r50 = range_at_pd(settings, target_rcs_m2, 0.5)
-            r90 = range_at_pd(settings, target_rcs_m2, 0.9)
-            r10 = range_at_pd(settings, target_rcs_m2, 0.1)
+            r50 = range_at_pd(settings, target_rcs_m2, 0.5, antenna)
+            r90 = range_at_pd(settings, target_rcs_m2, 0.9, antenna)
+            r10 = range_at_pd(settings, target_rcs_m2, 0.1, antenna)
             top = 1.5 * r10
             points = [
-                (top * i / _GRAPH_SAMPLES, pd_at_range(settings, target_rcs_m2, max(top * i / _GRAPH_SAMPLES, 1e-3)))
+                (top * i / _GRAPH_SAMPLES, pd_at_range(settings, target_rcs_m2, max(top * i / _GRAPH_SAMPLES, 1e-3), antenna))
                 for i in range(_GRAPH_SAMPLES + 1)
             ]
-        except (KeyError, ZeroDivisionError, ValueError, OverflowError):
+        except (KeyError, ZeroDivisionError, ValueError, OverflowError, AttributeError):
             self._set("range_pd50", "--")
             self._set("range_pd90", "--")
             self._graph.set_curve([], [])
