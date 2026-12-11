@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.comms.report import format_ber, status_text
 from fgcore.los.attachment_detection import REASON_NOT_PAINTED
 from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
@@ -136,6 +137,14 @@ _TABLE_COLUMNS = (
     # at the end for the same fixed-index reason as "Turn Radius (ft)".
     "Gain to target",
     "Painted",
+    # C3a communication links (docs/superpowers/specs/2026-12-12-comm-links-
+    # jamming-c3-design.md section 3.3), filled on Transmitter and Receiver
+    # child rows; "--" on radar and sensor rows. Appended at the end for the
+    # same fixed-index reason as "Turn Radius (ft)".
+    "Eb/N0 (dB)",
+    "BER",
+    "Margin (dB)",
+    "Link",
 )
 # Plain-English tooltips for _TABLE_COLUMNS headers that aren't
 # self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
@@ -182,6 +191,12 @@ _TABLE_COLUMN_TOOLTIPS = {
     "Painted": "For a rotating or sector-scanning radar: how long ago its beam last swept over the SUT. Its Detection % "
     "is held from that paint; \"not painted\" means the beam hasn't reached the SUT recently (for example, the SUT is "
     "outside a sector scan). Blank for a fixed or tracking antenna.",
+    "Eb/N0 (dB)": "A Receiver's energy per bit over noise density for its link, end to end through any relays.",
+    "BER": "A Receiver's bit error rate for its link, from the modulation, the Eb/N0 and any coding gain.",
+    "Margin (dB)": "How far a Receiver's Eb/N0 is above the Eb/N0 its target BER needs. Below the receiver's "
+    "\"Marginal below\" value the link reads Marginal; below 0 it is Down.",
+    "Link": "A Receiver: Up, Marginal, or Down with the reason. A Transmitter: transmitting, relaying, no input "
+    "(a relay whose input is down) or off.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
@@ -192,6 +207,16 @@ _COL_EOIR = _TABLE_COLUMNS.index("EOIR %")
 _COL_SUT_DETECTS = _TABLE_COLUMNS.index("SUT detects")
 _COL_GAIN = _TABLE_COLUMNS.index("Gain to target")
 _COL_PAINTED = _TABLE_COLUMNS.index("Painted")
+_COL_EBNO = _TABLE_COLUMNS.index("Eb/N0 (dB)")
+_COL_BER = _TABLE_COLUMNS.index("BER")
+_COL_MARGIN = _TABLE_COLUMNS.index("Margin (dB)")
+_COL_LINK = _TABLE_COLUMNS.index("Link")
+_LINK_COLUMNS = (_COL_EBNO, _COL_BER, _COL_MARGIN, _COL_LINK)
+_COMM_TYPES = (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)
+# The SUT's top-level row (plan ruling 5) keeps this as its marker-id data;
+# marker ids start at 1, so it never collides (the Object Browser uses the
+# same -1 for the SUT).
+_SUT_ROW_ID = -1
 # Item data roles on the results tree: a platform row's marker id, an
 # attachment row's attachment id.
 _ROLE_MARKER_ID = Qt.ItemDataRole.UserRole
@@ -616,6 +641,7 @@ class EmittersPanel(QWidget):
     chain_log_export_requested = Signal(str)
     pdw_export_requested = Signal(int, int, int, str)  # marker_id, attachment_id, session_id, save_path
     attachment_properties_requested = Signal(int)  # attachment id
+    link_budget_requested = Signal(int)  # a receiver's attachment id
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -623,6 +649,7 @@ class EmittersPanel(QWidget):
         self._readings: list[EmitterReading] = []
         self._platform_items: dict[int, QTreeWidgetItem] = {}
         self._attachments_by_owner: dict = {}
+        self._link_tick = None
         self._available_sessions: list[tuple[int, str]] = []
         self._airborne_state: dict[int, dict] = {}
         self._active_routes: list[dict] = []
@@ -993,11 +1020,14 @@ class EmittersPanel(QWidget):
         sensor_seen_by_marker_id: dict[int, bool] | None = None,
         attachments_by_owner: dict | None = None,
         attachment_readouts: dict | None = None,
+        link_tick=None,
     ) -> None:
         """Each emitter is one top-level row holding its combined values
         (plan ruling 5: the best radar's Pd, any radar heard by the SUT,
         and so on) with one child row per attached radar or sensor holding
-        that attachment's own values.
+        that attachment's own values. link_tick is the latest
+        fgcore.comms.links.LinkTick (None before the first tick); it fills
+        the Transmitter and Receiver child rows and the SUT row.
 
         airborne_state maps marker id -> {"altitude_ft", "heading_deg",
         "speed_kt"} (see MainWindow._airborne_emitter_state) - the only
@@ -1070,7 +1100,18 @@ class EmittersPanel(QWidget):
         self._airborne_state = airborne_state
         self._readings = readings
         self._attachments_by_owner = attachments_by_owner
-        items = self._sync_platform_items(readings)
+        self._link_tick = link_tick
+        # The SUT's own row (plan ruling 5): only while it has a transmitter
+        # or receiver, whose child rows it holds.
+        sut_comm = [a for a in attachments_by_owner.get(None, []) if a.type in _COMM_TYPES]
+        items = self._sync_platform_items(readings, with_sut=bool(sut_comm))
+        if sut_comm:
+            sut_item = self._platform_items[_SUT_ROW_ID]
+            set_tree_cell(sut_item, _COL_KIND, "SUT")
+            set_tree_cell(sut_item, _COL_NAME, "SUT")
+            self._sync_attachment_items(sut_item, sut_comm)
+            for child_index, attachment in enumerate(sut_comm):
+                self._fill_attachment_item(sut_item.child(child_index), attachment, None, link_tick)
 
         for index, (item, reading) in enumerate(zip(items, readings)):
             marker = reading.marker
@@ -1153,7 +1194,7 @@ class EmittersPanel(QWidget):
             self._sync_attachment_items(item, attachments)
             for child_index, attachment in enumerate(attachments):
                 self._fill_attachment_item(
-                    item.child(child_index), attachment, attachment_readouts.get(attachment.id),
+                    item.child(child_index), attachment, attachment_readouts.get(attachment.id), link_tick,
                 )
 
     def clear(self) -> None:
@@ -1161,14 +1202,15 @@ class EmittersPanel(QWidget):
         self._tree.clear()
         self._platform_items = {}
 
-    def _sync_platform_items(self, readings: list[EmitterReading]) -> list[QTreeWidgetItem]:
+    def _sync_platform_items(self, readings: list[EmitterReading], with_sut: bool = False) -> list[QTreeWidgetItem]:
         """Makes the tree's top-level rows match readings (one row per
         emitter, same order) and returns them in that order. An emitter
         that already had a row keeps the same QTreeWidgetItem, so its cells
         and children survive. Rows move only when the list of emitters or
         their order changed; then the expanded rows are re-expanded, since
-        taking a row out of the tree forgets its expanded state."""
-        wanted = [reading.marker.id for reading in readings]
+        taking a row out of the tree forgets its expanded state. with_sut:
+        put the SUT row first; it is not in the returned list."""
+        wanted = ([_SUT_ROW_ID] if with_sut else []) + [reading.marker.id for reading in readings]
         current = [self._tree.topLevelItem(i).data(0, _ROLE_MARKER_ID) for i in range(self._tree.topLevelItemCount())]
         if wanted != current:
             expanded = {marker_id for marker_id, item in self._platform_items.items() if item.isExpanded()}
@@ -1182,7 +1224,7 @@ class EmittersPanel(QWidget):
                 self._tree.addTopLevelItem(item)
                 item.setExpanded(marker_id in expanded)
             self._platform_items = items
-        return [self._platform_items[marker_id] for marker_id in wanted]
+        return [self._platform_items[marker_id] for marker_id in wanted if marker_id != _SUT_ROW_ID]
 
     @staticmethod
     def _sync_attachment_items(item: QTreeWidgetItem, attachments: list[Attachment]) -> None:
@@ -1200,7 +1242,7 @@ class EmittersPanel(QWidget):
             item.addChild(child)
 
     @staticmethod
-    def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout) -> None:
+    def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout, link_tick=None) -> None:
         """One attachment's own values. A radar fills Detection %, Signal
         and SUT RWR (whether the SUT hears it). A radar also fills Gain to target
         (relative to peak, main lobe or sidelobe; blank for a sector antenna)
@@ -1208,9 +1250,15 @@ class EmittersPanel(QWidget):
         Pd for an EOIR sensor, Yes/No for a geometry-only one. Cells that
         don't apply to the type stay empty. "--" = not computed yet (no
         SUT telemetry). Every cell's tooltip is the readout's reason, such
-        as "out of sector"."""
+        as "out of sector". The four link columns read "--" here; a Transmitter or
+        Receiver row is filled by _fill_comm_item from link_tick instead."""
         set_tree_cell(child, _COL_KIND, attachment.type.display_name)
         set_tree_cell(child, _COL_NAME, attachment.name if attachment.enabled else f"{attachment.name} (off)")
+        if attachment.type in _COMM_TYPES:
+            EmittersPanel._fill_comm_item(child, attachment, link_tick)
+            return
+        for col in _LINK_COLUMNS:
+            set_tree_cell(child, col, "--")
         if attachment.type is AttachmentType.RADAR:
             set_tree_cell(child, _COL_DETECTION, _percent(readout.pd if readout else None))
             signal = readout.signal_dbm if readout else None
@@ -1240,6 +1288,41 @@ class EmittersPanel(QWidget):
             for col in range(len(_TABLE_COLUMNS)):
                 child.setToolTip(col, reason)
 
+    @staticmethod
+    def _fill_comm_item(child: QTreeWidgetItem, attachment: Attachment, link_tick) -> None:
+        """A Transmitter's or Receiver's own cells (spec 3.3). A Receiver:
+        Signal (dBm) is its received power - the carrier power C for a
+        Complex receiver, the received isotropic power (RIP) for a Simple
+        one, which the cell's tooltip says - then Eb/N0, BER, Margin and
+        Link ("Up", "Marginal", "Down: <reason>"). A Transmitter: Link
+        reads transmitting, relaying, no input or off. Cells without a
+        value read "--", every one of them before the first tick."""
+        texts = {col: "--" for col in (_COL_SIGNAL, *_LINK_COLUMNS)}
+        signal_tip = ""
+        if link_tick is not None and attachment.type is AttachmentType.TRANSMITTER:
+            texts[_COL_LINK] = link_tick.transmitters.get(attachment.id, "--")
+        elif link_tick is not None:
+            result = link_tick.results.get(attachment.id)
+            texts[_COL_LINK] = status_text(result)
+            if result is not None and result.ebno_db is not None:
+                texts[_COL_SIGNAL] = f"{result.received_dbm:.1f}"
+                texts[_COL_EBNO] = f"{result.ebno_db:.1f}"
+                texts[_COL_BER] = format_ber(result.ber)
+                texts[_COL_MARGIN] = f"{result.margin_db:.1f}"
+                signal_tip = ("Carrier power C at the receiver (Complex model)"
+                              if result.hops[-1].carrier_dbm is not None
+                              else "Received isotropic power, RIP (Simple model)")
+        for col, text in texts.items():
+            set_tree_cell(child, col, text)
+        if child.toolTip(_COL_SIGNAL) != signal_tip:
+            child.setToolTip(_COL_SIGNAL, signal_tip)
+
+    def _is_receiver(self, attachment_id: int | None) -> bool:
+        """True when attachment_id is a Receiver on any owner (from the
+        attachments the last refresh was given)."""
+        return any(a.id == attachment_id and a.type is AttachmentType.RECEIVER
+                   for attachments in self._attachments_by_owner.values() for a in attachments)
+
     def platform_item(self, marker_id: int) -> QTreeWidgetItem | None:
         """The top-level row for one emitter, or None when it isn't listed."""
         return self._platform_items.get(marker_id)
@@ -1260,10 +1343,15 @@ class EmittersPanel(QWidget):
         ]
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        """An attachment row asks for that attachment's Properties; an
-        airborne emitter's row opens its live control dialog, as before."""
+        """A Receiver row asks for its Link Budget, any other attachment row
+        for that attachment's Properties; an airborne emitter's row opens
+        its live control dialog, as before."""
         if item.parent() is not None:
-            self.attachment_properties_requested.emit(item.data(0, _ROLE_ATTACHMENT_ID))
+            attachment_id = item.data(0, _ROLE_ATTACHMENT_ID)
+            if self._is_receiver(attachment_id):
+                self.link_budget_requested.emit(attachment_id)
+            else:
+                self.attachment_properties_requested.emit(attachment_id)
             return
         marker = self._marker_for_item(item)
         if marker is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE:
@@ -1273,31 +1361,38 @@ class EmittersPanel(QWidget):
         """Right-click menu. A platform row: Export PDW list... from any of
         its real-RF radars. An attachment row: Export PDW list... (a radar
         with real RF values only) and Properties.... A greyed-out export
-        says why in its tooltip."""
+        says why in its tooltip. An attachment row (the SUT's included):
+        Properties..., and Link Budget... for a Receiver."""
         item = self._tree.itemAt(pos)
         if item is None:
             return
         platform_item = item.parent() or item
         marker = self._marker_for_item(platform_item)
-        if marker is None:
-            return
         attachment_id = item.data(0, _ROLE_ATTACHMENT_ID) if item.parent() is not None else None
-        radars = self._rf_radars(marker.id, attachment_id)
+        if marker is None and attachment_id is None:
+            return
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        export_action = menu.addAction("Export PDW list...")
-        export_action.setEnabled(bool(radars))
-        if not radars:
-            export_action.setToolTip(
-                "No radar here uses real RF values - turn on \"Use real RF values\" in the radar's Properties first."
-            )
+        export_action = None
+        radars = []
+        if marker is not None:
+            radars = self._rf_radars(marker.id, attachment_id)
+            export_action = menu.addAction("Export PDW list...")
+            export_action.setEnabled(bool(radars))
+            if not radars:
+                export_action.setToolTip(
+                    "No radar here uses real RF values - turn on \"Use real RF values\" in the radar's Properties first."
+                )
         properties_action = menu.addAction("Properties...") if attachment_id is not None else None
+        link_budget_action = menu.addAction("Link Budget...") if self._is_receiver(attachment_id) else None
         chosen = menu.exec(self._tree.viewport().mapToGlobal(pos))
         menu.deleteLater()
-        if chosen is export_action:
+        if export_action is not None and chosen is export_action:
             self._open_pdw_export_dialog(marker, radars)
         elif properties_action is not None and chosen is properties_action:
             self.attachment_properties_requested.emit(attachment_id)
+        elif link_budget_action is not None and chosen is link_budget_action:
+            self.link_budget_requested.emit(attachment_id)
 
     def _open_pdw_export_dialog(self, marker: MapMarker, radars: list[Attachment]) -> None:
         """Asks which radar when there is more than one (spec 2.4), then the

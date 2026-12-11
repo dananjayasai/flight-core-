@@ -3944,6 +3944,7 @@ class MainWindow(QMainWindow):
             sensor_seen_by_marker_id=self._sensor_seen_by_marker_id,
             attachments_by_owner=self._attachments_by_owner,
             attachment_readouts=self._attachment_readouts,
+            link_tick=self._link_tick,
         )
 
     def _on_pdw_export_requested(self, marker_id: int, attachment_id: int, session_id: int, save_path: str) -> None:
