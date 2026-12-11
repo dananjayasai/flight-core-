@@ -7,6 +7,58 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-11 (session 113) - Antenna patterns (sub-project C2 of 5)
+
+Branch `feature/antenna-patterns-c2`, commits `2f84acbf..HEAD` (plan `docs/superpowers/plans/2026-12-11-antenna-patterns-c2.md`, spec `docs/superpowers/specs/2026-12-11-antenna-patterns-c2-design.md`), built task by task with a review after each. **Not yet merged.** Radars now have a real antenna: 11 gain-pattern models, rotating and sector-scanning beams evaluated per sweep, MSI/CSV pattern import, antennas embedded in a radar or linked to an Antenna attachment, and RWR intercept range scaled by the antenna's gain toward the SUT. Radars from before C2 become "Sector" (legacy) antennas and give the same numbers as before. What shipped, one line per task:
+
+1. **Model:** `AntennaSettings`, the Antenna attachment type, `antenna`/`antenna_link` on `RadarSettings`, validation, `default_antenna()` / `default_radar_antenna()`; C1 radars convert to the legacy sector antenna. Antenna icon.
+2. **Patterns:** new `fgcore/antennas/patterns.py` - isotropic, Gaussian, parabolic (Airy), rectangular, cosine-tapered, csc2, phased array, dipole, helix, file; peak gain, beamwidths, first sidelobes, grating-lobe warning, pattern cuts (walkthrough `antenna_patterns.md`).
+3. **Scanning:** new `fgcore/antennas/scan.py` - beam azimuth, swept-past test, `SweepTracker` (walkthrough `antenna_scan.md`).
+4. **Pattern files:** new `fgcore/antennas/pattern_files.py` - MSI Planet and CSV readers with line-numbered errors (walkthrough `pattern_files.md`).
+5. **Detection:** antenna-aware `radar_detects`/`rwr_hears`, `radar_result`, `rwr_result`, beam gain and direction, scan coverage, peak-gain Performance figures, beam wedges (`attachment_detection.md` updated).
+6. **Tick:** the 1 Hz tick evaluates radars through their resolved antennas with per-sweep memory; the map draws beam wedges, faint scan coverage and a sweep line.
+7. **Links:** unique antenna names per owner, rename re-points linked radars in one transaction, delete gives embedded copies, paste/library embed a missing antenna.
+8. **AntennaForm and PatternPlot:** model fields, size, pointing, legacy sector group, pattern import, polar cuts.
+9. **Antenna Properties window:** a radar's Antenna page embeds or links; Transmitter gain follows the antenna; Performance uses it.
+10. **Insert Antenna:** Insert Default / Define / From File, antenna rows in the Object Browser, linked radars name their antenna, Add Antenna on the Attachments page.
+11. **Results table:** "Gain to target" and "Painted" columns (appended at the end); open radar windows mark the live gain toward the SUT on the plot.
+12. **Docs and regression:** HOW_TO_USE section, this entry, three new walkthrough records, live checklist, full regression.
+
+**Controller rulings during the plan** (1-17; cost-if-wrong is in the plan):
+1. No separate database migration: `attachment_from_dict` turns any radar dict with no `antenna` key into an embedded sector antenna built from its facing/sector.
+2. Gaussian and csc2 are beamwidth-only; physical size applies to parabolic, rectangular and cosine.
+3. A phased array with Track keeps its face at az/el and steers its beam at the target, clamped to the steering limit per axis.
+4. Behind the aperture (more than 90 degrees off boresight) every aperture model returns the floor.
+5. csc2's boresight elevation is `csc2_el_min_deg`, the dipole's is 0; both read the target's absolute elevation; the dipole and the sector are never steered.
+6. Per-sweep and RWR decisions live in `attachment_detection` (`radar_result`, `rwr_result`) with a `SweepTracker` passed in, so they are tested without a MainWindow.
+7. An RWR paint uses the gain at the paint (azimuth on the receiver, the beam's own elevation).
+8. Coverage FoM and Chains read the tick's combined values, so they see held per-sweep results.
+9. A dangling `antenna_link` resolves to None; detection treats the radar as all-round (C1's behaviour) and logs it once.
+10. The Add Emitter dialog keeps creating sector antennas; Insert Default radar gets the Gaussian rotating antenna.
+11. A physical-size antenna needs a frequency: the radar's RF frequency, else the antenna's own.
+12. `CoverageWedge` gains a `style` ("fill", "faint", "line").
+13. `AttachmentResult` and `AttachmentReadout` gain `gain_rel_db`, `main_lobe`, `painted_age_s`, all defaulting to None.
+14. Wedge length stays C1's (range ring or sensor max range).
+15. Antenna names are unique per owner; a load whose `antenna_link` names no antenna embeds the default antenna and says so in the status bar; a paste embeds a copy.
+16. Save to Library writes a linked radar with its antenna embedded.
+17. Duplicate antenna names in a hand-edited scenario file are not rejected; the first of that name wins.
+
+**Behaviour rulings made during the build:** a very short helix (formula half-beamwidth of 90 degrees or more) is modelled with its half-beamwidth capped at 89 degrees; Insert Default radar embeds a Gaussian 3x3 degree beam rotating clockwise every 10 s at 9500 MHz; an antenna placed on the SUT that tracks "sut" is re-aimed at the first platform; Properties OK keeps the window open when Apply is refused (antenna name taken); the name-taken check applies only on rename (hand-edited duplicates stay editable); a linked radar's Performance figures follow edits to its antenna; scenario files are now schema version 3 (1 and 2 still open); the results table gains "Gain to target" and "Painted" at the end.
+
+**Review fixes:** helix half-beamwidth clamp (a very short helix used to raise); every SUT radar is evaluated each tick so `SweepTracker` memory isn't pruned between sweeps; a pasted radar's embedded antenna track target is fitted to its new owner; the name check applies only on rename; the Antenna window's own name check; a linked radar's Performance refreshes when its antenna is edited; pattern markers clear with the readouts and a below-floor gain shows a number instead of -inf.
+
+**Regression:** every Detection %, Signal, SUT RWR, Emitter RWR and EOIR value from `capture_baseline_c1.py` is identical to the C1 baseline (`REGRESSION_OK`).
+
+**Verify scripts:** 48 scripts, all pass (the C2 scripts `verify_patterns_c2t2`, `verify_scan_c2t3`, `verify_pattern_files_c2t4`, `verify_antenna_detection_c2t5`, `verify_tick_antennas_c2t6`, `verify_antenna_links_c2t7`, `verify_antenna_form_c2t8`, `verify_antenna_properties_c2t9`, `verify_insert_antenna_c2t10`, `verify_results_gain_c2t11`, plus every C1 and older script, several of which were updated for deliberate C2 behaviour changes). The three DTED terrain scripts need the main checkout's `terrain_data/dted` (git-ignored, not in a worktree).
+
+**Open:**
+- The live checklist (`docs/superpowers/plans/2026-12-11-antenna-patterns-c2-live-checklist.md`) has not been run against FlightGear yet.
+- A linked, standalone, physical-size antenna with no frequency on a radar without real RF values evaluates to no result (caught, no crash); pending final review.
+- C3 (Transmitters and Receivers using antennas): the SUT's RWR receiving-side patterns are unchanged until then; C4 and C5 are not started.
+- Not merged to master.
+
+---
+
 ## 2026-12-11 (session 112) - Attached objects: Radars and Sensors (sub-project C1 of 5)
 
 Branch `feature/attached-objects-c1`, built task by task with a review after each (plan `docs/superpowers/plans/2026-12-10-attached-objects-c1.md`, spec `docs/superpowers/specs/2026-12-10-attached-objects-c1-design.md`). Every platform and the SUT can now carry any number of named Radars and Sensors instead of one flat radar and one EOIR preset. What shipped, one line per task:

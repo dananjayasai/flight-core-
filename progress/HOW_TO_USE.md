@@ -1902,6 +1902,170 @@ objects attached to it, each with its own name, settings and on/off switch.
 - **Analysis > Export PDW...** asks which radar to use when the platform has
   more than one radar with real RF values.
 
+## Antennas and antenna patterns
+
+A radar's antenna decides how much of its power goes toward the SUT. Before this
+version every radar had only a facing and a sector (inside it the gain was flat,
+outside it nothing). Now a radar has a real antenna with a gain pattern, a main
+beam, sidelobes, and an optional rotating or scanning beam.
+
+### What an antenna is
+
+- **Every radar has one antenna**, either **embedded** in the radar (its
+  Properties > **Antenna** page) or **linked** to an **Antenna** attachment on
+  the same platform (so several radars can share one).
+- **Radars from before this version, and radars made in the Add Emitter
+  dialog, use the legacy "Sector" antenna** (facing and sector width only) and
+  give exactly the same numbers as before. Nothing changes for them until you
+  pick another model.
+- The 11 models:
+  - **Isotropic** - the same gain every way (0 dBi).
+  - **Gaussian** - a smooth round or oval beam from its two beamwidths.
+  - **Parabolic** - a dish (Airy pattern: main beam plus rings of sidelobes, first sidelobe -17.6 dB).
+  - **Rectangular** - a flat aperture, width by height (first sidelobe -13.3 dB).
+  - **Cosine-tapered** - a rectangular aperture with a tapered feed, lower sidelobes (-23.0 dB).
+  - **Cosecant squared** - a fan beam for search radars: narrow in azimuth, a cosecant-squared shape in elevation between a lower and an upper limit.
+  - **Phased array** - N by N elements at a spacing (in wavelengths); can steer electronically up to its steering limit.
+  - **Half-wave dipole** - the 2.15 dBi doughnut pattern; it cannot be pointed.
+  - **Helix** - an axial-mode helical antenna from its turns, circumference and spacing. A very short helix would have a beam wider than the sky; its half-beamwidth is capped at 89 degrees.
+  - **File (MSI/CSV)** - a measured pattern you import (see below).
+  - **Sector (legacy)** - facing and sector width, no pattern.
+- **Beamwidth or physical size.** Parabolic, Rectangular and Cosine-tapered can
+  be entered either as beamwidths or as a physical size (diameter, or width and
+  height, in metres). A physical size needs a **frequency** to turn metres into
+  wavelengths: the radar's own frequency when it has real RF values
+  (Transmitter page), otherwise the antenna's own frequency box. Without one
+  the form says the size can't be evaluated. Gaussian and cosecant squared take
+  beamwidths; peak gain defaults to 26000 / (az x el) when left blank.
+- Every model shows its peak gain, -3 dB beamwidths and first sidelobe (where it
+  has one) in a summary line, and the form draws the **pattern plot**: an
+  azimuth cut and an elevation cut through the beam, in dB below peak. The
+  sidelobe floor (default 40 dB below peak) is the lowest the pattern goes.
+  Behind the antenna's face an aperture antenna is always at the floor.
+
+### Inserting an antenna
+
+- **Insert > Antenna...** (or Insert > Insert Object..., group Attached
+  Objects), the Object Browser's **Insert Antenna** on a platform, or **Add
+  Antenna** on the Attachments page of a Properties window. The dialog's three
+  methods work as for radars:
+  - **Insert Default** - a 1 m parabolic dish, fixed straight ahead (azimuth 0,
+    elevation 0), evaluated at 9500 MHz.
+  - **Define Properties** - adds one and opens its Properties window.
+  - **From File...** - loads an antenna saved earlier with Save to Library.
+- **Insert Default radar** now embeds a **3 degree by 3 degree Gaussian beam
+  rotating clockwise once every 10 seconds** at 9500 MHz (a typical search
+  radar), instead of a sector.
+- An antenna placed on the SUT whose pointing is **Track** of "sut" is aimed at
+  the first platform instead (the SUT can't track itself).
+
+### Linking a radar to an antenna
+
+- On the radar's **Antenna** page choose **Linked to <name>** instead of
+  Embedded. The link list shows the Antenna attachments on the same platform.
+- **Antenna names are unique per platform.** Renaming an antenna re-points all
+  its radars. Properties **OK** stays open if the name is taken (nothing is
+  applied until you fix it). A name check applies only when you rename, so a
+  duplicate that came from an older file stays editable.
+- **Deleting** an antenna gives each of its radars an **embedded copy**, so they
+  keep working.
+- **Paste** or a **library load** of a linked radar onto a platform that has no
+  antenna of that name embeds a copy (or the default antenna if none can be
+  found). **Save to Library** always embeds the antenna in the file.
+- A linked radar's **Performance** figures (range at Pd, Pd graph) follow edits to
+  its antenna.
+
+### Pointing
+
+Fixed, Rotating, Sector scan and Track, on the Antenna form:
+
+- **Fixed** - azimuth and elevation (compass bearing on a ground or sea
+  platform, nose-relative on an aircraft).
+- **Rotating** - the beam turns through 360 degrees; set the **period** (seconds
+  per turn) and **direction** (clockwise or counter-clockwise).
+- **Sector scan** - the beam sweeps back and forth across a **centre**, a
+  **width** and a **period** (one full there-and-back).
+- **Track** - the beam follows a **target** (the SUT or a platform).
+- A **tracking phased array** keeps its **face** where you set it and steers its
+  beam electronically toward the target, up to its **steering limit**. Beyond
+  the limit the gain falls along the pattern. The map wedge shows the steered
+  beam. (The dipole can't be pointed at all.)
+- Time for rotating and sector scans is the **scenario clock**: pausing the
+  scenario stops the beam, 2x doubles its speed.
+
+### Detection per sweep
+
+- A **rotating or sector-scanning** radar paints the SUT only when its beam
+  passes over it. Its **Detection %** is **refreshed each time the beam passes**
+  and then **held** until the next pass. The results table's **Painted** column
+  shows the age of the held value in seconds (0 at the moment of a pass).
+- If no pass has painted the SUT for two scan periods plus 2 seconds (the beam
+  scans the other way, the SUT left the scan, or the radar was just switched
+  on and hasn't swept yet), the row reads **"not painted"** with Detection 0%.
+- Fixed and Track antennas are evaluated every second at the current beam.
+- The abstract radars (no real RF values) scale the SUT's cross-section by the
+  antenna's gain toward it, relative to peak, applied twice (out and back); a
+  radar with real RF values uses the antenna gain in its dBm link budget.
+
+### RWR
+
+- The SUT hears a radar with a pattern antenna out to the preset's intercept
+  range **scaled by the antenna's gain toward the SUT**, relative to peak. A
+  -30 dB sidelobe is heard at about 1/32 of the range (one-way, so range goes
+  as 10^(dB/20)).
+- A scanning beam sweeping over the SUT is heard at **full range** while it
+  passes, and that is **held for one scan period plus 1 second**.
+- This is the transmitting radar's pattern only; what the SUT's RWR antennas
+  receive with is unchanged.
+
+### The map
+
+- A radar with a pattern antenna draws a **beam wedge** the width of its -3 dB
+  azimuth beamwidth, pointing where the beam points now (it turns live for a
+  rotating radar).
+- A **scanning** radar also draws a **faint coverage area** (the whole circle,
+  or the sector) and a **sweep line**.
+- **View > Show Sensor Coverage** switches all of these on and off (as for
+  sensors). All-round antennas (isotropic, dipole) draw nothing.
+
+### Emitters dock results
+
+- Two columns are added **at the end** of the table:
+  - **Gain to target** - the radar's antenna gain toward the SUT in dB relative to
+    peak, and "main lobe" (within 3 dB of peak) or "sidelobe". Blank for a legacy
+    sector antenna.
+  - **Painted** - for rotating or sector-scanning radars, seconds since the beam
+    last passed the SUT ("not painted" when it hasn't recently). Blank for fixed
+    beams.
+- An open radar Properties window marks the **live gain toward the SUT** as a
+  point on its pattern plot.
+
+### Importing a measured pattern
+
+On the Antenna form pick the **File (MSI/CSV)** model and click **Import pattern...**. The file
+is read offline; a pattern that can't be used is refused with a message that
+names the line.
+
+- **MSI Planet** (`.msi`, `.pln`): header lines `KEY value`; **GAIN** is required
+  and is in **dBd unless it is followed by `dBi`** (dBd + 2.15 = dBi); NAME and
+  FREQUENCY are optional. Then a **HORIZONTAL 360** block and a **VERTICAL 360**
+  block, each exactly 360 lines of `angle attenuation_dB` (whole degrees 0 to
+  359, each once, attenuation 0 dB or more below the peak). **Vertical angles
+  count downward from the horizon** (90 = straight down).
+- **CSV** (`.csv`): an optional header line, then `az_deg,el_deg,gain_dbi` rows
+  forming a complete grid (every azimuth at every elevation), or `az_deg,gain_dbi`
+  rows for an azimuth-only pattern. Azimuth -180 to 360, elevation -90 to 90.
+- **Limits:** 1 MiB and 100 000 points; the peak must be between -10 and 60 dBi.
+  A gap in the grid, a repeated angle, a non-number or a wrong column count is
+  reported with its line number ("Line 12: ...").
+- A file pattern is a table; its sidelobe floor still applies on top.
+
+### Saved scenarios
+
+- Scenario files are now **version 3** and carry each radar's antenna, its links
+  and its track targets. **Version 1 and 2 files still open**: their radars
+  become legacy sector antennas with the same Detection % as before.
+
 ## Fuel & Weather (Scenario Properties > Environment)
 
 Open **Scenario > Scenario Properties...** and choose the **Environment**

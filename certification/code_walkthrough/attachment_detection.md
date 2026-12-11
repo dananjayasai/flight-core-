@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/attachment_detection.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 455
+**Lines of code (at time of writing):** 784 (455 at the C1 pass; the antenna-patterns sub-project C2 added the antenna paths described in §2.18 to §2.20)
 **Requirements traced (if any):** None currently tagged — this file (and the whole `fgcore/los/` directory) post-dates `PSAC.md` §1.1's current in-scope table and has no `BASELINE_REQUIREMENTS.md` REQ-* entries at all. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -131,6 +131,40 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **Requirement trace:** Not explicitly tagged.
 - **Observations:** The wedge is a projection of the horizontal field of view only; the vertical extent of a cone or box is not shown.
 
+### 2.18 Antenna-pattern data and helpers: `BeamGain`, `is_pattern_antenna`, `is_scanning`, `antenna_frequency_mhz`, `boresight_elevation`, `antenna_boresight`, `_steering`, `beam_gain`, `beam_direction`, `scan_coverage`
+
+(Added by C2; design in `docs/superpowers/specs/2026-12-11-antenna-patterns-c2-design.md` §2 to §3. The pattern maths itself is in `fgcore/antennas/patterns.py` and `scan.py`, walked through in `antenna_patterns.md` and `antenna_scan.md`.)
+
+- **What it does:**
+  - `BeamGain` is an antenna's gain toward one direction and its peak, both dBi; `rel_db` is gain minus peak and `main_lobe` means `rel_db >= -3`.
+  - `is_pattern_antenna` is true for every model except the legacy sector (and None): those take the pattern path, the sector and None take C1's path unchanged. `is_scanning` is a pattern antenna that rotates or sector-scans and is not in `UNSTEERED_MODELS` (a dipole cannot scan), so it is evaluated per sweep.
+  - `antenna_frequency_mhz` is the radar's RF frequency when it has real RF values, else the antenna's own `frequency_mhz` (plan ruling 11).
+  - `boresight_elevation` is `csc2_el_min_deg` for a csc2 beam, 0 for a dipole, else `el_deg`.
+  - `antenna_boresight` gives (compass azimuth, elevation): the dipole (0, 0); a Track antenna (any model but a phased array) the target's azimuth and elevation (csc2 keeps its own elevation) or None when the target is unknown; otherwise `beam_azimuth` (nose-relative on an aircraft) at the boresight elevation.
+  - `_steering` is a tracking phased array's electronic steering: the track target's azimuth and elevation offsets from the face, each clamped to ±`steer_limit_deg` (plan ruling 3); (0, 0) for everything else.
+  - `beam_gain` is `gain_dbi` plus `peak_gain_dbi` at that boresight and steering. `beam_direction` is where the main beam actually points (boresight plus the clamped steering), for the map. `scan_coverage` is a scanning antenna's whole covered area as (centre, half width): the full circle for a rotating beam, the sector for a sector scan, None otherwise.
+- **Why it's built this way:** Keeping pointing (`antenna_boresight`) apart from gain (`beam_gain`) lets the per-sweep code ask "what is the gain when the beam is on the target" without moving the beam. The phased array keeps its face fixed and steers (ruling 3), so the face and the beam are two different directions and both are needed.
+- **Requirement trace:** Not explicitly tagged.
+- **Observations:** Finding: for csc2 and the dipole the boresight elevation is not `el_deg` (plan ruling 5), so the Antenna form's elevation box has no effect on them. Finding: a Track antenna whose target is not found returns no boresight and the radar reports "target not found" rather than defaulting to a fixed direction. Finding: the steering clamp is per axis, so a target beyond the limit is not tracked at all and gets the pattern's falling gain; there is no scan-loss term beyond the `cos^n` element factor.
+
+### 2.19 `radar_result()`, `rwr_result()` and `_frame_heading()`
+
+- **What it does:** `radar_result` is the single call the 1 Hz tick makes per radar and target. A dangling link (antenna None) is an all-round sector. A sector antenna, a radar that is off, or an unknown preset goes straight to `radar_detects` (C1's path and reasons). A scanning pattern antenna asks `SweepTracker.update` with key `("det", radar id, target key)`, the target's bearing in the antenna frame (`bearing − heading` on an aircraft, via `_frame_heading`), half the azimuth beamwidth and hold `2T + 2 s`; on a paint it evaluates `radar_detects` with the beam azimuth **on the target** at the antenna's own elevation shape and holds that, and the held result is returned with `painted_age_s`. With no paint younger than the hold it returns Pd 0.0 with reason "not painted". Fixed and Track antennas are evaluated every tick at their current boresight. `rwr_result` does the same for the SUT's receiver: a sector antenna goes to `rwr_hears` unchanged; a pattern antenna's gain toward the receiver relative to peak (at the beam's position now) scales the intercept range, and a scanning antenna also keeps a paint under key `("rwr", radar id, receiver key)` with hold `T + 1 s` and uses the higher of the live and the held gain (plan ruling 7).
+- **Why it's built this way:** Per-sweep evaluation (design §2.3) means a rotating radar's Detection % refreshes when its beam passes and is held, as a real operator sees it; the held values also reach Coverage FoM and Chains (ruling 8) without those consumers knowing about scanning. Tracker and time are parameters so the whole path is testable without a MainWindow (ruling 6).
+- **Requirement trace:** Not explicitly tagged.
+- **Observations:** Findings. (a) The paint is evaluated with the beam *centred on the target in azimuth*, so a detection on a sweep is the best the beam gives that target at its elevation, not an interpolation of the pass; the Detection % therefore does not rise and fall as the beam approaches. (b) The first tick after a radar is switched on counts as a full period, so it paints immediately (`SweepTracker`). (c) In the "not painted" case no beam gain is available, so the result carries no gain figure. (d) A tracked platform whose bearing is computed in the antenna frame depends on the aircraft's heading being known; `_frame_heading` falls back to 0, which makes an aircraft-mounted scan frame a compass frame before the first telemetry sample (the same limitation as `_nose_relative`, §2.3). (e) The RWR paint's gain uses the beam's own elevation shape, so a receiver far above a fan beam is not heard at full range even while the beam sweeps over it (plan ruling 7's accepted cost).
+
+### 2.20 `_rf_with_antenna()` and the antenna parameters of existing functions
+
+- **What it does:** `_rf_with_antenna` returns the radar's RF dict unchanged for a sector (or no) antenna, else a copy whose `antenna_gain_dbi` is the pattern antenna's **peak** gain at the radar's frequency (the beam is assumed on the target). The existing functions gained an optional `antenna` argument (None = the radar's embedded antenna), so every C1 call remains valid:
+  - `radar_detects(..., antenna=None, beam=None)`: a **sector antenna takes C1's path with no change** (sector gate, then the RF or abstract model). A **pattern antenna** has no sector gate; `beam` None gives "target not found"; the dBm link budget takes `beam.gain_dbi` as the antenna gain (one antenna both transmits and receives); the abstract model, calibrated at the beam peak, multiplies the RCS by `10^(2·rel_db/10)` (two-way); the result carries `gain_rel_db` and `main_lobe`.
+  - `rwr_hears(..., antenna=None, rel_db=None)`: a pattern antenna scales the preset's `intercept_range_km` by `10^(rel_db/20)` (one-way: a −30 dB sidelobe is heard at 1/31.6 of the range) before the existing airborne or ground decision; `rel_db` None (no direction this tick) uses the floor, `−floor_db`.
+  - `range_at_pd` and `pd_at_range`: use `_rf_with_antenna`, so the Performance page shows the range and Pd with the beam on the target; a radar with no real RF values (the abstract model) is unchanged.
+  - `fov_wedge(..., antenna=None)`: an antenna attachment draws nothing itself; a sector antenna narrower than 360° draws its sector as before; a pattern antenna draws half its azimuth −3 dB beamwidth either side of `beam_direction`, nothing when that width is all-round or the direction is unknown, and nothing (rather than raising) when its values can't be evaluated (physical size without a frequency).
+- **Why it's built this way:** The two-way/one-way difference is the physics: a radar's echo power goes as G² (transmit and receive through the same antenna), so a gain `rel_db` below peak multiplies the effective RCS by `10^(2·rel_db/10)`; an RWR hears one-way, received power goes as G, and in a 1/R² link the range goes as the square root of power, so intercept range scales as `10^(rel_db/20)`. Making the sector path literally the C1 code is what gives the regression's `REGRESSION_OK`.
+- **Requirement trace:** Not explicitly tagged.
+- **Observations:** Findings. (a) **RWR receiving-side patterns are unchanged until C3:** only the transmitting radar's antenna scales the intercept range; the SUT's own RWR antenna array (`antenna_array.py`) is the same octant model as before. (b) Because the Performance figures use the peak gain, a scanning radar's range at Pd is the beam-on-target figure, not an average over the scan. (c) The abstract model's two-way scaling and the RF model's gain-squared (G appears once as transmit and once as receive in `compute_detection_probability_from_rf`) agree. (d) An unevaluable linked antenna (physical size, no frequency) is caught in `fov_wedge` but raises `ValueError` in `radar_result` and `rwr_result`; the tick catches it per radar.
+
 ## 3. Standards Conformance
 
 `CODING_STANDARD.md` is explicitly scoped to `fgcore/autopilot/controller.py`, `fgcore/mapping/geo.py`, `fgcore/models/telemetry.py`, "and the requirements-bearing parts of anything new added to that in-scope set". As with the rest of `fgcore/los/`, that scope has never been extended to this directory (see `INDEX.md`'s scope-gap note). Assessed against the standard's substantive rules anyway:
@@ -142,7 +176,7 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **§5 (No non-deterministic ordering / no clock reads):** Followed — no clock reads. The scenario time is passed in as `now_s`, which keeps the spin deterministic and testable.
 - **§6 (Exceptions for I/O failure only):** Followed — results are returned in-band with a reason; unknown presets return a no-result instead of raising (except `range_at_pd`, whose callers check first).
 - **§7 (Bounded complexity):** Followed — the longest functions (`sensor_detects`, `radar_detects`) are a flat sequence of early returns.
-- **§8 (Named constants, cited source):** Mostly followed. The bisection bounds, heights and degrees-to-km factor are named module constants; the `0.5` detection threshold and the `1e-9` cone tolerance are inline literals.
+- **§8 (Named constants, cited source):** Mostly followed (C2 adds the literals `2.0·T + 2.0`, `T + 1.0` for the holds and `10 ** (2 rel_db / 10)`). The bisection bounds, heights and degrees-to-km factor are named module constants; the `0.5` detection threshold and the `1e-9` cone tolerance are inline literals.
 - **§9 (External property paths):** Not applicable.
 
 ## 4. Summary Findings
@@ -154,3 +188,8 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **Unknown aircraft heading:** `_nose_relative` falls back to a compass bearing; an aircraft-owned sector or fixed azimuth is not nose-relative before the first telemetry sample.
 - **Latent edge case:** `range_at_pd` does not guard `rcs_m2 <= 0` (`pd_at_range` does); no current caller passes one.
 - The closed-form `range_at_pd` inversion round-trips through `pd_at_range` for every preset in both models, and `mean_rcs_m2` matches the trapezoid rule on every built-in preset.
+- **C2 antenna paths:** a sector antenna takes C1's code literally, and the regression confirms every Detection %, Signal, SUT RWR, Emitter RWR and EOIR value is identical to the C1 baseline. Pattern antennas add a two-way gain to the abstract model, the antenna gain to the dBm budget and a one-way scaling to the RWR intercept range.
+- **RWR receiving-side patterns are unchanged until C3:** only the transmitting radar's pattern scales the SUT's intercept range.
+- **Per-sweep detection is evaluated with the beam on the target:** the held Detection % is the best the beam gives that target on a pass, so it steps once per sweep and does not ramp.
+- **Unevaluable antenna (open item):** a linked physical-size antenna with no frequency on a radar with no real RF values raises `ValueError` inside `radar_result` and `rwr_result` (caught per radar by the tick) and returns no wedge from `fov_wedge`; pending final review.
+- **csc² and the dipole ignore `el_deg`** (plan ruling 5); a Track antenna with an unknown target reports "target not found".
