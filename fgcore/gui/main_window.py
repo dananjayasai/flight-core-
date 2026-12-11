@@ -2079,6 +2079,7 @@ class MainWindow(QMainWindow):
         self._rwr_blips_by_attachment_id.clear()
         self._attachment_readouts.clear()
         self._sweep_tracker.clear()
+        self._logged_dangling_link_ids.clear()
         self._sut_detects_by_marker_id.clear()
         self._sensor_seen_by_marker_id.clear()
         self._rwr_scope_panel.set_blips({})
@@ -4083,13 +4084,16 @@ class MainWindow(QMainWindow):
                     for radar in sut_radars:
                         sut_antenna = self._antenna_for(radar)
                         sut_track = self._track_az_el(sut_antenna, sut, sut, platforms)
-                        heard_any = heard_any or self._evaluate_attachment(
+                        # Every radar is evaluated (no short-circuit): a skipped
+                        # radar would not touch its sweep memory and lose it.
+                        heard = self._evaluate_attachment(
                             radar,
                             lambda: rwr_result(platform, sut, radar, sut_antenna, elevation_grid, now_s, sut_track,
                                                self._sweep_tracker, marker.id, ground_reading=ground_reading,
                                                receiver_sector=sector),
                             False,
                         )
+                        heard_any = heard_any or heard
                     self._emitter_rwr_by_marker_id[marker.id] = heard_any
                 else:
                     self._emitter_rwr_by_marker_id.pop(marker.id, None)
@@ -4105,12 +4109,15 @@ class MainWindow(QMainWindow):
                             if platform_rcs is not None:
                                 sut_antenna = self._antenna_for(attachment)
                                 sut_track = self._track_az_el(sut_antenna, sut, sut, platforms)
-                                detects = detects or self._evaluate_attachment(
+                                # Evaluated even when an earlier attachment already
+                                # detected, so its sweep memory is kept.
+                                radar_detected = self._evaluate_attachment(
                                     attachment,
                                     lambda: radar_result(attachment, sut_antenna, sut, platform, marker.id,
                                                          platform_rcs, reading, now_s, sut_track, self._sweep_tracker),
                                     _INVALID_ATTACHMENT_RESULT,
                                 ).detected
+                                detects = detects or radar_detected
                         elif attachment.type is AttachmentType.SENSOR:
                             detects = detects or self._evaluate_attachment(
                                 attachment,
