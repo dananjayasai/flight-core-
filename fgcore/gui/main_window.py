@@ -130,6 +130,8 @@ from fgcore.attachments.model import (
     resolve_antenna, target_marker_id,
 )
 from fgcore.comms.links import LinkTick, evaluate_links, owner_ref
+from fgcore.comms.report import link_budget_text
+from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
 from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
@@ -1203,6 +1205,8 @@ class MainWindow(QMainWindow):
         # before the first tick with SUT telemetry and after a disconnect or
         # Close/New; and the receiver ids already logged as "invalid values".
         self._link_tick: LinkTick | None = None
+        # Open Link Budget windows by receiver attachment id (spec 3.5).
+        self._link_budget_windows: dict[int, LinkBudgetWindow] = {}
         self._logged_invalid_link_ids: set[int] = set()
         # Per (radar, target) memory of the last 1 Hz tick for per-sweep
         # evaluation of scanning antennas (fgcore.antennas.scan).
@@ -1480,6 +1484,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.chain_log_export_requested.connect(self._on_chain_log_export_requested)
         self._emitters_panel.pdw_export_requested.connect(self._on_pdw_export_requested)
         self._emitters_panel.attachment_properties_requested.connect(self._open_attachment_properties)
+        self._emitters_panel.link_budget_requested.connect(self._open_link_budget)
         self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
         self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
@@ -4496,6 +4501,7 @@ class MainWindow(QMainWindow):
         self._az_el_masks.pop(marker_id, None)
         for attachment in self._attachments_by_owner.get(marker_id, []):
             self._properties_windows.close(("attachment", attachment.id))
+            self._close_link_budget(attachment.id)
         self._marker_store.remove(marker_id)
         # _log_emitter_snapshot's own change-detection memo (any emitter
         # kind, not just airborne) is keyed by marker_id, so it needs
@@ -5023,9 +5029,57 @@ class MainWindow(QMainWindow):
                 self._with_antenna(user, self._embeddable_antenna(user, attachment.antenna), None) for user in users
             ])
         self._properties_windows.close(("attachment", attachment_id))
+        self._close_link_budget(attachment_id)
         self._marker_store.remove_attachment(attachment_id)
         self._reload_attachments()
         self._set_scenario_modified(True)
+
+    def _open_link_budget(self, receiver_id: int) -> None:
+        """Link Budget... / double-clicking a Receiver row (spec 3.5): opens
+        that receiver's Link Budget window, or raises it when it is open
+        already. Anything but a Receiver id is ignored. The window follows
+        every tick and every rename."""
+        window = self._link_budget_windows.get(receiver_id)
+        if window is None:
+            attachment = self._attachment_by_id(receiver_id)
+            if attachment is None or attachment.type is not AttachmentType.RECEIVER:
+                return
+            window = LinkBudgetWindow(
+                f"Link Budget - {attachment.name} on {self._owner_label(attachment.owner_marker_id)}",
+                lambda: self._link_budget_text(receiver_id), self,
+            )
+            self._link_budget_windows[receiver_id] = window
+            window.destroyed.connect(lambda _obj=None, rid=receiver_id: self._link_budget_windows.pop(rid, None))
+            self.comm_links_updated.connect(window.refresh)
+            self.attachments_changed.connect(window.refresh)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _link_budget_text(self, receiver_id: int) -> str:
+        """The Link Budget window's text for one receiver: its latest
+        LinkResult written out by link_budget_text, each hop's ends named
+        "Owner / Name"."""
+        attachment = self._attachment_by_id(receiver_id)
+        if attachment is None:
+            return "This receiver no longer exists."
+        result = self._link_tick.results.get(receiver_id) if self._link_tick is not None else None
+
+        def label_for(owner, attachment_id) -> str:
+            end = self._attachment_by_id(attachment_id)
+            return f"{self._owner_label(owner)} / {end.name if end is not None else f'#{attachment_id}'}"
+
+        return link_budget_text(f"{attachment.name} on {self._owner_label(attachment.owner_marker_id)}", result,
+                                label_for)
+
+    def _close_link_budget(self, receiver_id: int | None = None) -> None:
+        """Closes one receiver's Link Budget window (receiver_id), or
+        every one of them (None)."""
+        ids = list(self._link_budget_windows) if receiver_id is None else [receiver_id]
+        for rid in ids:
+            window = self._link_budget_windows.pop(rid, None)
+            if window is not None:
+                window.close()
 
     def _open_attachment_properties(self, attachment_id: int) -> None:
         attachment = self._attachment_by_id(attachment_id)
@@ -7868,6 +7922,7 @@ class MainWindow(QMainWindow):
         self._on_coverage_reset_requested()
         self._map_panel.map_view.disarm_all()
         self._properties_windows.close_all()
+        self._close_link_budget()
         # A proper live teardown of every existing marker first - NOT just the bare
         # DB wipe startup's own self._marker_store.remove_all() does.
         # remove_all() only deletes rows; it never touches
