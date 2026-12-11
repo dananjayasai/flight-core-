@@ -107,6 +107,7 @@ class RadarForm(QObject):
 
     changed = Signal()
     open_antenna_requested = Signal(str)
+    links_refreshed = Signal()  # refresh_links finished (never marks the window dirty)
 
     def __init__(self, airborne: bool, allow_none: bool = False, show_identity: bool = True,
                  show_pointing: bool = True, parent=None, *,
@@ -387,6 +388,7 @@ class RadarForm(QObject):
             self._show_source()
         finally:
             self._loading = False
+        self.links_refreshed.emit()
 
     def _sync_antenna_gain(self) -> None:
         """Spec 1.3: for every antenna model except sector, the Transmitter
@@ -1455,6 +1457,12 @@ class RadarPerformancePanel(QWidget):
         # huge transmit power); those show "--" and an empty graph. The
         # graph's points are computed inside the same try, because
         # pd_at_range can raise the same way.
+        if antenna is None and settings.antenna is None:
+            # A linked radar whose antenna no longer exists.
+            self._set("range_pd50", "--")
+            self._set("range_pd90", "--")
+            self._graph.set_curve([], [])
+            return
         try:
             r50 = range_at_pd(settings, target_rcs_m2, 0.5, antenna)
             r90 = range_at_pd(settings, target_rcs_m2, 0.9, antenna)
@@ -1464,7 +1472,7 @@ class RadarPerformancePanel(QWidget):
                 (top * i / _GRAPH_SAMPLES, pd_at_range(settings, target_rcs_m2, max(top * i / _GRAPH_SAMPLES, 1e-3), antenna))
                 for i in range(_GRAPH_SAMPLES + 1)
             ]
-        except (KeyError, ZeroDivisionError, ValueError, OverflowError, AttributeError):
+        except (KeyError, ZeroDivisionError, ValueError, OverflowError):
             self._set("range_pd50", "--")
             self._set("range_pd90", "--")
             self._graph.set_curve([], [])

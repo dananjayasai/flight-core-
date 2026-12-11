@@ -106,7 +106,10 @@ class AttachmentBinding(EditBinding):
 
     def validation_errors(self) -> dict[str, str]:
         errors = self._form.validation_errors()
-        if self.name_taken is not None and self._form.name() and self.name_taken(self._form.name()):
+        # Only a rename is checked, like MainWindow._apply_attachment: a
+        # hand-edited duplicate name must stay editable (plan ruling 17).
+        if (self.name_taken is not None and self._form.name() and self._form.name() != self._attachment.name
+                and self.name_taken(self._form.name())):
             errors["name"] = "Another antenna on this platform already has this name."
         return errors
 
@@ -168,6 +171,9 @@ def build_radar_properties_window(
             performance.update_from(settings, target_rcs_m2, target_label, form.resolved_antenna())
 
     form.changed.connect(update_performance)
+    # refresh_links runs while loading (no changed, so no dirty mark): re-run
+    # the figures when a linked antenna's contents changed elsewhere.
+    form.links_refreshed.connect(update_performance)
     update_performance()
     window = PropertiesWindow(_title(binding, owner_label), [
         PropertyPage(("Basic",), _stack(form.group("identity"), form.group("radar")), binding),
