@@ -7,6 +7,34 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-12 (session 114) - Communication links: Transmitters and Receivers (sub-project C3a of 5)
+
+Branch `feature/comm-links-c3a`, commits `ff9e3a5c..HEAD` (plan `docs/superpowers/plans/2026-12-12-comm-links-c3a.md`, spec `docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-design.md` sections 1-3, 6, 7), built task by task with a review after each. **Not yet merged. The live checklist (`docs/superpowers/plans/2026-12-12-comm-links-c3a-live-checklist.md`) has not been run yet.** Any platform, and the SUT, can now carry a Transmitter and a Receiver; FlightCore works out the link between them.
+
+1. **Physics** (`ff9e3a5c`): new `fgcore/comms/modulation.py` (BER of 11 modulations, required Eb/N0 by bisection, signal bandwidth) and `link_budget.py` (noise temperature, G/T, C/N0, Eb/N0, status, relay combining, band overlap), with the committed `tests/check_comms_physics.py` (`COMMS_PHYSICS_OK`).
+2. **Model** (`19e0df98`): Transmitter and Receiver attachment types, validation, dict round trip, comm antenna helpers.
+3. **Links** (`a21e5f58`, `6ad17e0b`): new `links.py` (`evaluate_links`: Auto and named pairing, hops, relays, loops, map lines) and `report.py` (Link Budget text).
+4. **Storage** (`e1cb5503`): unique names per owner, references kept on rename and delete, scenario version 4 (1, 2 and 3 still load).
+5. **Tick and map** (`e3324878`): links evaluated in the 1 Hz tick, map lines, View > Show Comm Links (stored setting, default on).
+6. **Results table** (`2907c285`): Eb/N0, BER, Margin and Link columns appended at the end, transmitter and receiver rows, the SUT row.
+7. **Forms and Properties** (`42d89163`, `66adb0ba`): `CommAntennaEditor`, Transmitter and Receiver forms, live Performance page, Properties windows.
+8. **Insert** (`48431006`): Insert Object, Object Browser and Attachments page, transmitter and receiver icons.
+9. **Link Budget window** (`719a5cda`): one per receiver, refreshed every tick, Copy button.
+10. **Docs and regression** (this entry): HOW_TO_USE section "Communication links", walkthroughs `comms_modulation.md` and `comms_link_budget.md` (added to INDEX), live checklist, full regression.
+
+**Rulings that changed behaviour versus the plan text:**
+- **Error isolation moved inside `result_for`.** The plan caught invalid-value errors around the outer call, which blamed the downstream receiver when a relay input raised, depending on evaluation order. Now the receiver that actually raised is Down "invalid values" and logged once, and a receiver relaying from it reads "relay input down" (spec 2.10), in any order.
+- **Deleting a platform closes the Link Budget windows of its receivers.**
+- **Plan ruling 14: C3b-only fields are not added** (`jammer_technique`, `jammer_bandwidth_mhz`, `sensitivity_dbm`, `esm_min_mhz`, `esm_max_mhz`, `gain_dbi`); C3b adds them with defaults and scenario version 4 stays.
+
+**Plan rulings in force:** `link_from` stores its owner through the existing `save_id` remap (an owner missing from the file becomes `marker:0`, shown as "no transmitter"); links are evaluated only while FlightGear is connected and the SUT has telemetry; the SUT gets a top-level results row while it carries a Transmitter or Receiver; a sector or dangling antenna link counts as 0 dBi for comms; Transmitter and Receiver names are unique per owner and type (checked on rename); an embedded comm antenna stores no frequency.
+
+**Test-side updates (plan ruling 11):** older throwaway verify scripts that index results-table columns or expect scenario version 3 were updated in their scratchpad copies only (`verify_results_tree_c1t6`, `verify_results_gain_c2t11` column indexes; a few schema-version expectations), and the C3a scripts needed small boilerplate fixes listed in each task report. No regression: all 36 verify scripts print `ALL_CHECKS_PASSED`, `COMMS_PHYSICS_OK` and `REGRESSION_OK` against the pre-change baseline (existing Detection %, Signal, RWR, EOIR and Gain numbers are unchanged).
+
+**Known limits:** free space only (no rain, atmosphere or multipath); coding gain is a flat shift of the uncoded curve and bandwidth uses rules of thumb (both marked `ponytail:`); `links.py` and `report.py` are covered only by throwaway scratchpad scripts, not in-repo tests. `graphify update .` is unreliable in this repo (see the report for this session's outcome).
+
+---
+
 ## 2026-12-11 (session 113) - Antenna patterns (sub-project C2 of 5)
 
 Branch `feature/antenna-patterns-c2`, commits `2f84acbf..HEAD` (plan `docs/superpowers/plans/2026-12-11-antenna-patterns-c2.md`, spec `docs/superpowers/specs/2026-12-11-antenna-patterns-c2-design.md`), built task by task with a review after each. **Not yet merged.** Radars now have a real antenna: 11 gain-pattern models, rotating and sector-scanning beams evaluated per sweep, MSI/CSV pattern import, antennas embedded in a radar or linked to an Antenna attachment, and RWR intercept range scaled by the antenna's gain toward the SUT. Radars from before C2 become "Sector" (legacy) antennas and give the same numbers as before. What shipped, one line per task:

@@ -2073,6 +2073,123 @@ names the line.
   and its track targets. **Version 1 and 2 files still open**: their radars
   become legacy sector antennas with the same Detection % as before.
 
+## Communication links
+
+A **Transmitter** sends a signal and a **Receiver** listens for it. FlightCore
+works out the link between them (how strong the signal arrives, the bit error
+rate, how much margin is left) and shows it in the Emitters table, on the map
+and in a Link Budget window. Any platform can carry them, and so can the SUT.
+
+### Inserting a Transmitter or Receiver
+
+Three ways, all giving the same result:
+
+- **Insert > Object...** (Insert Object), pick **Transmitter** or **Receiver**
+  under Attached Objects, choose the platform, then Insert Default, Define or
+  paste as for radars.
+- In the **Object Browser**, right-click a platform and choose **Insert
+  Transmitter** or **Insert Receiver**.
+- On a platform's **Properties > Attachments** page, use the add buttons.
+
+**Insert Default** gives a working pair: a transmitter of 50 dBm EIRP at 1000
+MHz sending 1 Mbit/s QPSK, and a receiver with G/T of -28 dB/K. Put the two on
+platforms 50 km apart and the link reads Up with about 23.6 dB of margin.
+
+### Simple and Complex models
+
+Both have a **Model** setting:
+
+- **Simple** - you type the end result. A Simple transmitter has an **EIRP
+  (dBm)** (power plus antenna gain, as seen from outside). A Simple receiver
+  has a **G/T (dB/K)** (its sensitivity figure of merit).
+- **Complex** - FlightCore builds those numbers from parts. A Complex
+  transmitter has **Power (dBm)**, **Line loss (dB)** and an **Antenna** page
+  (the same antenna models as radars; a tracking dish follows its target). A
+  Complex receiver has an antenna, **Line loss (dB)** and a noise setting:
+  either **Noise figure (dB)** with an **Antenna temperature (K)**, or a
+  ready-made **System temperature (K)**.
+- On a Simple model the Antenna page says "Used by the Complex model only"; the
+  stored antenna is kept if you switch back.
+
+Other transmitter fields: **Frequency (MHz)**, **Data rate (kbit/s)**,
+**Modulation** (BPSK, QPSK, OQPSK, 8PSK, 16PSK, MSK, DPSK, FSK, 16QAM, 64QAM,
+256QAM) and **Coding gain (dB)** (error-correcting code, counted as a flat
+improvement).
+
+### What a Receiver listens to
+
+- **Link from:** **Auto (strongest in band)** picks, among the enabled
+  transmitters on other platforms whose frequency band reaches the receiver's
+  **Auto centre (MHz)**, the one giving the strongest signal; a transmitter with
+  a clear line of sight always beats one blocked by terrain. Or pick one named
+  transmitter on one platform. Renaming that transmitter keeps the link;
+  deleting it makes the receiver read **Down: no transmitter**.
+- **Bandwidth:** Automatic uses the transmitter's own signal width; Manual lets
+  you type **Bandwidth (MHz)**. This only changes the C/N figure.
+- **Target BER:** the bit error rate the link has to reach (for example 1e-6).
+  It sets the Eb/N0 the link needs.
+- **Marginal below (dB):** margin under this value shows **Marginal**
+  (default 3 dB). Below 0 dB it is **Down**.
+
+A receiver's **Properties > Performance** page shows its figures live,
+including the **Range at 0 dB margin**.
+
+### Reading the results table
+
+At the right-hand end of the Emitters table:
+
+- **Eb/N0 (dB)** - signal energy per bit over noise, end to end.
+- **BER** - the bit error rate that Eb/N0 gives for the modulation and coding.
+- **Margin (dB)** - Eb/N0 minus the Eb/N0 the Target BER needs.
+- **Link** - **Up**, **Marginal**, **Down**, or **Down: <reason>** (off, no
+  transmitter, terrain, relay input down, relay input missing, relay loop,
+  invalid values).
+
+Transmitters show their state in the Link column: **transmitting**, **relaying**,
+**no input** (a relay whose input is Down) or **off**. When the SUT carries a
+Transmitter or Receiver the table shows an **SUT** row at the top with them as
+its children.
+
+### Map lines and Show Comm Links
+
+Each link is drawn on the 2D map between the two platforms: **green** for Up,
+**amber** for Marginal, **red** for Down, **dashed** when terrain blocks the
+path. **View > Show Comm Links** turns the lines on or off; the choice is
+remembered between runs.
+
+### Relays
+
+A transmitter can re-send what a receiver on the same platform hears. In the
+Transmitter's **Relay of** setting pick that receiver, and choose the **Relay
+mode**:
+
+- **Bent pipe** - amplify and forward. The noise of every hop adds, so two
+  equal hops lose about 3 dB. The relay uses the source's signal settings.
+- **Regenerative** - decode and forward. Each segment is judged on its own and
+  the bit errors add up.
+
+A receiver listening to the relay transmitter reports the whole chain end to
+end. A chain of more than 8 hops, or one that loops back on itself, reads
+**Down: relay loop**.
+
+### Link Budget window
+
+**Double-click a Receiver row** in the table (or right-click > **Link
+Budget...**) to open that receiver's Link Budget window: the whole sum, hop by
+hop (range, EIRP, path loss, antenna gains, G/T, C/N0), then the end-to-end
+Eb/N0, margin, BER and status. It refreshes every second. **Copy** puts the
+text on the clipboard. Each receiver has its own window; deleting the receiver
+or its platform closes it.
+
+### Limits
+
+- **Free space only:** no rain, atmosphere, polarisation or multipath are
+  modelled.
+- Links are worked out **only while FlightGear is connected** (the SUT must be
+  sending its position). Before that, the new columns read "--".
+- A sector antenna linked to a comm radio counts as 0 dBi.
+- Saved scenarios are now **version 4**; versions 1, 2 and 3 still open.
+
 ## Fuel & Weather (Scenario Properties > Environment)
 
 Open **Scenario > Scenario Properties...** and choose the **Environment**
