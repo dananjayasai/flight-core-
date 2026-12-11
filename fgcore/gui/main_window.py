@@ -122,13 +122,14 @@ from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
-    POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
-    antenna_sector, legacy_attachments, next_attachment_name, target_marker_id,
+    POINT_FIXED, POINT_TARGETED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
+    antenna_sector, legacy_attachments, next_attachment_name, resolve_antenna, target_marker_id,
 )
+from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
-    REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, fov_wedge, radar_detects,
-    rwr_hears, sensor_detects, target_az_el_range,
+    REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, beam_direction, combine_platform, fov_wedge,
+    is_scanning, radar_result, rwr_result, scan_coverage, sensor_detects, target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
@@ -1182,6 +1183,10 @@ class MainWindow(QMainWindow):
         # this platform see the SUT" (marker id -> bool, counted by
         # Coverage).
         self._attachment_readouts: dict[int, AttachmentReadout] = {}
+        # Per (radar, target) memory of the last 1 Hz tick for per-sweep
+        # evaluation of scanning antennas (fgcore.antennas.scan).
+        self._sweep_tracker = SweepTracker()
+        self._logged_dangling_link_ids: set[int] = set()
         self._sut_detects_by_marker_id: dict[int, bool] = {}
         self._sensor_seen_by_marker_id: dict[int, bool] = {}
         # Ids of attachments whose evaluation raised in the LOS tick
@@ -2073,6 +2078,7 @@ class MainWindow(QMainWindow):
         self._eoir_by_marker_id.clear()
         self._rwr_blips_by_attachment_id.clear()
         self._attachment_readouts.clear()
+        self._sweep_tracker.clear()
         self._sut_detects_by_marker_id.clear()
         self._sensor_seen_by_marker_id.clear()
         self._rwr_scope_panel.set_blips({})
@@ -3672,7 +3678,10 @@ class MainWindow(QMainWindow):
 
     def _coverage_wedges(self) -> list[CoverageWedge]:
         """Every enabled attachment's 2D wedge (fov_wedge) from its owner's
-        position, for MapView. All-round radars and 180° cones have none.
+        position, for MapView. A radar draws its sector (sector antenna) or
+        its -3 dB beam where it points now, plus for a scanning radar its
+        faint coverage over a full scan and a sweep line. Antenna
+        attachments draw nothing. All-round radars and 180° cones have none.
         A targeted sensor's wedge needs its target's position this tick;
         without it (no SUT telemetry yet) it draws nothing. Radius: plan
         ruling 19."""
@@ -3693,17 +3702,31 @@ class MainWindow(QMainWindow):
             for attachment in self._attachments_by_owner.get(owner_id, []):
                 if not attachment.enabled:
                     continue
-                ref = None
-                if attachment.type is AttachmentType.SENSOR and attachment.sensor.pointing == POINT_TARGETED:
-                    ref = self._ref_az_el(attachment, observer, sut, platform_states)
-                wedge = fov_wedge(attachment, observer, now_s, ref)
-                if wedge is None:
+                if attachment.type is AttachmentType.ANTENNA:
                     continue
+                ref = None
+                antenna = None
+                if attachment.type is AttachmentType.RADAR:
+                    antenna = self._antenna_for(attachment)
+                    ref = self._track_az_el(antenna, observer, sut, platform_states)
+                elif attachment.sensor.pointing == POINT_TARGETED:
+                    ref = self._ref_az_el(attachment, observer, sut, platform_states)
+                wedge = fov_wedge(attachment, observer, now_s, ref, antenna)
                 radius = ring_km
                 if attachment.type is AttachmentType.SENSOR and attachment.sensor.max_range_km is not None:
                     radius = attachment.sensor.max_range_km
-                wedges.append(CoverageWedge(observer.lat, observer.lon, wedge[0], wedge[1], radius,
-                                            attachment.type is AttachmentType.RADAR))
+                is_radar = attachment.type is AttachmentType.RADAR
+                if wedge is not None:
+                    wedges.append(CoverageWedge(observer.lat, observer.lon, wedge[0], wedge[1], radius, is_radar))
+                if is_radar and is_scanning(antenna):
+                    coverage = scan_coverage(antenna, observer)
+                    if coverage is not None:
+                        wedges.append(CoverageWedge(observer.lat, observer.lon, coverage[0], coverage[1], radius,
+                                                    True, "faint"))
+                    direction = beam_direction(antenna, observer, now_s, ref)
+                    if direction is not None:
+                        wedges.append(CoverageWedge(observer.lat, observer.lon, direction[0], 0.0, radius,
+                                                    True, "line"))
         return wedges
 
     def _evaluate_attachment(self, attachment: Attachment, evaluate, fallback):
@@ -3728,15 +3751,41 @@ class MainWindow(QMainWindow):
     def _ref_az_el(
         self, sensor: Attachment, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
     ) -> tuple[float, float] | None:
-        """Azimuth/elevation from observer to a targeted sensor's target_ref
-        object ("sut" or "marker:<id>"), or None when that object isn't
+        """_ref_az_el_for a targeted sensor's target_ref."""
+        return self._ref_az_el_for(sensor.sensor.target_ref, observer, sut, platforms)
+
+    def _antenna_for(self, radar: Attachment) -> AntennaSettings | None:
+        """The radar's resolved antenna (resolve_antenna over its owner's
+        attachments). A link that names no antenna on the owner gives None
+        (plan ruling 9: detection then treats the radar as all-round, C1's
+        behaviour); that is logged once per radar."""
+        antenna = resolve_antenna(radar, self._attachments_by_owner.get(radar.owner_marker_id, []))
+        if antenna is None and radar.id not in self._logged_dangling_link_ids:
+            self._logged_dangling_link_ids.add(radar.id)
+            logger.warning("Radar %r (id %s) links to antenna %r, which its owner doesn't have; treated as all-round",
+                           radar.name, radar.id, radar.radar.antenna_link)
+        return antenna
+
+    def _track_az_el(
+        self, antenna: AntennaSettings | None, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
+    ) -> tuple[float, float] | None:
+        """The direction from observer to a tracking antenna's target_ref
+        object (_ref_az_el_for), or None for an antenna that doesn't track."""
+        if antenna is None or antenna.scan != SCAN_TRACK:
+            return None
+        return self._ref_az_el_for(antenna.target_ref, observer, sut, platforms)
+
+    def _ref_az_el_for(
+        self, target_ref: str | None, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
+    ) -> tuple[float, float] | None:
+        """Azimuth/elevation from observer to the object named by target_ref
+        ("sut" or "marker:<id>"), or None when that object isn't
         known this tick (no SUT telemetry, platform deleted) or is the
-        observer itself (a sensor on the SUT aimed at "sut", or a platform
-        sensor aimed at its own platform). There is no direction from an
+        observer itself (a sensor or antenna on the SUT aimed at "sut", or a
+        platform one aimed at its own platform). There is no direction from an
         object to itself, so sensor_detects then reports "target not
         found" instead of silently looking due north and level."""
-        ref = sensor.sensor.target_ref
-        target = sut if ref == TARGET_SUT else platforms.get(target_marker_id(ref))
+        target = sut if target_ref == TARGET_SUT else platforms.get(target_marker_id(target_ref))
         if target is None or target is observer:
             return None
         azimuth, elevation, _slant = target_az_el_range(observer, target)
@@ -3966,15 +4015,22 @@ class MainWindow(QMainWindow):
                         # An antenna detects nothing and has no readout.
                         continue
                     if attachment.type is AttachmentType.RADAR:
+                        antenna = self._antenna_for(attachment)
+                        track = self._track_az_el(antenna, platform, sut, platforms)
                         if sut_rcs is None:
                             result = AttachmentResult(False, None, None, REASON_NO_SIGNATURE)
                         else:
                             result = self._evaluate_attachment(
-                                attachment, lambda: radar_detects(attachment, platform, sut_as_target, sut_rcs, reading),
+                                attachment,
+                                lambda: radar_result(attachment, antenna, platform, sut_as_target, "sut", sut_rcs,
+                                                     reading, now_s, track, self._sweep_tracker),
                                 _INVALID_ATTACHMENT_RESULT,
                             )
                         heard = self._evaluate_attachment(
-                            attachment, lambda: rwr_hears(sut, platform, attachment, elevation_grid), False,
+                            attachment,
+                            lambda: rwr_result(sut, platform, attachment, antenna, elevation_grid, now_s, track,
+                                               self._sweep_tracker, "sut"),
+                            False,
                         )
                         if heard:
                             # True SUT-to-platform bearing, computed
@@ -3995,8 +4051,11 @@ class MainWindow(QMainWindow):
                             _INVALID_ATTACHMENT_RESULT,
                         )
                         heard = None
+                    else:
+                        continue
                     readouts[attachment.id] = AttachmentReadout(
                         result.pd, result.signal_dbm, heard, result.detected, result.reason,
+                        result.gain_rel_db, result.main_lobe, result.painted_age_s,
                     )
                 combined = combine_platform(attachments, readouts)
                 for target_dict, value in (
@@ -4019,16 +4078,19 @@ class MainWindow(QMainWindow):
                 # uses the antenna-array model with its own heading.
                 if sut_radars:
                     first_radar = next((a for a in attachments if a.type is AttachmentType.RADAR), None)
-                    sector = antenna_sector(first_radar.radar.antenna) if first_radar is not None else None
-                    self._emitter_rwr_by_marker_id[marker.id] = any(
-                        self._evaluate_attachment(
+                    sector = antenna_sector(self._antenna_for(first_radar)) if first_radar is not None else None
+                    heard_any = False
+                    for radar in sut_radars:
+                        sut_antenna = self._antenna_for(radar)
+                        sut_track = self._track_az_el(sut_antenna, sut, sut, platforms)
+                        heard_any = heard_any or self._evaluate_attachment(
                             radar,
-                            lambda: rwr_hears(platform, sut, radar, elevation_grid, ground_reading=ground_reading,
-                                              receiver_sector=sector),
+                            lambda: rwr_result(platform, sut, radar, sut_antenna, elevation_grid, now_s, sut_track,
+                                               self._sweep_tracker, marker.id, ground_reading=ground_reading,
+                                               receiver_sector=sector),
                             False,
                         )
-                        for radar in sut_radars
-                    )
+                    self._emitter_rwr_by_marker_id[marker.id] = heard_any
                 else:
                     self._emitter_rwr_by_marker_id.pop(marker.id, None)
                 # Direction 4: any SUT attachment detects this platform,
@@ -4041,8 +4103,12 @@ class MainWindow(QMainWindow):
                     for attachment in sut_attachments:
                         if attachment.type is AttachmentType.RADAR:
                             if platform_rcs is not None:
+                                sut_antenna = self._antenna_for(attachment)
+                                sut_track = self._track_az_el(sut_antenna, sut, sut, platforms)
                                 detects = detects or self._evaluate_attachment(
-                                    attachment, lambda: radar_detects(attachment, sut, platform, platform_rcs, reading),
+                                    attachment,
+                                    lambda: radar_result(attachment, sut_antenna, sut, platform, marker.id,
+                                                         platform_rcs, reading, now_s, sut_track, self._sweep_tracker),
                                     _INVALID_ATTACHMENT_RESULT,
                                 ).detected
                         elif attachment.type is AttachmentType.SENSOR:
@@ -4066,6 +4132,7 @@ class MainWindow(QMainWindow):
                     del stale_dict[stale_id]
             self._attachment_readouts = readouts
             self._rwr_blips_by_attachment_id = blips
+            self._sweep_tracker.prune_untouched()
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the four mechanisms

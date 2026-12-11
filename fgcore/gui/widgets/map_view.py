@@ -33,6 +33,8 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 _RADAR_WEDGE_RGB = (255, 170, 60)
 _SENSOR_WEDGE_RGB = (90, 200, 255)
 _WEDGE_FILL_ALPHA = 45
+_WEDGE_FAINT_FILL_ALPHA = round(_WEDGE_FILL_ALPHA / 3)
+_SWEEP_LINE_ALPHA = 220
 _WEDGE_EDGE_ALPHA = 150
 
 
@@ -41,13 +43,18 @@ class CoverageWedge:
     """One attached radar's sector or sensor's field of view for the 2D
     map: a pie slice centred on center_az_deg (compass, clockwise from
     north), half_width_deg either side, radius_km long, drawn from
-    (lat, lon). is_radar picks the radar or sensor colour."""
+    (lat, lon). is_radar picks the radar or sensor colour. style: "fill" a
+    translucent pie slice (C1's wedges and a radar's -3 dB beam), "faint"
+    a fainter one (a scanning radar's coverage over a full scan), "line"
+    a single line from the centre at center_az_deg (a scanning radar's
+    sweep line; half_width_deg is ignored)."""
     lat: float
     lon: float
     center_az_deg: float
     half_width_deg: float
     radius_km: float
     is_radar: bool
+    style: str = "fill"
 
 # The map's right-click Add Emitter submenu and the Scenario Options tree
 # list these (label, kind) pairs. The labels are MarkerKind.display_name,
@@ -802,21 +809,31 @@ class MapView(QWidget):
         so is one whose centre azimuth is not finite (a NaN or infinite
         heading or facing would make round() raise and stop the rest of
         the map's painting every frame); one covering the full 360 degrees
-        is drawn as a circle."""
+        is drawn as a circle. A "faint" wedge is the same with a lighter
+        fill; a "line" wedge is one line from the centre at its azimuth
+        (its width is ignored)."""
         metres_per_pixel = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
         for wedge in self._coverage_wedges:
             radius_px = wedge.radius_km * 1000.0 / metres_per_pixel
+            is_line = wedge.style == "line"
             if (
-                not (radius_px > 0.0 and wedge.half_width_deg > 0.0)
+                not (radius_px > 0.0 and (is_line or wedge.half_width_deg > 0.0))
                 or not math.isfinite(radius_px)
                 or not math.isfinite(wedge.center_az_deg)
-                or not math.isfinite(wedge.half_width_deg)
+                or not (is_line or math.isfinite(wedge.half_width_deg))
             ):
                 continue
             pos = self._to_pixel(wedge.lat, wedge.lon)
             rgb = _RADAR_WEDGE_RGB if wedge.is_radar else _SENSOR_WEDGE_RGB
+            if is_line:
+                azimuth = math.radians(wedge.center_az_deg)
+                end = QPointF(pos.x() + radius_px * math.sin(azimuth), pos.y() - radius_px * math.cos(azimuth))
+                painter.setPen(QPen(QColor(*rgb, _SWEEP_LINE_ALPHA), 2))
+                painter.drawLine(pos, end)
+                continue
             painter.setPen(QPen(QColor(*rgb, _WEDGE_EDGE_ALPHA), 1))
-            painter.setBrush(QBrush(QColor(*rgb, _WEDGE_FILL_ALPHA)))
+            fill_alpha = _WEDGE_FAINT_FILL_ALPHA if wedge.style == "faint" else _WEDGE_FILL_ALPHA
+            painter.setBrush(QBrush(QColor(*rgb, fill_alpha)))
             rect = QRectF(pos.x() - radius_px, pos.y() - radius_px, 2 * radius_px, 2 * radius_px)
             if wedge.half_width_deg >= 180.0:
                 painter.drawEllipse(rect)

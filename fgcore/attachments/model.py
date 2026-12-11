@@ -265,6 +265,18 @@ def default_antenna() -> AntennaSettings:
     )
 
 
+def default_radar_antenna() -> AntennaSettings:
+    """Insert Default radar's embedded antenna (spec 3.4): a Gaussian beam
+    3 degrees wide in azimuth and elevation, rotating clockwise once every
+    10 s at elevation 0 - a typical search radar. frequency_mhz is the
+    standard 9500 MHz so the antenna form round-trips it unchanged (a
+    radar with real RF values uses its own frequency instead)."""
+    return AntennaSettings(
+        model=MODEL_GAUSSIAN, beamwidth_az_deg=3.0, beamwidth_el_deg=3.0, scan=SCAN_ROTATING,
+        scan_period_s=10.0, scan_clockwise=True, el_deg=0.0, frequency_mhz=DEFAULT_ANTENNA_FREQUENCY_MHZ,
+    )
+
+
 def _strictly_increasing(values, minimum: float, maximum: float, maximum_inclusive: bool) -> bool:
     """True for a non-empty list of finite numbers, each larger than the
     one before, all within [minimum, maximum] (or [minimum, maximum) when
@@ -760,14 +772,15 @@ def default_attachment(
     kind: AttachmentType, radar_preset_id: str | None, eoir_preset_id: str | None, existing_names,
 ) -> Attachment:
     """Insert Default: a radar with the owner type's Platform Library radar
-    preset (or DEFAULT_RADAR_PRESET_ID), abstract model, all-round; or a
+    preset (or DEFAULT_RADAR_PRESET_ID), abstract model, with
+    default_radar_antenna(); or a
     sensor with a 15° cone targeted at the SUT using the type's EOIR preset
     (or DEFAULT_EOIR_PRESET_ID); or an antenna holding default_antenna().
     Named with next_attachment_name."""
     name = next_attachment_name(kind, existing_names)
     if kind is AttachmentType.RADAR:
         preset = radar_preset_id if radar_preset_id in RADAR_PRESETS else DEFAULT_RADAR_PRESET_ID
-        return Attachment(type=kind, name=name, radar=RadarSettings(preset))
+        return Attachment(type=kind, name=name, radar=RadarSettings(preset, antenna=default_radar_antenna()))
     if kind is AttachmentType.ANTENNA:
         return Attachment(type=kind, name=name, antenna=default_antenna())
     preset = eoir_preset_id if eoir_preset_id in EOIR_SENSOR_PRESETS else DEFAULT_EOIR_PRESET_ID
