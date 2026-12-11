@@ -129,6 +129,13 @@ class MarkerStore:
             self._conn, attachment.id, attachment.name, attachment.enabled, self._settings_json(attachment),
         )
 
+    def update_attachments(self, attachments: list[Attachment]) -> None:
+        """Writes several existing attachments' names, on/off states and
+        settings in one database transaction: all of them or none."""
+        database.update_attachments(self._conn, [
+            (a.id, a.name, a.enabled, self._settings_json(a)) for a in attachments
+        ])
+
     def remove_attachment(self, attachment_id: int) -> None:
         """Deletes one attachment."""
         database.delete_attachment(self._conn, attachment_id)

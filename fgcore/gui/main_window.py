@@ -1,3 +1,4 @@
+import copy
 import csv
 import json
 import logging
@@ -122,7 +123,8 @@ from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
-    POINT_FIXED, POINT_TARGETED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
+    POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
+    antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment,
     antenna_sector, legacy_attachments, next_attachment_name, resolve_antenna, target_marker_id,
 )
 from fgcore.antennas.scan import SweepTracker
@@ -1176,6 +1178,8 @@ class MainWindow(QMainWindow):
         # Copy Attachment's in-app clipboard: an attachment dict (no id, no
         # owner) or None; Paste Attachment builds a fresh copy from it.
         self._attachment_clipboard: dict | None = None
+        # the antenna a copied linked radar resolved to, as antenna_to_dict; None otherwise
+        self._attachment_clipboard_antenna: dict | None = None
         # Per-tick results (rebuilt by every _update_los_readings pass):
         # each platform attachment's own readout (attachment id ->
         # AttachmentReadout), "does an SUT attachment detect this
@@ -4519,6 +4523,24 @@ class MainWindow(QMainWindow):
         marker = self._marker_by_id(owner_marker_id)
         return marker is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE
 
+    def _antenna_name_taken(self, owner_marker_id: int | None, name: str, exclude_id: int | None) -> bool:
+        """True when the owner already has an Antenna called name, other
+        than the attachment exclude_id (the one being renamed). Antenna
+        names are unique per owner (spec 1.3), because radars link to an
+        antenna by name."""
+        return any(
+            a.type is AttachmentType.ANTENNA and a.name == name and a.id != exclude_id
+            for a in self._attachments_by_owner.get(owner_marker_id, [])
+        )
+
+    def _antenna_users(self, antenna_attachment: Attachment) -> list[Attachment]:
+        """The radars on the antenna's owner whose antenna_link names it,
+        in list order."""
+        return [
+            a for a in self._attachments_by_owner.get(antenna_attachment.owner_marker_id, [])
+            if a.type is AttachmentType.RADAR and a.radar.antenna_link == antenna_attachment.name
+        ]
+
     def _fit_attachment_to_owner(self, attachment: Attachment, owner_marker_id: int | None) -> Attachment:
         """Plan ruling 18: the attachment's name made unique on the owner,
         and a sensor's target made valid for the owner. A platform's
@@ -4528,19 +4550,26 @@ class MainWindow(QMainWindow):
         a copy made in another scenario carries the old id), is re-aimed by
         _aim_sut_sensor_at_first_platform; a target that is a current
         platform is kept. Returns the adjusted attachment (same object),
-        with owner_marker_id set and id cleared."""
+        with owner_marker_id set and id cleared. An antenna's track target
+        (an Antenna's own, or a radar's embedded antenna) follows the same
+        rule through _aim_sut_antenna_at_first_platform."""
         names = [a.name for a in self._attachments_by_owner.get(owner_marker_id, [])]
         if attachment.name in names:
             attachment.name = next_attachment_name(attachment.type, names)
         attachment.owner_marker_id = owner_marker_id
         attachment.id = None
+        platform_ids = [marker.id for marker in self._emitter_markers]
         sensor = attachment.sensor
         if sensor is not None:
-            platform_ids = [marker.id for marker in self._emitter_markers]
             if owner_marker_id is not None and sensor.target_ref != TARGET_SUT:
                 sensor.target_ref = TARGET_SUT
             elif owner_marker_id is None and target_marker_id(sensor.target_ref) not in platform_ids:
                 self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
+        for antenna in self._antennas_in(attachment):
+            if owner_marker_id is not None:
+                antenna.target_ref = TARGET_SUT
+            elif target_marker_id(antenna.target_ref) not in platform_ids:
+                self._aim_sut_antenna_at_first_platform(antenna, platform_ids)
         return attachment
 
     @staticmethod
@@ -4555,19 +4584,70 @@ class MainWindow(QMainWindow):
         else:
             sensor.pointing, sensor.fixed_az_deg, sensor.fixed_el_deg = POINT_FIXED, 0.0, 0.0
 
-    def _attach_copy(self, object_id: int, attachment: Attachment) -> Attachment | None:
+    @staticmethod
+    def _antennas_in(attachment: Attachment) -> list[AntennaSettings]:
+        """The antenna settings an attachment carries: an Antenna's own
+        settings, or a radar's embedded antenna. Empty for a linked radar
+        (its antenna lives in the Antenna attachment) and for sensors."""
+        if attachment.type is AttachmentType.ANTENNA:
+            return [attachment.antenna]
+        if attachment.type is AttachmentType.RADAR and attachment.radar.antenna is not None:
+            return [attachment.radar.antenna]
+        return []
+
+    @staticmethod
+    def _aim_sut_antenna_at_first_platform(antenna: AntennaSettings, platform_ids: list[int]) -> None:
+        """The antenna version of _aim_sut_sensor_at_first_platform, for an
+        antenna on the SUT whose track target is the SUT itself or a
+        platform that no longer exists: it targets the first platform
+        ("marker:<id>"). With no platforms, a tracking antenna switches to
+        fixed pointing at azimuth 0, elevation 0 (straight ahead of the
+        nose); an antenna that isn't tracking keeps its own pointing."""
+        if platform_ids:
+            antenna.target_ref = f"marker:{platform_ids[0]}"
+        elif antenna.scan == SCAN_TRACK:
+            antenna.scan, antenna.az_deg, antenna.el_deg = SCAN_FIXED, 0.0, 0.0
+
+    def _settle_antenna_link(
+        self, attachment: Attachment, owner_marker_id: int | None, source_antenna: AntennaSettings | None = None,
+    ) -> str | None:
+        """Spec 1.3 / plan ruling 15: a radar linked to an antenna name its
+        new owner has no Antenna of gets an embedded antenna instead - a
+        copy of source_antenna (the antenna a clipboard copy resolved to)
+        when given, else default_antenna(). Changes attachment in place and
+        returns the status-bar note describing the substitution, or None
+        when nothing changed (not a linked radar, or the owner has that
+        antenna)."""
+        radar = attachment.radar
+        if radar is None or radar.antenna_link is None:
+            return None
+        if self._antenna_name_taken(owner_marker_id, radar.antenna_link, None):
+            return None
+        missing = radar.antenna_link
+        radar.antenna = copy.deepcopy(source_antenna) if source_antenna is not None else default_antenna()
+        radar.antenna_link = None
+        what = f"a copy of antenna '{missing}'" if source_antenna is not None else "the default antenna"
+        return f"{self._owner_label(owner_marker_id)} has no antenna '{missing}', so '{attachment.name}' got {what}."
+
+    def _attach_copy(
+        self, object_id: int, attachment: Attachment, source_antenna: AntennaSettings | None = None,
+    ) -> Attachment | None:
         """Stores attachment (a fresh copy, e.g. from the clipboard or a
-        library file) on object_id's owner after _fit_attachment_to_owner,
-        then refreshes everything. None when the platform no longer exists."""
+        library file) on object_id's owner after _fit_attachment_to_owner
+        and _settle_antenna_link (source_antenna: the antenna a copied
+        linked radar resolved to), then refreshes everything. The status
+        bar names the new attachment and any antenna substitution. None
+        when the platform no longer exists."""
         owner = self._owner_for_object(object_id)
         if owner is not None and self._marker_by_id(owner) is None:
             return None
-        stored = self._marker_store.add_attachment(self._fit_attachment_to_owner(attachment, owner))
+        fitted = self._fit_attachment_to_owner(attachment, owner)
+        note = self._settle_antenna_link(fitted, owner, source_antenna)
+        stored = self._marker_store.add_attachment(fitted)
         self._reload_attachments()
         self._set_scenario_modified(True)
-        self.statusBar().showMessage(
-            f"Attached {stored.type.display_name.lower()} '{stored.name}' to {self._owner_label(owner)}", 5000,
-        )
+        message = f"Attached {stored.type.display_name.lower()} '{stored.name}' to {self._owner_label(owner)}"
+        self.statusBar().showMessage(f"{message}. {note}" if note else message, 8000 if note else 5000)
         return stored
 
     def _copy_attachment(self, attachment_id: int) -> None:
@@ -4577,14 +4657,41 @@ class MainWindow(QMainWindow):
         if attachment is None:
             return
         self._attachment_clipboard = attachment_to_dict(attachment)
+        # A linked radar also carries a copy of the antenna it resolves to
+        # now, so a paste onto an owner without that antenna can embed it.
+        self._attachment_clipboard_antenna = None
+        if attachment.type is AttachmentType.RADAR and attachment.radar.antenna_link is not None:
+            source = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
+            if source is not None:
+                self._attachment_clipboard_antenna = antenna_to_dict(source)
         self._object_browser_panel.set_paste_enabled(True)
         self.statusBar().showMessage(f"Copied {attachment.type.display_name.lower()} '{attachment.name}'.", 4000)
 
     def _paste_attachment(self, object_id: int) -> None:
         """Paste Attachment: a new copy of the clipboard's attachment on
-        the object (renamed and re-aimed per ruling 18)."""
-        if self._attachment_clipboard is not None:
-            self._attach_copy(object_id, attachment_from_dict(dict(self._attachment_clipboard)))
+        the object (renamed and re-aimed per ruling 18). A linked radar
+        pasted onto an owner without that antenna gets the copied antenna
+        embedded (spec 1.3)."""
+        if self._attachment_clipboard is None:
+            return
+        source = self._attachment_clipboard_antenna
+        self._attach_copy(
+            object_id, attachment_from_dict(copy.deepcopy(self._attachment_clipboard)),
+            antenna_from_dict(source) if source is not None else None,
+        )
+
+    def _library_copy(self, attachment: Attachment) -> Attachment:
+        """What Save to Library writes (plan ruling 16): the attachment
+        itself, except that a linked radar is written with its antenna
+        embedded - the antenna it resolves to, or the default antenna when
+        the link dangles - so the file never depends on an antenna that
+        isn't in it. The stored attachment is not changed."""
+        radar = attachment.radar
+        if radar is None or radar.antenna_link is None:
+            return attachment
+        resolved = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
+        embedded = copy.deepcopy(resolved) if resolved is not None else default_antenna()
+        return replace(attachment, radar=replace(radar, antenna=embedded, antenna_link=None))
 
     def _save_attachment_to_library(self, attachment_id: int) -> None:
         """Save to Library...: a save dialog opened in the attachment
@@ -4614,7 +4721,7 @@ class MainWindow(QMainWindow):
         if not path.endswith(attachment_library.FILE_SUFFIX):
             path += attachment_library.FILE_SUFFIX
         try:
-            attachment_library.save_to_library(attachment, Path(path))
+            attachment_library.save_to_library(self._library_copy(attachment), Path(path))
         except OSError as exc:
             QMessageBox.critical(self, "Save to Library failed", f"Could not write {path}:\n{exc}")
             return
@@ -4639,11 +4746,35 @@ class MainWindow(QMainWindow):
             self._open_attachment_properties(stored.id)
         return stored
 
-    def _apply_attachment(self, attachment: Attachment) -> None:
-        """A radar/sensor Properties window's Apply."""
-        self._marker_store.update_attachment(attachment)
+    def _apply_attachment(self, attachment: Attachment) -> bool:
+        """A Properties window's Apply, an Object Browser toggle or a
+        rename. An Antenna whose new name is already used by another
+        antenna on the same owner is refused: a warning says so and
+        nothing is stored (returns False). Renaming an Antenna also
+        re-points every radar on the owner whose antenna_link named the
+        old name; the antenna and those radars are written in one database
+        transaction (spec 1.3). Returns True when stored."""
+        if attachment.type is AttachmentType.ANTENNA:
+            if self._antenna_name_taken(attachment.owner_marker_id, attachment.name, attachment.id):
+                QMessageBox.warning(
+                    self, "Name in use",
+                    f'{self._owner_label(attachment.owner_marker_id)} already has an antenna named '
+                    f'"{attachment.name}". Choose another name.',
+                )
+                return False
+            changed = [attachment]
+            old = self._attachment_by_id(attachment.id)
+            if old is not None and old.name != attachment.name:
+                changed += [
+                    replace(radar, radar=replace(radar.radar, antenna_link=attachment.name))
+                    for radar in self._antenna_users(old)
+                ]
+            self._marker_store.update_attachments(changed)
+        else:
+            self._marker_store.update_attachment(attachment)
         self._reload_attachments()
         self._set_scenario_modified(True)
+        return True
 
     def _toggle_attachment(self, attachment_id: int) -> None:
         """Radiating / Active on or off from the Object Browser."""
@@ -4661,18 +4792,29 @@ class MainWindow(QMainWindow):
             self._apply_attachment(replace(attachment, name=name.strip()))
 
     def _remove_attachment(self, attachment_id: int) -> None:
-        """Delete, after confirmation; closes its Properties window."""
+        """Delete, after confirmation; closes its Properties window.
+        Deleting an Antenna that radars link to says how many, and those
+        radars get an embedded copy of it first (spec 1.3)."""
         attachment = self._attachment_by_id(attachment_id)
         if attachment is None:
             return
-        reply = QMessageBox.question(
-            self, "Delete attachment",
-            f'Delete {attachment.type.display_name.lower()} "{attachment.name}" from '
-            f"{self._owner_label(attachment.owner_marker_id)}?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
+        users = self._antenna_users(attachment) if attachment.type is AttachmentType.ANTENNA else []
+        text = (f'Delete {attachment.type.display_name.lower()} "{attachment.name}" from '
+                f"{self._owner_label(attachment.owner_marker_id)}?")
+        if users:
+            count = len(users)
+            text += (f"\n\n{count} radar{'s' if count != 1 else ''} use{'s' if count == 1 else ''} this antenna. "
+                     f"Their antennas will become embedded copies.")
+        reply = QMessageBox.question(self, "Delete attachment", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if reply != QMessageBox.Yes:
             return
+        if users:
+            # Each linked radar gets its own copy of the antenna, written in
+            # one transaction, before the antenna itself is deleted.
+            self._marker_store.update_attachments([
+                replace(radar, radar=replace(radar.radar, antenna=copy.deepcopy(attachment.antenna), antenna_link=None))
+                for radar in users
+            ])
         self._properties_windows.close(("attachment", attachment_id))
         self._marker_store.remove_attachment(attachment_id)
         self._reload_attachments()
@@ -7488,6 +7630,7 @@ class MainWindow(QMainWindow):
         self._reload_attachments()
         # The copied attachment belongs to the old scenario's session.
         self._attachment_clipboard = None
+        self._attachment_clipboard_antenna = None
         self._object_browser_panel.set_paste_enabled(False)
         # Nothing of the old scenario stays selected.
         self._on_object_selection_cleared()
@@ -7567,6 +7710,7 @@ class MainWindow(QMainWindow):
             if "sut_attachments" in data:
                 self._marker_store.replace_attachments(None, [attachment_from_dict(d) for d in data["sut_attachments"]])
             self._remap_sensor_targets(new_ids_by_save_id)
+            self._repair_dangling_links()
             self._reload_attachments()
 
             background = data.get("background")
@@ -7610,25 +7754,60 @@ class MainWindow(QMainWindow):
         straight ahead with none), because "sut" would aim the SUT at
         itself. A SUT sensor that isn't targeted is only re-aimed when
         there is a platform, so its own fixed or spinning pointing is
-        never reset. Writes only the sensors that changed."""
+        never reset. Antenna track targets (an Antenna's own, or a radar's
+        embedded antenna) are remapped the same way, with
+        _aim_sut_antenna_at_first_platform for the SUT's. Writes only the
+        attachments that changed."""
         platform_ids = [marker.id for marker in self._marker_store.load_all() if marker.kind.is_emitter]
         for attachment in self._marker_store.load_attachments():
-            if attachment.type is not AttachmentType.SENSOR:
-                continue
-            sensor = attachment.sensor
-            old_id = target_marker_id(sensor.target_ref)
-            if old_id is None:
-                continue
             before = attachment_to_dict(attachment)
-            new_id = new_ids_by_save_id.get(old_id)
-            if new_id is not None:
-                sensor.target_ref = f"marker:{new_id}"
-            elif attachment.owner_marker_id is not None:
-                sensor.target_ref = TARGET_SUT
-            elif sensor.pointing == POINT_TARGETED or platform_ids:
-                self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
+            if attachment.type is AttachmentType.SENSOR:
+                sensor = attachment.sensor
+                old_id = target_marker_id(sensor.target_ref)
+                if old_id is not None:
+                    new_id = new_ids_by_save_id.get(old_id)
+                    if new_id is not None:
+                        sensor.target_ref = f"marker:{new_id}"
+                    elif attachment.owner_marker_id is not None:
+                        sensor.target_ref = TARGET_SUT
+                    elif sensor.pointing == POINT_TARGETED or platform_ids:
+                        self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
+            for antenna in self._antennas_in(attachment):
+                old_id = target_marker_id(antenna.target_ref)
+                if old_id is None:
+                    continue
+                new_id = new_ids_by_save_id.get(old_id)
+                if new_id is not None:
+                    antenna.target_ref = f"marker:{new_id}"
+                elif attachment.owner_marker_id is not None:
+                    antenna.target_ref = TARGET_SUT
+                else:
+                    self._aim_sut_antenna_at_first_platform(antenna, platform_ids)
             if attachment_to_dict(attachment) != before:
                 self._marker_store.update_attachment(attachment)
+
+    def _repair_dangling_links(self) -> None:
+        """After a scenario load (plan ruling 15): every radar whose
+        antenna_link names no Antenna on its owner gets the default antenna
+        embedded. The changed radars are written in one transaction, and
+        the status bar names them. A file saved by FlightCore never has a
+        dangling link; a hand-edited one can."""
+        stored = self._marker_store.load_attachments()
+        antennas = {(a.owner_marker_id, a.name) for a in stored if a.type is AttachmentType.ANTENNA}
+        repaired = []
+        for attachment in stored:
+            radar = attachment.radar
+            if radar is not None and radar.antenna_link is not None and (
+                attachment.owner_marker_id, radar.antenna_link
+            ) not in antennas:
+                radar.antenna, radar.antenna_link = default_antenna(), None
+                repaired.append(attachment)
+        if repaired:
+            self._marker_store.update_attachments(repaired)
+            names = ", ".join(f"'{a.name}'" for a in repaired)
+            self.statusBar().showMessage(
+                f"Linked antenna missing for {names}: the default antenna was embedded instead.", 10000,
+            )
 
     # -- scenario lifecycle (Welcome window and File menu) ---------------------
 

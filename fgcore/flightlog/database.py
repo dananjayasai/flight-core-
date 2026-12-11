@@ -630,6 +630,30 @@ def update_attachment(conn: sqlite3.Connection, attachment_id: int, name: str, e
     conn.commit()
 
 
+def update_attachments(conn: sqlite3.Connection, rows: list[tuple[int, str, bool, str]]) -> None:
+    """Rewrites several attachments' name, on/off state and settings in
+    one transaction. rows holds (attachment id, name, enabled,
+    settings_json) tuples. Either every row is written, or - if any
+    UPDATE raises - the transaction is rolled back so none is, and the
+    error is re-raised. An open implicit transaction is committed first,
+    because BEGIN inside a transaction raises an error. Used by an
+    Antenna rename (the antenna and every radar linked to it) and by the
+    link repairs after a delete or a scenario load."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN")
+    try:
+        for attachment_id, name, enabled, settings_json in rows:
+            conn.execute(
+                "UPDATE attachments SET name = ?, enabled = ?, settings_json = ? WHERE id = ?",
+                (name, int(enabled), settings_json, attachment_id),
+            )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def delete_attachment(conn: sqlite3.Connection, attachment_id: int) -> None:
     """Deletes one attachment row."""
     conn.execute("DELETE FROM attachments WHERE id = ?", (attachment_id,))

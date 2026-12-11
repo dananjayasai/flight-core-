@@ -25,9 +25,12 @@ from fgcore.mapping.models import MarkerKind
 # Version 2 stores each emitter's radars and sensors as an "attachments"
 # list and the SUT's as a top-level "sut_attachments" list. Version 1 files
 # (flat radar/EOIR/RF fields per emitter) are still read; see
-# emitter_attachment_dicts.
-SCHEMA_VERSION = 2
-SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+# emitter_attachment_dicts. Version 3 (C2) keeps version 2's layout; a
+# radar's dict carries `antenna` or `antenna_link` instead of
+# `facing_deg`/`sector_width_deg`. Older radar dicts convert to a sector
+# antenna in `attachment_from_dict`.
+SCHEMA_VERSION = 3
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -196,7 +199,7 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
     save_id = emitter.get("save_id")
     if save_id is not None and (isinstance(save_id, bool) or not isinstance(save_id, int)):
         errors.append(f"{prefix}: 'save_id' must be an integer if present")
-    if schema_version == 2:
+    if schema_version >= 2:
         attachments = emitter.get("attachments")
         if not isinstance(attachments, list):
             errors.append(f"{prefix}: missing or non-list 'attachments'")
