@@ -80,7 +80,7 @@ from fgcore.gui.icons import icon
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.map_panel import MapPanel
-from fgcore.gui.widgets.map_view import INDIA_BOUNDS
+from fgcore.gui.widgets.map_view import INDIA_BOUNDS, CoverageWedge
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.object_browser_panel import (
@@ -122,13 +122,13 @@ from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
-    POINT_FIXED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
+    POINT_FIXED, POINT_TARGETED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
     legacy_attachments, next_attachment_name, target_marker_id,
 )
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
-    REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, radar_detects, rwr_hears,
-    sensor_detects, target_az_el_range,
+    REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, fov_wedge, radar_detects,
+    rwr_hears, sensor_detects, target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
@@ -314,6 +314,9 @@ _COVERAGE_STALE_DATA_AGE_SEC = 3.0
 # simple mode" (flat ground at the facility's own altitude): mast_height_
 # agl_m alone, since there's no real ground elevation to add it to.
 _LOS_DEFAULT_MAST_HEIGHT_M = 10.0
+# Wedge length on the 2D map for a radar or sensor whose platform has no
+# range ring and (for a sensor) no max range of its own.
+_DEFAULT_WEDGE_RADIUS_KM = 50.0
 # _log_emitter_snapshot's throttle skips logging an emitter whose state is
 # unchanged since its last snapshot, but forces one anyway at least this
 # often even when nothing changed - bounds how long an idle span can go
@@ -1727,6 +1730,12 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _checked=False, n=name: self.set_workspace_layout(n))
             self._layout_actions[name] = action
         self._layout_actions["split"].setChecked(True)
+        view.addSeparator()
+        self._show_coverage_action = view.addAction("Show Sensor Coverage")
+        self._show_coverage_action.setCheckable(True)
+        self._show_coverage_action.setChecked(True)
+        self._show_coverage_action.setToolTip("Radar sectors and sensor fields of view as wedges on the 2D map")
+        self._show_coverage_action.toggled.connect(self._map_panel.map_view.set_show_coverage)
 
         analysis = self._menus["analysis"]
         analysis.addAction("Coverage Figures of Merit").triggered.connect(
@@ -3643,6 +3652,53 @@ class MainWindow(QMainWindow):
         lat, lon = self._last_aircraft_position
         return EndState(lat, lon, self._last_aircraft_altitude_ft * 0.3048, self._last_aircraft_heading_deg, True)
 
+    def _platform_map_state(self, marker: MapMarker) -> EndState | None:
+        """A platform's position for map drawing: an aircraft's live state
+        (None before its first tick), else the marker position at mast
+        height. No terrain lookup - the 2D wedges don't need heights."""
+        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            state = self._airborne_emitter_state.get(marker.id)
+            if state is None:
+                return None
+            return self._platform_end_state(marker, state["lat"], state["lon"], state["altitude_ft"] * 0.3048)
+        return self._platform_end_state(marker, marker.lat, marker.lon, marker.mast_height_agl_m or 0.0)
+
+    def _coverage_wedges(self) -> list[CoverageWedge]:
+        """Every enabled attachment's 2D wedge (fov_wedge) from its owner's
+        position, for MapView. All-round radars and 180° cones have none.
+        A targeted sensor's wedge needs its target's position this tick;
+        without it (no SUT telemetry yet) it draws nothing. Radius: plan
+        ruling 19."""
+        sut = self._sut_end_state()
+        platforms = {}
+        for marker in self._emitter_markers:
+            state = self._platform_map_state(marker) if marker.id is not None else None
+            if state is not None:
+                platforms[marker.id] = (marker, state)
+        now_s = self._sim_elapsed_clock.now()
+        owners = [(None, sut, None)] + [(mid, state, marker) for mid, (marker, state) in platforms.items()]
+        platform_states = {mid: state for mid, (_marker, state) in platforms.items()}
+        wedges = []
+        for owner_id, observer, marker in owners:
+            if observer is None:
+                continue
+            ring_km = marker.range_km if marker is not None and marker.range_km else _DEFAULT_WEDGE_RADIUS_KM
+            for attachment in self._attachments_by_owner.get(owner_id, []):
+                if not attachment.enabled:
+                    continue
+                ref = None
+                if attachment.type is AttachmentType.SENSOR and attachment.sensor.pointing == POINT_TARGETED:
+                    ref = self._ref_az_el(attachment, observer, sut, platform_states)
+                wedge = fov_wedge(attachment, observer, now_s, ref)
+                if wedge is None:
+                    continue
+                radius = ring_km
+                if attachment.type is AttachmentType.SENSOR and attachment.sensor.max_range_km is not None:
+                    radius = attachment.sensor.max_range_km
+                wedges.append(CoverageWedge(observer.lat, observer.lon, wedge[0], wedge[1], radius,
+                                            attachment.type is AttachmentType.RADAR))
+        return wedges
+
     def _ref_az_el(
         self, sensor: Attachment, observer: EndState, sut: EndState | None, platforms: dict[int, EndState],
     ) -> tuple[float, float] | None:
@@ -3813,6 +3869,10 @@ class MainWindow(QMainWindow):
         observer whenever one side of a pair is fixed; airborne-vs-
         airborne uses the straight-line terrain check since neither side
         is a fixed facility a mask would suit."""
+        # Coverage wedges are pure geometry and need no terrain (plan
+        # ruling 19), so they are pushed to the map before the elevation
+        # grid check below can return.
+        self._map_panel.map_view.set_coverage_wedges(self._coverage_wedges())
         elevation_grid = self._get_elevation_grid()
         if elevation_grid is None:
             return

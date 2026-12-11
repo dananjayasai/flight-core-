@@ -3,8 +3,9 @@ It edits every emitter kind's Platform Profile
 (fgcore/platform_models/platform_profiles.py) in one grid: for
 Static/Marine/Ship, the 3D model FlightGear shows (an .ac file, or a
 FlightGear-relative model path) with Browse/Reset; for every kind, the
-radar and EOIR sensor preset a newly placed emitter of that kind starts
-with. Airborne's model is the "Emitter model" field on the FlightGear
+radar and EOIR sensor preset that Insert Default attaches to a new
+platform of that kind, plus the RCS and IR signature the SUT's own radars
+and sensors see that kind as (its target signature). Airborne's model is the "Emitter model" field on the FlightGear
 page, so its row shows a pointer there instead of a model editor.
 
 The form only edits copies and emits `changed` on every edit.
@@ -24,8 +25,9 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
-from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
+from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS
 from fgcore.mapping.models import MarkerKind
 from fgcore.platform_models.ac3d import AcFormatError, validate_ac_file
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfile, default_profile
@@ -43,6 +45,17 @@ def _preset_combo(none_label: str, preset_names, selected: str | None) -> QCombo
     return combo
 
 
+def _signature_combo(preset_names, selected: str) -> QComboBox:
+    """A combo of preset names (userData = the id) with selected chosen,
+    or the first preset when selected isn't one of them."""
+    combo = QComboBox()
+    for name in preset_names:
+        combo.addItem(name, name)
+    index = combo.findData(selected)
+    combo.setCurrentIndex(index if index >= 0 else 0)
+    return combo
+
+
 class PlatformLibraryForm(QWidget):
     changed = Signal()
 
@@ -52,8 +65,17 @@ class PlatformLibraryForm(QWidget):
         self._rows: dict[MarkerKind, dict] = {}
 
         grid = QGridLayout()
-        for column, heading in enumerate(("Kind", "3D model in FlightGear", "Default radar", "Default EOIR sensor")):
-            grid.addWidget(QLabel(f"<b>{heading}</b>"), 0, column)
+        headings = ("Kind", "3D model in FlightGear", "Default radar", "Default EOIR sensor", "Target RCS",
+                    "Target IR signature")
+        heading_tips = {
+            2: "Insert Default attaches this radar to a new platform of this type.",
+            3: "Insert Default attaches this EOIR sensor to a new platform of this type.",
+        }
+        for column, heading in enumerate(headings):
+            heading_label = QLabel(f"<b>{heading}</b>")
+            if column in heading_tips:
+                heading_label.setToolTip(heading_tips[column])
+            grid.addWidget(heading_label, 0, column)
 
         for row_index, profile in enumerate(profiles, start=1):
             kind = profile.kind
@@ -93,13 +115,22 @@ class PlatformLibraryForm(QWidget):
             row["eoir_combo"] = _preset_combo("None (no EOIR sensor)", EOIR_SENSOR_PRESETS, profile.eoir_preset_id)
             grid.addWidget(row["radar_combo"], row_index, 2)
             grid.addWidget(row["eoir_combo"], row_index, 3)
+            row["rcs_combo"] = _signature_combo(RCS_PRESETS, profile.rcs_preset_id)
+            row["ir_combo"] = _signature_combo(EOIR_SIGNATURE_PRESETS, profile.ir_signature_preset_id)
+            row["rcs_combo"].setToolTip("How strongly this type reflects radar when the SUT's own radars look at it.")
+            row["ir_combo"].setToolTip("This type's IR/visual signature when the SUT's own EOIR sensors look at it.")
+            grid.addWidget(row["rcs_combo"], row_index, 4)
+            grid.addWidget(row["ir_combo"], row_index, 5)
+            row["rcs_combo"].currentIndexChanged.connect(self.changed)
+            row["ir_combo"].currentIndexChanged.connect(self.changed)
             row["radar_combo"].currentIndexChanged.connect(self.changed)
             row["eoir_combo"].currentIndexChanged.connect(self.changed)
             self._rows[kind] = row
 
         note = QLabel(
             "Model changes reach FlightGear only after 'Install Emitter Control Script' (Scenario Properties "
-            "> FlightGear) and a FlightGear restart. Preset defaults apply to the next emitter you place."
+            "> FlightGear) and a FlightGear restart. The default radar and EOIR sensor are what Insert Default attaches to a new platform of that type. "
+            "The target RCS and IR signature are what the SUT's own radars and sensors see."
         )
         note.setWordWrap(True)
         self._error_label = QLabel()
@@ -136,6 +167,8 @@ class PlatformLibraryForm(QWidget):
                 model_path=model_path,
                 radar_preset_id=row["radar_combo"].currentData(),
                 eoir_preset_id=row["eoir_combo"].currentData(),
+                rcs_preset_id=row["rcs_combo"].currentData(),
+                ir_signature_preset_id=row["ir_combo"].currentData(),
             ))
         return result
 
@@ -174,6 +207,9 @@ class PlatformLibraryForm(QWidget):
                                      (row["eoir_combo"], profile.eoir_preset_id)):
                 index = combo.findData(preset_id) if preset_id is not None else 0
                 combo.setCurrentIndex(index if index >= 0 else 0)
+            for combo, preset_id in ((row["rcs_combo"], profile.rcs_preset_id),
+                                     (row["ir_combo"], profile.ir_signature_preset_id)):
+                combo.setCurrentIndex(max(combo.findData(preset_id), 0))
 
     def show_errors(self, errors: list[str]) -> None:
         """Shows each validation_errors message under the model field it

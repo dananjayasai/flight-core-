@@ -16,6 +16,7 @@ Mouse wheel zooms toward the cursor; left-drag pans.
 
 import math
 from collections import deque
+from dataclasses import dataclass
 from itertools import chain, islice
 from pathlib import Path
 
@@ -26,6 +27,27 @@ from PySide6.QtWidgets import QMenu, QWidget
 from fgcore.mapping import web_mercator
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
+
+# Coverage wedge colours (attached objects C1): radar sectors orange,
+# sensor fields of view light blue; translucent fill, firmer outline.
+_RADAR_WEDGE_RGB = (255, 170, 60)
+_SENSOR_WEDGE_RGB = (90, 200, 255)
+_WEDGE_FILL_ALPHA = 45
+_WEDGE_EDGE_ALPHA = 150
+
+
+@dataclass(frozen=True)
+class CoverageWedge:
+    """One attached radar's sector or sensor's field of view for the 2D
+    map: a pie slice centred on center_az_deg (compass, clockwise from
+    north), half_width_deg either side, radius_km long, drawn from
+    (lat, lon). is_radar picks the radar or sensor colour."""
+    lat: float
+    lon: float
+    center_az_deg: float
+    half_width_deg: float
+    radius_km: float
+    is_radar: bool
 
 # The map's right-click Add Emitter submenu and the Scenario Options tree
 # list these (label, kind) pairs. The labels are MarkerKind.display_name,
@@ -415,6 +437,10 @@ class MapView(QWidget):
         self._sut_pattern_start: tuple[float, float] | None = None
         self._emitter_pattern_previews: dict[int, list[tuple[float, float]]] = {}
         self._trail = _DecimatedTrail()
+        # Attached radar/sensor wedges (set_coverage_wedges), drawn each
+        # paint over the cached static layer.
+        self._coverage_wedges: list[CoverageWedge] = []
+        self._show_coverage = True
         # Per-airborne-emitter trails, keyed by marker id since there can be
         # several emitters flying at once, each with its own independent
         # trail rather than one shared line. Same _DecimatedTrail approach
@@ -753,6 +779,42 @@ class MapView(QWidget):
         if self._emitter_pattern_previews:
             self._emitter_pattern_previews = {}
             self._invalidate_static()
+
+    def set_coverage_wedges(self, wedges: list[CoverageWedge]) -> None:
+        """Replaces the wedges (MainWindow sends them every line-of-sight
+        tick, so a spinning sensor's wedge turns). Drawn on top of the
+        cached static layer, so no static rebuild is needed."""
+        self._coverage_wedges = wedges
+        self.update()
+
+    def set_show_coverage(self, enabled: bool) -> None:
+        """View > Show Sensor Coverage."""
+        self._show_coverage = enabled
+        self.update()
+
+    def _paint_coverage_wedges(self, painter: QPainter) -> None:
+        """Each wedge as a translucent pie slice. QPainter angles start at
+        3 o'clock and run anticlockwise in 1/16 degree, so a compass
+        azimuth a is Qt angle 90 - a: the slice from compass c - h to
+        c + h starts at Qt angle 90 - (c + h) and spans 2h. The radius
+        uses the view centre's metres per pixel, the same approximation as
+        the range rings. A wedge with no radius or no width is skipped; one
+        covering the full 360 degrees is drawn as a circle."""
+        metres_per_pixel = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
+        for wedge in self._coverage_wedges:
+            radius_px = wedge.radius_km * 1000.0 / metres_per_pixel
+            if not (radius_px > 0.0 and wedge.half_width_deg > 0.0) or not math.isfinite(radius_px):
+                continue
+            pos = self._to_pixel(wedge.lat, wedge.lon)
+            rgb = _RADAR_WEDGE_RGB if wedge.is_radar else _SENSOR_WEDGE_RGB
+            painter.setPen(QPen(QColor(*rgb, _WEDGE_EDGE_ALPHA), 1))
+            painter.setBrush(QBrush(QColor(*rgb, _WEDGE_FILL_ALPHA)))
+            rect = QRectF(pos.x() - radius_px, pos.y() - radius_px, 2 * radius_px, 2 * radius_px)
+            if wedge.half_width_deg >= 180.0:
+                painter.drawEllipse(rect)
+                continue
+            start_deg = 90.0 - (wedge.center_az_deg + wedge.half_width_deg)
+            painter.drawPie(rect, round(start_deg * 16), round(2 * wedge.half_width_deg * 16))
 
     def set_show_aircraft_trail(self, enabled: bool) -> None:
         self._show_aircraft_trail = enabled
@@ -1557,6 +1619,8 @@ class MapView(QWidget):
             center_x, center_y = self._center_world_px()
             painter.drawPixmap(QPointF(render_x - center_x, render_y - center_y), self._static_pixmap)
 
+        if self._show_coverage:
+            self._paint_coverage_wedges(painter)
         if self._show_emitter_trails:
             self._paint_emitter_trails(painter)
         if self._show_aircraft_trail:
