@@ -65,7 +65,8 @@ OBJECT_TYPES = (
     (MarkerKind.DESTINATION, "Destination", "destination"),
 )
 KIND_LABELS = {kind: label for kind, label, _icon_name in OBJECT_TYPES}
-_ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar"), (AttachmentType.SENSOR, "Sensor", "sensor"))
+_ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar"), (AttachmentType.SENSOR, "Sensor", "sensor"),
+                  (AttachmentType.ANTENNA, "Antenna", "antenna"))
 _METHODS = (
     (METHOD_MAP_CLICK, "Click on 2D Map", "After Insert, click the 2D map where the object goes. Esc cancels."),
     (METHOD_DEFINE, "Define Properties", "Type the position. The Properties window opens next."),
@@ -78,9 +79,10 @@ METHOD_ATTACH_DEFINE = "attach_define"
 METHOD_ATTACH_FILE = "attach_file"
 _ATTACH_METHOD_ROWS = (
     (METHOD_ATTACH_DEFAULT, "Insert Default",
-     "Attach the platform type's default radar or sensor from the Platform Library. Properties don't open."),
+     "Attach a default radar, sensor or antenna (a radar or sensor uses the platform type's Platform "
+     "Library defaults). Properties don't open."),
     (METHOD_ATTACH_DEFINE, "Define Properties", "Attach a default one, then open its Properties window."),
-    (METHOD_ATTACH_FILE, "From File...", "Attach a copy of a saved radar or sensor (*.fcatt.json) from the "
+    (METHOD_ATTACH_FILE, "From File...", "Attach a copy of a saved radar, sensor or antenna (*.fcatt.json) from the "
      "attachment library."),
 )
 ATTACH_METHODS = tuple(key for key, _text, _description in _ATTACH_METHOD_ROWS)
@@ -122,7 +124,7 @@ def _coordinate_spin(minimum: float, maximum: float, value: float) -> QDoubleSpi
 class InsertObjectDialog(QDialog):
     """The Insert Object dialog. The left list holds the object types
     (two bold, unselectable section headers, the six scenario object
-    types, then the Radar and Sensor attachment types); the right side holds
+    types, then the Radar, Sensor and Antenna attachment types); the right side holds
     one radio button per insert method (four for object types, three for
     attachments), a page of inputs for the chosen method (a QStackedWidget),
     the Attach to choice and the aircraft altitude. Choosing a type shows
@@ -150,8 +152,8 @@ class InsertObjectDialog(QDialog):
         their type already chosen. attach_targets holds (label, object id)
         pairs for the Attach to combo, the SUT first (just the SUT if
         None); initial_owner is the one chosen when the dialog opens;
-        initial_attachment_type, when given, opens the dialog on Radar or
-        Sensor instead of an object type."""
+        initial_attachment_type, when given, opens the dialog on Radar,
+        Sensor or Antenna instead of an object type."""
         super().__init__(parent)
         self.setWindowTitle("Insert Object")
         self.setObjectName("insertObjectDialog")
@@ -310,7 +312,7 @@ class InsertObjectDialog(QDialog):
         self._kind_list.setCurrentItem(self._attached_items[attachment_type])
 
     def selected_attachment_type(self) -> AttachmentType | None:
-        """The attached type of the current row (Radar/Sensor), else None."""
+        """The attached type of the current row (Radar/Sensor/Antenna), else None."""
         item = self._kind_list.currentItem()
         data = item.data(Qt.UserRole) if item is not None else None
         return data if isinstance(data, AttachmentType) else None

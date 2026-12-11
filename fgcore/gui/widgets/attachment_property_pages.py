@@ -32,6 +32,7 @@ from fgcore.gui.icons import icon
 from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
 )
+from fgcore.gui.widgets.object_browser_panel import attachment_row_text
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.los.attachment_detection import eoir_range_at_pd
 from fgcore.los.eoir_presets import EoirSignaturePreset
@@ -274,8 +275,9 @@ def build_sensor_properties_window(
 
 class AttachmentsPage(QWidget):
     """The owner's attachments, one list row each ("Radar - Radar 1",
-    "(off)" appended when switched off), with Add Radar, Add Sensor,
-    Remove and Properties... Double-click = Properties. load() returns the
+    "(off)" appended when switched off; a linked radar's row names its
+    antenna, "Radar - Radar 1 → Main dish"), with Add Radar, Add Sensor,
+    Add Antenna, Remove and Properties... Double-click = Properties. load() returns the
     owner's current attachments; reload() re-reads them (MainWindow
     connects its attachments_changed signal here)."""
 
@@ -295,12 +297,14 @@ class AttachmentsPage(QWidget):
         add_radar.clicked.connect(lambda: self.add_requested.emit(AttachmentType.RADAR.value))
         add_sensor = QPushButton(icon("sensor"), "Add Sensor")
         add_sensor.clicked.connect(lambda: self.add_requested.emit(AttachmentType.SENSOR.value))
+        add_antenna = QPushButton(icon("antenna"), "Add Antenna")
+        add_antenna.clicked.connect(lambda: self.add_requested.emit(AttachmentType.ANTENNA.value))
         self._remove_button = QPushButton("Remove")
         self._remove_button.clicked.connect(lambda: self._emit_for_current(self.remove_requested))
         self._properties_button = QPushButton("Properties...")
         self._properties_button.clicked.connect(lambda: self._emit_for_current(self.properties_requested))
         buttons = QHBoxLayout()
-        for button in (add_radar, add_sensor, self._remove_button, self._properties_button):
+        for button in (add_radar, add_sensor, add_antenna, self._remove_button, self._properties_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)
@@ -316,8 +320,8 @@ class AttachmentsPage(QWidget):
         selected_id = current.data(Qt.UserRole) if current is not None else None
         self._list.clear()
         for attachment in self._load():
-            text = f"{attachment.type.display_name} - {attachment.name}"
-            item = QListWidgetItem(icon(attachment.type.value), text if attachment.enabled else f"{text} (off)")
+            text = f"{attachment.type.display_name} - {attachment_row_text(attachment)}"
+            item = QListWidgetItem(icon(attachment.type.value), text)
             item.setData(Qt.UserRole, attachment.id)
             self._list.addItem(item)
             if attachment.id == selected_id:
