@@ -110,7 +110,7 @@ from fgcore.gui.widgets.stop_time_bar import StopTimeBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.add_emitter_dialog import DEFAULT_EMITTER_MAST_HEIGHT_M, DEFAULT_EMITTER_RANGE_KM
 from fgcore.gui.widgets.insert_object_dialog import (
-    DEFAULT_AIRBORNE_ALTITUDE_FT, KIND_LABELS, METHOD_AIRPORT, METHOD_ATTACH_DEFINE, METHOD_ATTACH_FILE, METHOD_DEFAULT, METHOD_MAP_CLICK, OBJECT_TYPES,
+    ATTACHED_TYPES, DEFAULT_AIRBORNE_ALTITUDE_FT, KIND_LABELS, METHOD_AIRPORT, METHOD_ATTACH_DEFINE, METHOD_ATTACH_FILE, METHOD_DEFAULT, METHOD_MAP_CLICK, OBJECT_TYPES,
     InsertObjectDialog, methods_for_kind, unique_object_name,
 )
 from fgcore.gui.widgets.scenario_forms import airport_choices
@@ -5165,9 +5165,7 @@ class MainWindow(QMainWindow):
             action = menu.addAction(icon(icon_name), f"{label}...")
             action.triggered.connect(lambda _checked=False, k=kind: self.open_insert_object_dialog(k))
         menu.addSeparator()
-        for attachment_type, label, icon_name in ((AttachmentType.RADAR, "Radar", "radar"),
-                                                  (AttachmentType.SENSOR, "Sensor", "sensor"),
-                                                  (AttachmentType.ANTENNA, "Antenna", "antenna")):
+        for attachment_type, label, icon_name in ATTACHED_TYPES:
             action = menu.addAction(icon(icon_name), f"{label}...")
             action.triggered.connect(
                 lambda _checked=False, t=attachment_type: self.open_insert_object_dialog(attachment_type=t)
@@ -5182,7 +5180,7 @@ class MainWindow(QMainWindow):
         Insert entries. With no scenario open it only says so in the status
         bar. Otherwise it opens InsertObjectDialog with the airport list,
         the 2D map's centre as the Define Properties default, kind
-        (None = Aircraft) or attachment_type (Radar/Sensor/Antenna) chosen, and the
+        (None = Aircraft) or attachment_type (Radar/Sensor/Antenna/Transmitter/Receiver) chosen, and the
         SUT plus every platform as Attach to choices (the object selected in
         the Object Browser first). On Insert of an attachment it hands the
         type, method, owner and any loaded file to _insert_attachment;
@@ -5215,8 +5213,8 @@ class MainWindow(QMainWindow):
     def _insert_attachment(
         self, kind: AttachmentType, method: str, object_id: int, loaded: Attachment | None = None,
     ) -> Attachment | None:
-        """Carries out an Insert window choice for an attached Radar, Sensor or
-        Antenna on object_id (SUT_OBJECT_ID or a platform): Insert Default
+        """Carries out an Insert window choice for an attached Radar, Sensor,
+        Antenna, Transmitter or Receiver on object_id (SUT_OBJECT_ID or a platform): Insert Default
         attaches the default without opening Properties, Define Properties
         attaches it and opens Properties, From File... attaches a copy of
         loaded (the dialog already checked its type)."""

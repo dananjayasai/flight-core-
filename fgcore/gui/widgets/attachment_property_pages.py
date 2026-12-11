@@ -345,7 +345,7 @@ class AttachmentsPage(QWidget):
     """The owner's attachments, one list row each ("Radar - Radar 1",
     "(off)" appended when switched off; a linked radar's row names its
     antenna, "Radar - Radar 1 → Main dish"), with Add Radar, Add Sensor,
-    Add Antenna, Remove and Properties... Double-click = Properties. load() returns the
+    Add Antenna, Add Transmitter, Add Receiver, Remove and Properties... Double-click = Properties. load() returns the
     owner's current attachments; reload() re-reads them (MainWindow
     connects its attachments_changed signal here)."""
 
@@ -367,12 +367,16 @@ class AttachmentsPage(QWidget):
         add_sensor.clicked.connect(lambda: self.add_requested.emit(AttachmentType.SENSOR.value))
         add_antenna = QPushButton(icon("antenna"), "Add Antenna")
         add_antenna.clicked.connect(lambda: self.add_requested.emit(AttachmentType.ANTENNA.value))
+        add_transmitter = QPushButton(icon("transmitter"), "Add Transmitter")
+        add_transmitter.clicked.connect(lambda: self.add_requested.emit(AttachmentType.TRANSMITTER.value))
+        add_receiver = QPushButton(icon("receiver"), "Add Receiver")
+        add_receiver.clicked.connect(lambda: self.add_requested.emit(AttachmentType.RECEIVER.value))
         self._remove_button = QPushButton("Remove")
         self._remove_button.clicked.connect(lambda: self._emit_for_current(self.remove_requested))
         self._properties_button = QPushButton("Properties...")
         self._properties_button.clicked.connect(lambda: self._emit_for_current(self.properties_requested))
         buttons = QHBoxLayout()
-        for button in (add_radar, add_sensor, add_antenna, self._remove_button, self._properties_button):
+        for button in (add_radar, add_sensor, add_antenna, add_transmitter, add_receiver, self._remove_button, self._properties_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)

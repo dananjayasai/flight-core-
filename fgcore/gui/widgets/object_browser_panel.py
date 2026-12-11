@@ -23,9 +23,9 @@ click or Properties... opens the object's Properties window; double-click
 on an attachment row opens that radar's or sensor's Properties. Marker
 rows also have Rename..., Delete and Zoom To, plus Follow in 3D for
 airborne emitters; the SUT row has Zoom To. The SUT row and every emitter
-marker row also offer Insert Radar, Insert Sensor, Insert Antenna and Paste Attachment
+marker row also offer Insert Radar, Insert Sensor, Insert Antenna, Insert Transmitter, Insert Receiver and Paste Attachment
 (enabled once something was copied). An attachment row's menu has
-Properties..., Rename..., Delete, Radiating (radar), Active (sensor) or Enabled (antenna),
+Properties..., Rename..., Delete, Radiating (radar), Active (sensor), Transmitting (transmitter), Listening (receiver) or Enabled (antenna),
 Copy and Save to Library...
 
 refresh() is called on every airborne-emitter tick (250 ms), so it
@@ -42,7 +42,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.attachments.model import Attachment, AttachmentType, antenna_settings_holder
 from fgcore.gui.icons import icon
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -84,11 +84,12 @@ def _sut_position_text(aircraft_position: tuple[float, float] | None) -> str:
 
 def attachment_row_text(attachment: Attachment) -> str:
     """An attachment's row text: its name, then " → <antenna>" for a
-    radar linked to an Antenna attachment (spec 3.4), then " (off)" when
-    it is switched off."""
+    radar, transmitter or receiver linked to an Antenna attachment (C2
+    spec 3.4), then " (off)" when it is switched off."""
     text = attachment.name
-    if attachment.type is AttachmentType.RADAR and attachment.radar.antenna_link is not None:
-        text += f" → {attachment.radar.antenna_link}"
+    holder = antenna_settings_holder(attachment)
+    if holder is not None and holder.antenna_link is not None:
+        text += f" → {holder.antenna_link}"
     return text if attachment.enabled else f"{text} (off)"
 
 
@@ -360,7 +361,7 @@ class ObjectBrowserPanel(QWidget):
         - marker row: Properties..., Rename..., Delete, Zoom To, plus
           Follow in 3D for an airborne emitter
         - SUT row and emitter marker rows also: Insert Radar, Insert
-          Sensor, Insert Antenna, Paste Attachment (disabled until something was copied)
+          Sensor, Insert Antenna, Insert Transmitter, Insert Receiver, Paste Attachment (disabled until something was copied)
         - attachment row: Properties..., Rename..., Delete, Radiating,
           Active or Enabled (antenna), Copy, Save to Library...
         - group row: no menu (None)."""
@@ -393,16 +394,21 @@ class ObjectBrowserPanel(QWidget):
                 lambda: self.attachment_insert_requested.emit(object_id, "sensor"))
             menu.addAction(icon("antenna"), "Insert Antenna").triggered.connect(
                 lambda: self.attachment_insert_requested.emit(object_id, "antenna"))
+            menu.addAction(icon("transmitter"), "Insert Transmitter").triggered.connect(
+                lambda: self.attachment_insert_requested.emit(object_id, "transmitter"))
+            menu.addAction(icon("receiver"), "Insert Receiver").triggered.connect(
+                lambda: self.attachment_insert_requested.emit(object_id, "receiver"))
             paste = menu.addAction("Paste Attachment")
             paste.setEnabled(self._paste_enabled)
             if not self._paste_enabled:
-                paste.setToolTip("Copy a radar, sensor or antenna first (right-click it > Copy)")
+                paste.setToolTip("Copy an attachment first (right-click it > Copy)")
             paste.triggered.connect(lambda: self.attachment_paste_requested.emit(object_id))
         return menu
 
     def _attachment_menu(self, attachment_id: int) -> QMenu:
         """Properties..., Rename..., Delete, the Radiating (radar) / Active
-        (sensor) / Enabled (antenna) check entry, Copy, Save to Library..."""
+        (sensor) / Transmitting (transmitter) / Listening (receiver) /
+        Enabled (antenna) check entry, Copy, Save to Library..."""
         attachment = self._attachment_info[attachment_id]
         menu = QMenu(self)
         menu.addAction(icon("properties"), "Properties...").triggered.connect(
@@ -412,7 +418,9 @@ class ObjectBrowserPanel(QWidget):
         menu.addAction(icon("delete"), "Delete").triggered.connect(
             lambda: self.attachment_delete_requested.emit(attachment_id))
         menu.addSeparator()
-        toggle_text = {AttachmentType.RADAR: "Radiating", AttachmentType.SENSOR: "Active"}.get(attachment.type, "Enabled")
+        toggle_text = {AttachmentType.RADAR: "Radiating", AttachmentType.SENSOR: "Active",
+                       AttachmentType.TRANSMITTER: "Transmitting",
+                       AttachmentType.RECEIVER: "Listening"}.get(attachment.type, "Enabled")
         toggle = menu.addAction(toggle_text)
         toggle.setCheckable(True)
         toggle.setChecked(attachment.enabled)

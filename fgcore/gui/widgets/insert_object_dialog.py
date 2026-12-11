@@ -65,8 +65,12 @@ OBJECT_TYPES = (
     (MarkerKind.DESTINATION, "Destination", "destination"),
 )
 KIND_LABELS = {kind: label for kind, label, _icon_name in OBJECT_TYPES}
-_ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar"), (AttachmentType.SENSOR, "Sensor", "sensor"),
-                  (AttachmentType.ANTENNA, "Antenna", "antenna"))
+# The attached-object types the dialog's "Attached Objects" list and the
+# Insert menu offer: (type, label, icon name).
+ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar"), (AttachmentType.SENSOR, "Sensor", "sensor"),
+                  (AttachmentType.ANTENNA, "Antenna", "antenna"),
+                  (AttachmentType.TRANSMITTER, "Transmitter", "transmitter"),
+                  (AttachmentType.RECEIVER, "Receiver", "receiver"))
 _METHODS = (
     (METHOD_MAP_CLICK, "Click on 2D Map", "After Insert, click the 2D map where the object goes. Esc cancels."),
     (METHOD_DEFINE, "Define Properties", "Type the position. The Properties window opens next."),
@@ -173,7 +177,7 @@ class InsertObjectDialog(QDialog):
             self._kind_list.addItem(item)
             self._kind_items[kind] = item
         self._add_header("Attached Objects")
-        for attachment_type, label, icon_name in _ATTACHED_TYPES:
+        for attachment_type, label, icon_name in ATTACHED_TYPES:
             item = QListWidgetItem(icon(icon_name), label)
             item.setData(Qt.UserRole, attachment_type)
             self._kind_list.addItem(item)
