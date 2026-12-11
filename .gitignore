@@ -22,6 +22,9 @@ fgcore/models3d/custom/
 # problem to resolve (e.g. a scenarios/templates/ exception), not this
 # one's.
 scenarios/
+# Attachment library: radar/sensor files users save for reuse are local
+# data, not source - same treatment as scenarios/ above.
+attachment_library/
 .claude/settings.local.json
 # Full git worktree checkouts Claude Code creates for isolated agent runs -
 # each is a complete copy of the repo (including fgcore/data's tile cache),

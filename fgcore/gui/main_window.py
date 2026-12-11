@@ -125,6 +125,7 @@ from fgcore.attachments.model import (
     POINT_FIXED, Attachment, AttachmentType, TARGET_SUT, attachment_from_dict, attachment_to_dict, default_attachment,
     legacy_attachments, next_attachment_name, target_marker_id,
 )
+from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
     REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, combine_platform, radar_detects, rwr_hears,
     sensor_detects, target_az_el_range,
@@ -1001,6 +1002,18 @@ class MainWindow(QMainWindow):
         browser.rename_requested.connect(self._on_object_rename_requested)
         browser.delete_requested.connect(self._on_object_delete_requested)
         browser.zoom_to_requested.connect(self._on_object_zoom_to_requested)
+        # Radar/Sensor rows of the Object Browser: row menu actions, and the
+        # platform/SUT Insert Radar / Insert Sensor / Paste Attachment.
+        browser.attachment_properties_requested.connect(self._open_attachment_properties)
+        browser.attachment_rename_requested.connect(self._rename_attachment)
+        browser.attachment_delete_requested.connect(self._remove_attachment)
+        browser.attachment_toggle_requested.connect(self._toggle_attachment)
+        browser.attachment_copy_requested.connect(self._copy_attachment)
+        browser.attachment_save_requested.connect(self._save_attachment_to_library)
+        browser.attachment_insert_requested.connect(
+            lambda object_id, type_value: self._add_attachment(object_id, AttachmentType(type_value),
+                                                               open_properties=True))
+        browser.attachment_paste_requested.connect(self._paste_attachment)
         browser.follow_requested.connect(self._on_airborne_emitter_view_requested)
         self._map_panel.marker_selected.connect(self._on_map_marker_selected)
         # The WelcomeWindow that built this MainWindow (or None for a bare
@@ -1153,6 +1166,9 @@ class MainWindow(QMainWindow):
         # attachment or platform is added, changed or removed
         # (_reload_attachments), never on the 250 ms tick.
         self._attachments_by_owner: dict[int | None, list[Attachment]] = {}
+        # Copy Attachment's in-app clipboard: an attachment dict (no id, no
+        # owner) or None; Paste Attachment builds a fresh copy from it.
+        self._attachment_clipboard: dict | None = None
         # Per-tick results (rebuilt by every _update_los_readings pass):
         # each platform attachment's own readout (attachment id ->
         # AttachmentReadout), "does an SUT attachment detect this
@@ -1427,6 +1443,7 @@ class MainWindow(QMainWindow):
         self._emitters_panel.coverage_reset_requested.connect(self._on_coverage_reset_requested)
         self._emitters_panel.chain_log_export_requested.connect(self._on_chain_log_export_requested)
         self._emitters_panel.pdw_export_requested.connect(self._on_pdw_export_requested)
+        self._emitters_panel.attachment_properties_requested.connect(self._open_attachment_properties)
         self._emitters_panel.airborne_emitter_view_requested.connect(self._on_airborne_emitter_view_requested)
         self._emitters_panel.airborne_emitter_view_stop_requested.connect(self._on_airborne_emitter_view_stop_requested)
         self._emitters_panel.set_fg_home_path(self._settings_store.get_fg_home_path())
@@ -3319,7 +3336,7 @@ class MainWindow(QMainWindow):
         self._object_browser_panel.set_sut_label(
             f"SUT - {info.sut_aircraft}" if info is not None and info.sut_aircraft else "SUT"
         )
-        self._object_browser_panel.refresh(markers, self._last_aircraft_position)
+        self._object_browser_panel.refresh(markers, self._last_aircraft_position, self._attachments_by_owner)
 
     # -- object selection and Object Browser actions -----------------------------
 
@@ -4349,6 +4366,41 @@ class MainWindow(QMainWindow):
             f"Attached {stored.type.display_name.lower()} '{stored.name}' to {self._owner_label(owner)}", 5000,
         )
         return stored
+
+    def _copy_attachment(self, attachment_id: int) -> None:
+        """Copy: keeps the attachment's dict (no id, no owner) in an
+        in-app clipboard for Paste Attachment."""
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is None:
+            return
+        self._attachment_clipboard = attachment_to_dict(attachment)
+        self._object_browser_panel.set_paste_enabled(True)
+        self.statusBar().showMessage(f"Copied {attachment.type.display_name.lower()} '{attachment.name}'.", 4000)
+
+    def _paste_attachment(self, object_id: int) -> None:
+        """Paste Attachment: a new copy of the clipboard's attachment on
+        the object (renamed and re-aimed per ruling 18)."""
+        if self._attachment_clipboard is not None:
+            self._attach_copy(object_id, attachment_from_dict(dict(self._attachment_clipboard)))
+
+    def _save_attachment_to_library(self, attachment_id: int) -> None:
+        """Save to Library...: a save dialog opened in the attachment
+        library folder (created first), pre-filled with the attachment's
+        name. The dialog itself asks before overwriting an existing file."""
+        attachment = self._attachment_by_id(attachment_id)
+        if attachment is None:
+            return
+        attachment_library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Save to Library", str(attachment_library.library_path_for(attachment.name)),
+            f"FlightCore attachment (*{attachment_library.FILE_SUFFIX})",
+        )
+        if not path:
+            return
+        if not path.endswith(attachment_library.FILE_SUFFIX):
+            path += attachment_library.FILE_SUFFIX
+        attachment_library.save_to_library(attachment, Path(path))
+        self.statusBar().showMessage(f"Saved '{attachment.name}' to {path}", 6000)
 
     def _add_attachment(self, object_id: int, kind: AttachmentType, open_properties: bool) -> Attachment | None:
         """Insert Default / Define Properties / Add Radar / Add Sensor: a
@@ -7177,6 +7229,9 @@ class MainWindow(QMainWindow):
         self._on_clear_target()
         self._marker_store.remove_all()  # harmless backstop in case anything above was missed
         self._reload_attachments()
+        # The copied attachment belongs to the old scenario's session.
+        self._attachment_clipboard = None
+        self._object_browser_panel.set_paste_enabled(False)
         # Nothing of the old scenario stays selected.
         self._on_object_selection_cleared()
         self._object_browser_panel.set_selected_marker(None)
