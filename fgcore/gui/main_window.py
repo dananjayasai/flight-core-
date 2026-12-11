@@ -108,7 +108,7 @@ from fgcore.gui.widgets.stop_time_bar import StopTimeBar
 from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel
 from fgcore.gui.widgets.add_emitter_dialog import DEFAULT_EMITTER_MAST_HEIGHT_M, DEFAULT_EMITTER_RANGE_KM
 from fgcore.gui.widgets.insert_object_dialog import (
-    DEFAULT_AIRBORNE_ALTITUDE_FT, KIND_LABELS, METHOD_AIRPORT, METHOD_DEFAULT, METHOD_MAP_CLICK, OBJECT_TYPES,
+    DEFAULT_AIRBORNE_ALTITUDE_FT, KIND_LABELS, METHOD_AIRPORT, METHOD_ATTACH_DEFINE, METHOD_ATTACH_FILE, METHOD_DEFAULT, METHOD_MAP_CLICK, OBJECT_TYPES,
     InsertObjectDialog, methods_for_kind, unique_object_name,
 )
 from fgcore.gui.widgets.scenario_forms import airport_choices
@@ -4538,27 +4538,64 @@ class MainWindow(QMainWindow):
         for kind, label, icon_name in OBJECT_TYPES:
             action = menu.addAction(icon(icon_name), f"{label}...")
             action.triggered.connect(lambda _checked=False, k=kind: self.open_insert_object_dialog(k))
+        menu.addSeparator()
+        for attachment_type, label, icon_name in ((AttachmentType.RADAR, "Radar", "radar"),
+                                                  (AttachmentType.SENSOR, "Sensor", "sensor")):
+            action = menu.addAction(icon(icon_name), f"{label}...")
+            action.triggered.connect(
+                lambda _checked=False, t=attachment_type: self.open_insert_object_dialog(attachment_type=t)
+            )
         self._scenario_toolbar.addSeparator()
         self._scenario_toolbar.addAction(self._insert_object_action)
 
-    def open_insert_object_dialog(self, kind: MarkerKind | None = None) -> None:
+    def open_insert_object_dialog(
+        self, kind: MarkerKind | None = None, attachment_type: AttachmentType | None = None,
+    ) -> None:
         """Insert > Insert Object... (Ctrl+I, toolbar) and the per-type
         Insert entries. With no scenario open it only says so in the status
         bar. Otherwise it opens InsertObjectDialog with the airport list,
-        the 2D map's centre as the Define Properties default and kind
-        (None = Aircraft) chosen, and on Insert hands the chosen type,
-        method, position, altitude and airport to _insert_object."""
+        the 2D map's centre as the Define Properties default, kind
+        (None = Aircraft) or attachment_type (Radar/Sensor) chosen, and the
+        SUT plus every platform as Attach to choices (the object selected in
+        the Object Browser first). On Insert of an attachment it hands the
+        type, method, owner and any loaded file to _insert_attachment;
+        otherwise the chosen type, method, position, altitude and airport go
+        to _insert_object."""
         if self._scenario_info is None:
             self.statusBar().showMessage("Create or open a scenario first.", 5000)
             return
-        dialog = InsertObjectDialog(airport_choices(), self._map_panel.map_view.center_latlon(), kind, self)
+        targets = [("SUT", SUT_OBJECT_ID)] + [
+            (f"{KIND_LABELS[m.kind]} - {m.name}", m.id) for m in self._emitter_markers if m.id is not None
+        ]
+        selected = self._object_browser_panel.selected_marker_id()
+        initial_owner = selected if selected in {object_id for _label, object_id in targets} else SUT_OBJECT_ID
+        dialog = InsertObjectDialog(
+            airport_choices(), self._map_panel.map_view.center_latlon(), kind, self,
+            attach_targets=targets, initial_owner=initial_owner, initial_attachment_type=attachment_type,
+        )
         if dialog.exec() != QDialog.Accepted:
+            return
+        if dialog.selected_attachment_type() is not None:
+            self._insert_attachment(dialog.selected_attachment_type(), dialog.method(), dialog.attach_owner_id(),
+                                    dialog.loaded_attachment())
             return
         lat, lon = dialog.position()
         self._insert_object(
             dialog.selected_kind(), dialog.method(), lat=lat, lon=lon,
             altitude_ft=dialog.altitude_ft(), airport=dialog.airport(),
         )
+
+    def _insert_attachment(
+        self, kind: AttachmentType, method: str, object_id: int, loaded: Attachment | None = None,
+    ) -> Attachment | None:
+        """Carries out an Insert window choice for an attached Radar or
+        Sensor on object_id (SUT_OBJECT_ID or a platform): Insert Default
+        attaches the default without opening Properties, Define Properties
+        attaches it and opens Properties, From File... attaches a copy of
+        loaded (the dialog already checked its type)."""
+        if method == METHOD_ATTACH_FILE:
+            return self._attach_copy(object_id, loaded) if loaded is not None else None
+        return self._add_attachment(object_id, kind, open_properties=method == METHOD_ATTACH_DEFINE)
 
     def _insert_object(
         self, kind: MarkerKind, method: str, lat: float | None = None, lon: float | None = None,
