@@ -214,6 +214,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     marker_columns = {row[1] for row in conn.execute("PRAGMA table_info(map_markers)")}
     if "mast_height_agl_m" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN mast_height_agl_m REAL")
+    # The ALTER TABLE columns below are kept so a pre-C1 database can be
+    # migrated; no longer read or written outside
+    # _migrate_flat_columns_to_attachments.
     # radar_preset_id/radar_preset_overrides: an emitter's detection-
     # engine configuration (fgcore.los.radar_presets) - None means no
     # detection modeling, same backward-compatible default as
@@ -471,33 +474,12 @@ def insert_marker(
     lon: float,
     range_km: float | None,
     mast_height_agl_m: float | None = None,
-    radar_preset_id: str | None = None,
-    radar_preset_overrides: dict | None = None,
-    eoir_sensor_preset_id: str | None = None,
     facing_deg: float | None = None,
-    sector_width_deg: float | None = None,
-    transmit_power_dbm: float | None = None,
-    antenna_gain_dbi: float | None = None,
-    frequency_mhz: float | None = None,
-    pulse_width_us: float | None = None,
-    pri_us: float | None = None,
-    receiver_bandwidth_mhz: float | None = None,
-    noise_figure_db: float | None = None,
-    system_losses_db: float | None = None,
 ) -> int:
-    overrides_json = json.dumps(radar_preset_overrides) if radar_preset_overrides is not None else None
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
-        "transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us, "
-        "receiver_bandwidth_mhz, noise_figure_db, system_losses_db) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            kind, name, lat, lon, range_km, mast_height_agl_m, radar_preset_id, overrides_json,
-            eoir_sensor_preset_id, facing_deg, sector_width_deg,
-            transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us,
-            receiver_bandwidth_mhz, noise_figure_db, system_losses_db,
-        ),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg),
     )
     conn.commit()
     return cur.lastrowid
@@ -530,17 +512,13 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
 # deliberately not here: changing an object's kind would change which
 # FlightGear model/slot it owns, so a different kind means delete + insert.
 EDITABLE_MARKER_COLUMNS = frozenset({
-    "name", "lat", "lon", "range_km", "mast_height_agl_m", "radar_preset_id", "radar_preset_overrides",
-    "eoir_sensor_preset_id", "facing_deg", "sector_width_deg", "transmit_power_dbm", "antenna_gain_dbi",
-    "frequency_mhz", "pulse_width_us", "pri_us", "receiver_bandwidth_mhz", "noise_figure_db",
-    "system_losses_db",
+    "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg",
 })
 
 
 def update_marker_fields(conn: sqlite3.Connection, marker_id: int, fields: dict) -> None:
     """Updates any of EDITABLE_MARKER_COLUMNS on one marker in one statement
-    (Object Browser Rename, Properties window Apply). radar_preset_overrides
-    is stored as JSON text, same as insert_marker. Raises ValueError for a
+    (Object Browser Rename, Properties window Apply). Raises ValueError for a
     column outside EDITABLE_MARKER_COLUMNS: the column names go into the
     SQL text, so only the fixed allow-list may ever reach it."""
     unknown = set(fields) - EDITABLE_MARKER_COLUMNS
@@ -549,8 +527,6 @@ def update_marker_fields(conn: sqlite3.Connection, marker_id: int, fields: dict)
     if not fields:
         return
     values = dict(fields)
-    if values.get("radar_preset_overrides") is not None:
-        values["radar_preset_overrides"] = json.dumps(values["radar_preset_overrides"])
     columns = sorted(values)
     assignments = ", ".join(f"{column} = ?" for column in columns)
     conn.execute(
@@ -647,10 +623,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "radar_preset_id, radar_preset_overrides, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
-        "transmit_power_dbm, antenna_gain_dbi, frequency_mhz, pulse_width_us, pri_us, "
-        "receiver_bandwidth_mhz, noise_figure_db, system_losses_db "
-        "FROM map_markers ORDER BY id"
+        "facing_deg FROM map_markers ORDER BY id"
     ).fetchall()
 
 

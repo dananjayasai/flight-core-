@@ -94,8 +94,8 @@ _TABLE_COLUMNS = (
     "Detection %",
     # Real received power in dBm (fgcore.los.detection.
     # compute_detection_probability_from_rf) - only populated for an
-    # emitter using the opt-in real-RF path (MapMarker.transmit_power_dbm
-    # is not None); "--" for every emitter still on the legacy radar_k
+    # emitter with a radar attachment using the opt-in real-RF path (that
+    # radar's "Use real RF values" checked); "--" for every emitter still on the legacy radar_k
     # path, same convention as every other not-applicable column here.
     # See docs/superpowers/specs/2026-11-11-dbm-radar-link-budget-
     # design.md.
@@ -150,8 +150,8 @@ _TABLE_COLUMN_TOOLTIPS = {
     "Detection %": "Probability the SUT's own radar would detect THIS emitter right now (monostatic/reflection-based, "
     "accounts for terrain occlusion, range, and the SUT's RCS). \"--\" if either side has no detection configuration.",
     "Signal (dBm)": "Real received power at the SUT, computed from this emitter's own real transmit power/antenna "
-    "gain/frequency via the standard radar range equation - only shown when this emitter's \"Enable real-RF "
-    "parameters\" was checked in the Add Emitter dialog. \"--\" means this emitter is still using the older, "
+    "gain/frequency via the standard radar range equation - only shown when one of this emitter's radars has \"Use real RF "
+    "values\" checked. \"--\" means this emitter is still using the older, "
     "abstract Detection % calculation instead.",
     "SUT RWR": "Does the SUT's own antenna array passively detect this emitter's radar? (One-way RF, a different "
     "mechanism from Detection % above - not the same number.) Works for every emitter kind, including static/marine/ship, "

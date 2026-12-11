@@ -66,7 +66,6 @@ _EMITTER_FEED_ENABLED_KEY = "emitter_feed_enabled"
 _AUTO_START_ENGINE_ENABLED_KEY = "auto_start_engine_enabled"
 _OFFLINE_SCENERY_KEY = "offline_scenery_enabled"
 _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
-_SUT_RADAR_PRESET_ID_KEY = "sut_radar_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
@@ -85,19 +84,11 @@ DEFAULT_EMITTER_MODEL_PATH = "Models/Aircraft/F-15-lowpoly.xml"
 DEFAULT_SUT_RCS_PRESET_ID = "Large aircraft"
 
 # fgcore.los.radar_presets.RADAR_PRESETS' own middle-ground preset - the
-# SUT's own transmit profile for the "emitter detects SUT" RWR direction,
-# a reasonable out-of-the-box default distinct from DEFAULT_SUT_RCS_PRESET_ID
-# (that one is the SUT's *reflective* profile for the existing monostatic
-# detection engine - a different physical property, see
-# 2026-09-30-rwr-link-physics-design.md).
-DEFAULT_SUT_RADAR_PRESET_ID = "Fire-control radar"
-
 # fgcore.los.eoir_presets.EOIR_SIGNATURE_PRESETS' own middle-ground
 # preset - the SUT's own IR/visual signature for EOIR detection
-# (fgcore.los.eoir), distinct from DEFAULT_SUT_RADAR_PRESET_ID (transmit
-# strength, for RWR) and DEFAULT_SUT_RCS_PRESET_ID (reflective radar
-# cross-section) - three different physical properties, three different
-# settings.
+# (fgcore.los.eoir), distinct from DEFAULT_SUT_RCS_PRESET_ID (reflective
+# radar cross-section) - two different physical properties, two different
+# settings. The SUT's transmitters are its radar attachments.
 DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID = "Large aircraft"
 
 # fgcore.gui.widgets.rwr_scope_panel.RANGE_PRESETS_KM's own middle-ground
@@ -226,22 +217,10 @@ class AppSettingsStore:
     def set_sut_rcs_preset_id(self, preset_id: str) -> None:
         self._set(_SUT_RCS_PRESET_ID_KEY, preset_id)
 
-    def get_sut_radar_preset_id(self) -> str:
-        """Which fgcore.los.radar_presets.RADAR_PRESETS entry represents
-        the SUT's own transmit profile, for the "emitter detects SUT" RWR
-        direction (fgcore.los.rwr.check_rwr_detection) - distinct from
-        get_sut_rcs_preset_id, which is the SUT's reflective profile for
-        the existing monostatic detection engine."""
-        return self._get(_SUT_RADAR_PRESET_ID_KEY) or DEFAULT_SUT_RADAR_PRESET_ID
-
-    def set_sut_radar_preset_id(self, preset_id: str) -> None:
-        self._set(_SUT_RADAR_PRESET_ID_KEY, preset_id)
-
     def get_sut_eoir_signature_preset_id(self) -> str:
         """Which fgcore.los.eoir_presets.EOIR_SIGNATURE_PRESETS entry
         represents the SUT's own IR/visual signature, for
         fgcore.los.eoir.check_eoir_detection - distinct from
-        get_sut_radar_preset_id (RWR transmit profile) and
         get_sut_rcs_preset_id (monostatic radar reflective profile)."""
         return self._get(_SUT_EOIR_SIGNATURE_PRESET_ID_KEY) or DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID
 
@@ -251,7 +230,7 @@ class AppSettingsStore:
     def get_sut_rcs_overrides(self) -> dict | None:
         """Optional per-field overrides on top of the named RCS preset -
         stored but not yet editable from any dialog (same deferred-UI
-        scope line as MapMarker.radar_preset_overrides)."""
+        scope line as the radar attachments' own overrides)."""
         raw = self._get(_SUT_RCS_OVERRIDES_KEY)
         return json.loads(raw) if raw else None
 

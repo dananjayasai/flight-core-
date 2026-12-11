@@ -44,19 +44,7 @@ class MarkerStore:
                 lon=row["lon"],
                 range_km=row["range_km"],
                 mast_height_agl_m=row["mast_height_agl_m"],
-                radar_preset_id=row["radar_preset_id"],
-                radar_preset_overrides=json.loads(row["radar_preset_overrides"]) if row["radar_preset_overrides"] else None,
-                eoir_sensor_preset_id=row["eoir_sensor_preset_id"],
                 facing_deg=row["facing_deg"],
-                sector_width_deg=row["sector_width_deg"],
-                transmit_power_dbm=row["transmit_power_dbm"],
-                antenna_gain_dbi=row["antenna_gain_dbi"],
-                frequency_mhz=row["frequency_mhz"],
-                pulse_width_us=row["pulse_width_us"],
-                pri_us=row["pri_us"],
-                receiver_bandwidth_mhz=row["receiver_bandwidth_mhz"],
-                noise_figure_db=row["noise_figure_db"],
-                system_losses_db=row["system_losses_db"],
             )
             for row in rows
         ]
@@ -65,12 +53,7 @@ class MarkerStore:
         marker_id = database.insert_marker(
             self._conn, marker.kind.value, marker.name, marker.lat, marker.lon,
             marker.range_km, marker.mast_height_agl_m,
-            marker.radar_preset_id, marker.radar_preset_overrides,
-            marker.eoir_sensor_preset_id,
-            marker.facing_deg, marker.sector_width_deg,
-            marker.transmit_power_dbm, marker.antenna_gain_dbi, marker.frequency_mhz,
-            marker.pulse_width_us, marker.pri_us, marker.receiver_bandwidth_mhz,
-            marker.noise_figure_db, marker.system_losses_db,
+            marker.facing_deg,
         )
         marker.id = marker_id
         return marker

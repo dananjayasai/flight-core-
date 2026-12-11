@@ -56,7 +56,8 @@ def check_rwr_detection(
     how far ITS transmission can be heard, regardless of which side is
     physically the SUT). Call once with (SUT, emitter, emitter's own
     preset) for "SUT detects emitter", and once with (emitter, SUT,
-    the sut_radar_preset_id setting's preset) for "emitter detects SUT" -
+    the preset of each of the SUT's attached radars) for "emitter detects
+    SUT" -
     this function makes no assumption about which side is the SUT.
 
     detected = terrain LOS visible (radio-horizon-correct as of the

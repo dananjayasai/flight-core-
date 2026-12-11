@@ -4315,20 +4315,19 @@ class MainWindow(QMainWindow):
         unchanged if it's ever updated in a separate commit than this
         one; the real AddEmitterDialog-driven path (MapPanel.emitter_
         added_requested) always supplies all three explicitly via its own
-        widened signal. radar_rf_params, when not None, is a dict with
-        all 8 of MapMarker's real-RF field names as keys (see
-        AddEmitterDialog.radar_rf_params's own docstring) - unpacked
-        directly into the MapMarker constructor below.
+        widened signal. Only facing_deg (the platform heading) is stored
+        on the MapMarker. The radar preset, EOIR preset, sector width and
+        radar_rf_params (a dict of the 8 real-RF field names, see
+        AddEmitterDialog.radar_rf_params's own docstring) become the new
+        platform's Radar 1 / Sensor 1 attachments through
+        legacy_attachments below.
 
         altitude_ft is the starting altitude of an airborne emitter
         (Insert Object's Altitude). Returns the new marker's id."""
         marker = self._marker_store.add(
             MapMarker(
                 kind=kind, name=name, lat=lat, lon=lon, range_km=range_km,
-                mast_height_agl_m=mast_height_agl_m, radar_preset_id=radar_preset_id,
-                eoir_sensor_preset_id=eoir_sensor_preset_id,
-                facing_deg=facing_deg, sector_width_deg=sector_width_deg,
-                **(radar_rf_params or {}),
+                mast_height_agl_m=mast_height_agl_m, facing_deg=facing_deg,
             )
         )
         # The dialog's radar/EOIR choice becomes this platform's Radar 1 /
