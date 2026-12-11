@@ -24,6 +24,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QMenu, QWidget
 
+from fgcore.comms.link_budget import STATUS_DOWN, STATUS_MARGINAL, STATUS_UP
 from fgcore.mapping import web_mercator
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -55,6 +56,25 @@ class CoverageWedge:
     radius_km: float
     is_radar: bool
     style: str = "fill"
+
+
+# Comm link line colours by status (C3 spec 3.4): green Up, amber
+# Marginal, red Down; alpha as the sweep line.
+_COMM_LINK_RGB = {STATUS_UP: (90, 230, 130), STATUS_MARGINAL: (255, 200, 60), STATUS_DOWN: (255, 90, 90)}
+
+
+@dataclass(frozen=True)
+class CommLinkLine:
+    """One communication-link hop for the 2D map: a line from the
+    transmitter's owner (lat1, lon1) to the receiver's owner (lat2,
+    lon2), coloured by the receiver's status ("Up", "Marginal", "Down")
+    and dashed when terrain blocks the hop."""
+    lat1: float
+    lon1: float
+    lat2: float
+    lon2: float
+    status: str
+    blocked: bool
 
 # The map's right-click Add Emitter submenu and the Scenario Options tree
 # list these (label, kind) pairs. The labels are MarkerKind.display_name,
@@ -448,6 +468,8 @@ class MapView(QWidget):
         # paint over the cached static layer.
         self._coverage_wedges: list[CoverageWedge] = []
         self._show_coverage = True
+        self._comm_links: list[CommLinkLine] = []
+        self._show_comm_links = True
         # Per-airborne-emitter trails, keyed by marker id since there can be
         # several emitters flying at once, each with its own independent
         # trail rather than one shared line. Same _DecimatedTrail approach
@@ -840,6 +862,31 @@ class MapView(QWidget):
                 continue
             start_deg = 90.0 - (wedge.center_az_deg + wedge.half_width_deg)
             painter.drawPie(rect, round(start_deg * 16), round(2 * wedge.half_width_deg * 16))
+
+    def set_comm_links(self, lines: list[CommLinkLine]) -> None:
+        """Replaces the comm link lines (MainWindow sends them every
+        line-of-sight tick, and an empty list when links are cleared).
+        Drawn on top of the cached static layer, so no static rebuild is
+        needed."""
+        self._comm_links = list(lines)
+        self.update()
+
+    def set_show_comm_links(self, enabled: bool) -> None:
+        """View > Show Comm Links."""
+        self._show_comm_links = enabled
+        self.update()
+
+    def _paint_comm_links(self, painter: QPainter) -> None:
+        """Each link hop as a 2-pixel line between its two ends' map
+        positions, in its status colour (an unknown status draws red),
+        dashed when terrain blocks it."""
+        for line in self._comm_links:
+            rgb = _COMM_LINK_RGB.get(line.status, _COMM_LINK_RGB[STATUS_DOWN])
+            pen = QPen(QColor(*rgb, _SWEEP_LINE_ALPHA), 2)
+            if line.blocked:
+                pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.drawLine(self._to_pixel(line.lat1, line.lon1), self._to_pixel(line.lat2, line.lon2))
 
     def set_show_aircraft_trail(self, enabled: bool) -> None:
         self._show_aircraft_trail = enabled
@@ -1646,6 +1693,8 @@ class MapView(QWidget):
 
         if self._show_coverage:
             self._paint_coverage_wedges(painter)
+        if self._show_comm_links and self._comm_links:
+            self._paint_comm_links(painter)
         if self._show_emitter_trails:
             self._paint_emitter_trails(painter)
         if self._show_aircraft_trail:

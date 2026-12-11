@@ -81,7 +81,7 @@ from fgcore.gui.icons import icon
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.map_panel import MapPanel
-from fgcore.gui.widgets.map_view import INDIA_BOUNDS, CoverageWedge
+from fgcore.gui.widgets.map_view import INDIA_BOUNDS, CommLinkLine, CoverageWedge
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.object_browser_panel import (
@@ -128,7 +128,7 @@ from fgcore.attachments.model import (
     MODEL_SECTOR, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
-from fgcore.comms.links import owner_ref
+from fgcore.comms.links import LinkTick, evaluate_links, owner_ref
 from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
@@ -884,6 +884,10 @@ class MainWindow(QMainWindow):
     # Emitted at the end of _reload_attachments; open Attachments pages
     # re-read their lists from it.
     attachments_changed = Signal()
+    # Emitted after every comm link evaluation and every clear of the
+    # link results; Receiver Performance pages and Link Budget windows
+    # refresh from self._link_tick on it.
+    comm_links_updated = Signal()
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -1194,6 +1198,11 @@ class MainWindow(QMainWindow):
         # this platform see the SUT" (marker id -> bool, counted by
         # Coverage).
         self._attachment_readouts: dict[int, AttachmentReadout] = {}
+        # The latest comm link evaluation (fgcore.comms.links.LinkTick), None
+        # before the first tick with SUT telemetry and after a disconnect or
+        # Close/New; and the receiver ids already logged as "invalid values".
+        self._link_tick: LinkTick | None = None
+        self._logged_invalid_link_ids: set[int] = set()
         # Per (radar, target) memory of the last 1 Hz tick for per-sweep
         # evaluation of scanning antennas (fgcore.antennas.scan).
         self._sweep_tracker = SweepTracker()
@@ -1759,6 +1768,14 @@ class MainWindow(QMainWindow):
         self._show_coverage_action.setChecked(True)
         self._show_coverage_action.setToolTip("Radar sectors and sensor fields of view as wedges on the 2D map")
         self._show_coverage_action.toggled.connect(self._map_panel.map_view.set_show_coverage)
+        self._show_comm_links_action = view.addAction("Show Comm Links")
+        self._show_comm_links_action.setCheckable(True)
+        self._show_comm_links_action.setChecked(self._settings_store.get_show_comm_links())
+        self._show_comm_links_action.setToolTip(
+            "Communication links as lines on the 2D map: green Up, amber Marginal, red Down, dashed when "
+            "terrain blocks them")
+        self._map_panel.map_view.set_show_comm_links(self._show_comm_links_action.isChecked())
+        self._show_comm_links_action.toggled.connect(self._on_show_comm_links_toggled)
 
         analysis = self._menus["analysis"]
         analysis.addAction("Coverage Figures of Merit").triggered.connect(
@@ -2004,6 +2021,12 @@ class MainWindow(QMainWindow):
 
         self._update_connection_controls(connected=True)
 
+    def _on_show_comm_links_toggled(self, enabled: bool) -> None:
+        """View > Show Comm Links: shows or hides the map's link lines and
+        remembers the choice (C3 plan ruling 8)."""
+        self._map_panel.map_view.set_show_comm_links(enabled)
+        self._settings_store.set_show_comm_links(enabled)
+
     def _disconnect(self) -> None:
         # Sent while the connection still exists, not after: tearing down
         # self._autopilot first would leave any active replay ghost stuck
@@ -2093,6 +2116,7 @@ class MainWindow(QMainWindow):
         # readouts, so they agree with the emptied results table.
         self._update_pattern_markers()
         self._sweep_tracker.clear()
+        self._clear_comm_links()
         self._logged_dangling_link_ids.clear()
         self._sut_detects_by_marker_id.clear()
         self._sensor_seen_by_marker_id.clear()
@@ -3695,8 +3719,8 @@ class MainWindow(QMainWindow):
         """Every enabled attachment's 2D wedge (fov_wedge) from its owner's
         position, for MapView. A radar draws its sector (sector antenna) or
         its -3 dB beam where it points now, plus for a scanning radar its
-        faint coverage over a full scan and a sweep line. Antenna
-        attachments draw nothing. All-round radars and 180° cones have none.
+        faint coverage over a full scan and a sweep line. Antenna,
+        Transmitter and Receiver attachments draw nothing. All-round radars and 180° cones have none.
         A targeted sensor's wedge needs its target's position this tick;
         without it (no SUT telemetry yet) it draws nothing. Radius: plan
         ruling 19."""
@@ -3717,7 +3741,9 @@ class MainWindow(QMainWindow):
             for attachment in self._attachments_by_owner.get(owner_id, []):
                 if not attachment.enabled:
                     continue
-                if attachment.type is AttachmentType.ANTENNA:
+                # Only radars and sensors have a coverage wedge; an Antenna,
+                # Transmitter or Receiver draws nothing.
+                if attachment.type not in (AttachmentType.RADAR, AttachmentType.SENSOR):
                     continue
                 ref = None
                 antenna = None
@@ -3974,7 +4000,11 @@ class MainWindow(QMainWindow):
         sut = self._sut_end_state()
         if sut is not None:
             sut_lat, sut_lon, sut_height_m = sut.lat, sut.lon, sut.height_m
-            sut_attachments = self._attachments_by_owner.get(None, [])
+            # The SUT's detecting attachments (radars, sensors, antennas as
+            # before); its transmitters and receivers detect nothing, so a
+            # comm-only SUT leaves "SUT detects" at "--" as it was.
+            sut_attachments = [a for a in self._attachments_by_owner.get(None, [])
+                               if a.type not in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)]
             sut_radars = [a for a in sut_attachments if a.type is AttachmentType.RADAR]
             sut_rcs = RCS_PRESETS.get(self._settings_store.get_sut_rcs_preset_id())
             sut_ir = EOIR_SIGNATURE_PRESETS.get(self._settings_store.get_sut_eoir_signature_preset_id())
@@ -4154,6 +4184,9 @@ class MainWindow(QMainWindow):
             self._attachment_readouts = readouts
             self._rwr_blips_by_attachment_id = blips
             self._sweep_tracker.prune_untouched()
+            # Communication links (C3 spec 2.10), after radars and sensors,
+            # over the same end states.
+            self._update_comm_links(sut, placed, elevation_grid, now_s)
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the four mechanisms
@@ -4217,6 +4250,58 @@ class MainWindow(QMainWindow):
             self._refresh_coverage_readout()
             self._refresh_chain_readout()
             self._update_pattern_markers()
+
+    def _update_comm_links(
+        self, sut: EndState, placed: list[tuple[MapMarker, EndState]], elevation_grid, now_s: float,
+    ) -> None:
+        """Every communication link this tick (fgcore.comms.links.
+        evaluate_links) over the SUT (owner None) and every placed
+        platform, kept in self._link_tick, drawn on the map and announced
+        with comm_links_updated. Line of sight between two owners: when
+        either is a ground or sea platform, its cached Az-El mask reading
+        toward the other end, as the radar path uses; between the SUT and
+        an aircraft, or two aircraft, the straight-line terrain check. A
+        receiver whose values the maths can't take is logged once (it
+        reads Down: invalid values)."""
+        owners: dict[int | None, EndState] = {None: sut}
+        markers: dict[int, MapMarker] = {}
+        for marker, state in placed:
+            owners[marker.id] = state
+            markers[marker.id] = marker
+
+        def line_of_sight(owner_a, owner_b) -> bool:
+            for observer, other in ((owner_a, owner_b), (owner_b, owner_a)):
+                marker = markers.get(observer)
+                if marker is not None and marker.kind is not MarkerKind.EMITTER_AIRBORNE:
+                    end = owners[other]
+                    mask = self._get_az_el_mask(marker, elevation_grid)
+                    return check_access_from_mask(mask, end.lat, end.lon, end.height_m).visible
+            a, b = owners[owner_a], owners[owner_b]
+            return check_access_straight_line(
+                a.lat, a.lon, a.height_m, b.lat, b.lon, b.height_m, elevation_grid,
+            ).visible
+
+        tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
+        for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
+            self._logged_invalid_link_ids.add(receiver_id)
+            logger.warning("Comm link skipped for receiver id %s: invalid values", receiver_id)
+        self._link_tick = tick
+        self._map_panel.map_view.set_comm_links([
+            CommLinkLine(owners[line.from_owner].lat, owners[line.from_owner].lon,
+                         owners[line.to_owner].lat, owners[line.to_owner].lon, line.status, line.blocked)
+            for line in tick.lines
+        ])
+        self.comm_links_updated.emit()
+
+    def _clear_comm_links(self) -> None:
+        """Forgets the comm link results and map lines (on disconnect and
+        Close/New, spec 2.10), so the results table, the map, Receiver
+        Performance pages and Link Budget windows read "--" until the next
+        tick."""
+        self._link_tick = None
+        self._logged_invalid_link_ids.clear()
+        self._map_panel.map_view.set_comm_links([])
+        self.comm_links_updated.emit()
 
     def _update_pattern_markers(self) -> None:
         """Marks the current gain toward the SUT (this tick's readout, in
@@ -7773,6 +7858,8 @@ class MainWindow(QMainWindow):
         # dangling-link log record.
         self._sweep_tracker.clear()
         self._logged_dangling_link_ids.clear()
+        # And no comm link results or lines of the old scenario.
+        self._clear_comm_links()
 
     def _populate_scenario(self, data: dict) -> bool:
         """Creates a validated scenario's emitters (routes and patterns
