@@ -2039,8 +2039,9 @@ Fixed, Rotating, Sector scan and Track, on the Antenna form:
     last passed the SUT, or "not painted" when it hasn't recently. Blank for fixed
     beams.
 - An open radar Properties window marks the **live gain toward the SUT** as a
-  point on its pattern plot. The marker disappears when there is no live reading
-  (disconnected, no SUT) or when the gain is below the floor.
+  point on its pattern plot. The marker is cleared when you disconnect (with the
+  results table's readouts) and is not drawn when the gain is below the floor;
+  otherwise it follows the latest reading the results table shows.
 
 ### Importing a measured pattern
 
