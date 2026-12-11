@@ -15,6 +15,7 @@ has).
 """
 
 import json
+import math
 import re
 from datetime import datetime
 
@@ -137,12 +138,15 @@ def validate_scenario_dict(data: object) -> list[str]:
 
 
 def emitter_attachment_dicts(emitter: dict) -> list[dict]:
-    """The attachment dicts for one validated scenario emitter entry: a
-    version 2 entry's own "attachments" list, or a version 1 entry's flat
-    radar/EOIR/RF/facing/sector fields converted with
-    fgcore.attachments.model.legacy_attachments (unknown preset names are
-    dropped, as the version 1 loader always did)."""
-    if "attachments" in emitter:
+    """The attachment dicts for one validated scenario emitter entry: the
+    entry's own "attachments" list when it has one (every version 2 entry;
+    _validate_emitter also validates one found in a version 1 entry), or a
+    version 1 entry's flat radar/EOIR/RF/facing/sector fields converted
+    with fgcore.attachments.model.legacy_attachments (unknown preset names
+    are dropped, as the version 1 loader always did). An Aircraft entry's
+    flat facing/sector are dropped there (airborne=True), because the old
+    code never applied them to an Aircraft's radar."""
+    if emitter.get("attachments") is not None:
         return list(emitter["attachments"])
     rf_values = {name: emitter.get(name) for name in RF_FIELD_NAMES}
     rf = rf_values if rf_values["transmit_power_dbm"] is not None else None
@@ -180,7 +184,10 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
         # bool is a subclass of int, so isinstance(value, (int, float))
         # is True for True/False too - reject it explicitly before the
         # numeric check below would otherwise let it through.
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        # math.isfinite also rejects JSON NaN and Infinity, which Python's
+        # json module reads as floats: a NaN facing would otherwise reach
+        # the map's coverage wedge as a NaN centre.
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
         elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
             errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
@@ -197,6 +204,18 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
             for item_index, item in enumerate(attachments):
                 errors.extend(validate_attachment_dict(item, f"{prefix}.attachments[{item_index}]"))
     else:
+        # emitter_attachment_dicts reads an entry's "attachments" list
+        # whenever it is present, so a version 1 entry that carries one
+        # anyway is validated the same way as a version 2 entry. Otherwise
+        # a malformed list would pass here and raise during loading, after
+        # the old scenario had already been cleared.
+        attachments = emitter.get("attachments")
+        if attachments is not None:
+            if not isinstance(attachments, list):
+                errors.append(f"{prefix}: 'attachments' must be a list if present")
+            else:
+                for item_index, item in enumerate(attachments):
+                    errors.extend(validate_attachment_dict(item, f"{prefix}.attachments[{item_index}]"))
         # transmit_power_dbm and friends: all-8-or-none (see docs/superpowers/
         # specs/2026-11-11-dbm-radar-link-budget-design.md section 5.2 - a
         # partially-filled set can't produce a real dBm number). Absent

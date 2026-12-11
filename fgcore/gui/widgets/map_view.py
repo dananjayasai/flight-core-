@@ -798,12 +798,20 @@ class MapView(QWidget):
         azimuth a is Qt angle 90 - a: the slice from compass c - h to
         c + h starts at Qt angle 90 - (c + h) and spans 2h. The radius
         uses the view centre's metres per pixel, the same approximation as
-        the range rings. A wedge with no radius or no width is skipped; one
-        covering the full 360 degrees is drawn as a circle."""
+        the range rings. A wedge with no radius or no width is skipped, and
+        so is one whose centre azimuth is not finite (a NaN or infinite
+        heading or facing would make round() raise and stop the rest of
+        the map's painting every frame); one covering the full 360 degrees
+        is drawn as a circle."""
         metres_per_pixel = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
         for wedge in self._coverage_wedges:
             radius_px = wedge.radius_km * 1000.0 / metres_per_pixel
-            if not (radius_px > 0.0 and wedge.half_width_deg > 0.0) or not math.isfinite(radius_px):
+            if (
+                not (radius_px > 0.0 and wedge.half_width_deg > 0.0)
+                or not math.isfinite(radius_px)
+                or not math.isfinite(wedge.center_az_deg)
+                or not math.isfinite(wedge.half_width_deg)
+            ):
                 continue
             pos = self._to_pixel(wedge.lat, wedge.lon)
             rgb = _RADAR_WEDGE_RGB if wedge.is_radar else _SENSOR_WEDGE_RGB
