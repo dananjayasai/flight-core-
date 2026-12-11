@@ -7,6 +7,66 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-11 (session 112) - Attached objects: Radars and Sensors (sub-project C1 of 5)
+
+Branch `feature/attached-objects-c1`, built task by task with a review after each (plan `docs/superpowers/plans/2026-12-10-attached-objects-c1.md`, spec `docs/superpowers/specs/2026-12-10-attached-objects-c1-design.md`). Every platform and the SUT can now carry any number of named Radars and Sensors instead of one flat radar and one EOIR preset. What shipped, one line per task:
+
+1. **Baseline and data model:** captured the pre-change detection numbers for seven placements; new `fgcore/attachments/model.py` (Attachment, RadarSettings, SensorSettings, dict round trip, validation, `legacy_attachments`).
+2. **Detection maths:** new `fgcore/los/attachment_detection.py` - radar/sensor/RWR per attachment, field of view, range at Pd, platform combining, map wedge geometry (walkthrough in `certification/code_walkthrough/attachment_detection.md`).
+3. **Storage:** `attachments` table, one-time automatic migration from the old flat radar/EOIR columns, `MarkerStore` attachment methods, Platform Library target signatures.
+4. **Detection tick:** the 1 Hz LOS tick computes every result per attachment; the RWR scope shows one blip per radar; EOIR now works on every platform type.
+5. **Scenario format version 2:** each platform's and the SUT's attachments are saved; version 1 files convert on load.
+6. **Results tree:** one row per attachment under each platform, new SUT detects column, PDW export asks which radar.
+7. **Forms:** Radar and Sensor forms, Pd-vs-range graph and performance panel; the emitter form is built on the radar form.
+8. **Properties windows:** Radar/Sensor Properties, an Attachments page on every platform and the SUT.
+9. **Object Browser:** attachment rows and menus, copy/paste, attachment library files (`attachment_library/*.fcatt.json`).
+10. **Insert window:** Radar and Sensor are live (Insert Default, Define Properties, From File).
+11. **Map wedges:** radar sectors (orange) and sensor fields of view (blue) with View > Show Sensor Coverage; target signatures in the Platform Library.
+12. **Old fields removed:** `MapMarker` no longer has flat radar/EOIR/RF fields; attachments are the only source.
+13. **Docs and regression:** HOW_TO_USE section, this entry, code walkthrough, live checklist, older verify scripts brought up to date, full regression.
+
+**The EOIR fix (spec section 4).** EOIR was computed only in the Aircraft branch of the LOS tick, so a Facility, Ship or Marine craft with an EOIR preset silently never detected. Sensors are now computed for every platform. This is the only intended number change.
+
+**Controller rulings during the plan** (1-20; cost-if-wrong is in the plan):
+1. `RadarSettings.rf` is a `dict | None` with the 8 `RF_FIELD_NAMES` keys, the same shape the emitter form and scenario file already use.
+2. Attachments are deleted explicitly with their platform (SQLite foreign keys are off on this connection).
+3. The database migration runs inside `database._migrate` the first time the `attachments` table is created; "table did not exist" is the run-once flag.
+4. The Platform Library's default attachment list is its existing radar preset plus EOIR preset per type; no free-form list.
+5. Platform results columns: best radar Pd/signal, best EOIR sensor (Yes/No for geometry-only), SUT RWR/Emitter RWR from any radar, new SUT detects, Coverage counts any of them.
+6. A target with no heading (ground or sea platform) uses the mean RCS over aspect 0-180 degrees (trapezoid rule).
+7. Sensor gates (field of view, min/max range) use flat geometry; terrain blocking comes from the existing engine functions.
+8. Signal (dBm) is None whenever the radar result is None, occluded or out of sector (the old code kept a stale value).
+9. The SUT owns attachments with `owner_marker_id=None`; the Object Browser and Insert window address it as `SUT_OBJECT_ID` (-1).
+10. Pattern-flown aircraft keep their attachments when a scenario reloads.
+11. Version 1 scenario files leave the SUT's attachments unchanged; version 2 files replace them.
+12. Attachment library files live in `attachment_library/` (repo root, git-ignored) as `.fcatt.json`.
+13. Spinning sensors turn with scenario time (`SimElapsedClock`): pause stops the spin, 2x doubles it.
+14. The SUT's attachments are saved as a top-level `"sut_attachments"` list, so they survive a save before FlightGear connects.
+15. A SUT sensor's `"marker:<id>"` target is rewritten on load through a per-entry `"save_id"`; a reference to a missing id becomes `"sut"`.
+16. `MapMarker.facing_deg` stays as the platform's own heading (3D model, Cross-Reference AOA); old files and the migration also copy it into Radar 1's facing.
+17. The Performance page and sensor EOIR range target the SUT for a platform's attachment, and the Aircraft platform type for an attachment on the SUT.
+18. When an attachment lands on an owner (Insert, Paste, From File) it keeps its name unless taken, a sensor on a platform targeting a platform is re-aimed at the SUT, and a SUT sensor targeting the SUT is aimed at the first platform (or fixed 0/0 with none).
+19. Map wedges are computed at the top of the LOS tick (geometry only, no terrain), with the radius from the sensor's max range, the platform range ring, or 50 km.
+20. No `MarkerStore.reorder`: no screen reorders attachments, so list order is insertion order.
+
+**Controller rulings during execution** (from the task ledger):
+- Task 1 baseline EOIR is thin (one aircraft, 0.0), so Task 4's script checks an independent close-range EOIR value computed straight from `check_eoir_detection`.
+- Task 2: when the SUT heading is unknown, Task 4 passes the observer-to-SUT bearing as heading so aspect stays 0 as before.
+- Task 2: an unknown radar preset id returns no result (`unknown preset`) even when occluded; the old code returned 0.0. Accepted.
+- Task 4: a Facility/Ship/Marine with no radar now hears the SUT radar all-round (spec: "no radar, no sector gate"); master gated on the marker's own sector. Kept.
+- Task 4: the SUT Signature radar dropdown stopped affecting detection; transitional, Task 8 deleted it.
+- Task 7: the emitter Properties window kept its old radar/EOIR pages as a plan-mandated interim; Task 8 removed them and asserts they are gone.
+- Task 7: the dropped "no stale RF numbers" assertion is covered by Task 8's verify through `RadarForm.set_settings`.
+- Performance page uses head-on RCS (aspect 0) against the target, the conventional reference; mean RCS governs live detection of heading-less targets only.
+- The attachment clipboard is cleared when a scenario closes, because a copied SUT sensor could carry a stale `marker:<id>`; use Save to Library... then From File... to move one.
+- Six Sonnet-implemented commits carry the "Claude Sonnet 5.5" co-author line instead of "Opus 5.5" (accurate to the model that wrote each); a reword rebase can normalize them.
+
+**Regression against the Task 1 baseline.** All 38 verify scripts pass (the workspace smoke test, the 12 C1 scripts and 25 older ones), each printing `ALL_CHECKS_PASSED` or its own pass line; `verify_env_sweep_a1.py` and several GUI scripts exit 127 after printing their OK lines, a known sandbox quirk. Re-running the Task 1 capture script on the final code gives the same numbers for all seven placements (Detection %, Signal, SUT RWR, Emitter RWR, EOIR) except EOIR on the three non-aircraft placements - Facility 0.99999 (was --), Ship with RF 1.0 (was --), Marine craft 0.0 (was --) - which is the EOIR fix above. Five older scripts (emitter form t11, properties window t12a, SUT properties t12b, Object Browser t10, Insert Object t15) were updated to assert the new behaviour: emitter Properties pages Basic / Attachments / 3D Model, attachment rows under platforms, Insert's Radar and Sensor selectable and Insert Default creating Radar 1 / Sensor 1.
+
+**Left for the user to check live:** the seven FlightGear checks in `docs/superpowers/plans/2026-12-10-attached-objects-c1-live-checklist.md` (two radars and sectors on the RWR scope, emission control, SUT detects, spinning sensor wedge, EOIR on a Facility, an old scenario, PDW per radar). Nothing in C1 was run against a live FlightGear.
+
+**Next:** C2 (antenna patterns), then C3 (Transmitter/Receiver objects, comms and jammer link budgets).
+
 ## 2026-12-10 (session 111) - Offline Karnataka terrain (sub-project B of 5)
 
 Branch `feature/offline-terrain`. The user couldn't get DTED from Bhoonidhi; FlightGear's TerraSync folder turned out to be empty (FlightGear downloaded scenery live every flight) and line-of-sight only had the small Delhi `.npz` patch, so everywhere in Karnataka radar, RWR, EO/IR, Coverage and Chains treated the ground as sea level.

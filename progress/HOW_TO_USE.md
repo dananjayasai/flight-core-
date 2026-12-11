@@ -252,10 +252,9 @@ A window opens wide enough for its widest page, never wider than the screen.
 Object dialog; the other Insert entries open it with that type already
 chosen.
 
-- **Types:** Aircraft, Facility, Ship, Marine craft, Waypoint, Destination.
-  **Radar** and **EOIR Sensor** are listed but greyed out until the next
-  update (Phase 0b); an emitter's Radar and EOIR settings are edited on its
-  Properties pages meanwhile.
+- **Types:** Aircraft, Facility, Ship, Marine craft, Waypoint, Destination,
+  plus the attached types **Radar** and **Sensor** (see "Radars and sensors
+  on platforms" below).
 - **Methods:** **Click on 2D Map** (click the map after Insert; Esc cancels),
   **Define Properties** (type the position; Properties opens next),
   **From Airport Database** (pick one of FlightCore's airports) and
@@ -1301,9 +1300,9 @@ actual-trail line styles.
   columns show it now.
   **EOIR %** (session 80 - first of three follow-on sub-projects, see
   `PROGRESS_LOG.md`): a new column, for **airborne emitters only** -
-  "--" for Static/Marine/Ship, which have no EOIR sensor concept at all
-  (unlike SUT RWR/Emitter RWR just above, which as of session 104 also
-  work for those three kinds). Yet another *different* physical
+  "--" for a platform with no EOIR sensor attached (as of session 112 a
+  Facility, Ship or Marine craft can carry an EOIR sensor too, so this
+  column works for them; see "Radars and sensors on platforms" below). Yet another *different* physical
   mechanism from both Detection % (radar
   reflection) and SUT RWR/Emitter RWR (radio reception): this models an
   electro-optical/infrared sensor seeing the SUT's own physical
@@ -1795,6 +1794,111 @@ but was never actually shown anywhere before this).
   emitter, is now written to a durable log (not just shown live) -
   exported as a new **Pattern Events** sheet/file (see Data Logging
   below).
+
+## Radars and sensors on platforms (attached objects)
+
+Every platform (Aircraft, Facility, Ship, Marine craft) and the SUT can carry
+any number of **Radars** and **Sensors**. They used to be a single radar and a
+single EOIR setting stored on the platform itself; they are now separate
+objects attached to it, each with its own name, settings and on/off switch.
+
+### Adding one
+
+- **Insert > Radar...** or **Insert > Sensor...** (or **Insert > Insert
+  Object...**, group **Attached Objects**). The dialog asks **Attach to**
+  (the SUT or any platform in the scenario) and then offers three methods:
+  - **Insert Default** - the Platform Library's default radar or sensor for
+    that platform type, named "Radar 1" / "Sensor 1" (next free number).
+  - **Define Properties** - adds one with default values and opens its
+    Properties window.
+  - **From File...** - loads a radar or sensor you saved earlier with **Save
+    to Library...** (see below).
+
+### Object Browser
+
+- Each platform, and the SUT, shows its attachments as child rows. A switched
+  off one reads "Radar 1 (off)".
+- Right-click an attachment: **Properties...**, **Rename...**, **Delete**,
+  **Radiating** (radar) / **Active** (sensor) toggle, **Copy**, **Save to
+  Library...**.
+- Right-click a platform (or the SUT): **Insert Radar**, **Insert Sensor**,
+  **Paste Attachment**.
+- **Radiating** off is emission control: that radar neither detects nor is
+  heard by any RWR, and its map wedge disappears.
+
+### Radar Properties pages
+
+**Basic**, **Mode**, **Antenna**, **Transmitter**, **Receiver**, **Performance**.
+
+- Basic holds the radar type, facing and sector (sector is relative to the
+  nose on an aircraft). Transmitter/Receiver hold the optional real RF values
+  (power, gain, frequency, bandwidth, noise figure, losses); with them filled
+  in, detection uses the dBm link budget.
+- **Performance** shows PRF, duty cycle, average power, unambiguous range,
+  range resolution, the range at Pd 50% and Pd 90%, and a graph of Pd against
+  range. For a platform's radar the target is the **SUT** (using its RCS
+  signature); for the SUT's own radars the target is an **Aircraft** (the
+  Platform Library's Aircraft signature). The page says which.
+
+### Sensor Properties
+
+- **Field of view:** a cone (half angle) or a box (horizontal and vertical
+  half angles).
+- **Pointing:** **Targeted** (follows another object), **Fixed** (azimuth and
+  elevation; nose-relative on an aircraft) or **Spinning** (azimuth turns at
+  a set rate with scenario time, so pausing the scenario stops it and 2x
+  speed doubles it).
+- **Range limits:** minimum and maximum range.
+- **Detection:** **Geometry only** (a target is "seen" when it is inside the
+  field of view and range and terrain does not block the line) or **EOIR**
+  (the full EOIR detection probability). EOIR mode shows the range at Pd 50%
+  and warns when your range limit is shorter than that.
+
+### Emitters dock results
+
+- Expand a platform row to see one row per radar/sensor; the platform row
+  itself shows the best value of its children.
+- New column **SUT detects**: whether any of the SUT's own radars or sensors
+  detect that platform. "--" when the SUT has none.
+- **EOIR % now works for Facility, Ship and Marine craft too** (before, only
+  aircraft showed it).
+- Detection % and Signal (dBm) come from the best radar; EOIR % from the best
+  EOIR sensor (a geometry-only sensor shows Yes/No); SUT RWR is Yes when the
+  SUT hears any radiating radar on the platform.
+
+### Map
+
+- Radar sectors draw as orange wedges and sensor fields of view as blue
+  wedges; a spinning sensor's wedge turns live. Toggle with **View > Show
+  Sensor Coverage**.
+
+### Platform Library
+
+- Each platform type has a default radar and sensor (used by Insert Default)
+  and a **target signature** (RCS and IR) used when something detects that
+  type of platform.
+
+### Saved scenarios and old data
+
+- Scenario files are now **version 2** and carry every attachment. **Version 1
+  files still open**: each platform's old radar/EOIR becomes "Radar 1" /
+  "Sensor 1".
+- Loading a version 1 file keeps the SUT's existing sensors. Any that
+  targeted a platform are re-aimed at the SUT, because the old platform ids
+  no longer exist.
+- Existing databases are converted once, automatically, on first start.
+- A **copied** radar or sensor is forgotten when you open or start another
+  scenario. To move one between scenarios, use **Save to Library...** and then
+  **Insert > From File...**.
+- A **Facility, Ship or Marine craft with no radar** hears the SUT's radar
+  from every direction; without a radar of its own there is no sector limit.
+- The **SUT Signature** page no longer has a radar choice. The SUT's radars are
+  now its attachments, under **SUT Properties > Attachments**.
+
+### PDW export
+
+- **Analysis > Export PDW...** asks which radar to use when the platform has
+  more than one radar with real RF values.
 
 ## Fuel & Weather (Scenario Properties > Environment)
 
