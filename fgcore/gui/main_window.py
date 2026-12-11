@@ -4517,7 +4517,18 @@ class MainWindow(QMainWindow):
         attachment = self._attachment_by_id(attachment_id)
         if attachment is None:
             return
-        attachment_library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        # Creating the library folder or writing the file can fail with
+        # OSError (a read-only folder, a full disk, a path under a file);
+        # either is reported in a message box, the same way Save Scenario
+        # reports a write error, instead of escaping as a traceback.
+        try:
+            attachment_library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.critical(
+                self, "Save to Library failed",
+                f"Could not create the library folder {attachment_library.LIBRARY_DIR}:\n{exc}",
+            )
+            return
         path, _filter = QFileDialog.getSaveFileName(
             self, "Save to Library", str(attachment_library.library_path_for(attachment.name)),
             f"FlightCore attachment (*{attachment_library.FILE_SUFFIX})",
@@ -4526,7 +4537,11 @@ class MainWindow(QMainWindow):
             return
         if not path.endswith(attachment_library.FILE_SUFFIX):
             path += attachment_library.FILE_SUFFIX
-        attachment_library.save_to_library(attachment, Path(path))
+        try:
+            attachment_library.save_to_library(attachment, Path(path))
+        except OSError as exc:
+            QMessageBox.critical(self, "Save to Library failed", f"Could not write {path}:\n{exc}")
+            return
         self.statusBar().showMessage(f"Saved '{attachment.name}' to {path}", 6000)
 
     def _add_attachment(self, object_id: int, kind: AttachmentType, open_properties: bool) -> Attachment | None:

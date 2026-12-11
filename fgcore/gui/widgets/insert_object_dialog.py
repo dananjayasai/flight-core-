@@ -437,8 +437,16 @@ class InsertObjectDialog(QDialog):
 
     def _on_browse_file(self) -> None:
         """Browse...: a file picker opened on the attachment library folder
-        (created if missing); the chosen path goes into the file box."""
-        library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        (created if missing); the chosen path goes into the file box. If
+        the folder can't be created (OSError: a read-only location, a full
+        disk), the reason is shown under the file box and the picker still
+        opens, so a file elsewhere can be chosen."""
+        try:
+            library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            set_field_error(
+                self._file_edit, self._file_error, f"Could not create the library folder {library.LIBRARY_DIR}: {exc}",
+            )
         path, _filter = QFileDialog.getOpenFileName(
             self, "Attach from file", str(library.LIBRARY_DIR), f"FlightCore attachment (*{library.FILE_SUFFIX})",
         )
