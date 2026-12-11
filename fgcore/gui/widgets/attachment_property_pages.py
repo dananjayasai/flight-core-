@@ -13,6 +13,9 @@ Attachments page that platform and SUT Properties windows show
   SensorForm. The Detection page shows the EOIR range at Pd 50% against
   the target signature; the Constraints page warns (without blocking
   Apply) when the maximum range is shorter than that.
+- Transmitter: Basic, Signal, Antenna, Relay - one TransmitterForm.
+- Receiver: Basic, Link, Antenna and a read-only Performance page that
+  follows the form as it is edited - one ReceiverForm.
 - AttachmentsPage: the owner's attachments in a list with Add Radar, Add
   Sensor, Remove and Properties... buttons. Its buttons act at once
   through MainWindow (there is nothing to Apply), and it re-reads the
@@ -32,6 +35,7 @@ from fgcore.gui.icons import icon
 from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
 )
+from fgcore.gui.widgets.comm_forms import ReceiverForm, ReceiverPerformancePanel, TransmitterForm
 from fgcore.gui.widgets.object_browser_panel import attachment_row_text
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.los.attachment_detection import eoir_range_at_pd
@@ -76,7 +80,9 @@ class AttachmentBinding(EditBinding):
         has edited them in this window. For a radar it also adopts the
         owner's antenna names and its stored antenna source
         (RadarForm.refresh_links), so an antenna renamed or deleted
-        elsewhere isn't written back under its old name."""
+        elsewhere isn't written back under its old name. For a transmitter
+        or receiver it also adopts the stored antenna source and relay_of /
+        link_from (CommForm.refresh_links)."""
         latest = self.fetch() if self.fetch is not None else None
         if latest is None:
             return
@@ -84,6 +90,18 @@ class AttachmentBinding(EditBinding):
             self._form.refresh_links(self._attachment.radar.antenna_link, latest.radar)
             self._attachment = replace(self._attachment, radar=replace(
                 self._attachment.radar, antenna=latest.radar.antenna, antenna_link=latest.radar.antenna_link))
+        if latest.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER):
+            # Adopt what other windows and renames change: the antenna source
+            # (an Antenna renamed or deleted) and the relay input (a receiver
+            # renamed) or the link (a transmitter renamed). The form shows the
+            # stored value wherever it still showed the applied one.
+            field_name = latest.type.value
+            applied, stored = getattr(self._attachment, field_name), getattr(latest, field_name)
+            self._form.refresh_links(applied, stored)
+            reference = "relay_of" if latest.type is AttachmentType.TRANSMITTER else "link_from"
+            self._attachment = replace(self._attachment, **{field_name: replace(
+                applied, antenna=stored.antenna, antenna_link=stored.antenna_link,
+                **{reference: getattr(stored, reference)})})
         self._attachment = replace(self._attachment, name=latest.name, enabled=latest.enabled)
         if not self._identity_edited:
             self._form.set_identity(latest.name, latest.enabled)
@@ -99,11 +117,9 @@ class AttachmentBinding(EditBinding):
 
     @staticmethod
     def _settings_of(attachment: Attachment):
-        """The attachment's own settings object: radar, sensor or antenna."""
-        return {
-            AttachmentType.RADAR: attachment.radar, AttachmentType.SENSOR: attachment.sensor,
-            AttachmentType.ANTENNA: attachment.antenna,
-        }[attachment.type]
+        """The attachment's own settings object: radar, sensor, antenna,
+        transmitter or receiver (the field named after its type)."""
+        return getattr(attachment, attachment.type.value)
 
     def validation_errors(self) -> dict[str, str]:
         errors = self._form.validation_errors()
@@ -123,9 +139,7 @@ class AttachmentBinding(EditBinding):
         settings = self._form.settings()
         edited = replace(
             self._attachment, name=self._form.name(), enabled=self._form.is_enabled(),
-            radar=settings if kind is AttachmentType.RADAR else None,
-            sensor=settings if kind is AttachmentType.SENSOR else None,
-            antenna=settings if kind is AttachmentType.ANTENNA else None,
+            **{kind_.value: (settings if kind_ is kind else None) for kind_ in AttachmentType},
         )
         if self._on_apply(edited) is False:
             return
@@ -226,6 +240,59 @@ def build_antenna_properties_window(
     window.attachment_form = form
     window.attachment_binding = binding
     window.pattern_plot = plot
+    return window
+
+
+def build_transmitter_properties_window(
+    attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
+    on_apply: ApplyAttachment, parent=None, *, antenna_choices, resolve_antenna_name, receiver_choices,
+) -> PropertiesWindow:
+    """A Transmitter's Properties (C3 spec 3.2): Basic (name,
+    Transmitting, model, frequency, EIRP or power and line loss), Signal
+    (data rate, modulation, coding gain), Antenna (embedded or linked;
+    used by the Complex model) and Relay - one TransmitterForm committed
+    by one AttachmentBinding."""
+    form = TransmitterForm(airborne, targets, antenna_choices, resolve_antenna_name, receiver_choices)
+    binding = AttachmentBinding(form, attachment, on_apply)
+    window = PropertiesWindow(_title(binding, owner_label), [
+        PropertyPage(("Basic",), _stack(form.group("identity"), form.group("basic")), binding),
+        PropertyPage(("Signal",), form.group("signal"), binding),
+        PropertyPage(("Antenna",), form.group("antenna"), binding),
+        PropertyPage(("Relay",), form.group("relay"), binding),
+    ], parent, title_for=lambda: _title(binding, owner_label))
+    binding.setParent(window)
+    form.setParent(window)
+    window.attachment_form = form
+    window.attachment_binding = binding
+    return window
+
+
+def build_receiver_properties_window(
+    attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
+    on_apply: ApplyAttachment, parent=None, *, antenna_choices, resolve_antenna_name, transmitter_choices,
+) -> PropertiesWindow:
+    """A Receiver's Properties (C3 spec 3.2): Basic (name, Listening,
+    model, G/T or the noise settings), Link (Link from, Auto centre,
+    bandwidth, target BER, Marginal below), Antenna and a read-only
+    Performance page. The Performance page follows the form as it is
+    edited; MainWindow also points it at the receiver's latest link
+    result (performance_panel.follow) and refreshes it every tick."""
+    form = ReceiverForm(airborne, targets, antenna_choices, resolve_antenna_name, transmitter_choices)
+    binding = AttachmentBinding(form, attachment, on_apply)
+    performance = ReceiverPerformancePanel()
+    form.changed.connect(performance.refresh)
+    window = PropertiesWindow(_title(binding, owner_label), [
+        PropertyPage(("Basic",), _stack(form.group("identity"), form.group("basic")), binding),
+        PropertyPage(("Link",), form.group("link"), binding),
+        PropertyPage(("Antenna",), form.group("antenna"), binding),
+        PropertyPage(("Performance",), performance,
+                     note="Read-only. Follows the latest tick; before the first tick, this window's current values."),
+    ], parent, title_for=lambda: _title(binding, owner_label))
+    binding.setParent(window)
+    form.setParent(window)
+    window.attachment_form = form
+    window.attachment_binding = binding
+    window.performance_panel = performance
     return window
 
 

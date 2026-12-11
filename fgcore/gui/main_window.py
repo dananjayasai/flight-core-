@@ -91,7 +91,8 @@ from fgcore.gui.widgets.object_browser_panel import (
     ObjectBrowserPanel,
 )
 from fgcore.gui.widgets.attachment_property_pages import (
-    AttachmentsPage, build_antenna_properties_window, build_radar_properties_window, build_sensor_properties_window,
+    AttachmentsPage, build_antenna_properties_window, build_radar_properties_window, build_receiver_properties_window,
+    build_sensor_properties_window, build_transmitter_properties_window,
 )
 from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window, build_map_point_properties_window
 from fgcore.gui.widgets.patterns_panel import (
@@ -125,7 +126,7 @@ from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_know
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
     antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment,
-    MODEL_SECTOR, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
+    MODEL_SECTOR, ROLE_COMM, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
 from fgcore.comms.links import LinkTick, evaluate_links, owner_ref
@@ -4636,6 +4637,20 @@ class MainWindow(QMainWindow):
         marker = self._marker_by_id(owner_marker_id)
         return marker.name if marker is not None else f"object {owner_marker_id}"
 
+    def _comm_transmitter_choices(self, receiver_owner: int | None) -> list[tuple[str, str, str]]:
+        """A Receiver's Link from choices (spec 3.2): (label "Owner /
+        Name", owner reference "sut" or "marker:<id>", transmitter name)
+        for every comm Transmitter on every owner except the receiver's
+        own (a link to the same owner would have zero range), the SUT
+        first, then the platforms in map order."""
+        owners = [None] + [marker.id for marker in self._emitter_markers if marker.id is not None]
+        return [
+            (f"{self._owner_label(owner)} / {a.name}", owner_ref(owner), a.name)
+            for owner in owners if owner != receiver_owner
+            for a in self._attachments_by_owner.get(owner, [])
+            if a.type is AttachmentType.TRANSMITTER and a.transmitter.role == ROLE_COMM
+        ]
+
     def _owner_is_airborne(self, owner_marker_id: int | None) -> bool:
         """True for the SUT and for Aircraft: their radar facing and fixed
         sensor azimuth are relative to the nose."""
@@ -5039,7 +5054,8 @@ class MainWindow(QMainWindow):
         return "Aircraft", profile.rcs_preset_id, profile.ir_signature_preset_id
 
     def _build_attachment_properties_window(self, attachment: Attachment):
-        """Builds a radar, sensor or antenna Properties window and keeps it
+        """Builds a radar, sensor, antenna, transmitter or receiver
+        Properties window and keeps it
         in step with toggles and renames made elsewhere (attachments_changed
         -> AttachmentBinding.refresh_from_store)."""
         window = self._build_attachment_window_body(attachment)
@@ -5049,10 +5065,19 @@ class MainWindow(QMainWindow):
             binding.name_taken = lambda name: self._name_taken(
                 attachment.owner_marker_id, name, attachment.id, attachment.type)
         form = window.attachment_form
-        if attachment.type is AttachmentType.RADAR and form.antenna_form is not None:
+        if attachment.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER) or (
+                attachment.type is AttachmentType.RADAR and form.antenna_form is not None):
             form.open_antenna_requested.connect(
                 lambda name: self._open_antenna_by_name(attachment.owner_marker_id, name)
             )
+        if attachment.type is AttachmentType.RECEIVER:
+            # The Performance page shows the form's current values against
+            # the receiver's latest link result, refreshed every tick.
+            window.performance_panel.follow(
+                form.settings,
+                lambda: self._link_tick.results.get(attachment.id) if self._link_tick is not None else None,
+            )
+            self.comm_links_updated.connect(window.performance_panel.refresh)
         self.attachments_changed.connect(binding.refresh_from_store)
         return window
 
@@ -5067,6 +5092,28 @@ class MainWindow(QMainWindow):
             targets = [(m.name, f"marker:{m.id}") for m in self._emitter_markers]
         else:
             targets = [("SUT", TARGET_SUT)]
+        if attachment.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER):
+            on_owner = lambda: self._attachments_by_owner.get(owner, [])
+            comm_args = dict(
+                # Legacy sector antennas have no gain of their own, so a
+                # transmitter or receiver can't link to one.
+                antenna_choices=lambda: [a.name for a in on_owner()
+                                         if a.type is AttachmentType.ANTENNA and a.antenna.model != MODEL_SECTOR],
+                resolve_antenna_name=lambda name: next(
+                    (a.antenna for a in on_owner() if a.type is AttachmentType.ANTENNA and a.name == name), None),
+            )
+            if attachment.type is AttachmentType.TRANSMITTER:
+                return build_transmitter_properties_window(
+                    attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
+                    self._apply_attachment, self,
+                    receiver_choices=lambda: [a.name for a in on_owner() if a.type is AttachmentType.RECEIVER],
+                    **comm_args,
+                )
+            return build_receiver_properties_window(
+                attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
+                self._apply_attachment, self,
+                transmitter_choices=lambda: self._comm_transmitter_choices(owner), **comm_args,
+            )
         if attachment.type is AttachmentType.ANTENNA:
             return build_antenna_properties_window(
                 attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
