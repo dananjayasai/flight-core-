@@ -28,4 +28,4 @@ This folder contains one Code Walkthrough Record per in-scope source file, each 
 | `fgcore/los/rcs_presets.py` | [rcs_presets.md](rcs_presets.md) | 68 | Three aspect-dependent RCS presets with a correctly-exhibited broadside-bump pattern; `rcs_at_aspect`'s documented 0–360°-must-be-folded-to-0–180° caller contract was not independently re-verified at every call site in this pass. |
 | `fgcore/los/attachment_detection.py` | [attachment_detection.md](attachment_detection.md) | 455 | Per-attachment (Radar/Sensor) detection decisions layered on the unchanged detection/RWR/EOIR/engine functions, plus closed-form `range_at_pd`, FOV gates and platform-row combining; `range_at_pd` inversion and the mean-RCS trapezoid re-derived and numerically round-tripped, but sensor gates are flat-earth, ground/sea targets use a stand-in signature, and the module has no requirement IDs. |
 
-**Total lines reviewed:** 4,903 across 18 files, every one read and reviewed in full (no excerpting).
+**Total lines reviewed:** 5,118 across 19 files, every one read and reviewed in full (no excerpting).

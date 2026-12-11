@@ -1889,7 +1889,7 @@ objects attached to it, each with its own name, settings and on/off switch.
 - Existing databases are converted once, automatically, on first start.
 - A **copied** radar or sensor is forgotten when you open or start another
   scenario. To move one between scenarios, use **Save to Library...** and then
-  **Insert > From File...**.
+  **Insert > Radar...** (or **Sensor...**), then **From File...**.
 - A **Facility, Ship or Marine craft with no radar** hears the SUT's radar
   from every direction; without a radar of its own there is no sector limit.
 - The **SUT Signature** page no longer has a radar choice. The SUT's radars are
