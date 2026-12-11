@@ -63,6 +63,8 @@ Branch `feature/antenna-patterns-c2`, commits `2f84acbf..HEAD` (plan `docs/super
 - The live checklist (`docs/superpowers/plans/2026-12-11-antenna-patterns-c2-live-checklist.md`) has not been run against FlightGear yet.
 - A linked, standalone, physical-size antenna with no frequency on a radar without real RF values evaluates to no result (caught, no crash).
 - C3 (Transmitters and Receivers using antennas): the SUT's RWR receiving-side patterns are unchanged until then; C4 and C5 are not started.
+- Deferred from the final review (judged harmless or cosmetic): deleting an antenna that radars use writes their embedded copies and removes the antenna in two transactions, so a crash in between leaves an unused antenna; the Antenna window copies the pattern on each refresh, so a ~65k-point File pattern re-measures its beamwidths (~0.2 s) per form refresh (the tick is unaffected); C2's checks live in scratch verify scripts, like C1's, with no in-repo test; about 30 smaller review notes (wording, rare hand-edited-file edge cases) left as they are.
+- Scratch verify scripts updated for deliberate C2 changes (test-side only): Insert Default radar now expects the Gaussian rotating antenna; the C1 final-fixes and properties checks read sector fields from the antenna; the library test reads the wrapped `attachment` key; the scenario check expects version 3; From File onto the SUT expects the antenna re-aimed at the first platform; the results-tree check finds "SUT detects" third from the end.
 - Not merged to master.
 
 ---
