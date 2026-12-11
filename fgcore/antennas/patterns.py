@@ -306,7 +306,11 @@ def gain_dbi(
         rel = -GAUSSIAN_DB_PER_UNIT * ((d_az / s.beamwidth_az_deg) ** 2 + (d_el / s.beamwidth_el_deg) ** 2)
         return max(floor, peak + rel)
     if model == MODEL_HELIX:
-        q = math.log(0.5) / math.log(math.cos(math.radians(_helix_hpbw_deg(s) / 2.0)))
+        # A very short helix has a formula beamwidth above 180 deg, so its half-beamwidth can reach 90 deg
+        # or more and cos() of it goes non-positive, which makes the log raise. Capping the half-beamwidth
+        # at 89 deg gives the widest representable cos^q beam instead.
+        half = min(_helix_hpbw_deg(s) / 2.0, 89.0)
+        q = math.log(0.5) / math.log(math.cos(math.radians(half)))
         return max(floor, peak + _db(math.cos(math.radians(theta)) ** q))
     size_az, size_el = _size_over_wavelength(s, frequency_mhz)
     if model == MODEL_PARABOLIC:
