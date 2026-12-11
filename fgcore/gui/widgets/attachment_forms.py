@@ -9,6 +9,11 @@
   without the identity group, for the Add Emitter dialog.
 - SensorForm: a Sensor's identity, field of view, pointing, constraints
   (range limits) and detection groups.
+- antenna_summary_text: the one-line description of an antenna (peak gain,
+  beamwidths, first sidelobe).
+- AntennaForm: every Antenna setting (model fields, size, pointing, legacy
+  sector, pattern import) in groups for Properties pages.
+- PatternPlot: two polar cuts (azimuth and elevation) through the beam peak.
 - PdRangeGraph: a small QPainter plot of detection probability against
   range.
 - RadarPerformancePanel: the Radar Performance page (derived numbers and
@@ -21,18 +26,25 @@ every user edit, never while set_settings/set_identity fill the fields.
 Field errors use field_errors.py (red border plus a message under the
 field). Styling comes only from theme.qss."""
 
+import copy
 import math
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
+from fgcore.antennas.pattern_files import PatternFileError, read_csv, read_msi
+from fgcore.antennas.patterns import beamwidths_deg, first_sidelobe_db, grating_lobe_warning, pattern_cuts, peak_gain_dbi
 from fgcore.attachments.model import (
-    DETECT_EOIR, DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, POINT_FIXED, POINT_SPINNING, POINT_TARGETED,
-    RF_FIELD_RANGES, RadarSettings, SensorSettings, antenna_sector, radar_field_errors, radar_warnings,
-    sector_antenna, sensor_field_errors,
+    ANTENNA_FIELD_RANGES, ANTENNA_MODEL_LABELS, ANTENNA_MODELS, DEFAULT_ANTENNA_FREQUENCY_MHZ, DETECT_EOIR,
+    DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE, MODEL_GAUSSIAN,
+    MODEL_HELIX, MODEL_ISOTROPIC, MODEL_PARABOLIC, MODEL_PHASED_ARRAY, MODEL_RECTANGULAR, MODEL_SECTOR,
+    POINT_FIXED, POINT_SPINNING, POINT_TARGETED, RF_FIELD_RANGES, SCAN_FIXED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK,
+    SIZE_BEAMWIDTH, SIZE_PHYSICAL, TARGET_SUT, UNSTEERED_MODELS, AntennaSettings, RadarSettings, SensorSettings,
+    antenna_field_errors, antenna_sector, radar_field_errors, radar_warnings, sector_antenna, sensor_field_errors,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.attachment_detection import pd_at_range, range_at_pd
@@ -557,6 +569,556 @@ class SensorForm(QObject):
         set_field_error(self.target_combo, self._target_error, errors.get("target_ref"))
         set_field_error(self.max_range_spin, self._max_range_error, errors.get("max_range_km"))
         set_field_error(self.eoir_combo, self._eoir_error, errors.get("eoir_preset_id"))
+
+
+def antenna_summary_text(antenna: AntennaSettings, frequency_mhz: float | None) -> str:
+    """One line describing an antenna (spec 3.1), for example
+    "Peak 37.7 dBi · beamwidth 1.9° az × 1.9° el · first sidelobe -17.6 dB".
+    A beamwidth of 360 degrees reads "all-round"; when both are all-round
+    the line says just "beamwidth all-round". A sector antenna describes
+    its sector instead. Values that can't be evaluated (a physical size
+    with no frequency) give "Can't evaluate: <reason>"."""
+    if antenna.model == MODEL_SECTOR:
+        sector = antenna_sector(antenna)
+        if sector is None:
+            return "Legacy sector antenna: all-round"
+        return f"Legacy sector antenna: {sector[1]:g}° wide, facing {sector[0]:g}°"
+    try:
+        peak = peak_gain_dbi(antenna, frequency_mhz)
+        width_az, width_el = beamwidths_deg(antenna, frequency_mhz)
+    except (ValueError, OverflowError, ZeroDivisionError, KeyError, TypeError) as exc:
+        # KeyError/TypeError: a File model with no pattern imported yet.
+        return f"Can't evaluate: {exc}"
+
+    def width_text(width: float) -> str:
+        return "all-round" if width >= 360.0 else f"{width:.1f}°"
+
+    if width_az >= 360.0 and width_el >= 360.0:
+        beam = "beamwidth all-round"
+    else:
+        beam = f"beamwidth {width_text(width_az)} az × {width_text(width_el)} el"
+    parts = [f"Peak {peak:.1f} dBi", beam]
+    sidelobe = first_sidelobe_db(antenna)
+    if sidelobe is not None:
+        parts.append(f"first sidelobe {sidelobe:.1f} dB")
+    return " · ".join(parts)
+
+
+# Every number field of the model group: (label, decimals, tooltip). Zero
+# decimals means an integer field, edited in a QSpinBox; the others use a
+# QDoubleSpinBox. Each spin's range is the field's ANTENNA_FIELD_RANGES
+# entry, the same limits antenna_field_errors enforces on files.
+_ANTENNA_NUMBER_FIELDS = {
+    "peak_gain_dbi": ("Peak gain (dBi):", 1, "Gain at the centre of the beam."),
+    "beamwidth_az_deg": ("Azimuth beamwidth (°):", 2, "Full width of the beam at -3 dB, side to side."),
+    "beamwidth_el_deg": ("Elevation beamwidth (°):", 2, "Full width of the beam at -3 dB, up and down."),
+    "diameter_m": ("Diameter (m):", 2, "Dish diameter."),
+    "width_m": ("Width (m):", 2, "Aperture width; sets the azimuth beamwidth."),
+    "height_m": ("Height (m):", 2, "Aperture height; sets the elevation beamwidth."),
+    "efficiency": ("Efficiency:", 2, "Aperture efficiency, 0.05 to 1 (a typical dish is 0.55 to 0.7)."),
+    "csc2_el_min_deg": ("Cosecant² from elevation (°):", 1, "Elevation of the beam's peak, where the csc² shape starts."),
+    "csc2_el_max_deg": ("Cosecant² to elevation (°):", 1, "Elevation where the csc² shape ends; above it the gain is the floor."),
+    "array_n_az": ("Elements across:", 0, "Number of elements in each row; sets the azimuth beam."),
+    "array_n_el": ("Elements up:", 0, "Number of rows; sets the elevation beam."),
+    "array_spacing_wl": ("Element spacing (λ):", 2,
+                         "Distance between elements in wavelengths. Above about 0.5 λ, steering grows grating lobes."),
+    "element_exponent": ("Element pattern exponent n:", 2,
+                         "Each element's pattern is cosⁿ of the angle off the array face; it also sets the scan loss."),
+    "steer_limit_deg": ("Steering limit (°):", 1, "Largest electronic steering angle off the array face, in each axis."),
+    "helix_turns": ("Turns:", 0, "Number of helix turns N."),
+    "helix_circumference_wl": ("Circumference (λ):", 2, "Helix circumference C in wavelengths (axial mode: 0.75 to 1.33)."),
+    "helix_spacing_wl": ("Turn spacing (λ):", 2, "Distance between turns S in wavelengths."),
+    "floor_db": ("Sidelobe floor (dB below peak):", 1, "No direction gets less gain than the peak minus this."),
+}
+
+# Which number fields each model's formula reads (spec 2.1), plus the
+# sidelobe floor for every model that has sidelobes. The physical-size
+# models (parabolic, rectangular, cosine) depend on size_mode and are in
+# _SIZE_MODEL_FIELDS instead.
+_MODEL_FIELDS = {
+    MODEL_ISOTROPIC: (),
+    MODEL_SECTOR: (),
+    MODEL_GAUSSIAN: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "floor_db"),
+    MODEL_CSC2: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "csc2_el_min_deg", "csc2_el_max_deg",
+                 "floor_db"),
+    MODEL_PHASED_ARRAY: ("array_n_az", "array_n_el", "array_spacing_wl", "element_exponent", "steer_limit_deg",
+                         "efficiency", "floor_db"),
+    MODEL_DIPOLE: ("floor_db",),
+    MODEL_HELIX: ("helix_turns", "helix_circumference_wl", "helix_spacing_wl", "floor_db"),
+    MODEL_FILE: ("floor_db",),
+}
+_RECTANGULAR_FIELDS = {
+    SIZE_BEAMWIDTH: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "efficiency", "floor_db"),
+    SIZE_PHYSICAL: ("peak_gain_dbi", "width_m", "height_m", "efficiency", "floor_db"),
+}
+_SIZE_MODEL_FIELDS = {
+    MODEL_PARABOLIC: {
+        SIZE_BEAMWIDTH: ("peak_gain_dbi", "beamwidth_az_deg", "efficiency", "floor_db"),
+        SIZE_PHYSICAL: ("peak_gain_dbi", "diameter_m", "efficiency", "floor_db"),
+    },
+    MODEL_RECTANGULAR: _RECTANGULAR_FIELDS,
+    MODEL_COSINE: _RECTANGULAR_FIELDS,
+}
+_SCAN_CHOICES = (
+    (SCAN_FIXED, "Fixed"), (SCAN_ROTATING, "Rotating"), (SCAN_SECTOR, "Sector scan"), (SCAN_TRACK, "Track a target"),
+)
+_SIZE_CHOICES = ((SIZE_BEAMWIDTH, "Beamwidths"), (SIZE_PHYSICAL, "Physical size"))
+_PEAK_GAIN_DEFAULT_DBI = 30.0  # shown in the greyed-out peak spin while the gain is derived
+
+
+class AntennaForm(QObject):
+    """Every setting of one antenna (spec 3.1), built like RadarForm:
+    groups of widgets that Properties windows place on their pages, plus
+    settings() / set_settings() / validation_errors() and a changed
+    signal for user edits.
+
+    Groups: "identity" (name and Enabled; only with show_identity, for an
+    Antenna attachment's own window), "frequency" (the frequency the
+    antenna is evaluated at when no radar supplies one), "model" (the
+    model dropdown, the size choice for parabolic/rectangular/cosine, only
+    the selected model's own number fields, and Import pattern... for the
+    File model), "derived" (the summary line from antenna_summary_text and
+    the phased array's grating-lobe warning), "pointing" (scan mode and
+    its fields; hidden for the dipole and sector, which don't point) and
+    "sector" (the legacy facing and width; shown only for the sector
+    model). airborne: azimuths are relative to the nose. targets: (label,
+    target_ref) pairs for Track, C1's sensor target list."""
+
+    changed = Signal()
+
+    def __init__(self, airborne: bool, targets: list[tuple[str, str]], show_identity: bool = False, parent=None):
+        super().__init__(parent)
+        self._loading = False
+        self._show_identity = show_identity
+        self._radar_frequency: float | None = None
+        self._pattern: dict | None = None
+        self._pattern_error: str | None = None
+        self._visible: set[str] = set()
+
+        self.name_edit = QLineEdit()
+        self._name_error = make_error_label()
+        self.enabled_checkbox = QCheckBox("Enabled")
+        self.enabled_checkbox.setChecked(True)
+        self.enabled_checkbox.setToolTip(
+            "Marks the antenna as in use. Radars linked to it keep using it either way; "
+            "turn the radar's Radiating off to silence it."
+        )
+        minimum, maximum = RF_FIELD_RANGES["frequency_mhz"]
+        self.frequency_spin = make_spin(
+            minimum, maximum, 1, DEFAULT_ANTENNA_FREQUENCY_MHZ,
+            "Frequency the antenna's size, plot and summary are worked out at. A radar with real RF values "
+            "uses its own frequency instead.",
+        )
+        self.model_combo = QComboBox()
+        for model in ANTENNA_MODELS:
+            self.model_combo.addItem(ANTENNA_MODEL_LABELS[model], model)
+        self.model_combo.setToolTip("The pattern formula (spec section 2.1).")
+        self.size_combo = QComboBox()
+        for value, label in _SIZE_CHOICES:
+            self.size_combo.addItem(label, value)
+        self.size_combo.setToolTip("Give the beam as -3 dB beamwidths, or as the antenna's physical size.")
+        self.peak_gain_checkbox = QCheckBox("Enter peak gain")
+        self.peak_gain_checkbox.setToolTip("Off: the peak gain is worked out from the beamwidths or the size.")
+        self._number_spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
+        for name, (label, decimals, tooltip) in _ANTENNA_NUMBER_FIELDS.items():
+            low, high = ANTENNA_FIELD_RANGES[name]
+            if decimals == 0:
+                spin = QSpinBox()
+                spin.setRange(int(low), int(high))
+                spin.setToolTip(tooltip)
+            else:
+                spin = make_spin(low, high, decimals, low, tooltip)
+            self._number_spins[name] = spin
+        self._csc2_error = make_error_label()
+        self.import_button = QPushButton("Import pattern...")
+        self.import_button.setToolTip("Read an MSI Planet (.msi, .pln) or CSV antenna pattern file.")
+        self.pattern_label = QLabel("No pattern imported")
+        self.pattern_label.setWordWrap(True)
+        self._pattern_error_label = make_error_label()
+        self.derived_label = QLabel()
+        self.derived_label.setWordWrap(True)
+        self.grating_label = QLabel()
+        self.grating_label.setObjectName("mutedLabel")
+        self.grating_label.setWordWrap(True)
+
+        self.scan_combo = QComboBox()
+        for value, label in _SCAN_CHOICES:
+            self.scan_combo.addItem(label, value)
+        azimuth_tip = "relative to the aircraft's nose (0 = straight ahead)" if airborne else "compass bearing, 0 = north"
+        self.az_spin = make_spin(-180.0, 360.0, 1, 0.0, f"Azimuth the beam points at, {azimuth_tip}. For a "
+                                 "rotating antenna, where it points at scenario time 0; for a sector scan, the "
+                                 "centre of the scan.")
+        low, high = ANTENNA_FIELD_RANGES["el_deg"]
+        self.el_spin = make_spin(low, high, 1, 0.0, "Elevation the beam points at, degrees above the horizon.")
+        low, high = ANTENNA_FIELD_RANGES["scan_period_s"]
+        self.period_spin = make_spin(low, high, 1, 10.0, "Time for one full rotation, or one full back-and-forth scan.")
+        low, high = ANTENNA_FIELD_RANGES["scan_width_deg"]
+        self.scan_width_spin = make_spin(low, high, 1, 90.0, "Full width of the sector scan, centred on Azimuth.")
+        self.clockwise_checkbox = QCheckBox("Clockwise")
+        self.clockwise_checkbox.setChecked(True)
+        self.target_combo = QComboBox()
+        for label, target_ref in targets:
+            self.target_combo.addItem(label, target_ref)
+        self.target_combo.setToolTip("What a tracking antenna points at.")
+        self._pointing_note = QLabel("This antenna doesn't point anywhere: its pattern is the same in every azimuth.")
+        self._pointing_note.setObjectName("mutedLabel")
+        self._pointing_note.setWordWrap(True)
+        self.facing_spin = make_spin(0.0, 359.9, 1, 0.0, f"Direction the sector faces, {azimuth_tip}.")
+        self.sector_width_spin = make_spin(1.0, 360.0, 1, 360.0, "Full width of the sector. 360 = all-round.")
+
+        self._groups = self._build_groups(airborne)
+
+        self.import_button.clicked.connect(self.import_pattern)
+        for widget_signal in (
+            self.name_edit.textChanged, self.enabled_checkbox.toggled, self.frequency_spin.valueChanged,
+            self.model_combo.currentIndexChanged, self.size_combo.currentIndexChanged,
+            self.peak_gain_checkbox.toggled, self.scan_combo.currentIndexChanged, self.az_spin.valueChanged,
+            self.el_spin.valueChanged, self.period_spin.valueChanged, self.scan_width_spin.valueChanged,
+            self.clockwise_checkbox.toggled, self.target_combo.currentIndexChanged, self.facing_spin.valueChanged,
+            self.sector_width_spin.valueChanged, *(spin.valueChanged for spin in self._number_spins.values()),
+        ):
+            widget_signal.connect(self._on_edit)
+        self.set_settings(AntennaSettings())
+
+    def _build_groups(self, airborne: bool) -> dict[str, QWidget]:
+        groups = {}
+        if self._show_identity:
+            widget, form = form_widget()
+            form.addRow("Name:", self.name_edit)
+            form.addRow("", self._name_error)
+            form.addRow("", self.enabled_checkbox)
+            groups["identity"] = widget
+        widget, form = form_widget()
+        form.addRow("Frequency (MHz):", self.frequency_spin)
+        groups["frequency"] = widget
+        widget, self._model_form = form_widget()
+        self._model_form.addRow("Model:", self.model_combo)
+        self._model_form.addRow("Size given as:", self.size_combo)
+        self._model_form.addRow("", self.peak_gain_checkbox)
+        for name, (label, _decimals, _tooltip) in _ANTENNA_NUMBER_FIELDS.items():
+            self._model_form.addRow(label, self._number_spins[name])
+            if name == "csc2_el_min_deg":
+                self._model_form.addRow("", self._csc2_error)
+        self._model_form.addRow("", self.import_button)
+        self._model_form.addRow("Pattern:", self.pattern_label)
+        self._model_form.addRow("", self._pattern_error_label)
+        groups["model"] = widget
+        widget, form = form_widget()
+        form.addRow("Derived:", self.derived_label)
+        form.addRow("", self.grating_label)
+        groups["derived"] = widget
+        widget, self._pointing_form = form_widget()
+        self._pointing_form.addRow("", self._pointing_note)
+        self._pointing_form.addRow("Pointing:", self.scan_combo)
+        self._pointing_form.addRow("Azimuth, relative to nose (°):" if airborne else "Azimuth (°):", self.az_spin)
+        self._pointing_form.addRow("Elevation (°):", self.el_spin)
+        self._pointing_form.addRow("Scan period (s):", self.period_spin)
+        self._pointing_form.addRow("Scan width (°):", self.scan_width_spin)
+        self._pointing_form.addRow("", self.clockwise_checkbox)
+        self._pointing_form.addRow("Target:", self.target_combo)
+        groups["pointing"] = widget
+        widget, form = form_widget()
+        form.addRow("Facing, relative to nose (°):" if airborne else "Facing (°):", self.facing_spin)
+        form.addRow("Sector width (°):", self.sector_width_spin)
+        groups["sector"] = widget
+        return groups
+
+    def group(self, name: str) -> QWidget:
+        return self._groups[name]
+
+    # -- behaviour ---------------------------------------------------------------
+
+    def _on_edit(self, *_args) -> None:
+        """Any widget edit: re-shows the right rows and the derived line,
+        then emits changed (not while set_settings is loading values)."""
+        if self._loading:
+            return
+        self._refresh()
+        self.changed.emit()
+
+    def _refresh(self) -> None:
+        """Shows only the selected model's rows and the selected scan
+        mode's rows, enables the peak gain spin only while Enter peak gain
+        is ticked, and rewrites the derived line, the grating-lobe warning
+        and the pattern label."""
+        model = self.model_combo.currentData()
+        size_mode = self.size_combo.currentData()
+        fields = _SIZE_MODEL_FIELDS[model][size_mode] if model in _SIZE_MODEL_FIELDS else _MODEL_FIELDS[model]
+        self._visible = set(fields)
+        for name, spin in self._number_spins.items():
+            self._model_form.setRowVisible(spin, name in self._visible)
+        self._model_form.setRowVisible(self.size_combo, model in _SIZE_MODEL_FIELDS)
+        self._model_form.setRowVisible(self.peak_gain_checkbox, "peak_gain_dbi" in self._visible)
+        self._number_spins["peak_gain_dbi"].setEnabled(self.peak_gain_checkbox.isChecked())
+        self._model_form.setRowVisible(self._csc2_error, model == MODEL_CSC2)
+        for widget in (self.import_button, self.pattern_label, self._pattern_error_label):
+            self._model_form.setRowVisible(widget, model == MODEL_FILE)
+        if self._pattern is not None:
+            self.pattern_label.setText(
+                f"{self._pattern.get('name') or 'Unnamed'} ({self._pattern['format'].upper()}, "
+                f"peak {self._pattern['peak_dbi']:.1f} dBi)"
+            )
+        else:
+            self.pattern_label.setText("No pattern imported")
+        set_field_error(self.import_button, self._pattern_error_label, self._pattern_error)
+
+        points = model not in UNSTEERED_MODELS
+        scan = self.scan_combo.currentData()
+        self._pointing_form.setRowVisible(self._pointing_note, not points)
+        rows = {
+            self.scan_combo: points,
+            self.az_spin: points and (scan != SCAN_TRACK or model == MODEL_PHASED_ARRAY),
+            self.el_spin: points and (scan != SCAN_TRACK or model == MODEL_PHASED_ARRAY),
+            self.period_spin: points and scan in (SCAN_ROTATING, SCAN_SECTOR),
+            self.scan_width_spin: points and scan == SCAN_SECTOR,
+            self.clockwise_checkbox: points and scan == SCAN_ROTATING,
+            self.target_combo: points and scan == SCAN_TRACK,
+        }
+        for widget, visible in rows.items():
+            self._pointing_form.setRowVisible(widget, visible)
+        self._groups["sector"].setVisible(model == MODEL_SECTOR)
+
+        settings = self.settings()
+        self.derived_label.setText(antenna_summary_text(settings, self.effective_frequency()))
+        warning = grating_lobe_warning(settings) if model == MODEL_PHASED_ARRAY else None
+        self.grating_label.setText(warning or "")
+
+    def import_pattern(self) -> None:
+        """Import pattern...: asks for an MSI Planet (.msi, .pln) or CSV
+        file and reads it with read_msi / read_csv (by extension: .csv is
+        CSV, anything else MSI). A good file becomes the antenna's pattern;
+        a bad one leaves the previous pattern in place and shows the
+        reader's message (with its line number) under the button. A
+        cancelled dialog changes nothing."""
+        path, _filter = QFileDialog.getOpenFileName(
+            None, "Import antenna pattern", "", "Antenna patterns (*.msi *.pln *.csv);;All files (*)",
+        )
+        if not path:
+            return
+        reader = read_csv if path.lower().endswith(".csv") else read_msi
+        try:
+            pattern = reader(path)
+        except PatternFileError as exc:
+            self._pattern_error = str(exc)
+        else:
+            self._pattern, self._pattern_error = pattern, None
+        self._refresh()
+        if not self._loading:
+            self.changed.emit()
+
+    # -- values ------------------------------------------------------------------
+
+    def set_identity(self, name: str, enabled: bool) -> None:
+        self._loading = True
+        try:
+            self.name_edit.setText(name)
+            self.enabled_checkbox.setChecked(enabled)
+        finally:
+            self._loading = False
+
+    def name(self) -> str:
+        return self.name_edit.text().strip()
+
+    def is_enabled(self) -> bool:
+        return self.enabled_checkbox.isChecked()
+
+    def effective_frequency(self) -> float:
+        """The frequency the antenna is evaluated at here: the radar's RF
+        frequency when set_radar_frequency gave one (plan ruling 11), else
+        this form's own frequency."""
+        return self._radar_frequency if self._radar_frequency is not None else self.frequency_spin.value()
+
+    def set_radar_frequency(self, frequency_mhz: float | None) -> None:
+        """Called by a radar's form: its RF frequency while "Use real RF
+        values" is on, None otherwise. While a radar frequency is set the
+        form's own frequency is greyed out, because the radar's wins."""
+        self._radar_frequency = frequency_mhz
+        self.frequency_spin.setEnabled(frequency_mhz is None)
+        self.frequency_spin.setToolTip(
+            "Not used: the radar's own RF frequency sets this antenna's size and pattern."
+            if frequency_mhz is not None else
+            "Frequency the antenna's size, plot and summary are worked out at. A radar with real RF values "
+            "uses its own frequency instead."
+        )
+        self._refresh()
+
+    def visible_fields(self) -> set[str]:
+        """Names of the model group's number fields shown for the selected
+        model and size choice (for tests)."""
+        return set(self._visible)
+
+    def settings(self) -> AntennaSettings:
+        """The form as AntennaSettings. Every number field is written,
+        shown or not, so switching models back and forth keeps values.
+        peak_gain_dbi is None while Enter peak gain is off. pattern is
+        kept only for the File model. A sector antenna stores its facing
+        and width (None and None for a 360 degree width, meaning
+        all-round) and no frequency; every other model stores the form's
+        frequency."""
+        model = self.model_combo.currentData()
+        settings = AntennaSettings(model=model, size_mode=self.size_combo.currentData(),
+                                   scan=self.scan_combo.currentData())
+        for name, spin in self._number_spins.items():
+            setattr(settings, name, spin.value())
+        if not self.peak_gain_checkbox.isChecked():
+            settings.peak_gain_dbi = None
+        settings.az_deg, settings.el_deg = self.az_spin.value(), self.el_spin.value()
+        settings.scan_period_s, settings.scan_width_deg = self.period_spin.value(), self.scan_width_spin.value()
+        settings.scan_clockwise = self.clockwise_checkbox.isChecked()
+        settings.target_ref = self.target_combo.currentData() or TARGET_SUT
+        settings.pattern = copy.deepcopy(self._pattern) if model == MODEL_FILE else None
+        if model == MODEL_SECTOR:
+            width = self.sector_width_spin.value()
+            if width < 360.0:
+                settings.sector_facing_deg, settings.sector_width_deg = self.facing_spin.value(), width
+            settings.frequency_mhz = None
+        else:
+            settings.frequency_mhz = self.frequency_spin.value()
+        return settings
+
+    def set_settings(self, settings: AntennaSettings) -> None:
+        """Shows settings. A missing frequency shows the default 9500 MHz,
+        a derived peak gain shows Enter peak gain off, and an all-round
+        sector shows facing 0 and width 360. A track target that isn't in
+        the target list leaves the first target selected."""
+        self._loading = True
+        try:
+            select_data(self.model_combo, settings.model)
+            select_data(self.size_combo, settings.size_mode)
+            for name, spin in self._number_spins.items():
+                value = getattr(settings, name)
+                if name == "peak_gain_dbi":
+                    self.peak_gain_checkbox.setChecked(value is not None)
+                    value = value if value is not None else _PEAK_GAIN_DEFAULT_DBI
+                spin.setValue(value)
+            select_data(self.scan_combo, settings.scan)
+            self.az_spin.setValue(settings.az_deg)
+            self.el_spin.setValue(settings.el_deg)
+            self.period_spin.setValue(settings.scan_period_s)
+            self.scan_width_spin.setValue(settings.scan_width_deg)
+            self.clockwise_checkbox.setChecked(settings.scan_clockwise)
+            select_data(self.target_combo, settings.target_ref)
+            self.frequency_spin.setValue(
+                settings.frequency_mhz if settings.frequency_mhz is not None else DEFAULT_ANTENNA_FREQUENCY_MHZ
+            )
+            sector = antenna_sector(settings)
+            self.facing_spin.setValue(sector[0] if sector is not None else 0.0)
+            self.sector_width_spin.setValue(sector[1] if sector is not None else 360.0)
+            self._pattern = copy.deepcopy(settings.pattern)
+            self._pattern_error = None
+            self._refresh()
+        finally:
+            self._loading = False
+
+    def validation_errors(self) -> dict[str, str]:
+        """Field key -> message: an empty name (identity group only),
+        antenna_field_errors' rules on the form's settings (the spin boxes
+        already stop out-of-range numbers, so in practice the csc2 limits
+        and a File model with no pattern), and a failed pattern import."""
+        errors = {}
+        if self._show_identity and not self.name():
+            errors["name"] = "Enter a name."
+        errors.update(antenna_field_errors(self.settings()))
+        if self._pattern_error and self.model_combo.currentData() == MODEL_FILE:
+            errors["pattern"] = self._pattern_error
+        return errors
+
+    def show_errors(self, errors: dict[str, str]) -> None:
+        set_field_error(self.name_edit, self._name_error, errors.get("name"))
+        set_field_error(self._number_spins["csc2_el_min_deg"], self._csc2_error, errors.get("csc2_el_min_deg"))
+        set_field_error(self.import_button, self._pattern_error_label, errors.get("pattern"))
+
+
+class PatternPlot(QWidget):
+    """Two polar cuts through an antenna's beam peak (spec 3.1), drawn
+    with QPainter in the palette's text and highlight colours: the
+    azimuth cut on the left (0 at the top, angles clockwise) and the
+    elevation cut on the right (the horizon to the right of centre, +90
+    at the top, -90 at the bottom). The radius is the gain relative to
+    peak: 0 dB at the rim, -floor_db at the centre. A dashed circle marks
+    -3 dB, so the main lobe's crossing of it shows the -3 dB beamwidth,
+    and a dotted circle marks the gain toward the SUT when set_marker_db
+    gives one. A sector antenna, an antenna that can't be evaluated or no
+    antenna shows a one-line message instead. cuts holds pattern_cuts'
+    lists and message the text shown instead of a plot (for tests)."""
+
+    _STEP_DEG = 2.0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(360, 200)
+        self.cuts: dict[str, list[tuple[float, float]]] = {}
+        self.message = "No antenna"
+        self._floor_db = 40.0
+        self._marker_db: float | None = None
+
+    def set_antenna(self, antenna: AntennaSettings | None, frequency_mhz: float | None) -> None:
+        """Recomputes the two cuts (every 2 degrees) and repaints."""
+        self.cuts, self.message = {}, ""
+        if antenna is None:
+            self.message = "No antenna"
+        elif antenna.model == MODEL_SECTOR:
+            self.message = "Sector antenna: full gain inside the sector, none outside it"
+        else:
+            try:
+                self.cuts = pattern_cuts(antenna, frequency_mhz, self._STEP_DEG)
+                self._floor_db = antenna.floor_db
+            except (ValueError, OverflowError, ZeroDivisionError, KeyError, TypeError) as exc:
+                self.message = f"Can't draw this pattern: {exc}"
+        self.update()
+
+    def set_marker_db(self, value: float | None) -> None:
+        """The current gain toward the SUT, relative to peak (None hides
+        the marker)."""
+        self._marker_db = value
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        text_color = self.palette().color(QPalette.Text)
+        curve_color = self.palette().color(QPalette.Highlight)
+        painter.setPen(QPen(text_color, 1))
+        if not self.cuts:
+            painter.drawText(QRectF(self.rect()), Qt.AlignCenter | Qt.TextWordWrap, self.message)
+            return
+        radius = max(min(self.width() / 4.0, self.height() / 2.0) - 18.0, 10.0)
+        centres = (QPointF(self.width() * 0.25, self.height() / 2.0 + 6.0),
+                   QPointF(self.width() * 0.75, self.height() / 2.0 + 6.0))
+
+        def scaled(rel_db: float) -> float:
+            # 0 dB at the rim, -floor_db at the centre, clamped to the circle.
+            return radius * min(max(1.0 + rel_db / self._floor_db, 0.0), 1.0)
+
+        for centre, key, title in ((centres[0], "az", "Azimuth"), (centres[1], "el", "Elevation")):
+            painter.setPen(QPen(text_color, 1))
+            painter.drawEllipse(centre, radius, radius)
+            painter.drawText(QPointF(centre.x() - radius, centre.y() - radius - 4.0), title)
+            painter.setPen(QPen(text_color, 1, Qt.DashLine))
+            r3 = scaled(-3.0)
+            painter.drawEllipse(centre, r3, r3)
+            if self._marker_db is not None:
+                painter.setPen(QPen(text_color, 1, Qt.DotLine))
+                rm = scaled(self._marker_db)
+                painter.drawEllipse(centre, rm, rm)
+            path = QPainterPath()
+            for index, (angle, rel_db) in enumerate(self.cuts[key]):
+                r = scaled(rel_db)
+                theta = math.radians(angle)
+                if key == "az":
+                    point = QPointF(centre.x() + r * math.sin(theta), centre.y() - r * math.cos(theta))
+                else:
+                    point = QPointF(centre.x() + r * math.cos(theta), centre.y() - r * math.sin(theta))
+                if index == 0:
+                    path.moveTo(point)
+                else:
+                    path.lineTo(point)
+            painter.setPen(QPen(curve_color, 2))
+            painter.drawPath(path)
+        painter.setPen(QPen(text_color, 1))
+        painter.drawText(QPointF(4.0, self.height() - 4.0),
+                         f"Rim 0 dB, centre -{self._floor_db:g} dB, dashed -3 dB"
+                         + (f", dotted SUT {self._marker_db:.1f} dB" if self._marker_db is not None else ""))
 
 
 class PdRangeGraph(QWidget):

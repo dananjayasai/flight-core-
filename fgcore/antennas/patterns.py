@@ -390,3 +390,28 @@ def grating_lobe_warning(s: AntennaSettings) -> str | None:
         return (f"Element spacing {s.array_spacing_wl:g} λ is above {limit:.2f} λ: grating lobes appear "
                 f"when the beam is steered to ±{s.steer_limit_deg:g}°.")
     return None
+
+
+def pattern_cuts(s: AntennaSettings, frequency_mhz: float | None, step_deg: float = 1.0) -> dict[str, list[tuple[float, float]]]:
+    """Two cuts through the beam's peak, for the pattern plot, as lists of
+    (angle in degrees, gain relative to peak in dB, never below
+    -floor_db). The boresight is azimuth 0 at the model's boresight
+    elevation: csc2_el_min_deg for csc2 (its peak), 0 for every other
+    model. "az" steps the target azimuth from -180 to +180 at that
+    elevation. "el" steps the target elevation from -90 to +90 at azimuth
+    0; for csc2 and the dipole, which read absolute elevation, the angle
+    is the absolute elevation, and for every other model it equals the
+    offset from boresight. Raises ValueError for a sector antenna and for
+    a physical size with no frequency, as gain_dbi does."""
+    peak = peak_gain_dbi(s, frequency_mhz)
+    boresight_el = s.csc2_el_min_deg if s.model == MODEL_CSC2 else 0.0
+
+    def relative(target_az: float, target_el: float) -> float:
+        return max(gain_dbi(s, 0.0, boresight_el, target_az, target_el, frequency_mhz) - peak, -s.floor_db)
+
+    az_steps = int(round(360.0 / step_deg))
+    el_steps = int(round(180.0 / step_deg))
+    return {
+        "az": [(-180.0 + i * step_deg, relative(-180.0 + i * step_deg, boresight_el)) for i in range(az_steps + 1)],
+        "el": [(-90.0 + i * step_deg, relative(0.0, -90.0 + i * step_deg)) for i in range(el_steps + 1)],
+    }
