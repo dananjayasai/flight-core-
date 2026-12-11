@@ -1884,8 +1884,10 @@ objects attached to it, each with its own name, settings and on/off switch.
   files still open**: each platform's old radar/EOIR becomes "Radar 1" /
   "Sensor 1".
 - Loading a version 1 file keeps the SUT's existing sensors. Any that
-  targeted a platform are re-aimed at the SUT, because the old platform ids
-  no longer exist.
+  targeted a platform are re-aimed at the first platform (or fixed straight
+  ahead if there are none), because the old platform ids no longer exist.
+  The same happens to a SUT sensor attached from a library file or pasted
+  from another scenario whose target platform isn't on the map.
 - Existing databases are converted once, automatically, on first start.
 - A **copied** radar or sensor is forgotten when you open or start another
   scenario. To move one between scenarios, use **Save to Library...** and then

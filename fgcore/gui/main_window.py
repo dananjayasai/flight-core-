@@ -4445,10 +4445,14 @@ class MainWindow(QMainWindow):
 
     def _fit_attachment_to_owner(self, attachment: Attachment, owner_marker_id: int | None) -> Attachment:
         """Plan ruling 18: the attachment's name made unique on the owner,
-        and a sensor's target made valid for the owner (a platform's
-        sensor watches the SUT; the SUT's sensor watches a platform, or
-        points fixed ahead when there is none). Returns the adjusted
-        attachment (same object), with owner_marker_id set and id cleared."""
+        and a sensor's target made valid for the owner. A platform's
+        sensor watches the SUT: any "marker:<id>" target becomes "sut". The
+        SUT's sensor watches a platform: a target of "sut", or a
+        "marker:<id>" whose platform is not on the map (a library file or
+        a copy made in another scenario carries the old id), is re-aimed by
+        _aim_sut_sensor_at_first_platform; a target that is a current
+        platform is kept. Returns the adjusted attachment (same object),
+        with owner_marker_id set and id cleared."""
         names = [a.name for a in self._attachments_by_owner.get(owner_marker_id, [])]
         if attachment.name in names:
             attachment.name = next_attachment_name(attachment.type, names)
@@ -4456,14 +4460,24 @@ class MainWindow(QMainWindow):
         attachment.id = None
         sensor = attachment.sensor
         if sensor is not None:
+            platform_ids = [marker.id for marker in self._emitter_markers]
             if owner_marker_id is not None and sensor.target_ref != TARGET_SUT:
                 sensor.target_ref = TARGET_SUT
-            elif owner_marker_id is None and sensor.target_ref == TARGET_SUT:
-                if self._emitter_markers:
-                    sensor.target_ref = f"marker:{self._emitter_markers[0].id}"
-                else:
-                    sensor.pointing, sensor.fixed_az_deg, sensor.fixed_el_deg = POINT_FIXED, 0.0, 0.0
+            elif owner_marker_id is None and target_marker_id(sensor.target_ref) not in platform_ids:
+                self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
         return attachment
+
+    @staticmethod
+    def _aim_sut_sensor_at_first_platform(sensor, platform_ids: list[int]) -> None:
+        """Ruling 18's re-aim for a sensor on the SUT whose target is the
+        SUT itself or a platform that no longer exists: it is aimed at the
+        first platform ("marker:<id>" of platform_ids[0]); with no
+        platforms it switches to fixed pointing at azimuth 0, elevation 0
+        (straight ahead of the SUT's nose)."""
+        if platform_ids:
+            sensor.target_ref = f"marker:{platform_ids[0]}"
+        else:
+            sensor.pointing, sensor.fixed_az_deg, sensor.fixed_el_deg = POINT_FIXED, 0.0, 0.0
 
     def _attach_copy(self, object_id: int, attachment: Attachment) -> Attachment | None:
         """Stores attachment (a fresh copy, e.g. from the clipboard or a
@@ -7496,18 +7510,31 @@ class MainWindow(QMainWindow):
         """After a scenario load, points every sensor's "marker:<id>" target
         at the reloaded platform's new id (scenario files remember each
         platform's id at save time as "save_id"; ruling 15). A reference
-        to an id the file didn't contain becomes "sut". Writes only the
-        sensors that changed."""
+        to an id the file didn't contain (every reference after a version
+        1 load, which has no save_id) depends on the owner: a platform's
+        sensor becomes "sut"; a sensor on the SUT is re-aimed by
+        _aim_sut_sensor_at_first_platform (the first platform, or fixed
+        straight ahead with none), because "sut" would aim the SUT at
+        itself. A SUT sensor that isn't targeted is only re-aimed when
+        there is a platform, so its own fixed or spinning pointing is
+        never reset. Writes only the sensors that changed."""
+        platform_ids = [marker.id for marker in self._marker_store.load_all() if marker.kind.is_emitter]
         for attachment in self._marker_store.load_attachments():
             if attachment.type is not AttachmentType.SENSOR:
                 continue
-            old_id = target_marker_id(attachment.sensor.target_ref)
+            sensor = attachment.sensor
+            old_id = target_marker_id(sensor.target_ref)
             if old_id is None:
                 continue
+            before = attachment_to_dict(attachment)
             new_id = new_ids_by_save_id.get(old_id)
-            new_ref = f"marker:{new_id}" if new_id is not None else TARGET_SUT
-            if new_ref != attachment.sensor.target_ref:
-                attachment.sensor.target_ref = new_ref
+            if new_id is not None:
+                sensor.target_ref = f"marker:{new_id}"
+            elif attachment.owner_marker_id is not None:
+                sensor.target_ref = TARGET_SUT
+            elif sensor.pointing == POINT_TARGETED or platform_ids:
+                self._aim_sut_sensor_at_first_platform(sensor, platform_ids)
+            if attachment_to_dict(attachment) != before:
                 self._marker_store.update_attachment(attachment)
 
     # -- scenario lifecycle (Welcome window and File menu) ---------------------
