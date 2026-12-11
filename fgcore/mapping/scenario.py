@@ -151,6 +151,7 @@ def emitter_attachment_dicts(emitter: dict) -> list[dict]:
         for attachment in legacy_attachments(
             emitter.get("radar_preset_id"), emitter.get("eoir_sensor_preset_id"),
             emitter.get("facing_deg"), emitter.get("sector_width_deg"), rf,
+            airborne=emitter.get("kind") == MarkerKind.EMITTER_AIRBORNE.value,
         )
     ]
 

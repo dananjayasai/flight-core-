@@ -10,6 +10,7 @@ import sqlite3
 from pathlib import Path
 
 from fgcore.attachments.model import attachment_to_dict, legacy_attachments
+from fgcore.mapping.models import MarkerKind
 from fgcore.models.telemetry import FIELD_ORDER, TelemetrySample
 
 SCHEMA_SQL = """
@@ -281,8 +282,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachments'"
     ).fetchone()
     if not has_attachments:
-        conn.execute(ATTACHMENTS_TABLE_SQL)
-        _migrate_flat_columns_to_attachments(conn)
+        # CREATE TABLE and every migration INSERT run in one explicit
+        # transaction, so the migration either happens completely or not
+        # at all. SQLite rolls back DDL too: if anything fails part-way
+        # (a locked database, a full disk), rollback() removes the new
+        # table along with its rows, and the next start sees no table and
+        # runs the migration again. Without this, the table would commit
+        # on its own and an empty table would mark the migration as done.
+        # Any transaction Python's sqlite3 opened implicitly before this
+        # point is committed first, because BEGIN inside an open
+        # transaction raises an error.
+        if conn.in_transaction:
+            conn.commit()
+        conn.execute("BEGIN")
+        try:
+            conn.execute(ATTACHMENTS_TABLE_SQL)
+            _migrate_flat_columns_to_attachments(conn)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def _attachment_settings_json(attachment) -> str:
@@ -301,16 +320,23 @@ def _migrate_flat_columns_to_attachments(conn: sqlite3.Connection) -> None:
     or its default when unset) becomes the SUT's Radar 1. Old columns are
     left in place (SQLite can't drop them cleanly) and are no longer read
     once the app stops using them. Columns are read by position, because
-    another caller may have set this connection's row_factory."""
+    another caller may have set this connection's row_factory. An
+    Aircraft's facing/sector columns are not carried into its Radar 1
+    (legacy_attachments' airborne flag), because the old code never
+    applied them to Aircraft. _migrate runs this inside the same
+    transaction as the CREATE TABLE."""
     rows = conn.execute(
         "SELECT id, radar_preset_id, eoir_sensor_preset_id, facing_deg, sector_width_deg, "
         + ", ".join(_RF_COLUMNS)
-        + " FROM map_markers WHERE kind LIKE 'emitter_%' ORDER BY id"
+        + ", kind FROM map_markers WHERE kind LIKE 'emitter_%' ORDER BY id"
     ).fetchall()
     for row in rows:
         rf_values = tuple(row[5:13])
         rf = dict(zip(_RF_COLUMNS, rf_values)) if rf_values[0] is not None else None
-        for position, attachment in enumerate(legacy_attachments(row[1], row[2], row[3], row[4], rf)):
+        airborne = row[13] == MarkerKind.EMITTER_AIRBORNE.value
+        for position, attachment in enumerate(
+            legacy_attachments(row[1], row[2], row[3], row[4], rf, airborne=airborne)
+        ):
             conn.execute(
                 "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json) "
                 "VALUES (?, ?, ?, ?, ?, ?)",

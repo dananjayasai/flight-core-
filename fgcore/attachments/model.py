@@ -327,6 +327,7 @@ def next_attachment_name(kind: AttachmentType, existing_names) -> str:
 def legacy_attachments(
     radar_preset_id: str | None, eoir_sensor_preset_id: str | None,
     facing_deg: float | None, sector_width_deg: float | None, rf: dict | None,
+    airborne: bool = False,
 ) -> list[Attachment]:
     """Converts one platform's old flat fields (database columns, a
     version 1 scenario entry, the Add Emitter dialog's values) into
@@ -335,7 +336,12 @@ def legacy_attachments(
     known EOIR preset becomes "Sensor 1": a whole-sphere cone (180°)
     targeted at the SUT with EOIR detection, which is how an old all-round
     EOIR preset behaved. Unknown preset names are dropped, as the old
-    scenario loader dropped them."""
+    scenario loader dropped them. airborne: the platform is an Aircraft.
+    The old code never gated an Aircraft's radar by facing or sector, so
+    for an Aircraft both are dropped and Radar 1 is all-round, whatever
+    stray values the old fields held."""
+    if airborne:
+        facing_deg = sector_width_deg = None
     attachments = []
     if radar_preset_id in RADAR_PRESETS:
         attachments.append(Attachment(

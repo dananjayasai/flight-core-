@@ -4336,6 +4336,7 @@ class MainWindow(QMainWindow):
         # placed emitter behaves exactly like a migrated one).
         for attachment in legacy_attachments(
             radar_preset_id, eoir_sensor_preset_id, facing_deg, sector_width_deg, radar_rf_params,
+            airborne=kind is MarkerKind.EMITTER_AIRBORNE,
         ):
             attachment.owner_marker_id = marker.id
             self._marker_store.add_attachment(attachment)
