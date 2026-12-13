@@ -64,6 +64,16 @@ class HopResult:
     carrier_dbm: float | None
     cn0_dbhz: float
     visible: bool
+    # The Complex-model inputs behind EIRP and G/T, for the Link Budget
+    # text (spec 3.5). power_dbm and
+    # tx_line_loss_db are None for a Simple transmitter; antenna_temp_k and
+    # noise_figure_db are None unless the receiver is Complex with noise
+    # mode "nf"; rx_line_loss_db is None for a Simple receiver.
+    power_dbm: float | None = None
+    tx_line_loss_db: float | None = None
+    antenna_temp_k: float | None = None
+    noise_figure_db: float | None = None
+    rx_line_loss_db: float | None = None
 
 
 @dataclass
@@ -73,7 +83,9 @@ class LinkResult:
     hops: source first; empty when there is no transmitter to show.
     The numbers are None when there are no hops. For a chain with
     regenerative relays ebno_db / required_ebno_db / margin_db are the
-    worst segment's and ber is the end-to-end BER."""
+    worst segment's and ber is the end-to-end BER; modulation and
+    coding_gain_db are that same worst segment's, so the figures shown
+    belong together. target_ber is the receiver's target BER."""
     status: str
     reason: str
     hops: list[HopResult] = field(default_factory=list)
@@ -88,6 +100,7 @@ class LinkResult:
     bandwidth_hz: float | None = None
     cn_db: float | None = None
     received_dbm: float | None = None
+    target_ber: float | None = None
 
 
 @dataclass
@@ -149,6 +162,10 @@ class _Evaluator:
         self.los_memo: dict = {}
         self.results: dict[int, LinkResult] = {}
         self.in_progress: set[int] = set()
+        # Results worked out while part of a relay loop was excluded; they
+        # hold only until the outermost receiver is finished (result_for).
+        self.provisional: dict[int, LinkResult] = {}
+        self.loop_hits = 0
         self.invalid_ids: set[int] = set()
 
     # -- geometry and gains ---------------------------------------------------
@@ -202,19 +219,22 @@ class _Evaluator:
         tx, rx = transmitter.transmitter, receiver.receiver
         frequency = tx.frequency_mhz
         _az, _el, range_km = target_az_el_range(tx_state, rx_state)
-        tx_gain = None
+        tx_gain = tx_power = tx_line_loss = None
         if tx.model == COMM_COMPLEX:
+            tx_power, tx_line_loss = tx.power_dbm, tx.line_loss_db
             tx_gain = self.antenna_gain_dbi(transmitter, tx_state, rx_state, frequency)
             eirp = tx.power_dbm - tx.line_loss_db + tx_gain
         else:
             eirp = tx.eirp_dbm
         fspl = free_space_path_loss_db(range_km, frequency)
         rip = eirp - fspl
-        rx_gain = tsys = carrier = None
+        rx_gain = tsys = carrier = antenna_temp = noise_figure = rx_line_loss = None
         if rx.model == COMM_COMPLEX:
             rx_gain = self.antenna_gain_dbi(receiver, rx_state, tx_state, frequency)
             carrier = rip + rx_gain - rx.line_loss_db
+            rx_line_loss = rx.line_loss_db
             if rx.noise_mode == NOISE_NF:
+                antenna_temp, noise_figure = rx.antenna_temp_k, rx.noise_figure_db
                 tsys = system_temperature_k(rx.antenna_temp_k, rx.line_loss_db, rx.noise_figure_db)
                 gt = g_over_t_dbk(rx_gain, tsys)
             else:
@@ -225,6 +245,8 @@ class _Evaluator:
         return HopResult(
             transmitter.id, tx_owner, receiver.id, rx_owner, range_km, frequency, eirp, tx_gain, fspl, rip,
             rx_gain, tsys, gt, carrier, cn0_dbhz(eirp, fspl, gt), self.visible(tx_owner, rx_owner),
+            tx_power, tx_line_loss, antenna_temp, noise_figure,
+            rx_line_loss,
         )
 
     # -- pairing --------------------------------------------------------------
@@ -237,12 +259,23 @@ class _Evaluator:
                 return attachment
         return None
 
+    def relay_input(self, transmitter: Attachment) -> Attachment | None:
+        """The Receiver on the relay transmitter's own owner that its
+        relay_of names, or None."""
+        return next(
+            (a for a in self.attachments_by_owner.get(transmitter.owner_marker_id, [])
+             if a.type is AttachmentType.RECEIVER and a.name == transmitter.transmitter.relay_of), None)
+
     def auto_transmitter(self, receiver: Attachment) -> Attachment | None:
         """Auto pairing (spec 2.8): among enabled comm transmitters on
         other placed owners whose band covers the receiver's centre
         frequency (automatic bandwidth) or overlaps its band (manual),
         the one whose hop gives the highest C/N0, visible hops first.
-        Ties keep the first in owner then attachment order."""
+        Ties keep the first in owner then attachment order. A relay
+        transmitter is a candidate only while it has something to send
+        (spec 2.9): its input receiver is evaluated here, and the relay is
+        skipped when that receiver is missing, Down (which includes a relay
+        loop), without hops, already MAX_HOPS long, or fed through this very receiver."""
         rx = receiver.receiver
         best, best_key = None, None
         for owner, attachments in self.attachments_by_owner.items():
@@ -260,6 +293,14 @@ class _Evaluator:
                                                rx.frequency_mhz, rx.bandwidth_mhz) > 0.0
                 if not in_band:
                     continue
+                if attachment.transmitter.relay_of is not None:
+                    relay_input = self.relay_input(attachment)
+                    if relay_input is None:
+                        continue
+                    upstream = self.result_for(relay_input)
+                    if (upstream.status == STATUS_DOWN or not upstream.hops or len(upstream.hops) >= MAX_HOPS
+                            or any(hop.receiver_id == receiver.id for hop in upstream.hops)):
+                        continue
                 candidate = self.hop(attachment, receiver)
                 key = (candidate.visible, candidate.cn0_dbhz)
                 if best_key is None or key > best_key:
@@ -270,6 +311,10 @@ class _Evaluator:
 
     def result_for(self, receiver: Attachment) -> LinkResult:
         """The receiver's LinkResult, computed once per tick (memoised).
+        The exception is a relay input evaluated while a loop excluded one
+        of its candidates: that partial answer goes to provisional, is
+        reused only until the outermost receiver finishes, and is then
+        worked out again, so results don't depend on evaluation order.
         A receiver met again while its own chain is being followed is a
         relay loop. If the maths for this receiver raises ValueError,
         OverflowError or ZeroDivisionError, the exception is caught here,
@@ -282,8 +327,13 @@ class _Evaluator:
         cycle detection is unaffected."""
         if receiver.id in self.results:
             return self.results[receiver.id]
+        if receiver.id in self.provisional:
+            self.loop_hits += 1
+            return self.provisional[receiver.id]
         if receiver.id in self.in_progress:
+            self.loop_hits += 1
             return LinkResult(STATUS_DOWN, REASON_RELAY_LOOP)
+        hits_before = self.loop_hits
         self.in_progress.add(receiver.id)
         try:
             try:
@@ -293,7 +343,12 @@ class _Evaluator:
                 self.invalid_ids.add(receiver.id)
         finally:
             self.in_progress.discard(receiver.id)
-        self.results[receiver.id] = result
+        if self.in_progress and self.loop_hits != hits_before:
+            self.provisional[receiver.id] = result
+        else:
+            self.results[receiver.id] = result
+        if not self.in_progress:
+            self.provisional.clear()
         return result
 
     def _compute(self, receiver: Attachment) -> LinkResult:
@@ -319,13 +374,11 @@ class _Evaluator:
         tx = transmitter.transmitter
         if tx.relay_of is None:
             return self._combine(receiver, [last_hop], [transmitter])
-        relay_input = next(
-            (a for a in self.attachments_by_owner.get(transmitter.owner_marker_id, [])
-             if a.type is AttachmentType.RECEIVER and a.name == tx.relay_of), None)
+        relay_input = self.relay_input(transmitter)
         if relay_input is None:
             return LinkResult(STATUS_DOWN, REASON_RELAY_MISSING, hops=[last_hop], source_id=transmitter.id)
         upstream = self.result_for(relay_input)
-        if upstream.reason == REASON_RELAY_LOOP:
+        if upstream.reason == REASON_RELAY_LOOP or any(h.receiver_id == receiver.id for h in upstream.hops):
             return LinkResult(STATUS_DOWN, REASON_RELAY_LOOP, hops=[last_hop], source_id=transmitter.id)
         if upstream.status == STATUS_DOWN or not upstream.hops:
             return LinkResult(STATUS_DOWN, REASON_RELAY_DOWN, hops=[last_hop], source_id=transmitter.id)
@@ -371,7 +424,7 @@ class _Evaluator:
             margin = ebno - required
             bers.append(ber(settings.modulation, ebno, settings.coding_gain_db))
             if worst is None or margin < worst[2]:
-                worst = (ebno, required, margin)
+                worst = (ebno, required, margin, settings.modulation, settings.coding_gain_db)
             last_cn0 = cn0
         last_settings = segments[-1][0].transmitter
         if rx.bandwidth_mode == BANDWIDTH_AUTO:
@@ -380,15 +433,15 @@ class _Evaluator:
             bandwidth_hz = rx.bandwidth_mhz * 1e6
         last_hop = hops[-1]
         received = last_hop.carrier_dbm if last_hop.carrier_dbm is not None else last_hop.rip_dbm
-        ebno, required, margin = worst
+        ebno, required, margin, worst_modulation, worst_coding_gain = worst
         if all(hop.visible for hop in hops):
             status, reason = link_status(margin, rx.marginal_below_db), ""
         else:
             status, reason = STATUS_DOWN, REASON_TERRAIN
         return LinkResult(
-            status, reason, hops, transmitters[0].id, last_settings.modulation, data_rate_bps,
-            last_settings.coding_gain_db, ebno, required, margin, combine_regenerative_ber(bers), bandwidth_hz,
-            cn_from_cn0_db(last_cn0, bandwidth_hz), received,
+            status, reason, hops, transmitters[0].id, worst_modulation, data_rate_bps,
+            worst_coding_gain, ebno, required, margin, combine_regenerative_ber(bers), bandwidth_hz,
+            cn_from_cn0_db(last_cn0, bandwidth_hz), received, rx.target_ber,
         )
 
 
@@ -430,8 +483,7 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
             elif settings.relay_of is None:
                 transmitters[attachment.id] = TX_TRANSMITTING
             else:
-                relay_input = next(
-                    (a for a in attachments if a.type is AttachmentType.RECEIVER and a.name == settings.relay_of), None)
+                relay_input = evaluator.relay_input(attachment)
                 upstream = evaluator.results.get(relay_input.id) if relay_input is not None else None
                 ok = upstream is not None and upstream.status != STATUS_DOWN
                 transmitters[attachment.id] = TX_RELAYING if ok else TX_NO_INPUT

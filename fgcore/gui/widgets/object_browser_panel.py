@@ -4,9 +4,10 @@ scenario at the root ("Scenario - <name>"), then the SUT (always shown,
 with a "Route" row below it that opens SUT Properties > Route), then the
 groups Aircraft (airborne emitters), Facilities (static emitters), Ships,
 Marine craft and Map points (waypoints, destinations, airports). Each
-platform's and the SUT's attached radars and sensors are child rows, in
-list order, showing the attachment's name with the radar, sensor or antenna icon (a
-radar linked to an antenna also names it, "Radar 1 → Main dish");
+platform's and the SUT's attachments (radars, sensors, antennas, transmitters
+and receivers) are child rows, in list order, showing the attachment's name
+with its type's icon (a radar, transmitter or receiver linked to an antenna
+also names it, "Radar 1 → Main dish");
 a switched-off one reads "<name> (off)" in the disabled text colour.
 Groups with nothing in them are hidden.
 
@@ -192,8 +193,11 @@ class ObjectBrowserPanel(QWidget):
         except positions. Equal structure means refresh only has to update
         the Position column."""
         def attachments_of(owner):
+            # The linked antenna of a radar, transmitter or receiver is part
+            # of its row text, so it is part of the structure too.
             return tuple((a.id, a.type, a.name, a.enabled,
-                         a.radar.antenna_link if a.radar is not None else None) for a in self._attachments_by_owner.get(owner, []))
+                          getattr(antenna_settings_holder(a), "antenna_link", None))
+                         for a in self._attachments_by_owner.get(owner, []))
 
         return (
             self._scenario_name,
@@ -232,7 +236,8 @@ class ObjectBrowserPanel(QWidget):
 
     def _add_attachment_rows(self, parent: QTreeWidgetItem, owner_object_id: int, owner_marker_id: int | None) -> None:
         """One child row per attachment of the owner (marker id, None =
-        SUT), with the radar, sensor or antenna icon. Text per
+        SUT), with the icon of its type (radar, sensor, antenna,
+        transmitter or receiver). Text per
         attachment_row_text; a switched-off one is in the palette's
         disabled text colour."""
         for attachment in self._attachments_by_owner.get(owner_marker_id, []):

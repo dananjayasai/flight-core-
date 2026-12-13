@@ -1296,8 +1296,11 @@ class EmittersPanel(QWidget):
         one, which the cell's tooltip says - then Eb/N0, BER, Margin and
         Link ("Up", "Marginal", "Down: <reason>"). A Transmitter: Link
         reads transmitting, relaying, no input or off. Cells without a
-        value read "--", every one of them before the first tick."""
-        texts = {col: "--" for col in (_COL_SIGNAL, *_LINK_COLUMNS)}
+        value read "--", every one of them before the first tick, and so do
+        the columns that don't apply to a comm row (Detection %, SUT RWR,
+        Emitter RWR, EOIR %, SUT detects, Gain to target, Painted)."""
+        texts = {col: "--" for col in (_COL_DETECTION, _COL_SIGNAL, _COL_SUT_RWR, _COL_EMITTER_RWR, _COL_EOIR,
+                                       _COL_SUT_DETECTS, _COL_GAIN, _COL_PAINTED, *_LINK_COLUMNS)}
         signal_tip = ""
         if link_tick is not None and attachment.type is AttachmentType.TRANSMITTER:
             texts[_COL_LINK] = link_tick.transmitters.get(attachment.id, "--")

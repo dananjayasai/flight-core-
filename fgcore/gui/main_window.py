@@ -129,7 +129,7 @@ from fgcore.attachments.model import (
     MODEL_SECTOR, ROLE_COMM, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
-from fgcore.comms.links import LinkTick, evaluate_links, owner_ref
+from fgcore.comms.links import LinkTick, evaluate_links, owner_key, owner_ref
 from fgcore.comms.report import link_budget_text
 from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
 from fgcore.antennas.scan import SweepTracker
@@ -1208,6 +1208,11 @@ class MainWindow(QMainWindow):
         # Open Link Budget windows by receiver attachment id (spec 3.5).
         self._link_budget_windows: dict[int, LinkBudgetWindow] = {}
         self._logged_invalid_link_ids: set[int] = set()
+        # Comm attachment problems (dangling references) already logged, as
+        # (attachment id, what) pairs, and whether the whole comm link
+        # evaluation raised and was logged; _clear_comm_links resets both.
+        self._logged_comm_problems: set[tuple[int, str]] = set()
+        self._comm_links_failed = False
         # Per (radar, target) memory of the last 1 Hz tick for per-sweep
         # evaluation of scanning antennas (fgcore.antennas.scan).
         self._sweep_tracker = SweepTracker()
@@ -4193,7 +4198,15 @@ class MainWindow(QMainWindow):
             self._sweep_tracker.prune_untouched()
             # Communication links (C3 spec 2.10), after radars and sensors,
             # over the same end states.
-            self._update_comm_links(sut, placed, elevation_grid, now_s)
+            # Any failure in the comm links is logged once and clears them;
+            # the rest of the tick (Coverage FoM, chains, timeline) goes on.
+            try:
+                self._update_comm_links(sut, placed, elevation_grid, now_s)
+            except Exception:
+                if not self._comm_links_failed:
+                    logger.exception("Comm link evaluation failed; links are cleared until it works again")
+                self._clear_comm_links()
+                self._comm_links_failed = True
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the four mechanisms
@@ -4291,7 +4304,11 @@ class MainWindow(QMainWindow):
         tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
         for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
             self._logged_invalid_link_ids.add(receiver_id)
-            logger.warning("Comm link skipped for receiver id %s: invalid values", receiver_id)
+            receiver = self._attachment_by_id(receiver_id)
+            logger.warning("Comm link skipped for receiver %s: invalid values",
+                           self._comm_attachment_label(receiver) if receiver is not None else f"id {receiver_id}")
+        self._log_dangling_comm_references()
+        self._comm_links_failed = False
         self._link_tick = tick
         self._map_panel.map_view.set_comm_links([
             CommLinkLine(owners[line.from_owner].lat, owners[line.from_owner].lon,
@@ -4300,6 +4317,46 @@ class MainWindow(QMainWindow):
         ])
         self.comm_links_updated.emit()
 
+    def _comm_attachment_label(self, attachment: Attachment) -> str:
+        """"<name> on <owner>" for a log line."""
+        return f"{attachment.name!r} on {self._owner_label(attachment.owner_marker_id)}"
+
+    def _log_dangling_comm_references(self) -> None:
+        """Logs, once each (until the next _clear_comm_links), every comm
+        reference that names something that no longer exists, with the
+        attachment's name and owner: a receiver's link_from (no such owner
+        or transmitter), a transmitter's relay_of (no such receiver on its
+        owner) and a transmitter's or receiver's antenna_link (no such
+        Antenna on its owner). The links themselves still evaluate and
+        show it (spec 1.4): "no transmitter", "relay input missing" or an
+        isotropic antenna."""
+        for owner, attachments in self._attachments_by_owner.items():
+            names = {(a.type, a.name) for a in attachments}
+            for attachment in attachments:
+                settings = attachment.transmitter or attachment.receiver
+                if settings is None or settings.role != ROLE_COMM:
+                    continue
+                problems = []
+                if settings.antenna_link is not None and (AttachmentType.ANTENNA, settings.antenna_link) not in names:
+                    problems.append(("antenna_link", f"antenna {settings.antenna_link!r}"))
+                if attachment.type is AttachmentType.TRANSMITTER:
+                    if settings.relay_of is not None and (AttachmentType.RECEIVER, settings.relay_of) not in names:
+                        problems.append(("relay_of", f"relay input {settings.relay_of!r}"))
+                elif settings.link_from is not None:
+                    try:
+                        source = self._attachments_by_owner.get(owner_key(settings.link_from["owner"]), [])
+                    except ValueError:
+                        source = []
+                    if not any(a.type is AttachmentType.TRANSMITTER and a.name == settings.link_from["name"]
+                               for a in source):
+                        problems.append(("link_from", f"transmitter {settings.link_from['name']!r} on "
+                                                      f"{settings.link_from['owner']}"))
+                for what, text in problems:
+                    if (attachment.id, what) not in self._logged_comm_problems:
+                        self._logged_comm_problems.add((attachment.id, what))
+                        logger.warning("Comm %s %s has a dangling %s: no %s", attachment.type.value,
+                                       self._comm_attachment_label(attachment), what, text)
+
     def _clear_comm_links(self) -> None:
         """Forgets the comm link results and map lines (on disconnect and
         Close/New, spec 2.10), so the results table, the map, Receiver
@@ -4307,6 +4364,8 @@ class MainWindow(QMainWindow):
         tick."""
         self._link_tick = None
         self._logged_invalid_link_ids.clear()
+        self._logged_comm_problems.clear()
+        self._comm_links_failed = False
         self._map_panel.map_view.set_comm_links([])
         self.comm_links_updated.emit()
 
@@ -4808,7 +4867,11 @@ class MainWindow(QMainWindow):
         missing = holder.antenna_link
         holder.antenna = self._embeddable_antenna(attachment, source_antenna)
         holder.antenna_link = None
-        what = f"a copy of antenna '{missing}'" if source_antenna is not None else "the default antenna"
+        # The note names what was really embedded: a copy of the source
+        # only when _embeddable_antenna kept it, else the default (a legacy
+        # sector source is replaced by the isotropic comm antenna).
+        copied = source_antenna is not None and holder.antenna == source_antenna
+        what = f"a copy of antenna '{missing}'" if copied else "the default antenna"
         return f"{self._owner_label(owner_marker_id)} has no antenna '{missing}', so '{attachment.name}' got {what}."
 
     def _attach_copy(
@@ -5045,8 +5108,7 @@ class MainWindow(QMainWindow):
             if attachment is None or attachment.type is not AttachmentType.RECEIVER:
                 return
             window = LinkBudgetWindow(
-                f"Link Budget - {attachment.name} on {self._owner_label(attachment.owner_marker_id)}",
-                lambda: self._link_budget_text(receiver_id), self,
+                lambda: self._link_budget_title(receiver_id), lambda: self._link_budget_text(receiver_id), self,
             )
             self._link_budget_windows[receiver_id] = window
             window.destroyed.connect(lambda _obj=None, rid=receiver_id: self._link_budget_windows.pop(rid, None))
@@ -5055,6 +5117,15 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def _link_budget_title(self, receiver_id: int) -> str:
+        """The Link Budget window's title, "Link Budget - <receiver> on
+        <owner>", built from the receiver's and owner's current names so
+        it follows renames."""
+        attachment = self._attachment_by_id(receiver_id)
+        if attachment is None:
+            return "Link Budget"
+        return f"Link Budget - {attachment.name} on {self._owner_label(attachment.owner_marker_id)}"
 
     def _link_budget_text(self, receiver_id: int) -> str:
         """The Link Budget window's text for one receiver: its latest

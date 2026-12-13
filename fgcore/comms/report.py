@@ -37,6 +37,10 @@ def _hop_lines(hop: HopResult, label_for) -> list[str]:
         _row("Range", f"{hop.range_km:.2f} km"),
         _row("Frequency", f"{hop.frequency_mhz:.3f} MHz"),
     ]
+    if hop.power_dbm is not None:
+        lines.append(_row("Transmit power", f"{hop.power_dbm:.2f} dBm"))
+    if hop.tx_line_loss_db is not None:
+        lines.append(_row("Transmit line loss", f"{hop.tx_line_loss_db:.2f} dB"))
     if hop.tx_gain_dbi is not None:
         lines.append(_row("Transmit antenna gain", f"{hop.tx_gain_dbi:.2f} dBi"))
     lines += [
@@ -48,6 +52,12 @@ def _hop_lines(hop: HopResult, label_for) -> list[str]:
         lines.append(_row("Receive antenna gain", f"{hop.rx_gain_dbi:.2f} dBi"))
     if hop.carrier_dbm is not None:
         lines.append(_row("Carrier power C", f"{hop.carrier_dbm:.2f} dBm"))
+    if hop.rx_line_loss_db is not None:
+        lines.append(_row("Receive line loss", f"{hop.rx_line_loss_db:.2f} dB"))
+    if hop.antenna_temp_k is not None:
+        lines.append(_row("Antenna temperature", f"{hop.antenna_temp_k:.1f} K"))
+    if hop.noise_figure_db is not None:
+        lines.append(_row("Noise figure", f"{hop.noise_figure_db:.2f} dB"))
     if hop.tsys_k is not None:
         lines.append(_row("System temperature", f"{hop.tsys_k:.1f} K"))
     lines += [
@@ -74,15 +84,21 @@ def link_budget_text(title: str, result: LinkResult | None, label_for) -> str:
         lines += ["", f"Hop {number} of {len(result.hops)}: {hop_lines[0]}", *hop_lines[1:]]
     if result.ebno_db is None:
         return "\n".join(lines)
+    # With several hops the modulation, coding gain, Eb/N0, required Eb/N0
+    # and margin are those of the worst segment of the chain (the stretch
+    # between regenerative relays with the least margin), so say so.
+    multi = len(result.hops) > 1
+    worst = " (worst segment)" if multi else ""
     lines += [
         "",
-        "End to end" if len(result.hops) > 1 else "Link",
-        _row("Modulation", result.modulation),
+        "End to end" if multi else "Link",
+        _row(f"Modulation{worst}", result.modulation),
         _row("Data rate", f"{result.data_rate_bps / 1000.0:g} kbit/s"),
-        _row("Eb/N0", f"{result.ebno_db:.2f} dB"),
-        _row("Coding gain", f"{result.coding_gain_db:.2f} dB"),
-        _row("Required Eb/N0", f"{result.required_ebno_db:.2f} dB"),
-        _row("Margin", f"{result.margin_db:.2f} dB"),
+        _row(f"Eb/N0{worst}", f"{result.ebno_db:.2f} dB"),
+        _row(f"Coding gain{worst}", f"{result.coding_gain_db:.2f} dB"),
+        _row(f"Required Eb/N0{worst}", f"{result.required_ebno_db:.2f} dB"),
+        _row("Target BER", format_ber(result.target_ber)),
+        _row(f"Margin{worst}", f"{result.margin_db:.2f} dB"),
         _row("BER", format_ber(result.ber)),
         _row("Bandwidth", f"{result.bandwidth_hz / 1e6:.4f} MHz"),
         _row("C/N", f"{result.cn_db:.2f} dB"),

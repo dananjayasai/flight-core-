@@ -2084,7 +2084,7 @@ and in a Link Budget window. Any platform can carry them, and so can the SUT.
 
 Three ways, all giving the same result:
 
-- **Insert > Object...** (Insert Object), pick **Transmitter** or **Receiver**
+- **Insert > Insert Object...**, pick **Transmitter** or **Receiver**
   under Attached Objects, choose the platform, then Insert Default, Define or
   paste as for radars.
 - In the **Object Browser**, right-click a platform and choose **Insert
@@ -2125,7 +2125,8 @@ improvement).
   transmitter on one platform. Renaming that transmitter keeps the link;
   deleting it makes the receiver read **Down: no transmitter**.
 - **Bandwidth:** Automatic uses the transmitter's own signal width; Manual lets
-  you type **Bandwidth (MHz)**. This only changes the C/N figure.
+  you type **Bandwidth (MHz)**. This changes the C/N figure, and it is also the
+  band that Auto tests for overlap with each transmitter.
 - **Target BER:** the bit error rate the link has to reach (for example 1e-6).
   It sets the Eb/N0 the link needs.
 - **Marginal below (dB):** margin under this value shows **Marginal**
@@ -2176,8 +2177,14 @@ end. A chain of more than 8 hops, or one that loops back on itself, reads
 
 **Double-click a Receiver row** in the table (or right-click > **Link
 Budget...**) to open that receiver's Link Budget window: the whole sum, hop by
-hop (range, EIRP, path loss, antenna gains, G/T, C/N0), then the end-to-end
-Eb/N0, margin, BER and status. It refreshes every second. **Copy** puts the
+hop (range, frequency, and for a Complex transmitter its power, line loss and
+antenna gain behind the EIRP; path loss; for a Complex receiver its antenna
+gain, line loss, antenna temperature, noise figure and system temperature
+behind the G/T; C/N0), then the end-to-end modulation, Eb/N0, the required
+Eb/N0 at the **Target BER**, margin, BER and status. For a relayed chain
+with regenerative hops, the modulation, Eb/N0, required Eb/N0 and margin shown
+are those of the worst segment and are labelled so. A Receiver's Performance
+page shows **Range at 0 dB margin** as "--" for a relayed chain. It refreshes every second. **Copy** puts the
 text on the clipboard. Each receiver has its own window; deleting the receiver
 or its platform closes it.
 

@@ -14,15 +14,17 @@ from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLay
 
 
 class LinkBudgetWindow(QWidget):
-    """title: the window title. text_fn() returns the budget text to
+    """title: the window title, or a function returning it (read again on
+    every refresh, so a title that names a receiver follows its renames).
+    text_fn() returns the budget text to
     show now; refresh() re-reads it (MainWindow connects its
     comm_links_updated and attachments_changed signals to refresh, a
     method of this widget, so Qt drops those connections when the
     window is deleted). Closing the window deletes it."""
 
-    def __init__(self, title: str, text_fn: Callable[[], str], parent=None):
+    def __init__(self, title: str | Callable[[], str], text_fn: Callable[[], str], parent=None):
         super().__init__(parent, Qt.Window)
-        self.setWindowTitle(title)
+        self._title = title if callable(title) else (lambda: title)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._text_fn = text_fn
         self._view = QPlainTextEdit()
@@ -42,8 +44,10 @@ class LinkBudgetWindow(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        """Shows text_fn()'s text. Unchanged text is not set again, so
-        the scroll position and any selection survive a tick."""
+        """Shows the current title and text_fn()'s text. Unchanged text is
+        not set again, so the scroll position and any selection survive a
+        tick."""
+        self.setWindowTitle(self._title())
         text = self._text_fn()
         if text != self._view.toPlainText():
             self._view.setPlainText(text)

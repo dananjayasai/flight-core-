@@ -58,7 +58,7 @@ Its callers are `fgcore/comms/links.py` (`_combine` calls `ber` and `required_eb
 - **What it does:** The bandwidth the signal occupies, used as the receiver's noise bandwidth when its bandwidth mode is automatic: MSK `1.5 × data rate`; non-coherent FSK `2 × data rate`; every other modulation `data rate / k × (1 + ROLLOFF)`, that is the symbol rate times 1.35.
 - **Why it's built this way:** Textbook occupied-bandwidth rules of thumb for a raised-cosine filtered PSK/QAM signal (Sklar ch. 1), for MSK's main lobe and for binary FSK with tone separation near the bit rate.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** **Known simplification, carries a `ponytail:` comment in the code:** these are rules of thumb, not a filter design. Only the C/N figure reads this; Eb/N0, BER and margin do not, because Eb/N0 divides C/N0 by the data rate alone. The same width also feeds the Auto-band test in `links.auto_transmitter` (see `comms_link_budget.md` §2.12). The check asserts QPSK at 1 Mbit/s gives 0.675 MHz (1e6/2 × 1.35), MSK 1.5 MHz and FSK 2 MHz.
+- **Observations:** **Known simplification, carries a `ponytail:` comment in the code:** these are rules of thumb, not a filter design. Only the C/N figure reads this; Eb/N0, BER and margin do not, because Eb/N0 divides C/N0 by the data rate alone. The same width also feeds the Auto-band test in `links.auto_transmitter` (see `comms_link_budget.md` §2.8). The check asserts QPSK at 1 Mbit/s gives 0.675 MHz (1e6/2 × 1.35), MSK 1.5 MHz and FSK 2 MHz.
 
 ## 3. Standards Conformance
 

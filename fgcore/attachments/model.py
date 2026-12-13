@@ -907,7 +907,12 @@ def validate_attachment_dict(data: object, prefix: str) -> list[str]:
     belongs is reported, not crashed on), then runs radar_field_errors/
     sensor_field_errors/antenna_field_errors on the built settings. A
     radar dict may carry an embedded "antenna" object, an "antenna_link"
-    name, or neither (C1 form with facing_deg/sector_width_deg)."""
+    name, or neither (C1 form with facing_deg/sector_width_deg). A
+    transmitter or receiver dict needs its "transmitter" / "receiver"
+    object; its JSON types are checked (_comm_dict_type_errors), then
+    transmitter_field_errors / receiver_field_errors run on the settings
+    built from it (_comm_from_dict, which ignores unknown keys and defaults
+    missing ones)."""
     if not isinstance(data, dict):
         return [f"{prefix} is not a JSON object"]
     errors: list[str] = []

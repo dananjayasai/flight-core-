@@ -17,6 +17,7 @@ signal for user edits.
 Field errors use field_errors.py (red border and a message under the
 field). Styling comes only from theme.qss."""
 
+import math
 from dataclasses import replace
 from typing import Callable
 
@@ -624,9 +625,18 @@ class ReceiverForm(_CommForm):
             self.frequency_spin.setValue(settings.frequency_mhz)
             select_data(self.bandwidth_mode_combo, settings.bandwidth_mode)
             self.bandwidth_spin.setValue(settings.bandwidth_mhz)
-            # The nearest listed target BER (a file may hold any value in range).
-            nearest = min(range(len(TARGET_BERS)), key=lambda i: abs(TARGET_BERS[i] - settings.target_ber))
-            self.target_ber_combo.setCurrentIndex(nearest)
+            # A stored target BER that is not one of the listed decades (a
+            # file may hold any value in range) is added as one extra
+            # "(custom)" item, so Apply writes back exactly what was loaded.
+            # Any custom item left from an earlier load is removed first.
+            while self.target_ber_combo.count() > len(TARGET_BERS):
+                self.target_ber_combo.removeItem(self.target_ber_combo.count() - 1)
+            if not any(math.isclose(value, settings.target_ber, rel_tol=1e-9) for value in TARGET_BERS):
+                self.target_ber_combo.addItem(f"{settings.target_ber:.1e} (custom)", settings.target_ber)
+                self.target_ber_combo.setCurrentIndex(self.target_ber_combo.count() - 1)
+            else:
+                nearest = min(range(len(TARGET_BERS)), key=lambda i: abs(TARGET_BERS[i] - settings.target_ber))
+                self.target_ber_combo.setCurrentIndex(nearest)
             self.marginal_spin.setValue(settings.marginal_below_db)
             self.antenna_editor.set_source(settings.antenna, settings.antenna_link)
             self._update_rows()
@@ -650,7 +660,8 @@ class ReceiverPerformancePanel(QWidget):
     latest link's when there is one, else what the settings give), the
     required Eb/N0 for the linked signal's modulation at the target BER,
     and the free-space range at 0 dB margin (R0 = R x 10^(margin/20) at
-    the current geometry). "--" where there is no current link."""
+    the current geometry; "--" for a relayed chain, where it does not
+    hold). "--" where there is no current link."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -706,6 +717,8 @@ class ReceiverPerformancePanel(QWidget):
             f"{result.required_ebno_db:.2f} dB ({result.modulation})" if have else "--")
         self._labels["margin"].setText(f"{result.margin_db:.2f} dB" if have else "--")
         self._labels["ber"].setText(format_ber(result.ber) if have else "--")
+        # R x 10^(margin/20) holds for one free-space hop only, so a relayed
+        # chain (several hops) shows "--".
+        single_hop = have and hop is not None and len(result.hops) == 1
         self._labels["range"].setText(
-            f"{range_at_zero_margin_km(hop.range_km, result.margin_db):.1f} km"
-            if have and hop is not None else "--")
+            f"{range_at_zero_margin_km(hop.range_km, result.margin_db):.1f} km" if single_hop else "--")
