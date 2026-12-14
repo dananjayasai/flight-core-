@@ -2144,7 +2144,7 @@ At the right-hand end of the Emitters table:
 - **Margin (dB)** - Eb/N0 minus the Eb/N0 the Target BER needs.
 - **Link** - **Up**, **Marginal**, **Down**, or **Down: <reason>** (off, no
   transmitter, terrain, relay input down, relay input missing, relay loop,
-  invalid values).
+  invalid values, jammed).
 
 Transmitters show their state in the Link column: **transmitting**, **relaying**,
 **no input** (a relay whose input is Down) or **off**. When the SUT carries a
@@ -2188,10 +2188,91 @@ page shows **Range at 0 dB margin** as "--" for a relayed chain. It refreshes ev
 text on the clipboard. Each receiver has its own window; deleting the receiver
 or its platform closes it.
 
+### Jamming
+
+A **Jammer** is a Transmitter that sends noise over a band instead of data.
+Radars and receivers whose band it covers hear that noise on top of their own,
+which lowers a radar's Detection % and a link's margin.
+
+- **Adding one:** Insert > **Jammer...**, the Object Browser's **Insert
+  Jammer**, or **Add Jammer** on a platform's Attachments page. Or set an
+  existing Transmitter's **Role** to **Jammer** on its Basic page. A jammer has
+  no Signal or Relay page.
+- **Insert Default:** a Simple barrage jammer, 70 dBm ERP, centred on 10,000
+  MHz and 4000 MHz wide (8-12 GHz, the band of the Fire-control and
+  Short-range acquisition radars).
+- **Technique:** **Barrage** spreads the power over a wide band, **Spot** puts
+  it into a narrow one. Picking one sets its default **Bandwidth** (4000 MHz or
+  10 MHz); you can then type any width. The narrower the band, the more of the
+  power lands in a victim inside it.
+- **Simple or Complex**, as for any transmitter: Simple uses the ERP in every
+  direction; Complex builds it from power, line loss and the antenna's gain
+  toward each victim.
+- A jammer on a platform only affects victims it has line of sight to, and
+  never radars or receivers on its own platform.
+
+**Radars.** Two more columns at the right-hand end of the Emitters table fill
+on a platform radar's row while a jammer is in its band:
+
+- **J/S (dB)** - jamming power over the SUT's echo in the radar's receiver
+  (positive = the jamming is stronger).
+- **Burn-through (km)** - the range from the radar at which the SUT's echo
+  would be strong enough again for a 50% Detection %. A jammer carried by the
+  SUT itself moves with it; any other jammer stays where it is.
+
+A radar that would detect the SUT without the jamming but doesn't with it
+gives the reason "jammed" in its tooltip. The SUT's own radars are jammed too
+(their effect shows in **SUT detects**).
+
+**Links.** A jammer in a receiver's band adds to its noise on every hop; so
+does any other transmitter on another platform whose signal falls in the band
+(**interference**). A link whose margin is negative only because of them reads
+**Down: jammed**. Its Link Budget window then shows **Jamming J/N**,
+**Interference I/N**, **C/(N0+J0+I0)** and **Jammed by** for each hop, and
+**Margin without J and I** and **C/(N+J+I)** end to end.
+
+**Map.** A thin dotted purple line joins each jammer to each platform it jams
+(jamming above the victim's own noise). **View > Show Comm Links** shows or
+hides these with the link lines.
+
+### ESM receivers
+
+An **ESM receiver** listens for every radar, jammer and transmitter in a
+frequency range and lists what it hears.
+
+- **Adding one:** insert a Receiver, then set its **Role** to **ESM** on the
+  Basic page. Its fields: **Sensitivity (dBm)** (the weakest signal it hears),
+  **Lowest** and **Highest frequency (MHz)**, and for a Simple receiver its
+  **Gain (dBi)** in every direction (Complex uses its Antenna page and line
+  loss). An ESM receiver has no Link or Performance page.
+- **Defaults** for a receiver switched to ESM: -65 dBm, 500-18,000 MHz, 0 dBi.
+- **What it hears:** an emitter on another platform with line of sight, whose
+  band overlaps the ESM's range, arriving at or above the sensitivity
+  (transmitted power and antenna gain toward the ESM, less the free-space
+  loss). A scanning radar is heard at the higher of its current beam and its
+  last sweep across the ESM. A relay transmitter counts only while it is
+  relaying.
+- **In the table:** the ESM row's Link column reads **hears N**; hover over it
+  for the list, loudest first, as "Platform / Name (power dBm)".
+  Double-clicking an ESM row opens its Properties.
+- **It replaces the RWR:** a platform, or the SUT, with at least one enabled
+  ESM receiver takes its RWR from them (any one hearing a radar = heard).
+  **SUT RWR**, **Emitter RWR**, the RWR scope and the RWR blips on the map all
+  follow the ESM instead of the old intercept ranges. Without an ESM receiver
+  nothing changes.
+- **Expect long ranges.** A default ESM hears the radar presets' main beams
+  far beyond the old intercept ranges, usually out to the radio horizon (for
+  example a Long-range search radar at 650 km arrives at about -26 dBm). That
+  is what the physics gives: a radar's own signal is far stronger at a
+  listener than the faint echo it receives back.
+
 ### Limits
 
 - **Free space only:** no rain, atmosphere, polarisation or multipath are
   modelled.
+- Jamming is **noise jamming** only (no deception), and radar pulses are not
+  counted as interference to comm receivers. A radar's system losses are not
+  applied to the jamming it receives.
 - Links are worked out **only while FlightGear is connected** (the SUT must be
   sending its position). Before that, the new columns read "--".
 - A sector antenna linked to a comm radio counts as 0 dBi.

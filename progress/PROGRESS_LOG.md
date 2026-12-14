@@ -7,6 +7,30 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-14 (session 115) - Jamming, interference and ESM receivers (sub-project C3b of 5)
+
+Branch `feature/jamming-c3b` (plan `docs/superpowers/plans/2026-12-14-jamming-esm-c3b.md`, spec `docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-design.md` section 4 and the C3b parts of sections 6 and 7), built task by task with a review after each. **Not yet merged. The live checklist (`docs/superpowers/plans/2026-12-14-jamming-c3b-live-checklist.md`) has not been run yet.** A Transmitter can now be a noise jammer and a Receiver an ESM receiver.
+
+1. **Jamming maths:** new `fgcore/comms/jamming.py` (J in a victim's band, S/(N+J), J/S, burn-through by bisection), checked in `tests/check_comms_physics.py` against the spec 4.1 example and the closed-form burn-through.
+2. **Model:** roles `jammer` and `esm`, technique and jamming bandwidth, ESM sensitivity, frequency range and gain, `default_jammer`; scenario version 4 unchanged (the new fields have defaults).
+3. **Radars under jamming:** `radar_detects`/`radar_result` take jammer sources; J/S, burn-through and `jammed_by` on the readout; reason "jammed"; `rwr_rel_db` and `radar_eirp_toward_dbm` for ESM.
+4. **Comm jamming and interference:** J0 and I0 per hop in `links.py`, "Down: jammed", margin without J and I, jam lines, jammer sources.
+5. **ESM:** new `fgcore/comms/esm.py` (what each ESM receiver hears).
+6. **Tick:** links and ESM evaluated before radars over one memoised line-of-sight callback; ESM replaces an owner's RWR; dotted purple jam lines on the map.
+7. **Results table:** J/S (dB) and Burn-through (km) columns appended; jammer rows "jamming"; ESM rows "hears N" with the list as tooltip.
+8. **Forms:** Role on the Transmitter and Receiver Basic pages, technique/bandwidth and ESM fields, pages hidden by role.
+9. **Insert:** Jammer in Insert Object, the Insert menu, the Object Browser and the Attachments page.
+10. **Link Budget:** J/N, I/N, C/(N0+J0+I0), "Jammed by", margin without J and I, C/(N+J+I).
+11. **Docs and regression** (this entry): HOW_TO_USE sections "Jamming" and "ESM receivers", walkthrough `comms_jamming.md` (added to INDEX), live checklist, full regression.
+
+**Rulings in force:** ESM receivers are made by switching a Receiver's role (only Add Jammer is a menu entry); an owner's RWR from its ESM counts radars only (jammers and transmitters an ESM hears show in its `hears N` list); J/S and burn-through appear on platform radar rows only (the SUT's radars have no rows); emitters on an ESM's own owner are not heard; a relay counts as interference or as an ESM emitter only while it is sending.
+
+**Two behaviours changed in review versus the plan:** a manual-bandwidth receiver takes its J/I band centre (and the frequency for the J/I free-space loss and G/T) from its own `frequency_mhz`, an automatic-bandwidth one from the linked transmitter; and "Down: jammed" follows spec 4.5 exactly (margin without J and I at least 0, with them below 0), so a link lost to interference alone also reads "Down: jammed".
+
+**Test-side updates:** `verify_comm_model_c3t2.py` (role "decoy" instead of the now-valid "jammer"/"esm"), `verify_comm_results_c3t6.py` (two more columns at the end) and `verify_comm_insert_c3t9.py` (ATTACHED_TYPES rows carry a role; Jammer added), in their scratchpad copies only. `verify_insert_object_t15.py` already failed on master before C3b (it still expects C2's 3 attached types) and is left out of the regression list. No regression otherwise: `REGRESSION_OK` against the pre-change baseline (existing Detection %, Signal, RWR and EOIR numbers are unchanged with no jammer or ESM).
+
+---
+
 ## 2026-12-12 (session 114) - Communication links: Transmitters and Receivers (sub-project C3a of 5)
 
 Branch `feature/comm-links-c3a`, commits `ff9e3a5c..HEAD` (plan `docs/superpowers/plans/2026-12-12-comm-links-c3a.md`, spec `docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-design.md` sections 1-3, 6, 7), built task by task with a review after each. **Not yet merged. A final-review fix wave then corrected the Link Budget figures of mixed regenerative chains and added the EIRP/G/T inputs, made Auto skip dead relays, isolated comm-link failures from the rest of the tick and logged dangling references, and added `tests/check_comms_links.py`. The live checklist (`docs/superpowers/plans/2026-12-12-comm-links-c3a-live-checklist.md`) has not been run yet.** Any platform, and the SUT, can now carry a Transmitter and a Receiver; FlightCore works out the link between them.
