@@ -3464,7 +3464,7 @@ class MainWindow(QMainWindow):
             self.open_sut_properties()
             return
         if object_id == SUT_ROUTE_OBJECT_ID:
-            self.open_sut_properties(page=("Route",))
+            self.open_sut_properties(page=("Basic", "Route"))
             return
         if object_id < 1:
             return
@@ -7552,8 +7552,9 @@ class MainWindow(QMainWindow):
     def _on_platform_library_requested(self) -> None:
         """Tools > Platform Library, the emitter 3D Model page's button and
         the emitter setup controls' Platform Library button: the Scenario
-        Properties window at its Platform Library page."""
-        self.open_scenario_properties(page=("Platform Library",))
+        Properties window at its 3D Graphics > Models page (the Platform
+        Library)."""
+        self.open_scenario_properties(page=("3D Graphics", "Models"))
 
     def _apply_platform_profiles(self, profiles: list) -> None:
         """Platform Library page Apply: saves every profile. Profiles are
@@ -7579,6 +7580,12 @@ class MainWindow(QMainWindow):
             self._platform_profile_store.list_profiles(), self._apply_platform_profiles,
             self._environment_panel, [self._flightgear_launcher_panel, self._emitters_panel.setup_widget()],
             self._hosted_widget_holder, self,
+            terrain=(self._get_elevation_grid, self._reload_terrain, self._on_import_dted_requested,
+                     self._on_download_scenery_requested),
+            map_toggles=self._map_panel.display_toggles() + [
+                ("Sensor coverage (radar sectors and sensor fields of view)", self._show_coverage_action),
+                ("Comm links", self._show_comm_links_action),
+            ],
         ), page)
 
     def open_sut_properties(self, page: tuple[str, ...] | None = None) -> None:

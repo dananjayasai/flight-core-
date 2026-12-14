@@ -483,6 +483,17 @@ class MapPanel(QWidget):
 
     # -- state sync (called by MainWindow after any add/remove) ------------------
 
+    def display_toggles(self) -> list[tuple[str, QCheckBox]]:
+        """The map's Show checkboxes with plain labels, for Scenario
+        Properties > 2D Graphics > Global Attributes, which mirrors them."""
+        return [
+            ("SUT aircraft and trail", self._show_aircraft_check),
+            ("Emitter trails", self._show_emitter_trails_check),
+            ("Points on map (waypoints, destinations, airports)", self._show_markers_check),
+            ("Planned patterns", self._show_patterns_check),
+            ("Replay", self._show_replay_check),
+        ]
+
     def set_markers(self, markers: list[MapMarker]) -> None:
         self.map_view.set_markers(markers)
 

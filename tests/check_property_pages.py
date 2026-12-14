@@ -286,4 +286,100 @@ assert len(reloaded) == 1 and reloaded[0].description == "Battery notes", "a des
 main._set_scenario_modified(False)
 main.close()
 
+
+# -- 5. Scenario and SUT trees, Terrain and Global Attributes (spec 4.1, 4.2) -
+
+from types import SimpleNamespace  # noqa: E402
+
+from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtWidgets import QCheckBox, QPushButton  # noqa: E402
+
+from fgcore.gui.widgets.scenario_property_pages import GlobalAttributesPage, TerrainSourcesPage  # noqa: E402
+
+
+def _tile(name, lat, lon, step):
+    return SimpleNamespace(path=Path("dted") / name, origin_lat=lat, origin_lon=lon, max_lat=lat + 1,
+                           max_lon=lon + 1, lat_step=step, lon_step=step, spacing_deg=step)
+
+
+libraries = [SimpleNamespace(tiles=[_tile("n12.dt2", 12.0, 77.0, 1 / 3600), _tile("n13.dt1", 13.0, 77.0, 3 / 3600)],
+                             skipped=[(Path("bad.dt2"), "not a DTED file")])]
+calls = []
+terrain_page = TerrainSourcesPage(lambda: libraries[0], lambda: calls.append("reload"),
+                                  lambda: calls.append("import"), lambda: calls.append("download"))
+assert terrain_page.table.rowCount() == 2
+assert [terrain_page.table.item(0, c).text() for c in range(7)] == [
+    "n12.dt2", "Level 2", "12.0000", "77.0000", "13.0000", "78.0000", '1"']
+assert terrain_page.table.item(1, 1).text() == "Level 1" and terrain_page.table.item(1, 6).text() == '3"'
+assert "2 DTED tile(s)" in terrain_page.summary.text()
+assert "bad.dt2: not a DTED file" in terrain_page.skipped.text()
+libraries[0] = None
+for button_text, call in (("Reload", "reload"), ("Import DTED...", "import"), ("Download Region Scenery...", "download")):
+    next(b for b in terrain_page.findChildren(QPushButton) if b.text() == button_text).click()
+    assert calls[-1] == call
+assert calls == ["reload", "import", "download"]
+assert terrain_page.table.rowCount() == 0 and "No DTED tiles" in terrain_page.summary.text(), "refilled"
+
+map_box = QCheckBox("map")
+map_box.setChecked(True)
+view_action = QAction("view")
+view_action.setCheckable(True)
+attributes = GlobalAttributesPage([("Trails", map_box), ("Coverage", view_action)])
+assert attributes.boxes["Trails"].isChecked() and not attributes.boxes["Coverage"].isChecked()
+attributes.boxes["Trails"].setChecked(False)
+assert not map_box.isChecked(), "the page drives the map control"
+view_action.setChecked(True)
+assert attributes.boxes["Coverage"].isChecked(), "the menu action drives the page"
+attributes.deleteLater()
+app.processEvents()
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+map_box.setChecked(True)
+view_action.setChecked(False)  # no crash once the page is gone
+
+main = mw.MainWindow(db_path=str(Path(temp_dir.name) / "main2.sqlite3"))
+from fgcore.mapping.scenario_info import ScenarioInfo  # noqa: E402
+
+main._scenario_info = ScenarioInfo(name="Run 1", folder=temp_dir.name)
+main.open_scenario_properties()
+scenario_window = main._properties_windows.window("scenario")
+assert scenario_window.page_paths() == [
+    ("Basic", "Time"), ("Basic", "Terrain"), ("Basic", "Description"), ("2D Graphics", "Global Attributes"),
+    ("3D Graphics", "Models"), ("Environment",), ("FlightGear",)]
+main._on_platform_library_requested()
+assert scenario_window.current_page_path() == ("3D Graphics", "Models")
+main.open_scenario_properties(page=("FlightGear",))
+assert scenario_window.current_page_path() == ("FlightGear",)
+
+attributes = scenario_window._pages[3]._scroll.widget()
+assert len(attributes.boxes) == 7
+trail_box = attributes.boxes["SUT aircraft and trail"]
+trail_box.setChecked(False)
+assert not main._map_panel.map_view._show_aircraft_trail, "the page switches the map layer"
+main._show_coverage_action.setChecked(False)
+assert not attributes.boxes["Sensor coverage (radar sectors and sensor fields of view)"].isChecked()
+main._show_coverage_action.setChecked(True)
+
+basic_form = scenario_window._pages[0].binding._form
+basic_form.name_edit.setText("")
+scenario_window.select_page(("FlightGear",))
+assert not scenario_window.apply()
+assert scenario_window.current_page_path() == ("Basic", "Description"), "a name error opens Description"
+basic_form.name_edit.setText("Run 2")
+basic_form.stop_edit.setDateTime(basic_form.start_edit.dateTime())
+assert not scenario_window.apply()
+assert scenario_window.current_page_path() == ("Basic", "Time"), "a stop-time error opens Time"
+scenario_window.reject()
+app.processEvents()
+
+main.open_sut_properties()
+sut_window = main._properties_windows.window("sut")
+assert sut_window.page_paths() == [("Basic", "Start Position"), ("Basic", "Route"), ("Signature",), ("Attachments",)]
+main._on_object_properties_requested(mw.SUT_ROUTE_OBJECT_ID)
+assert sut_window.current_page_path() == ("Basic", "Route")
+sut_window.reject()
+main._set_scenario_modified(False)
+main.close()
+
 print("PROPERTY_PAGES_OK")

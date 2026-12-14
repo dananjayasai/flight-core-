@@ -96,8 +96,14 @@ def _with_error(field: QWidget, error_label: QLabel) -> QWidget:
 
 class ScenarioBasicForm(QWidget):
     """Name, description, folder and UTC start/stop. show_folder=False
-    hides the folder row (the Properties window's Basic page: an open
-    scenario's folder is its file's folder, changed only by Save As)."""
+    hides the folder row (the Properties window: an open scenario's
+    folder is its file's folder, changed only by Save As).
+
+    The fields sit in two groups, stacked in this widget: group("description")
+    (name, description, folder) and group("time") (start, stop). The
+    Scenario Properties window puts each group on its own page (Basic >
+    Description, Basic > Time); the New Scenario wizard shows the form
+    whole."""
 
     changed = Signal()
 
@@ -123,7 +129,8 @@ class ScenarioBasicForm(QWidget):
         folder_layout.addWidget(self.folder_edit, stretch=1)
         folder_layout.addWidget(browse_button)
 
-        form = QFormLayout(self)
+        self._groups = {name: QWidget() for name in ("description", "time")}
+        form = QFormLayout(self._groups["description"])
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(8)
         form.addRow("Name:", _with_error(self.name_edit, self._error_labels["name"]))
@@ -136,14 +143,27 @@ class ScenarioBasicForm(QWidget):
             # as __init__ returns and set_values would hit a deleted widget.
             folder_row.setParent(self)
             folder_row.hide()
+        form = QFormLayout(self._groups["time"])
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(8)
         form.addRow("Start (UTC):", self.start_edit)
         form.addRow("Stop (UTC):", _with_error(self.stop_edit, self._error_labels["stop_utc"]))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self._groups["description"])
+        layout.addWidget(self._groups["time"])
 
         self.name_edit.textChanged.connect(self.changed)
         self.description_edit.textChanged.connect(self.changed)
         self.folder_edit.textChanged.connect(self.changed)
         self.start_edit.dateTimeChanged.connect(self.changed)
         self.stop_edit.dateTimeChanged.connect(self.changed)
+
+    def group(self, name: str) -> QWidget:
+        """The "description" or "time" group widget (see the class
+        docstring). Adding it to another layout moves it out of this form."""
+        return self._groups[name]
 
     def _on_browse_folder(self) -> None:
         """Lets the user pick the scenario folder in a directory chooser."""

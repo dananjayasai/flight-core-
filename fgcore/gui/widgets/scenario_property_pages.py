@@ -1,11 +1,18 @@
 """Scenario and SUT Properties windows (docs/superpowers/specs/2026-12-06-
 stk-style-workspace-design.md, section 4).
 
-Scenario: Basic (ScenarioBasicForm without the folder row), Environment
-(the Fuel & Weather panel, live), Platform Library (PlatformLibraryForm),
-FlightGear (the FlightGear launcher panel and the emitter setup controls,
-live). SUT: Basic (StartPositionForm: aircraft and start position),
-Signature (SutSignatureForm, live), Route (the Route Manager, live).
+Both trees follow STK's groups (sub-project D, docs/superpowers/specs/
+2026-12-14-stk-property-pages-d-design.md section 2).
+
+Scenario: Basic > Time and Basic > Description (the two groups of one
+ScenarioBasicForm without the folder row, one binding), Basic > Terrain
+(TerrainSourcesPage: the DTED tiles line of sight uses), 2D Graphics >
+Global Attributes (GlobalAttributesPage: the map display switches,
+live), 3D Graphics > Models (PlatformLibraryForm), Environment (the Fuel &
+Weather panel, live), FlightGear (the FlightGear launcher panel and the
+emitter setup controls, live). SUT: Basic > Start Position
+(StartPositionForm: aircraft and start position), Basic > Route (the
+Route Manager, live), Signature (SutSignatureForm, live), Attachments.
 
 Live pages host panels MainWindow owns (HostedWidgetPage) whose changes
 already take effect immediately; they have nothing to Apply. The two Basic
@@ -16,13 +23,17 @@ plan). A changed start position or start time is used the next time the
 scenario starts or is reset to its start; it doesn't move the aircraft
 now."""
 
+from pathlib import Path
 from typing import Callable
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import (
+    QCheckBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
+from fgcore.los.dted import DEFAULT_DTED_FOLDER, level_name
 from fgcore.mapping.scenario_info import ScenarioInfo, validate_scenario_info
 from fgcore.platform_models.platform_profiles import PlatformProfile
 
@@ -30,6 +41,8 @@ GetInfo = Callable[[], ScenarioInfo]
 ApplyInfo = Callable[[ScenarioInfo], None]
 
 _BASIC_ERROR_KEYS = ("name", "stop_utc")
+# The page each Basic error is shown on (EditBinding.error_page).
+_BASIC_ERROR_PAGES = {"name": ("Basic", "Description"), "stop_utc": ("Basic", "Time")}
 _START_ERROR_KEYS = ("airport", "start_point", "altitude_ft", "speed_kt", "heading_deg")
 _LIVE_NOTE = "Changes on this page take effect immediately."
 
@@ -38,10 +51,13 @@ class _InfoFormBinding(EditBinding):
     """Applies one of the two scenario forms (both have set_values,
     apply_to, show_errors and changed) to the current ScenarioInfo."""
 
-    def __init__(self, form, error_keys: tuple[str, ...], get_info: GetInfo, on_apply: ApplyInfo, parent=None):
+    def __init__(self, form, error_keys: tuple[str, ...], get_info: GetInfo, on_apply: ApplyInfo, parent=None,
+                 error_pages: dict[str, tuple[str, ...]] | None = None):
         super().__init__(parent)
         self._form = form
         self._error_keys = error_keys
+        # error key -> the page that field is on, when the form spans pages.
+        self._error_pages = error_pages or {}
         self._get_info = get_info
         self._on_apply = on_apply
         # True once Apply has shown errors: from then on every edit
@@ -61,6 +77,14 @@ class _InfoFormBinding(EditBinding):
     def validation_errors(self) -> dict[str, str]:
         errors = validate_scenario_info(self._form.apply_to(self._get_info()))
         return {key: message for key, message in errors.items() if key in self._error_keys}
+
+    def error_page(self, errors: dict[str, str]) -> tuple[str, ...] | None:
+        """The page of the first error (in error_keys order) whose field
+        is on a known page, else None (the binding's first page)."""
+        for key in self._error_keys:
+            if key in errors and key in self._error_pages:
+                return self._error_pages[key]
+        return None
 
     def show_errors(self, errors: dict[str, str]) -> None:
         if errors:
@@ -118,26 +142,145 @@ class _PlatformLibraryBinding(EditBinding):
         self.set_dirty(False)
 
 
+class TerrainSourcesPage(QWidget):
+    """Scenario > Basic > Terrain (spec 4.1): one table row per DTED tile
+    the line-of-sight terrain library uses (File, Level, SW/NE corner,
+    post spacing in arc-seconds), the files it skipped with their reason,
+    a summary line, and Import DTED... / Download Region Scenery... /
+    Reload buttons. get_library() returns the library (None if it can't
+    be loaded); reload() makes MainWindow re-scan the folder; on_import
+    and on_download are MainWindow's Tools > Terrain handlers. The table
+    refills after Reload and Import."""
+
+    COLUMNS = ("File", "Level", "SW Latitude", "SW Longitude", "NE Latitude", "NE Longitude", "Spacing")
+
+    def __init__(self, get_library: Callable[[], object], reload: Callable[[], None],
+                 on_import: Callable[[], None], on_download: Callable[[], None], parent=None):
+        super().__init__(parent)
+        self._get_library = get_library
+        self._reload = reload
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(220)
+        self.skipped = QLabel()
+        self.skipped.setWordWrap(True)
+        import_button = QPushButton("Import DTED...")
+        import_button.clicked.connect(lambda: (on_import(), self.refill()))
+        download_button = QPushButton("Download Region Scenery...")
+        download_button.clicked.connect(on_download)
+        reload_button = QPushButton("Reload")
+        reload_button.setToolTip("Re-scan the terrain folder for DTED files")
+        reload_button.clicked.connect(lambda: (self._reload(), self.refill()))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        for button in (import_button, download_button, reload_button):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self.summary)
+        layout.addWidget(self.table, stretch=1)
+        layout.addWidget(self.skipped)
+        layout.addLayout(buttons)
+        self.refill()
+
+    def refill(self) -> None:
+        library = self._get_library()
+        tiles = library.tiles if library is not None else []
+        skipped = library.skipped if library is not None else []
+        self.table.setRowCount(len(tiles))
+        for row, tile in enumerate(tiles):
+            cells = (
+                tile.path.name, level_name(tile), f"{tile.origin_lat:.4f}", f"{tile.origin_lon:.4f}",
+                f"{tile.max_lat:.4f}", f"{tile.max_lon:.4f}", f'{tile.spacing_deg * 3600:g}"',
+            )
+            for column, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setToolTip(str(tile.path))
+                self.table.setItem(row, column, item)
+        self.table.resizeColumnsToContents()
+        if tiles:
+            self.summary.setText(
+                f"Line of sight, detection, RWR and coverage use {len(tiles)} DTED tile(s) from {DEFAULT_DTED_FOLDER}. "
+                "Outside them, the bundled Delhi patch is used, otherwise sea level."
+            )
+        else:
+            self.summary.setText(
+                f"No DTED tiles found in {DEFAULT_DTED_FOLDER}: line of sight treats the ground as sea level "
+                "everywhere except the bundled Delhi patch. Use Import DTED... to add tiles."
+            )
+        self.skipped.setText(
+            "Skipped:\n" + "\n".join(f"{Path(path).name}: {reason}" for path, reason in skipped) if skipped else ""
+        )
+        self.skipped.setVisible(bool(skipped))
+
+
+class GlobalAttributesPage(QWidget):
+    """Scenario > 2D Graphics > Global Attributes (spec 4.2): one checkbox
+    per map display switch, mirrored both ways with the control that
+    already owns it (a map panel QCheckBox or a View menu QAction; both
+    have isChecked, setChecked and toggled). toggles is [(label,
+    control), ...]. The page's connections from each control end with
+    the page, because the receiving checkbox is deleted with it."""
+
+    def __init__(self, toggles: list[tuple[str, object]], parent=None):
+        super().__init__(parent)
+        self.boxes: dict[str, QCheckBox] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("Show on the 2D map:"))
+        for label, control in toggles:
+            box = QCheckBox(label)
+            box.setChecked(control.isChecked())
+            box.toggled.connect(control.setChecked)
+            control.toggled.connect(box.setChecked)
+            self.boxes[label] = box
+            layout.addWidget(box)
+        layout.addStretch(1)
+
+
 def build_scenario_properties_window(
     get_info: GetInfo, on_apply_info: ApplyInfo, profiles: list[PlatformProfile],
     on_apply_profiles: Callable[[list[PlatformProfile]], None], environment_widget: QWidget,
     flightgear_widgets: list[QWidget], holder: QWidget, parent=None,
+    terrain: tuple[Callable[[], object], Callable[[], None], Callable[[], None], Callable[[], None]] | None = None,
+    map_toggles: list[tuple[str, object]] = (),
 ) -> PropertiesWindow:
+    """terrain is (get_library, reload, on_import, on_download) for the
+    Terrain page (TerrainSourcesPage); None shows an empty table.
+    map_toggles is the Global Attributes page's [(label, control), ...]."""
     basic_form = ScenarioBasicForm(show_folder=False)
-    basic = _InfoFormBinding(basic_form, _BASIC_ERROR_KEYS, get_info, on_apply_info)
+    basic = _InfoFormBinding(basic_form, _BASIC_ERROR_KEYS, get_info, on_apply_info,
+                             error_pages=_BASIC_ERROR_PAGES)
     library_form = PlatformLibraryForm(profiles)
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
+    if terrain is None:
+        terrain = (lambda: None, lambda: None, lambda: None, lambda: None)
 
     def title() -> str:
         return f"{get_info().name} - Scenario Properties"
 
     window = PropertiesWindow(title(), [
-        PropertyPage(("Basic",), basic_form, basic),
+        PropertyPage(("Basic", "Time"), basic_form.group("time"), basic,
+                     note="A changed start time is used when the scenario starts or is reset to its start."),
+        PropertyPage(("Basic", "Terrain"), TerrainSourcesPage(*terrain),
+                     note="The terrain line of sight, detection, RWR and coverage use."),
+        PropertyPage(("Basic", "Description"), basic_form.group("description"), basic),
+        PropertyPage(("2D Graphics", "Global Attributes"), GlobalAttributesPage(list(map_toggles)), note=_LIVE_NOTE),
+        PropertyPage(("3D Graphics", "Models"), library_form, library),
         HostedWidgetPage(("Environment",), [environment_widget], holder, note=_LIVE_NOTE),
-        PropertyPage(("Platform Library",), library_form, library),
         HostedWidgetPage(("FlightGear",), flightgear_widgets, holder, note=_LIVE_NOTE),
     ], parent, title_for=title)
     basic.setParent(window)
+    basic_form.setParent(window)
+    basic_form.hide()
     library.setParent(window)
     return window
 
@@ -151,13 +294,13 @@ def build_sut_properties_window(
     start = _InfoFormBinding(start_form, _START_ERROR_KEYS, get_info, on_apply_info)
     window = PropertiesWindow("SUT Properties", [
         PropertyPage(
-            ("Basic",), start_form, start,
+            ("Basic", "Start Position"), start_form, start,
             note="The start position is used when the scenario starts or is reset to its start.",
         ),
+        HostedWidgetPage(("Basic", "Route"), [route_widget], holder, note=_LIVE_NOTE),
         HostedWidgetPage(("Signature",), [signature_widget], holder, note=_LIVE_NOTE),
         PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on the SUT. "
                      "Add and Remove take effect at once; each one has its own Properties window."),
-        HostedWidgetPage(("Route",), [route_widget], holder, note=_LIVE_NOTE),
     ], parent)
     start.setParent(window)
     return window
