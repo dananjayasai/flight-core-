@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
-from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.attachments.model import ROLE_ESM, Attachment, AttachmentType
 from fgcore.comms.report import format_ber, status_text
 from fgcore.los.attachment_detection import REASON_NOT_PAINTED
 from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
@@ -145,6 +145,11 @@ _TABLE_COLUMNS = (
     "BER",
     "Margin (dB)",
     "Link",
+    # C3b jamming (spec section 4.7), filled on a platform radar's own
+    # child row while a jammer is in its band; "--" otherwise. Appended at
+    # the end for the same fixed-index reason as "Turn Radius (ft)".
+    "J/S (dB)",
+    "Burn-through (km)",
 )
 # Plain-English tooltips for _TABLE_COLUMNS headers that aren't
 # self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
@@ -195,8 +200,15 @@ _TABLE_COLUMN_TOOLTIPS = {
     "BER": "A Receiver's bit error rate for its link, from the modulation, the Eb/N0 and any coding gain.",
     "Margin (dB)": "How far a Receiver's Eb/N0 is above the Eb/N0 its target BER needs. Below the receiver's "
     "\"Marginal below\" value the link reads Marginal; below 0 it is Down.",
-    "Link": "A Receiver: Up, Marginal, or Down with the reason. A Transmitter: transmitting, relaying, no input "
-    "(a relay whose input is down) or off.",
+    "Link": "A Receiver: Up, Marginal, or Down with the reason (\"Down: jammed\" when jamming or interference "
+    "takes away a margin it would otherwise have). A Transmitter: transmitting, relaying, no input (a relay whose "
+    "input is down) or off; a jammer: jamming or off. An ESM receiver: how many emitters it hears (hover for the "
+    "list).",
+    "J/S (dB)": "A radar's jamming-to-signal ratio: the jamming power in its band over the SUT's echo. \"--\" when "
+    "no jammer is in its band.",
+    "Burn-through (km)": "The range from this radar at which the SUT's echo would be strong enough again for a 50% "
+    "Detection % under the current jamming. A jammer on the SUT itself moves with it; any other jammer stays "
+    "where it is. \"--\" when no jammer is in its band.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
@@ -212,6 +224,9 @@ _COL_BER = _TABLE_COLUMNS.index("BER")
 _COL_MARGIN = _TABLE_COLUMNS.index("Margin (dB)")
 _COL_LINK = _TABLE_COLUMNS.index("Link")
 _LINK_COLUMNS = (_COL_EBNO, _COL_BER, _COL_MARGIN, _COL_LINK)
+_COL_JS = _TABLE_COLUMNS.index("J/S (dB)")
+_COL_BURN_THROUGH = _TABLE_COLUMNS.index("Burn-through (km)")
+_JAM_COLUMNS = (_COL_JS, _COL_BURN_THROUGH)
 _COMM_TYPES = (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)
 # The SUT's top-level row (plan ruling 5) keeps this as its marker-id data;
 # marker ids start at 1, so it never collides (the Object Browser uses the
@@ -1251,15 +1266,23 @@ class EmittersPanel(QWidget):
         don't apply to the type stay empty. "--" = not computed yet (no
         SUT telemetry). Every cell's tooltip is the readout's reason, such
         as "out of sector". The four link columns read "--" here; a Transmitter or
-        Receiver row is filled by _fill_comm_item from link_tick instead."""
+        Receiver row is filled by _fill_comm_item from link_tick instead.
+        A radar also fills J/S (dB) and Burn-through (km) while a jammer is
+        in its band; "--" on every other row and when none is."""
         set_tree_cell(child, _COL_KIND, attachment.type.display_name)
         set_tree_cell(child, _COL_NAME, attachment.name if attachment.enabled else f"{attachment.name} (off)")
         if attachment.type in _COMM_TYPES:
             EmittersPanel._fill_comm_item(child, attachment, link_tick)
             return
-        for col in _LINK_COLUMNS:
+        for col in (*_LINK_COLUMNS, *_JAM_COLUMNS):
             set_tree_cell(child, col, "--")
         if attachment.type is AttachmentType.RADAR:
+            js = readout.js_db if readout else None
+            burn = readout.burn_through_km if readout else None
+            if js is not None:
+                set_tree_cell(child, _COL_JS, f"{js:.1f}")
+            if burn is not None:
+                set_tree_cell(child, _COL_BURN_THROUGH, f"{burn:.1f}")
             set_tree_cell(child, _COL_DETECTION, _percent(readout.pd if readout else None))
             signal = readout.signal_dbm if readout else None
             set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
@@ -1295,15 +1318,22 @@ class EmittersPanel(QWidget):
         Complex receiver, the received isotropic power (RIP) for a Simple
         one, which the cell's tooltip says - then Eb/N0, BER, Margin and
         Link ("Up", "Marginal", "Down: <reason>"). A Transmitter: Link
-        reads transmitting, relaying, no input or off. Cells without a
+        reads transmitting, relaying, no input or off; a jammer jamming or
+        off. An ESM receiver: Link reads "hears N", with one tooltip line
+        per emitter it hears ("Owner / Name (P_r dBm)", loudest first). Cells without a
         value read "--", every one of them before the first tick, and so do
         the columns that don't apply to a comm row (Detection %, SUT RWR,
         Emitter RWR, EOIR %, SUT detects, Gain to target, Painted)."""
         texts = {col: "--" for col in (_COL_DETECTION, _COL_SIGNAL, _COL_SUT_RWR, _COL_EMITTER_RWR, _COL_EOIR,
-                                       _COL_SUT_DETECTS, _COL_GAIN, _COL_PAINTED, *_LINK_COLUMNS)}
-        signal_tip = ""
+                                       _COL_SUT_DETECTS, _COL_GAIN, _COL_PAINTED, *_LINK_COLUMNS, *_JAM_COLUMNS)}
+        signal_tip = link_tip = ""
         if link_tick is not None and attachment.type is AttachmentType.TRANSMITTER:
             texts[_COL_LINK] = link_tick.transmitters.get(attachment.id, "--")
+        elif link_tick is not None and attachment.receiver.role == ROLE_ESM:
+            hits = link_tick.esm.get(attachment.id)
+            if hits is not None:
+                texts[_COL_LINK] = f"hears {len(hits)}"
+                link_tip = "\n".join(f"{hit.label} ({hit.power_dbm:.1f} dBm)" for hit in hits)
         elif link_tick is not None:
             result = link_tick.results.get(attachment.id)
             texts[_COL_LINK] = status_text(result)
@@ -1319,11 +1349,14 @@ class EmittersPanel(QWidget):
             set_tree_cell(child, col, text)
         if child.toolTip(_COL_SIGNAL) != signal_tip:
             child.setToolTip(_COL_SIGNAL, signal_tip)
+        if child.toolTip(_COL_LINK) != link_tip:
+            child.setToolTip(_COL_LINK, link_tip)
 
     def _is_receiver(self, attachment_id: int | None) -> bool:
-        """True when attachment_id is a Receiver on any owner (from the
-        attachments the last refresh was given)."""
-        return any(a.id == attachment_id and a.type is AttachmentType.RECEIVER
+        """True when attachment_id is a comm Receiver on any owner (from
+        the attachments the last refresh was given). An ESM receiver has
+        no link budget, so it isn't one."""
+        return any(a.id == attachment_id and a.type is AttachmentType.RECEIVER and a.receiver.role != ROLE_ESM
                    for attachments in self._attachments_by_owner.values() for a in attachments)
 
     def platform_item(self, marker_id: int) -> QTreeWidgetItem | None:
