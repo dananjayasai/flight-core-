@@ -81,7 +81,7 @@ from fgcore.gui.icons import icon
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.map_panel import MapPanel
-from fgcore.gui.widgets.map_view import INDIA_BOUNDS, CommLinkLine, CoverageWedge
+from fgcore.gui.widgets.map_view import JAM_LINE_STATUS, INDIA_BOUNDS, CommLinkLine, CoverageWedge
 from fgcore.gui.widgets.manage_sessions_dialog import ManageSessionsDialog
 from fgcore.gui.widgets.navigation_panel import NavigationPanel
 from fgcore.gui.widgets.object_browser_panel import (
@@ -129,14 +129,15 @@ from fgcore.attachments.model import (
     MODEL_SECTOR, ROLE_COMM, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
-from fgcore.comms.links import LinkTick, evaluate_links, owner_key, owner_ref
+from fgcore.comms.esm import esm_owners, evaluate_esm
+from fgcore.comms.links import LinkTick, evaluate_links, jammer_sources, owner_key, owner_ref
 from fgcore.comms.report import link_budget_text
 from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
 from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
     REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, beam_direction, combine_platform, fov_wedge,
-    is_scanning, radar_result, rwr_result, scan_coverage, sensor_detects, target_az_el_range,
+    is_scanning, radar_eirp_toward_dbm, radar_result, rwr_result, scan_coverage, sensor_detects, target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
@@ -4037,6 +4038,27 @@ class MainWindow(QMainWindow):
                 state = self._platform_end_state(marker, *pos)
                 platforms[marker.id] = state
                 placed.append((marker, state))
+            # Every owner's end state (None = the SUT) and one line-of-sight
+            # callback, memoised for this tick, shared by the comm links,
+            # the ESM receivers and the jammers (C3 spec 2.2, 4.2).
+            owners: dict[int | None, EndState] = {None: sut, **platforms}
+            line_of_sight = self._owner_line_of_sight(owners, {m.id: m for m, _state in placed}, elevation_grid)
+            # Communication links and ESM receivers (C3 spec 2.10, 4.6)
+            # come first: an owner with an enabled ESM receiver takes its
+            # RWR from it in the loop below (esm_heard: owner -> ids of the
+            # emitters its ESM receivers hear). Any failure is logged once
+            # and clears the links; those owners then use the RWR model.
+            esm_heard: dict = {}
+            try:
+                esm_heard = self._update_comm_links(sut, platforms, owners, line_of_sight, now_s)
+            except Exception:
+                if not self._comm_links_failed:
+                    logger.exception("Comm link evaluation failed; links are cleared until it works again")
+                self._clear_comm_links()
+                self._comm_links_failed = True
+            # (jammer owner, victim owner) for every radar a jammer jams
+            # (J/N > 0 dB), drawn on the map with the comm jam lines.
+            radar_jam_pairs: set = set()
             readouts: dict[int, AttachmentReadout] = {}
             blips: dict[int, RadarBlip] = {}
             for marker, platform in placed:
@@ -4062,6 +4084,11 @@ class MainWindow(QMainWindow):
                 # old per-marker detection did; rcs_toward would otherwise
                 # use the mean RCS for a target with no heading.
                 sut_as_target = sut if sut.heading_deg is not None else replace(sut, heading_deg=bearing_sut_to_platform)
+                # The jammers this platform's radars hear while looking at
+                # the SUT (C3 spec 4.2): a jammer on the SUT is
+                # self-protection, any other stand-off.
+                platform_jammers = jammer_sources(owners, self._attachments_by_owner, line_of_sight, now_s,
+                                                  marker.id, None)
                 # Directions 1 and 2: each platform attachment detects the
                 # SUT; the SUT's RWR hears each radiating platform radar.
                 # Each call goes through _evaluate_attachment, so one
@@ -4080,15 +4107,24 @@ class MainWindow(QMainWindow):
                             result = self._evaluate_attachment(
                                 attachment,
                                 lambda: radar_result(attachment, antenna, platform, sut_as_target, "sut", sut_rcs,
-                                                     reading, now_s, track, self._sweep_tracker),
+                                                     reading, now_s, track, self._sweep_tracker, platform_jammers),
                                 _INVALID_ATTACHMENT_RESULT,
                             )
-                        heard = self._evaluate_attachment(
-                            attachment,
-                            lambda: rwr_result(sut, platform, attachment, antenna, elevation_grid, now_s, track,
-                                               self._sweep_tracker, "sut"),
-                            False,
-                        )
+                        radar_jam_pairs.update((source.owner, marker.id) for source in platform_jammers
+                                               if source.attachment_id in result.jammed_by)
+                        # An ESM receiver on the SUT replaces its RWR model
+                        # (C3 spec 4.6): heard when any of them hears this
+                        # radar. It already read this radar's sweep memory
+                        # under the same key, so rwr_result isn't called too.
+                        if None in esm_heard:
+                            heard = attachment.id in esm_heard[None]
+                        else:
+                            heard = self._evaluate_attachment(
+                                attachment,
+                                lambda: rwr_result(sut, platform, attachment, antenna, elevation_grid, now_s, track,
+                                                   self._sweep_tracker, "sut"),
+                                False,
+                            )
                         if heard:
                             # True SUT-to-platform bearing, computed
                             # independently of reading.azimuth_deg (see
@@ -4113,6 +4149,7 @@ class MainWindow(QMainWindow):
                     readouts[attachment.id] = AttachmentReadout(
                         result.pd, result.signal_dbm, heard, result.detected, result.reason,
                         result.gain_rel_db, result.main_lobe, result.painted_age_s,
+                        result.js_db, result.burn_through_km, result.jammed_by,
                     )
                 combined = combine_platform(attachments, readouts)
                 for target_dict, value in (
@@ -4132,8 +4169,13 @@ class MainWindow(QMainWindow):
                 # the SUT radar's intercept range); its sector is its first
                 # radar's facing/sector (where the old platform-level
                 # facing migrated to); no radar = all-round. An aircraft
-                # uses the antenna-array model with its own heading.
-                if sut_radars:
+                # uses the antenna-array model with its own heading. A
+                # platform with an enabled ESM receiver hears a SUT radar
+                # when any of its ESM receivers does (C3 spec 4.6).
+                if sut_radars and marker.id in esm_heard:
+                    self._emitter_rwr_by_marker_id[marker.id] = any(
+                        radar.id in esm_heard[marker.id] for radar in sut_radars)
+                elif sut_radars:
                     first_radar = next((a for a in attachments if a.type is AttachmentType.RADAR), None)
                     sector = antenna_sector(self._antenna_for(first_radar)) if first_radar is not None else None
                     heard_any = False
@@ -4160,6 +4202,10 @@ class MainWindow(QMainWindow):
                     platform_rcs = RCS_PRESETS.get(profile.rcs_preset_id)
                     platform_ir = EOIR_SIGNATURE_PRESETS.get(profile.ir_signature_preset_id)
                     detects = False
+                    # The jammers the SUT's radars hear while looking at
+                    # this platform: one on this platform is self-protection.
+                    sut_jammers = jammer_sources(owners, self._attachments_by_owner, line_of_sight, now_s,
+                                                 None, marker.id) if sut_radars else []
                     for attachment in sut_attachments:
                         if attachment.type is AttachmentType.RADAR:
                             if platform_rcs is not None:
@@ -4167,13 +4213,16 @@ class MainWindow(QMainWindow):
                                 sut_track = self._track_az_el(sut_antenna, sut, sut, platforms)
                                 # Evaluated even when an earlier attachment already
                                 # detected, so its sweep memory is kept.
-                                radar_detected = self._evaluate_attachment(
+                                sut_result = self._evaluate_attachment(
                                     attachment,
                                     lambda: radar_result(attachment, sut_antenna, sut, platform, marker.id,
-                                                         platform_rcs, reading, now_s, sut_track, self._sweep_tracker),
+                                                         platform_rcs, reading, now_s, sut_track, self._sweep_tracker,
+                                                         sut_jammers),
                                     _INVALID_ATTACHMENT_RESULT,
-                                ).detected
-                                detects = detects or radar_detected
+                                )
+                                radar_jam_pairs.update((source.owner, None) for source in sut_jammers
+                                                       if source.attachment_id in sut_result.jammed_by)
+                                detects = detects or sut_result.detected
                         elif attachment.type is AttachmentType.SENSOR:
                             detects = detects or self._evaluate_attachment(
                                 attachment,
@@ -4196,17 +4245,7 @@ class MainWindow(QMainWindow):
             self._attachment_readouts = readouts
             self._rwr_blips_by_attachment_id = blips
             self._sweep_tracker.prune_untouched()
-            # Communication links (C3 spec 2.10), after radars and sensors,
-            # over the same end states.
-            # Any failure in the comm links is logged once and clears them;
-            # the rest of the tick (Coverage FoM, chains, timeline) goes on.
-            try:
-                self._update_comm_links(sut, placed, elevation_grid, now_s)
-            except Exception:
-                if not self._comm_links_failed:
-                    logger.exception("Comm link evaluation failed; links are cleared until it works again")
-                self._clear_comm_links()
-                self._comm_links_failed = True
+            self._push_comm_lines(owners, radar_jam_pairs)
 
             # Coverage Figures of Merit: "covered" if ANY emitter marker
             # currently reads as detected by ANY of the four mechanisms
@@ -4271,51 +4310,98 @@ class MainWindow(QMainWindow):
             self._refresh_chain_readout()
             self._update_pattern_markers()
 
-    def _update_comm_links(
-        self, sut: EndState, placed: list[tuple[MapMarker, EndState]], elevation_grid, now_s: float,
-    ) -> None:
-        """Every communication link this tick (fgcore.comms.links.
-        evaluate_links) over the SUT (owner None) and every placed
-        platform, kept in self._link_tick, drawn on the map and announced
-        with comm_links_updated. Line of sight between two owners: when
-        either is a ground or sea platform, its cached Az-El mask reading
-        toward the other end, as the radar path uses; between the SUT and
-        an aircraft, or two aircraft, the straight-line terrain check. A
-        receiver whose values the maths can't take is logged once (it
-        reads Down: invalid values)."""
-        owners: dict[int | None, EndState] = {None: sut}
-        markers: dict[int, MapMarker] = {}
-        for marker, state in placed:
-            owners[marker.id] = state
-            markers[marker.id] = marker
+    def _owner_line_of_sight(self, owners: dict, markers: dict, elevation_grid):
+        """A line_of_sight(owner_a, owner_b) -> bool callback over this
+        tick's owners (None = the SUT), memoised per unordered pair: when
+        either end is a ground or sea platform, its cached Az-El mask
+        reading toward the other end, as the radar path uses; between the
+        SUT and an aircraft, or two aircraft, the straight-line terrain
+        check. markers: platform marker id -> MapMarker."""
+        memo: dict = {}
 
         def line_of_sight(owner_a, owner_b) -> bool:
-            for observer, other in ((owner_a, owner_b), (owner_b, owner_a)):
-                marker = markers.get(observer)
-                if marker is not None and marker.kind is not MarkerKind.EMITTER_AIRBORNE:
-                    end = owners[other]
-                    mask = self._get_az_el_mask(marker, elevation_grid)
-                    return check_access_from_mask(mask, end.lat, end.lon, end.height_m).visible
-            a, b = owners[owner_a], owners[owner_b]
-            return check_access_straight_line(
-                a.lat, a.lon, a.height_m, b.lat, b.lon, b.height_m, elevation_grid,
-            ).visible
+            key = frozenset((owner_a, owner_b))
+            if key not in memo:
+                memo[key] = self._owners_visible(owners, markers, elevation_grid, owner_a, owner_b)
+            return memo[key]
 
+        return line_of_sight
+
+    def _owners_visible(self, owners: dict, markers: dict, elevation_grid, owner_a, owner_b) -> bool:
+        """Terrain line of sight between two owners (_owner_line_of_sight)."""
+        for observer, other in ((owner_a, owner_b), (owner_b, owner_a)):
+            marker = markers.get(observer)
+            if marker is not None and marker.kind is not MarkerKind.EMITTER_AIRBORNE:
+                end = owners[other]
+                mask = self._get_az_el_mask(marker, elevation_grid)
+                return check_access_from_mask(mask, end.lat, end.lon, end.height_m).visible
+        a, b = owners[owner_a], owners[owner_b]
+        return check_access_straight_line(
+            a.lat, a.lon, a.height_m, b.lat, b.lon, b.height_m, elevation_grid,
+        ).visible
+
+    def _update_comm_links(self, sut: EndState, platforms: dict, owners: dict, line_of_sight,
+                           now_s: float) -> dict:
+        """Every communication link this tick (fgcore.comms.links.
+        evaluate_links) and every ESM receiver's hits (fgcore.comms.esm.
+        evaluate_esm, kept in the tick's esm field) over the SUT (owner
+        None) and every placed platform, kept in self._link_tick; the map
+        lines follow after the radars (_push_comm_lines). A radar's EIRP
+        toward an ESM receiver's owner is radar_eirp_toward_dbm with the
+        radar's antenna, tracking direction and sweep memory (the RWR's
+        key: "sut" for the SUT, else the marker id); a radar whose values
+        the maths can't take is skipped (_evaluate_attachment). A receiver
+        whose values the maths can't take is logged once (it reads Down:
+        invalid values). Returns each owner with an enabled ESM receiver
+        mapped to the ids of the emitters its ESM receivers hear."""
         tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
         for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
             self._logged_invalid_link_ids.add(receiver_id)
             receiver = self._attachment_by_id(receiver_id)
             logger.warning("Comm link skipped for receiver %s: invalid values",
                            self._comm_attachment_label(receiver) if receiver is not None else f"id {receiver_id}")
+
+        def radar_eirp(radar: Attachment, radar_owner, esm_owner):
+            antenna = self._antenna_for(radar)
+            radar_state = owners[radar_owner]
+            track = self._track_az_el(antenna, radar_state, sut, platforms)
+            return self._evaluate_attachment(
+                radar,
+                lambda: radar_eirp_toward_dbm(owners[esm_owner], radar_state, radar, antenna, now_s, track,
+                                              self._sweep_tracker, "sut" if esm_owner is None else esm_owner),
+                None,
+            )
+
+        tick.esm = evaluate_esm(owners, self._attachments_by_owner, line_of_sight, now_s, tick, radar_eirp,
+                                lambda a: f"{self._owner_label(a.owner_marker_id)} / {a.name}")
         self._log_dangling_comm_references()
         self._comm_links_failed = False
         self._link_tick = tick
-        self._map_panel.map_view.set_comm_links([
+        heard: dict = {owner: set() for owner in esm_owners(self._attachments_by_owner) if owner in owners}
+        for owner, attachments in self._attachments_by_owner.items():
+            for attachment in attachments:
+                for hit in tick.esm.get(attachment.id, ()):
+                    heard[owner].add(hit.attachment_id)
+        return heard
+
+    def _push_comm_lines(self, owners: dict, radar_jam_pairs: set) -> None:
+        """Draws this tick's comm link lines (when the links evaluated)
+        and one dotted purple jamming line per (jammer owner, victim
+        owner) pair - the comm receivers' jam lines and radar_jam_pairs -
+        then announces comm_links_updated when the links evaluated."""
+        tick = self._link_tick
+        lines = [] if tick is None else [
             CommLinkLine(owners[line.from_owner].lat, owners[line.from_owner].lon,
                          owners[line.to_owner].lat, owners[line.to_owner].lon, line.status, line.blocked)
             for line in tick.lines
-        ])
-        self.comm_links_updated.emit()
+        ]
+        pairs = dict.fromkeys([*(((line.from_owner, line.to_owner) for line in tick.jam_lines) if tick else ()),
+                               *sorted(radar_jam_pairs, key=repr)])
+        lines.extend(CommLinkLine(owners[a].lat, owners[a].lon, owners[b].lat, owners[b].lon, JAM_LINE_STATUS, False)
+                     for a, b in pairs)
+        self._map_panel.map_view.set_comm_links(lines)
+        if tick is not None:
+            self.comm_links_updated.emit()
 
     def _comm_attachment_label(self, attachment: Attachment) -> str:
         """"<name> on <owner>" for a log line."""
@@ -4324,25 +4410,27 @@ class MainWindow(QMainWindow):
     def _log_dangling_comm_references(self) -> None:
         """Logs, once each (until the next _clear_comm_links), every comm
         reference that names something that no longer exists, with the
-        attachment's name and owner: a receiver's link_from (no such owner
-        or transmitter), a transmitter's relay_of (no such receiver on its
-        owner) and a transmitter's or receiver's antenna_link (no such
-        Antenna on its owner). The links themselves still evaluate and
+        attachment's name and owner: a comm receiver's link_from (no such
+        owner or transmitter), a comm transmitter's relay_of (no such
+        receiver on its owner) and any transmitter's or receiver's
+        antenna_link, jammers and ESM receivers included (no such Antenna
+        on its owner). The links themselves still evaluate and
         show it (spec 1.4): "no transmitter", "relay input missing" or an
         isotropic antenna."""
         for owner, attachments in self._attachments_by_owner.items():
             names = {(a.type, a.name) for a in attachments}
             for attachment in attachments:
                 settings = attachment.transmitter or attachment.receiver
-                if settings is None or settings.role != ROLE_COMM:
+                if settings is None:
                     continue
                 problems = []
                 if settings.antenna_link is not None and (AttachmentType.ANTENNA, settings.antenna_link) not in names:
                     problems.append(("antenna_link", f"antenna {settings.antenna_link!r}"))
-                if attachment.type is AttachmentType.TRANSMITTER:
+                if attachment.type is AttachmentType.TRANSMITTER and settings.role == ROLE_COMM:
                     if settings.relay_of is not None and (AttachmentType.RECEIVER, settings.relay_of) not in names:
                         problems.append(("relay_of", f"relay input {settings.relay_of!r}"))
-                elif settings.link_from is not None:
+                elif attachment.type is AttachmentType.RECEIVER and settings.role == ROLE_COMM \
+                        and settings.link_from is not None:
                     try:
                         source = self._attachments_by_owner.get(owner_key(settings.link_from["owner"]), [])
                     except ValueError:

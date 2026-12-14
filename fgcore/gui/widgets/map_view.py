@@ -61,6 +61,10 @@ class CoverageWedge:
 # Comm link line colours by status (C3 spec 3.4): green Up, amber
 # Marginal, red Down; alpha as the sweep line.
 _COMM_LINK_RGB = {STATUS_UP: (90, 230, 130), STATUS_MARGINAL: (255, 200, 60), STATUS_DOWN: (255, 90, 90)}
+# A CommLinkLine with this status is a jamming line (C3 spec 4.7): from a
+# jammer's owner to an owner it jams, drawn 1 pixel wide, dotted, purple.
+JAM_LINE_STATUS = "jamming"
+_JAM_LINE_RGB = (190, 110, 255)
 
 
 @dataclass(frozen=True)
@@ -68,7 +72,8 @@ class CommLinkLine:
     """One communication-link hop for the 2D map: a line from the
     transmitter's owner (lat1, lon1) to the receiver's owner (lat2,
     lon2), coloured by the receiver's status ("Up", "Marginal", "Down")
-    and dashed when terrain blocks the hop."""
+    and dashed when terrain blocks the hop. status JAM_LINE_STATUS makes
+    it a jamming line instead: jammer's owner (1) to victim owner (2)."""
     lat1: float
     lon1: float
     lat2: float
@@ -879,8 +884,15 @@ class MapView(QWidget):
     def _paint_comm_links(self, painter: QPainter) -> None:
         """Each link hop as a 2-pixel line between its two ends' map
         positions, in its status colour (an unknown status draws red),
-        dashed when terrain blocks it."""
+        dashed when terrain blocks it. A jamming line is 1 pixel, purple
+        and dotted."""
         for line in self._comm_links:
+            if line.status == JAM_LINE_STATUS:
+                pen = QPen(QColor(*_JAM_LINE_RGB, _SWEEP_LINE_ALPHA), 1)
+                pen.setStyle(Qt.DotLine)
+                painter.setPen(pen)
+                painter.drawLine(self._to_pixel(line.lat1, line.lon1), self._to_pixel(line.lat2, line.lon2))
+                continue
             rgb = _COMM_LINK_RGB.get(line.status, _COMM_LINK_RGB[STATUS_DOWN])
             pen = QPen(QColor(*rgb, _SWEEP_LINE_ALPHA), 2)
             if line.blocked:
