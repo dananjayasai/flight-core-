@@ -19,6 +19,13 @@ view and range limits) in front of it:
   2026-12-11-antenna-patterns-c2-design.md, section 2).
 - sensor_detects: field of view and range gates, then either terrain line
   of sight (geometry only) or fgcore.los.eoir.check_eoir_detection (EOIR).
+- Jamming (C3b, docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-
+  design.md section 4.3): radar_detects and radar_result take the jammers
+  a radar's owner sees this tick (fgcore.comms.jamming.JammerSource). With
+  none in the radar's band the result is exactly as before; otherwise the
+  SNR becomes S/(N+J) and the result carries J/S and the burn-through range.
+- radar_eirp_toward_dbm / rwr_rel_db: a radar's EIRP toward a receiver,
+  for an ESM receiver (C3b spec 4.6), sharing rwr_result's sweep memory.
 Every result carries a reason, shown as the results table's tooltip.
 
 EndState is one side of a check. heading_deg is None for a ground or sea
@@ -37,9 +44,11 @@ from fgcore.attachments.model import (
 )
 from fgcore.antennas.patterns import MAIN_LOBE_DB, beamwidths_deg, gain_dbi, peak_gain_dbi
 from fgcore.antennas.scan import SweepTracker, beam_azimuth
+from fgcore.comms.jamming import burn_through_km, dbm_to_mw, j_to_s_db, jammed_snr, jamming_in_band
 from fgcore.los.detection import (
-    compute_detection_probability, compute_detection_probability_from_rf, radar_equation_constant,
-    receiver_noise_floor_dbm, required_snr_for_pd, wavelength_m,
+    compute_detection_probability, compute_detection_probability_from_rf, detection_probability_from_snr,
+    radar_equation_constant, received_power_dbm, receiver_noise_floor_dbm, required_snr_for_pd,
+    snr_linear_from_dbm, wavelength_m,
 )
 from fgcore.los.engine import AccessReading, check_access_straight_line
 from fgcore.los.eoir import check_eoir_detection
@@ -60,6 +69,8 @@ REASON_PD = "too far for Pd"
 REASON_UNKNOWN = "unknown preset"
 REASON_NO_TARGET = "target not found"
 REASON_NO_SIGNATURE = "no target signature"
+# A radar that would detect without jamming but doesn't with it (C3b).
+REASON_JAMMED = "jammed"
 # Set by MainWindow's line-of-sight tick, not by this module: the
 # attachment's values made one of the functions below raise ValueError,
 # OverflowError or ZeroDivisionError (for example a receiver bandwidth of 0
@@ -95,7 +106,12 @@ class AttachmentResult:
     gain_rel_db / main_lobe: a pattern antenna's gain toward the target
     relative to its peak, and whether that is within 3 dB (None for sensors
     and sector antennas); painted_age_s: seconds since a scanning beam last
-    painted the target (None when not scanning)."""
+    painted the target (None when not scanning). js_db: jamming over
+    signal at the radar in dB and burn_through_km: the range along the
+    current bearing where its jammed Pd falls to 0.5 (C3b spec 4.3/4.4),
+    both None when no jammer is in the radar's band (burn_through_km also
+    None when no range reaches Pd 0.5); jammed_by: the attachment ids of
+    the jammers whose own J/N is above 0 dB, for the map's jamming lines."""
     detected: bool
     pd: float | None
     signal_dbm: float | None
@@ -103,6 +119,9 @@ class AttachmentResult:
     gain_rel_db: float | None = None
     main_lobe: bool | None = None
     painted_age_s: float | None = None
+    js_db: float | None = None
+    burn_through_km: float | None = None
+    jammed_by: tuple[int, ...] = ()
 
 
 @dataclass
@@ -113,7 +132,8 @@ class AttachmentReadout:
     a pattern antenna's gain toward the target relative to its peak, and
     whether that is within 3 dB (None for sensors and sector antennas);
     painted_age_s: seconds since a scanning beam last painted the target
-    (None when not scanning)."""
+    (None when not scanning). js_db, burn_through_km and jammed_by: as
+    AttachmentResult (C3b), None / () when unjammed."""
     pd: float | None
     signal_dbm: float | None
     heard_by_sut: bool | None
@@ -122,6 +142,9 @@ class AttachmentReadout:
     gain_rel_db: float | None = None
     main_lobe: bool | None = None
     painted_age_s: float | None = None
+    js_db: float | None = None
+    burn_through_km: float | None = None
+    jammed_by: tuple[int, ...] = ()
 
 
 @dataclass
@@ -185,9 +208,95 @@ def _radar_k(preset_id: str) -> float:
     return radar_equation_constant(preset.reference_range_km, preset.reference_rcs_m2, preset.pfa)
 
 
+def radar_rf_value(settings: RadarSettings, key: str) -> float:
+    """One of the radar's RF figures (frequency_mhz, transmit_power_dbm,
+    antenna_gain_dbi, receiver_bandwidth_mhz, noise_figure_db, ...): its
+    own real RF value when it has them, else its preset's (every preset
+    carries the eight RF fields, C3 spec decision 9). Raises KeyError for
+    an unknown preset."""
+    if settings.rf is not None:
+        return settings.rf[key]
+    return getattr(RADAR_PRESETS[settings.preset_id], key)
+
+
+def _sector_gain_dbi(settings: RadarSettings, antenna: AntennaSettings | None, observer: EndState,
+                     azimuth_deg: float) -> float:
+    """A sector (or no) antenna's gain toward a compass azimuth (C3b spec
+    4.3): the radar's own antenna gain (RF value or preset) inside the
+    sector, that gain minus the antenna's floor_db outside it; an
+    all-round sector is always inside."""
+    gain = radar_rf_value(settings, "antenna_gain_dbi")
+    sector = antenna_sector(antenna)
+    if sector is not None and not bearing_within_sector(_nose_relative(sector[0], observer), sector[1], azimuth_deg):
+        return gain - antenna.floor_db
+    return gain
+
+
+def _gain_toward(settings: RadarSettings, antenna: AntennaSettings | None, observer: EndState,
+                 boresight: tuple[float, float] | None, track_az_el: tuple[float, float] | None):
+    """gain(azimuth_deg, elevation_deg) -> dBi: the radar antenna's gain
+    toward a direction with the beam where the signal is evaluated (C3b
+    spec 4.3). A sector antenna: _sector_gain_dbi. A pattern antenna: the
+    pattern's gain (beam_gain) with the beam at boresight (and a tracking
+    phased array steered toward track_az_el); with no boresight (a track
+    target that isn't known), the floor, peak - floor_db."""
+    if not is_pattern_antenna(antenna):
+        return lambda azimuth, _elevation: _sector_gain_dbi(settings, antenna, observer, azimuth)
+    frequency = antenna_frequency_mhz(settings, antenna)
+    if boresight is None:
+        floor = peak_gain_dbi(antenna, frequency) - antenna.floor_db
+        return lambda _azimuth, _elevation: floor
+    return lambda azimuth, elevation: beam_gain(antenna, frequency, boresight, azimuth, elevation, track_az_el).gain_dbi
+
+
+def _jammed(
+    base: AttachmentResult, settings: RadarSettings, range_km: float, rcs_m2: float, antenna_gain_dbi: float,
+    jammers, gain_toward,
+) -> AttachmentResult:
+    """base (the unjammed result) with the jammers applied (C3b spec 4.3
+    and 4.4). The victim band is the radar's frequency and receiver
+    bandwidth (radar_rf_value), its noise N = -174 + 10 log10(B_Hz) + NF.
+    The jamming J in that band comes from jamming_in_band with
+    gain_toward. The unjammed SNR is worked out as the radar does: the RF
+    link budget (received_power_dbm with antenna_gain_dbi, the radar's
+    own system_losses_db, which is not applied to J) over N, or the
+    abstract model K * sigma / R^4 (R floored at 1 m) with rcs_m2 already
+    scaled for a pattern antenna. Pd = Pfa^(1/(1 + SNR / (1 + J/N))). J/S
+    = J - S, S being the RF received power or, abstract, N + 10 log10(SNR).
+    burn_through_km splits J/N into stand-off and self-protection parts.
+    No jammer in band: base unchanged."""
+    frequency = radar_rf_value(settings, "frequency_mhz")
+    bandwidth = radar_rf_value(settings, "receiver_bandwidth_mhz")
+    total = jamming_in_band(jammers, frequency, bandwidth, gain_toward)
+    if total is None:
+        return base
+    preset = RADAR_PRESETS[settings.preset_id]
+    noise_dbm = receiver_noise_floor_dbm(bandwidth, radar_rf_value(settings, "noise_figure_db"))
+    if settings.rf is not None:
+        rf = settings.rf
+        signal_dbm = received_power_dbm(rf["transmit_power_dbm"], antenna_gain_dbi, frequency, range_km, rcs_m2,
+                                        rf["system_losses_db"])
+        snr = snr_linear_from_dbm(signal_dbm, noise_dbm)
+    else:
+        snr = _radar_k(settings.preset_id) * rcs_m2 / max(range_km * 1000.0, 1.0) ** 4
+        signal_dbm = noise_dbm + 10.0 * math.log10(snr) if snr > 0.0 else None
+    noise_mw = dbm_to_mw(noise_dbm)
+    pd = detection_probability_from_snr(jammed_snr(snr, (total.self_mw + total.standoff_mw) / noise_mw), preset.pfa)
+    detected = pd >= 0.5
+    reason = REASON_DETECTED if detected else (REASON_JAMMED if base.detected else REASON_PD)
+    return replace(
+        base, detected=detected, pd=pd, reason=reason,
+        js_db=j_to_s_db(total.j_dbm, signal_dbm) if signal_dbm is not None else None,
+        burn_through_km=burn_through_km(snr, range_km, total.standoff_mw / noise_mw, total.self_mw / noise_mw,
+                                        preset.pfa),
+        jammed_by=tuple(sorted(jammer_id for jammer_id, j_dbm in total.by_jammer.items() if j_dbm > noise_dbm)),
+    )
+
+
 def radar_detects(
     radar: Attachment, observer: EndState, target: EndState, target_rcs: RcsPreset, reading: AccessReading,
-    antenna: AntennaSettings | None = None, beam: "BeamGain | None" = None,
+    antenna: AntennaSettings | None = None, beam: "BeamGain | None" = None, jammers=(),
+    boresight: tuple[float, float] | None = None, track_az_el: tuple[float, float] | None = None,
 ) -> AttachmentResult:
     """Does this radar on the observer detect the target? antenna: the
     radar's resolved antenna (None = its embedded antenna). Gates in
@@ -204,7 +313,12 @@ def radar_detects(
       abstract model, calibrated at the beam peak, takes the RCS times
       10^(2 rel_db / 10). No sector gate. The result carries gain_rel_db
       and main_lobe.
-    Detected = Pd of at least 0.5."""
+    Detected = Pd of at least 0.5.
+    jammers: the JammerSources the observer sees this tick (C3b); when
+    any is in the radar's band, _jammed applies it, reading the antenna's
+    gain toward each jammer with the beam at boresight (pattern antennas;
+    track_az_el steers a tracking phased array). An empty list, or no
+    jammer in band, leaves every number exactly as it was."""
     if not radar.enabled:
         return AttachmentResult(False, None, None, REASON_OFF)
     settings = radar.radar
@@ -234,7 +348,11 @@ def radar_detects(
         else:
             pd = compute_detection_probability(reading.slant_range_km, rcs_m2, _radar_k(settings.preset_id), preset.pfa)
         detected = pd >= 0.5
-        return AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD)
+        result = AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD)
+        if not jammers:
+            return result
+        return _jammed(result, settings, reading.slant_range_km, rcs_m2, radar_rf_value(settings, "antenna_gain_dbi"),
+                       jammers, _gain_toward(settings, antenna, observer, None, None))
     if beam is None:
         return AttachmentResult(False, None, None, REASON_NO_TARGET)
     rcs_m2 = rcs_toward(target_rcs, target, observer)
@@ -251,8 +369,15 @@ def radar_detects(
             reading.slant_range_km, rcs_m2 * 10 ** (2.0 * beam.rel_db / 10.0), _radar_k(settings.preset_id), preset.pfa,
         )
     detected = pd >= 0.5
-    return AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD,
-                            beam.rel_db, beam.main_lobe)
+    result = AttachmentResult(detected, pd, signal_dbm, REASON_DETECTED if detected else REASON_PD,
+                              beam.rel_db, beam.main_lobe)
+    if not jammers:
+        return result
+    # The abstract model is calibrated at the beam peak, so its RCS is
+    # scaled by the two-way pattern value, exactly as above.
+    scaled_rcs = rcs_m2 if settings.rf is not None else rcs_m2 * 10 ** (2.0 * beam.rel_db / 10.0)
+    return _jammed(result, settings, reading.slant_range_km, scaled_rcs, beam.gain_dbi, jammers,
+                   _gain_toward(settings, antenna, observer, boresight, track_az_el))
 
 
 def rwr_hears(
@@ -440,7 +565,7 @@ def scan_coverage(antenna: AntennaSettings, observer: EndState) -> tuple[float, 
 def radar_result(
     radar: Attachment, antenna: AntennaSettings | None, observer: EndState, target: EndState, target_key,
     target_rcs: RcsPreset, reading: AccessReading, now_s: float, track_az_el: tuple[float, float] | None,
-    tracker: SweepTracker,
+    tracker: SweepTracker, jammers=(),
 ) -> AttachmentResult:
     """One radar's detection of one target with its resolved antenna,
     the single call MainWindow's tick makes. antenna None (a dangling
@@ -453,11 +578,13 @@ def radar_result(
     azimuth on the target at its own elevation and held; the held result
     is returned with painted_age_s, until 2T + 2 s pass without a paint,
     which gives Pd 0 with "not painted". Fixed and track antennas are
-    evaluated on every tick at their current boresight."""
+    evaluated on every tick at their current boresight. jammers: as
+    radar_detects (C3b); a held paint keeps the jamming worked out at
+    the paint, with the beam at the paint direction."""
     if antenna is None:
         antenna = sector_antenna(None, None)
     if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
-        return radar_detects(radar, observer, target, target_rcs, reading, antenna)
+        return radar_detects(radar, observer, target, target_rcs, reading, antenna, jammers=jammers)
     frequency = antenna_frequency_mhz(radar.radar, antenna)
     target_az, target_el, _range_km = target_az_el_range(observer, target)
     if is_scanning(antenna):
@@ -466,7 +593,7 @@ def radar_result(
         def on_paint() -> AttachmentResult:
             boresight = (target_az, boresight_elevation(antenna))
             beam = beam_gain(antenna, frequency, boresight, target_az, target_el)
-            return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam)
+            return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight)
 
         held, age = tracker.update(
             ("det", radar.id, target_key), antenna, now_s, half_bw,
@@ -477,7 +604,7 @@ def radar_result(
         return replace(held, painted_age_s=age)
     boresight = antenna_boresight(antenna, observer, now_s, track_az_el)
     beam = None if boresight is None else beam_gain(antenna, frequency, boresight, target_az, target_el, track_az_el)
-    return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam)
+    return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight, track_az_el)
 
 
 def rwr_result(
@@ -498,6 +625,22 @@ def rwr_result(
         antenna = sector_antenna(None, None)
     if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
         return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna)
+    rel_db = rwr_rel_db(receiver, transmitter, radar, antenna, now_s, track_az_el, tracker, receiver_key)
+    return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna, rel_db)
+
+
+def rwr_rel_db(
+    receiver: EndState, transmitter: EndState, radar: Attachment, antenna: AntennaSettings, now_s: float,
+    track_az_el: tuple[float, float] | None, tracker: SweepTracker, receiver_key,
+) -> float | None:
+    """A pattern antenna's gain toward the receiver relative to its peak,
+    as rwr_result and the ESM receivers (C3b spec 4.6) use it: the beam's
+    current position (None when it has no boresight this tick), and for a
+    scanning antenna also the held sweep paint (tracker key ("rwr",
+    radar.id, receiver_key), hold T + 1 s; the paint gain is at the
+    receiver's azimuth and the beam's own elevation, C2 plan ruling 7),
+    whichever is higher. None when neither is known (callers then use
+    the floor, -floor_db)."""
     frequency = antenna_frequency_mhz(radar.radar, antenna)
     receiver_az, receiver_el, _range_km = target_az_el_range(transmitter, receiver)
     boresight = antenna_boresight(antenna, transmitter, now_s, track_az_el)
@@ -515,7 +658,33 @@ def rwr_result(
         )
         if held is not None:
             rel_db = held if rel_db is None else max(rel_db, held)
-    return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna, rel_db)
+    return rel_db
+
+
+def radar_eirp_toward_dbm(
+    receiver: EndState, transmitter: EndState, radar: Attachment, antenna: AntennaSettings | None, now_s: float,
+    track_az_el: tuple[float, float] | None, tracker: SweepTracker, receiver_key,
+) -> float | None:
+    """The radar's EIRP toward the receiver in dBm, for an ESM receiver
+    (C3b spec 4.6): its transmit power (RF value or preset) plus its
+    antenna's gain toward the receiver. A sector antenna (or None, plan
+    ruling 9): _sector_gain_dbi. A pattern antenna: its peak gain plus
+    rwr_rel_db (the floor, -floor_db, when that is None), so a scanning
+    radar is heard at the higher of its current beam and its held paint,
+    on the same sweep memory rwr_result uses. None for a radar that is
+    off or has an unknown preset (it radiates nothing)."""
+    if not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
+        return None
+    settings = radar.radar
+    if antenna is None:
+        antenna = sector_antenna(None, None)
+    power = radar_rf_value(settings, "transmit_power_dbm")
+    if not is_pattern_antenna(antenna):
+        azimuth = initial_bearing_deg(transmitter.lat, transmitter.lon, receiver.lat, receiver.lon)
+        return power + _sector_gain_dbi(settings, antenna, transmitter, azimuth)
+    rel_db = rwr_rel_db(receiver, transmitter, radar, antenna, now_s, track_az_el, tracker, receiver_key)
+    peak = peak_gain_dbi(antenna, antenna_frequency_mhz(settings, antenna))
+    return power + peak + (rel_db if rel_db is not None else -antenna.floor_db)
 
 
 def sensor_boresight(
