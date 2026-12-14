@@ -3,7 +3,10 @@ each Receiver hears (named or Auto), the hop-by-hop budget through any
 relays, end-to-end Eb/N0, BER, margin and status, each transmitter's
 status, and the map lines. See
 docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-design.md,
-sections 2.1 to 2.10.
+sections 2.1 to 2.10. C3b (section 4.5) adds jamming and interference:
+every hop's C/N0 becomes C/(N0 + J0 + I0), from the enabled jammers and
+the other comm transmitters in the receiver's band; jammer_sources gives
+the jammers one victim owner sees, for the radar path in MainWindow.
 
 Owners are keyed as in MainWindow._attachments_by_owner: None for the
 SUT, the marker id for a platform. evaluate_links is pure: MainWindow
@@ -11,13 +14,15 @@ passes the owners' end states, their attachments, a line-of-sight
 callback and the scenario time, and gets a LinkTick back. Plain Python,
 no Qt."""
 
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 
 from fgcore.antennas.patterns import peak_gain_dbi
 from fgcore.attachments.model import (
-    BANDWIDTH_AUTO, COMM_COMPLEX, MODEL_SECTOR, NOISE_NF, RELAY_REGENERATIVE, ROLE_COMM, SCAN_TRACK, TARGET_SUT,
-    Attachment, AttachmentType, resolve_antenna, target_marker_id,
+    BANDWIDTH_AUTO, COMM_COMPLEX, MODEL_SECTOR, NOISE_NF, RELAY_REGENERATIVE, ROLE_COMM, ROLE_JAMMER, SCAN_TRACK,
+    TARGET_SUT, Attachment, AttachmentType, resolve_antenna, target_marker_id,
 )
+from fgcore.comms.jamming import JammerSource
 from fgcore.comms.link_budget import (
     STATUS_DOWN, band_overlap_mhz, cn0_dbhz, cn_from_cn0_db, combine_bent_pipe_cn0_db,
     combine_regenerative_ber, ebno_from_cn0_db, g_over_t_dbk, link_status, system_temperature_k,
@@ -34,6 +39,9 @@ REASON_RELAY_DOWN = "relay input down"
 REASON_RELAY_MISSING = "relay input missing"
 REASON_RELAY_LOOP = "relay loop"
 REASON_INVALID = "invalid values"
+# The margin is lost to jamming: positive without the jammers and the
+# other transmitters in band, negative with them (spec 4.5).
+REASON_JAMMED = "jammed"
 # A chain longer than this many hops is reported as a relay loop.
 MAX_HOPS = 8
 
@@ -41,6 +49,9 @@ TX_TRANSMITTING = "transmitting"
 TX_RELAYING = "relaying"
 TX_NO_INPUT = "no input"
 TX_OFF = "off"
+TX_JAMMING = "jamming"
+# jammer_sources' default target_owner: no owner is the radar's target.
+_NO_TARGET = object()
 
 
 @dataclass
@@ -74,6 +85,23 @@ class HopResult:
     antenna_temp_k: float | None = None
     noise_figure_db: float | None = None
     rx_line_loss_db: float | None = None
+    # C3b (spec 4.5): the jamming and the interference from other comm
+    # transmitters in this hop's receiver band, each as a ratio to the
+    # receiver's noise in dB (J/N, I/N; J0/N0 is the same ratio), None
+    # when nothing of that kind is in band. jammed_by: the attachment ids
+    # of the jammers whose own J/N here is above 0 dB.
+    jn_db: float | None = None
+    in_db: float | None = None
+    jammed_by: tuple[int, ...] = ()
+
+    @property
+    def effective_cn0_dbhz(self) -> float:
+        """C/(N0 + J0 + I0) in dB-Hz: cn0_dbhz less 10 log10(1 + J/N +
+        I/N), linear ratios. Exactly cn0_dbhz when there is neither."""
+        if self.jn_db is None and self.in_db is None:
+            return self.cn0_dbhz
+        extra = sum(10.0 ** (value / 10.0) for value in (self.jn_db, self.in_db) if value is not None)
+        return self.cn0_dbhz - 10.0 * math.log10(1.0 + extra)
 
 
 @dataclass
@@ -85,7 +113,10 @@ class LinkResult:
     regenerative relays ebno_db / required_ebno_db / margin_db are the
     worst segment's and ber is the end-to-end BER; modulation and
     coding_gain_db are that same worst segment's, so the figures shown
-    belong together. target_ber is the receiver's target BER."""
+    belong together. target_ber is the receiver's target BER. C3b:
+    ebno_db, margin_db, ber and cn_db include the jamming and
+    interference (Eb/(N0 + J0 + I0), C/(N + J + I)); margin_clear_db is
+    the same worst-segment margin without them."""
     status: str
     reason: str
     hops: list[HopResult] = field(default_factory=list)
@@ -101,6 +132,7 @@ class LinkResult:
     cn_db: float | None = None
     received_dbm: float | None = None
     target_ber: float | None = None
+    margin_clear_db: float | None = None
 
 
 @dataclass
@@ -114,16 +146,26 @@ class LinkLine:
     blocked: bool
 
 
+@dataclass(frozen=True)
+class JamLine:
+    """One map jamming line (spec 4.7): from a jammer's owner to an
+    owner it jams with J/N above 0 dB."""
+    from_owner: int | None
+    to_owner: int | None
+
+
 @dataclass
 class LinkTick:
     """Everything evaluate_links works out in one tick: results by
     receiver attachment id, a status text by transmitter attachment id,
     the map lines, and the ids of receivers whose values the maths
-    could not take this tick (MainWindow logs each once)."""
+    could not take this tick (MainWindow logs each once). jam_lines: one
+    per jammer owner and comm receiver owner it jams (C3b)."""
     results: dict[int, LinkResult]
     transmitters: dict[int, str]
     lines: list[LinkLine]
     invalid_ids: set[int] = field(default_factory=set)
+    jam_lines: list[JamLine] = field(default_factory=list)
 
 
 def owner_key(ref: str):
@@ -209,6 +251,34 @@ class _Evaluator:
         azimuth, elevation, _range = target_az_el_range(observer, toward)
         return beam_gain(antenna, frequency_mhz, boresight, azimuth, elevation, track).gain_dbi
 
+    def eirp_toward(self, transmitter: Attachment, tx_state: EndState, toward: EndState):
+        """(EIRP dBm, antenna gain dBi, power dBm, line loss dB) of a
+        transmitter or jammer toward another owner (spec 2.1): Simple
+        gives (eirp_dbm, None, None, None); Complex gives power - line
+        loss + its antenna's gain toward that owner at its own
+        frequency."""
+        tx = transmitter.transmitter
+        if tx.model != COMM_COMPLEX:
+            return tx.eirp_dbm, None, None, None
+        gain = self.antenna_gain_dbi(transmitter, tx_state, toward, tx.frequency_mhz)
+        return tx.power_dbm - tx.line_loss_db + gain, gain, tx.power_dbm, tx.line_loss_db
+
+    def gt_toward(self, receiver: Attachment, rx_state: EndState, toward: EndState, frequency_mhz: float):
+        """(G/T dB/K, antenna gain dBi, T_sys K, line loss dB, antenna
+        temperature K, noise figure dB) of a receiver toward another
+        owner at frequency_mhz (spec 2.3). Simple: (gt_dbk, None, ...),
+        the same in every direction (an omni-shaped receiver, spec 4.5).
+        Complex "nf": the gain over the cascaded T_sys; "tsys": the gain
+        less the line loss over the typed T_sys."""
+        rx = receiver.receiver
+        if rx.model != COMM_COMPLEX:
+            return rx.gt_dbk, None, None, None, None, None
+        gain = self.antenna_gain_dbi(receiver, rx_state, toward, frequency_mhz)
+        if rx.noise_mode == NOISE_NF:
+            tsys = system_temperature_k(rx.antenna_temp_k, rx.line_loss_db, rx.noise_figure_db)
+            return g_over_t_dbk(gain, tsys), gain, tsys, rx.line_loss_db, rx.antenna_temp_k, rx.noise_figure_db
+        return g_over_t_dbk(gain - rx.line_loss_db, rx.tsys_k), gain, rx.tsys_k, rx.line_loss_db, None, None
+
     def hop(self, transmitter: Attachment, receiver: Attachment) -> HopResult | None:
         """The budget of one hop (spec 2.1 to 2.4), or None when either
         owner isn't placed this tick."""
@@ -216,32 +286,14 @@ class _Evaluator:
         tx_state, rx_state = self.owners.get(tx_owner), self.owners.get(rx_owner)
         if tx_state is None or rx_state is None:
             return None
-        tx, rx = transmitter.transmitter, receiver.receiver
-        frequency = tx.frequency_mhz
+        frequency = transmitter.transmitter.frequency_mhz
         _az, _el, range_km = target_az_el_range(tx_state, rx_state)
-        tx_gain = tx_power = tx_line_loss = None
-        if tx.model == COMM_COMPLEX:
-            tx_power, tx_line_loss = tx.power_dbm, tx.line_loss_db
-            tx_gain = self.antenna_gain_dbi(transmitter, tx_state, rx_state, frequency)
-            eirp = tx.power_dbm - tx.line_loss_db + tx_gain
-        else:
-            eirp = tx.eirp_dbm
+        eirp, tx_gain, tx_power, tx_line_loss = self.eirp_toward(transmitter, tx_state, rx_state)
         fspl = free_space_path_loss_db(range_km, frequency)
         rip = eirp - fspl
-        rx_gain = tsys = carrier = antenna_temp = noise_figure = rx_line_loss = None
-        if rx.model == COMM_COMPLEX:
-            rx_gain = self.antenna_gain_dbi(receiver, rx_state, tx_state, frequency)
-            carrier = rip + rx_gain - rx.line_loss_db
-            rx_line_loss = rx.line_loss_db
-            if rx.noise_mode == NOISE_NF:
-                antenna_temp, noise_figure = rx.antenna_temp_k, rx.noise_figure_db
-                tsys = system_temperature_k(rx.antenna_temp_k, rx.line_loss_db, rx.noise_figure_db)
-                gt = g_over_t_dbk(rx_gain, tsys)
-            else:
-                tsys = rx.tsys_k
-                gt = g_over_t_dbk(rx_gain - rx.line_loss_db, tsys)
-        else:
-            gt = rx.gt_dbk
+        gt, rx_gain, tsys, rx_line_loss, antenna_temp, noise_figure = self.gt_toward(
+            receiver, rx_state, tx_state, frequency)
+        carrier = rip + rx_gain - rx_line_loss if rx_gain is not None else None
         return HopResult(
             transmitter.id, tx_owner, receiver.id, rx_owner, range_km, frequency, eirp, tx_gain, fspl, rip,
             rx_gain, tsys, gt, carrier, cn0_dbhz(eirp, fspl, gt), self.visible(tx_owner, rx_owner),
@@ -260,11 +312,107 @@ class _Evaluator:
         return None
 
     def relay_input(self, transmitter: Attachment) -> Attachment | None:
-        """The Receiver on the relay transmitter's own owner that its
-        relay_of names, or None."""
+        """The comm Receiver on the relay transmitter's own owner that its
+        relay_of names, or None (an ESM receiver is never a relay input)."""
         return next(
             (a for a in self.attachments_by_owner.get(transmitter.owner_marker_id, [])
-             if a.type is AttachmentType.RECEIVER and a.name == transmitter.transmitter.relay_of), None)
+             if a.type is AttachmentType.RECEIVER and a.name == transmitter.transmitter.relay_of
+             and a.receiver.role == ROLE_COMM), None)
+
+    def relay_sending(self, relay: Attachment, receiver: Attachment) -> bool:
+        """Whether a relay transmitter has something to send to receiver
+        (spec 2.9): its input receiver is evaluated (result_for), and the
+        relay is silent when that receiver is missing, Down (which
+        includes a relay loop), without hops, already MAX_HOPS long, or
+        fed through receiver itself."""
+        relay_input = self.relay_input(relay)
+        if relay_input is None:
+            return False
+        upstream = self.result_for(relay_input)
+        return not (upstream.status == STATUS_DOWN or not upstream.hops or len(upstream.hops) >= MAX_HOPS
+                    or any(hop.receiver_id == receiver.id for hop in upstream.hops))
+
+    def jammer_sources(self, victim_owner, target_owner=_NO_TARGET) -> list[JammerSource]:
+        """Every enabled jammer on another placed owner with line of sight
+        to victim_owner, as a JammerSource seen from the victim: the
+        direction and range to it and its ERP toward the victim
+        (eirp_toward). self_protection is set for jammers on
+        target_owner (the radar's target, spec 4.4)."""
+        victim = self.owners.get(victim_owner)
+        if victim is None:
+            return []
+        sources = []
+        for owner, attachments in self.attachments_by_owner.items():
+            state = self.owners.get(owner)
+            if owner == victim_owner or state is None:
+                continue
+            for attachment in attachments:
+                if (attachment.type is not AttachmentType.TRANSMITTER or not attachment.enabled
+                        or attachment.transmitter.role != ROLE_JAMMER):
+                    continue
+                if not self.visible(owner, victim_owner):
+                    continue
+                azimuth, elevation, range_km = target_az_el_range(victim, state)
+                settings = attachment.transmitter
+                sources.append(JammerSource(
+                    attachment.id, owner, azimuth, elevation, range_km, self.eirp_toward(attachment, state, victim)[0],
+                    settings.frequency_mhz, settings.jammer_bandwidth_mhz, owner == target_owner,
+                ))
+        return sources
+
+    def interference(self, receiver: Attachment, frequency_mhz: float, bandwidth_mhz: float, chain_ids: set[int]):
+        """(J/N dB or None, I/N dB or None, jammed_by) in receiver's band
+        [frequency_mhz +- bandwidth_mhz / 2] (spec 4.5). Each enabled
+        jammer, and each enabled comm transmitter not in chain_ids (the
+        linked chain) whose relay, if it is one, has something to send
+        (relay_sending), on another placed owner with line of sight to the
+        receiver's owner, adds
+        EIRP - FSPL(R, f) + G/T toward it + 198.6 + 10 log10(overlap / B)
+        - 10 log10(B_rx in Hz), its share of the receiver's noise: B is a
+        jammer's own width or a comm signal's bandwidth, overlap the part
+        of it inside the receiver's band. Jammers add to J, the comm
+        transmitters to I, in linear power. jammed_by lists the jammers
+        whose own J/N is above 0 dB."""
+        rx_owner = receiver.owner_marker_id
+        rx_state = self.owners[rx_owner]
+        noise_hz_db = 10.0 * math.log10(bandwidth_mhz * 1e6)
+        jamming = interfering = None
+        jammed_by = []
+        for owner, attachments in self.attachments_by_owner.items():
+            state = self.owners.get(owner)
+            if owner == rx_owner or state is None:
+                continue
+            for attachment in attachments:
+                if (attachment.type is not AttachmentType.TRANSMITTER or not attachment.enabled
+                        or attachment.id in chain_ids):
+                    continue
+                settings = attachment.transmitter
+                if settings.role == ROLE_JAMMER:
+                    width = settings.jammer_bandwidth_mhz
+                elif settings.role == ROLE_COMM:
+                    width = _bandwidth_mhz(attachment)
+                else:
+                    continue
+                overlap = band_overlap_mhz(settings.frequency_mhz, width, frequency_mhz, bandwidth_mhz)
+                if overlap <= 0.0 or not self.visible(owner, rx_owner):
+                    continue
+                if settings.role == ROLE_COMM and settings.relay_of is not None and not self.relay_sending(
+                        attachment, receiver):
+                    continue
+                _az, _el, range_km = target_az_el_range(state, rx_state)
+                ratio_db = (cn0_dbhz(self.eirp_toward(attachment, state, rx_state)[0],
+                                     free_space_path_loss_db(range_km, frequency_mhz),
+                                     self.gt_toward(receiver, rx_state, state, frequency_mhz)[0])
+                            + 10.0 * math.log10(overlap / width) - noise_hz_db)
+                ratio = 10.0 ** (ratio_db / 10.0)
+                if settings.role == ROLE_JAMMER:
+                    jamming = (jamming or 0.0) + ratio
+                    if ratio_db > 0.0:
+                        jammed_by.append(attachment.id)
+                else:
+                    interfering = (interfering or 0.0) + ratio
+        to_db = lambda value: 10.0 * math.log10(value) if value is not None else None
+        return to_db(jamming), to_db(interfering), tuple(sorted(jammed_by))
 
     def auto_transmitter(self, receiver: Attachment) -> Attachment | None:
         """Auto pairing (spec 2.8): among enabled comm transmitters on
@@ -293,14 +441,8 @@ class _Evaluator:
                                                rx.frequency_mhz, rx.bandwidth_mhz) > 0.0
                 if not in_band:
                     continue
-                if attachment.transmitter.relay_of is not None:
-                    relay_input = self.relay_input(attachment)
-                    if relay_input is None:
-                        continue
-                    upstream = self.result_for(relay_input)
-                    if (upstream.status == STATUS_DOWN or not upstream.hops or len(upstream.hops) >= MAX_HOPS
-                            or any(hop.receiver_id == receiver.id for hop in upstream.hops)):
-                        continue
+                if attachment.transmitter.relay_of is not None and not self.relay_sending(attachment, receiver):
+                    continue
                 candidate = self.hop(attachment, receiver)
                 key = (candidate.visible, candidate.cn0_dbhz)
                 if best_key is None or key > best_key:
@@ -401,22 +543,42 @@ class _Evaluator:
         receiver's target BER), margin and BER are computed; the result
         reports the worst segment's margin, the end-to-end BER and the
         last segment's C/N. Any hop without line of sight makes the link
-        Down with reason "terrain"."""
+        Down with reason "terrain".
+        C3b: every hop first gets its jamming and interference
+        (interference, in that hop receiver's band: its own manual
+        bandwidth, or in automatic mode its transmitter's signal
+        bandwidth; the whole chain's transmitters are left out), and the
+        segments combine the hops' effective C/N0, C/(N0 + J0 + I0). The
+        margin without them is worked out the same way from the plain
+        C/N0; a link whose margin is negative only because of them, with
+        a jammer in band on any hop, is Down with reason "jammed"."""
         rx = receiver.receiver
         source = transmitters[0].transmitter
         data_rate_bps = source.data_rate_kbps * 1000.0
-        segments: list[tuple[Attachment, list[float]]] = []
+        chain_ids = {hop.transmitter_id for hop in hops}
+        interfered = []
+        for transmitter, hop in zip(transmitters, hops):
+            hop_receiver = self._attachment_by_id(hop.receiver_id, hop.receiver_owner)
+            hop_rx = hop_receiver.receiver
+            band_mhz = (hop_rx.bandwidth_mhz if hop_rx.bandwidth_mode != BANDWIDTH_AUTO
+                        else _bandwidth_mhz(transmitter))
+            jn_db, in_db, jammed_by = self.interference(hop_receiver, hop.frequency_mhz, band_mhz, chain_ids)
+            interfered.append(replace(hop, jn_db=jn_db, in_db=in_db, jammed_by=jammed_by))
+        hops = interfered
+        segments: list[tuple[Attachment, list[float], list[float]]] = []
         for transmitter, hop in zip(transmitters, hops):
             starts_segment = not segments or (
                 transmitter.transmitter.relay_of is not None and transmitter.transmitter.relay_mode == RELAY_REGENERATIVE)
             if starts_segment:
-                segments.append((transmitter, [hop.cn0_dbhz]))
+                segments.append((transmitter, [hop.effective_cn0_dbhz], [hop.cn0_dbhz]))
             else:
-                segments[-1][1].append(hop.cn0_dbhz)
+                segments[-1][1].append(hop.effective_cn0_dbhz)
+                segments[-1][2].append(hop.cn0_dbhz)
         worst = None
+        worst_clear = None
         bers = []
         last_cn0 = None
-        for head, cn0_values in segments:
+        for head, cn0_values, clear_values in segments:
             settings = head.transmitter
             cn0 = combine_bent_pipe_cn0_db(cn0_values)
             ebno = ebno_from_cn0_db(cn0, data_rate_bps)
@@ -425,6 +587,8 @@ class _Evaluator:
             bers.append(ber(settings.modulation, ebno, settings.coding_gain_db))
             if worst is None or margin < worst[2]:
                 worst = (ebno, required, margin, settings.modulation, settings.coding_gain_db)
+            clear_margin = ebno_from_cn0_db(combine_bent_pipe_cn0_db(clear_values), data_rate_bps) - required
+            worst_clear = clear_margin if worst_clear is None else min(worst_clear, clear_margin)
             last_cn0 = cn0
         last_settings = segments[-1][0].transmitter
         if rx.bandwidth_mode == BANDWIDTH_AUTO:
@@ -434,15 +598,27 @@ class _Evaluator:
         last_hop = hops[-1]
         received = last_hop.carrier_dbm if last_hop.carrier_dbm is not None else last_hop.rip_dbm
         ebno, required, margin, worst_modulation, worst_coding_gain = worst
-        if all(hop.visible for hop in hops):
-            status, reason = link_status(margin, rx.marginal_below_db), ""
-        else:
+        if not all(hop.visible for hop in hops):
             status, reason = STATUS_DOWN, REASON_TERRAIN
+        elif margin < 0.0 <= worst_clear and any(hop.jn_db is not None for hop in hops):
+            status, reason = STATUS_DOWN, REASON_JAMMED
+        else:
+            status, reason = link_status(margin, rx.marginal_below_db), ""
         return LinkResult(
             status, reason, hops, transmitters[0].id, worst_modulation, data_rate_bps,
             worst_coding_gain, ebno, required, margin, combine_regenerative_ber(bers), bandwidth_hz,
-            cn_from_cn0_db(last_cn0, bandwidth_hz), received, rx.target_ber,
+            cn_from_cn0_db(last_cn0, bandwidth_hz), received, rx.target_ber, worst_clear,
         )
+
+
+def jammer_sources(owners: dict, attachments_by_owner: dict, los, now_s: float, victim_owner,
+                   target_owner) -> list[JammerSource]:
+    """The jammers victim_owner sees this tick (_Evaluator.jammer_sources):
+    every enabled jammer on another placed owner with line of sight to
+    it, with its ERP toward the victim; those on target_owner (the radar
+    target's owner, None for the SUT) are marked self-protection. owners,
+    attachments_by_owner, los and now_s are as for evaluate_links."""
+    return _Evaluator(owners, attachments_by_owner, los, now_s).jammer_sources(victim_owner, target_owner)
 
 
 def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) -> LinkTick:
@@ -457,9 +633,13 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
     now_s: scenario time, for scanning antennas.
     A transmitter is "off" when disabled; a relay is "relaying" while
     its input receiver's link is not Down and "no input" otherwise;
-    every other transmitter is "transmitting". Each receiver with hops
+    every other transmitter is "transmitting"; a jammer is "jamming"
+    (or "off"). Each receiver with hops
     draws one line, for its own last hop, so a chain draws each hop
-    exactly once, coloured by the status at that hop's receiver."""
+    exactly once, coloured by the status at that hop's receiver. Each
+    jammer whose J/N at a receiver's last hop is above 0 dB adds one
+    jamming line from its owner to that receiver's owner (one per pair
+    of owners)."""
     evaluator = _Evaluator(owners, attachments_by_owner, los, now_s)
     for owner, attachments in attachments_by_owner.items():
         if owner not in owners:
@@ -473,11 +653,18 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
                 # radar; every other link is still computed.
                 evaluator.result_for(attachment)
     transmitters: dict[int, str] = {}
+    owner_of: dict[int, object] = {}
     for owner, attachments in attachments_by_owner.items():
         for attachment in attachments:
-            if attachment.type is not AttachmentType.TRANSMITTER or attachment.transmitter.role != ROLE_COMM:
+            owner_of[attachment.id] = owner
+            if attachment.type is not AttachmentType.TRANSMITTER:
                 continue
             settings = attachment.transmitter
+            if settings.role == ROLE_JAMMER:
+                transmitters[attachment.id] = TX_JAMMING if attachment.enabled else TX_OFF
+                continue
+            if settings.role != ROLE_COMM:
+                continue
             if not attachment.enabled:
                 transmitters[attachment.id] = TX_OFF
             elif settings.relay_of is None:
@@ -492,4 +679,9 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
                  not result.hops[-1].visible)
         for result in evaluator.results.values() if result.hops
     ]
-    return LinkTick(evaluator.results, transmitters, lines, evaluator.invalid_ids)
+    jam_lines = list(dict.fromkeys(
+        JamLine(owner_of[jammer_id], result.hops[-1].receiver_owner)
+        for result in evaluator.results.values() if result.hops
+        for jammer_id in result.hops[-1].jammed_by
+    ))
+    return LinkTick(evaluator.results, transmitters, lines, evaluator.invalid_ids, jam_lines)
