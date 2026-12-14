@@ -403,6 +403,9 @@ class ObjectBrowserPanel(QWidget):
                 lambda: self.attachment_insert_requested.emit(object_id, "transmitter"))
             menu.addAction(icon("receiver"), "Insert Receiver").triggered.connect(
                 lambda: self.attachment_insert_requested.emit(object_id, "receiver"))
+            # "jammer": a Transmitter with role jammer (C3 spec 4.7).
+            menu.addAction(icon("transmitter"), "Insert Jammer").triggered.connect(
+                lambda: self.attachment_insert_requested.emit(object_id, "jammer"))
             paste = menu.addAction("Paste Attachment")
             paste.setEnabled(self._paste_enabled)
             if not self._paste_enabled:

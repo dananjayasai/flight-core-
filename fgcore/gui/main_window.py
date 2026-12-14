@@ -125,8 +125,8 @@ from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
-    antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment,
-    MODEL_SECTOR, ROLE_COMM, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
+    antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment, default_jammer,
+    MODEL_SECTOR, ROLE_COMM, ROLE_JAMMER, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
 from fgcore.comms.esm import esm_owners, evaluate_esm
@@ -1034,9 +1034,7 @@ class MainWindow(QMainWindow):
         browser.attachment_toggle_requested.connect(self._toggle_attachment)
         browser.attachment_copy_requested.connect(self._copy_attachment)
         browser.attachment_save_requested.connect(self._save_attachment_to_library)
-        browser.attachment_insert_requested.connect(
-            lambda object_id, type_value: self._add_attachment(object_id, AttachmentType(type_value),
-                                                               open_properties=True))
+        browser.attachment_insert_requested.connect(self._add_menu_attachment)
         browser.attachment_paste_requested.connect(self._paste_attachment)
         browser.follow_requested.connect(self._on_airborne_emitter_view_requested)
         self._map_panel.marker_selected.connect(self._on_map_marker_selected)
@@ -5064,11 +5062,21 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage(f"Saved '{attachment.name}' to {path}", 6000)
 
-    def _add_attachment(self, object_id: int, kind: AttachmentType, open_properties: bool) -> Attachment | None:
+    def _add_menu_attachment(self, object_id: int, type_value: str) -> Attachment | None:
+        """An Object Browser Insert entry or an Attachments page Add
+        button: type_value is an AttachmentType value, or "jammer" (a
+        Transmitter with role jammer, C3 spec 4.7). Opens its Properties."""
+        if type_value == ROLE_JAMMER:
+            return self._add_attachment(object_id, AttachmentType.TRANSMITTER, open_properties=True, role=ROLE_JAMMER)
+        return self._add_attachment(object_id, AttachmentType(type_value), open_properties=True)
+
+    def _add_attachment(self, object_id: int, kind: AttachmentType, open_properties: bool,
+                        role: str | None = None) -> Attachment | None:
         """Insert Default / Define Properties / Add Radar / Add Sensor / Add Antenna: a
         default radar, sensor or antenna (default_attachment) on the object. A
         platform uses its type's Platform Library presets; the SUT uses the
-        built-in defaults. Opens its Properties when open_properties."""
+        built-in defaults. role ROLE_JAMMER adds the default jammer
+        (default_jammer) instead. Opens its Properties when open_properties."""
         owner = self._owner_for_object(object_id)
         if owner is None:
             radar_preset, eoir_preset = None, None
@@ -5078,7 +5086,9 @@ class MainWindow(QMainWindow):
                 return None
             radar_preset, eoir_preset = self._platform_defaults_for_kind(marker.kind)
         names = [a.name for a in self._attachments_by_owner.get(owner, [])]
-        stored = self._attach_copy(object_id, default_attachment(kind, radar_preset, eoir_preset, names))
+        default = (default_jammer(names) if role == ROLE_JAMMER
+                   else default_attachment(kind, radar_preset, eoir_preset, names))
+        stored = self._attach_copy(object_id, default)
         if stored is not None and open_properties:
             self._open_attachment_properties(stored.id)
         return stored
@@ -5355,9 +5365,7 @@ class MainWindow(QMainWindow):
         window, kept current through attachments_changed."""
         owner = self._owner_for_object(object_id)
         page = AttachmentsPage(lambda: list(self._attachments_by_owner.get(owner, [])))
-        page.add_requested.connect(
-            lambda type_value: self._add_attachment(object_id, AttachmentType(type_value), open_properties=True)
-        )
+        page.add_requested.connect(lambda type_value: self._add_menu_attachment(object_id, type_value))
         page.remove_requested.connect(self._remove_attachment)
         page.properties_requested.connect(self._open_attachment_properties)
         self.attachments_changed.connect(page.reload)
@@ -5379,22 +5387,25 @@ class MainWindow(QMainWindow):
             action = menu.addAction(icon(icon_name), f"{label}...")
             action.triggered.connect(lambda _checked=False, k=kind: self.open_insert_object_dialog(k))
         menu.addSeparator()
-        for attachment_type, label, icon_name in ATTACHED_TYPES:
+        for attachment_type, label, icon_name, role in ATTACHED_TYPES:
             action = menu.addAction(icon(icon_name), f"{label}...")
             action.triggered.connect(
-                lambda _checked=False, t=attachment_type: self.open_insert_object_dialog(attachment_type=t)
+                lambda _checked=False, t=attachment_type, r=role: self.open_insert_object_dialog(attachment_type=t,
+                                                                                               role=r)
             )
         self._scenario_toolbar.addSeparator()
         self._scenario_toolbar.addAction(self._insert_object_action)
 
     def open_insert_object_dialog(
         self, kind: MarkerKind | None = None, attachment_type: AttachmentType | None = None,
+        role: str | None = None,
     ) -> None:
         """Insert > Insert Object... (Ctrl+I, toolbar) and the per-type
         Insert entries. With no scenario open it only says so in the status
         bar. Otherwise it opens InsertObjectDialog with the airport list,
         the 2D map's centre as the Define Properties default, kind
-        (None = Aircraft) or attachment_type (Radar/Sensor/Antenna/Transmitter/Receiver) chosen, and the
+        (None = Aircraft) or attachment_type (Radar/Sensor/Antenna/Transmitter/Receiver;
+        with role ROLE_JAMMER, Jammer) chosen, and the
         SUT plus every platform as Attach to choices (the object selected in
         the Object Browser first). On Insert of an attachment it hands the
         type, method, owner and any loaded file to _insert_attachment;
@@ -5411,12 +5422,13 @@ class MainWindow(QMainWindow):
         dialog = InsertObjectDialog(
             airport_choices(), self._map_panel.map_view.center_latlon(), kind, self,
             attach_targets=targets, initial_owner=initial_owner, initial_attachment_type=attachment_type,
+            initial_attachment_role=role,
         )
         if dialog.exec() != QDialog.Accepted:
             return
         if dialog.selected_attachment_type() is not None:
             self._insert_attachment(dialog.selected_attachment_type(), dialog.method(), dialog.attach_owner_id(),
-                                    dialog.loaded_attachment())
+                                    dialog.loaded_attachment(), dialog.selected_role())
             return
         lat, lon = dialog.position()
         self._insert_object(
@@ -5426,15 +5438,17 @@ class MainWindow(QMainWindow):
 
     def _insert_attachment(
         self, kind: AttachmentType, method: str, object_id: int, loaded: Attachment | None = None,
+        role: str | None = None,
     ) -> Attachment | None:
         """Carries out an Insert window choice for an attached Radar, Sensor,
         Antenna, Transmitter or Receiver on object_id (SUT_OBJECT_ID or a platform): Insert Default
         attaches the default without opening Properties, Define Properties
         attaches it and opens Properties, From File... attaches a copy of
-        loaded (the dialog already checked its type)."""
+        loaded (the dialog already checked its type). role ROLE_JAMMER (the
+        Jammer row) makes the default a jammer."""
         if method == METHOD_ATTACH_FILE:
             return self._attach_copy(object_id, loaded) if loaded is not None else None
-        return self._add_attachment(object_id, kind, open_properties=method == METHOD_ATTACH_DEFINE)
+        return self._add_attachment(object_id, kind, open_properties=method == METHOD_ATTACH_DEFINE, role=role)
 
     def _insert_object(
         self, kind: MarkerKind, method: str, lat: float | None = None, lon: float | None = None,

@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.attachments import library
-from fgcore.attachments.model import Attachment, AttachmentType
+from fgcore.attachments.model import ROLE_JAMMER, Attachment, AttachmentType
 from fgcore.gui.icons import icon
 from fgcore.gui.widgets.attachment_forms import select_data
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
@@ -66,11 +66,15 @@ OBJECT_TYPES = (
 )
 KIND_LABELS = {kind: label for kind, label, _icon_name in OBJECT_TYPES}
 # The attached-object types the dialog's "Attached Objects" list and the
-# Insert menu offer: (type, label, icon name).
-ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar"), (AttachmentType.SENSOR, "Sensor", "sensor"),
-                  (AttachmentType.ANTENNA, "Antenna", "antenna"),
-                  (AttachmentType.TRANSMITTER, "Transmitter", "transmitter"),
-                  (AttachmentType.RECEIVER, "Receiver", "receiver"))
+# Insert menu offer: (type, label, icon name, role). role is None, or
+# ROLE_JAMMER for Jammer: a Transmitter with role jammer (C3 spec 4.7).
+ATTACHED_TYPES = ((AttachmentType.RADAR, "Radar", "radar", None), (AttachmentType.SENSOR, "Sensor", "sensor", None),
+                  (AttachmentType.ANTENNA, "Antenna", "antenna", None),
+                  (AttachmentType.TRANSMITTER, "Transmitter", "transmitter", None),
+                  (AttachmentType.RECEIVER, "Receiver", "receiver", None),
+                  (AttachmentType.TRANSMITTER, "Jammer", "transmitter", ROLE_JAMMER))
+# The list item data role holding an attached row's role (None or ROLE_JAMMER).
+_ROLE_ATTACHMENT_ROLE = Qt.UserRole + 1
 _METHODS = (
     (METHOD_MAP_CLICK, "Click on 2D Map", "After Insert, click the 2D map where the object goes. Esc cancels."),
     (METHOD_DEFINE, "Define Properties", "Type the position. The Properties window opens next."),
@@ -147,6 +151,7 @@ class InsertObjectDialog(QDialog):
         attach_targets: list[tuple[str, int]] | None = None,
         initial_owner: int | None = None,
         initial_attachment_type: AttachmentType | None = None,
+        initial_attachment_role: str | None = None,
     ):
         """airports fills the From Airport Database box,
         default_position (lat, lon) pre-fills the Define Properties
@@ -156,8 +161,9 @@ class InsertObjectDialog(QDialog):
         their type already chosen. attach_targets holds (label, object id)
         pairs for the Attach to combo, the SUT first (just the SUT if
         None); initial_owner is the one chosen when the dialog opens;
-        initial_attachment_type, when given, opens the dialog on Radar,
-        Sensor or Antenna instead of an object type."""
+        initial_attachment_type, when given, opens the dialog on that
+        attached type instead of an object type (with
+        initial_attachment_role ROLE_JAMMER, on Jammer)."""
         super().__init__(parent)
         self.setWindowTitle("Insert Object")
         self.setObjectName("insertObjectDialog")
@@ -168,7 +174,7 @@ class InsertObjectDialog(QDialog):
         self._kind_list = QListWidget()
         self._kind_list.setObjectName("insertObjectList")
         self._kind_items: dict[MarkerKind, QListWidgetItem] = {}
-        self._attached_items: dict[AttachmentType, QListWidgetItem] = {}
+        self._attached_items: dict[tuple[AttachmentType, str | None], QListWidgetItem] = {}
         self._loaded_attachment: Attachment | None = None
         self._add_header("Scenario Objects")
         for kind, label, icon_name in OBJECT_TYPES:
@@ -177,11 +183,12 @@ class InsertObjectDialog(QDialog):
             self._kind_list.addItem(item)
             self._kind_items[kind] = item
         self._add_header("Attached Objects")
-        for attachment_type, label, icon_name in ATTACHED_TYPES:
+        for attachment_type, label, icon_name, role in ATTACHED_TYPES:
             item = QListWidgetItem(icon(icon_name), label)
             item.setData(Qt.UserRole, attachment_type)
+            item.setData(_ROLE_ATTACHMENT_ROLE, role)
             self._kind_list.addItem(item)
-            self._attached_items[attachment_type] = item
+            self._attached_items[(attachment_type, role)] = item
         self._kind_list.currentItemChanged.connect(self._on_kind_changed)
         self._kind_list.itemDoubleClicked.connect(self._on_item_double_clicked)
 
@@ -283,7 +290,7 @@ class InsertObjectDialog(QDialog):
         layout.addWidget(buttons)
 
         if initial_attachment_type is not None:
-            self.select_attachment_type(initial_attachment_type)
+            self.select_attachment_type(initial_attachment_type, initial_attachment_role)
         else:
             self.select_kind(initial_kind or MarkerKind.EMITTER_AIRBORNE)
 
@@ -311,15 +318,21 @@ class InsertObjectDialog(QDialog):
         data = item.data(Qt.UserRole) if item is not None else None
         return data if isinstance(data, MarkerKind) else None
 
-    def select_attachment_type(self, attachment_type: AttachmentType) -> None:
-        """Makes an attached type's row current, as a click would."""
-        self._kind_list.setCurrentItem(self._attached_items[attachment_type])
+    def select_attachment_type(self, attachment_type: AttachmentType, role: str | None = None) -> None:
+        """Makes an attached type's row current, as a click would (role
+        ROLE_JAMMER: the Jammer row)."""
+        self._kind_list.setCurrentItem(self._attached_items[(attachment_type, role)])
 
     def selected_attachment_type(self) -> AttachmentType | None:
-        """The attached type of the current row (Radar/Sensor/Antenna), else None."""
+        """The attached type of the current row (Jammer: Transmitter), else None."""
         item = self._kind_list.currentItem()
         data = item.data(Qt.UserRole) if item is not None else None
         return data if isinstance(data, AttachmentType) else None
+
+    def selected_role(self) -> str | None:
+        """ROLE_JAMMER while the Jammer row is current, else None."""
+        item = self._kind_list.currentItem()
+        return item.data(_ROLE_ATTACHMENT_ROLE) if item is not None and self.selected_attachment_type() else None
 
     def attach_owner_id(self) -> int | None:
         """The Attach to choice: SUT_OBJECT_ID or a platform's marker id."""
@@ -478,6 +491,9 @@ class InsertObjectDialog(QDialog):
                 if loaded.type is not wanted:
                     message = (f"That file holds a {loaded.type.display_name}, not a {wanted.display_name}. "
                                f"Choose {wanted.display_name} on the left or another file.")
+                elif self.selected_role() == ROLE_JAMMER and loaded.transmitter.role != ROLE_JAMMER:
+                    message = ("That file holds a communication Transmitter, not a Jammer. Choose Transmitter "
+                               "on the left or another file.")
                 else:
                     self._loaded_attachment = loaded
         set_field_error(self._file_edit, self._file_error, message)
