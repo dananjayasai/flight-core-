@@ -234,6 +234,19 @@ class PropertiesWindow(QDialog):
         if item is not None:
             self._tree.setCurrentItem(item)
 
+    def set_page_hidden(self, path: tuple[str, ...], hidden: bool) -> None:
+        """Hides or shows one page's entry in the page tree (C3b: a jammer
+        has no Signal or Relay page, an ESM receiver no Link or Performance
+        page). Hiding the page on show selects the first page still
+        listed."""
+        item = self._items_by_path[tuple(path)]
+        item.setHidden(hidden)
+        if hidden and self._tree.currentItem() is item:
+            self._tree.setCurrentItem(next(i for i in self._items_by_path.values() if not i.isHidden()))
+
+    def is_page_hidden(self, path: tuple[str, ...]) -> bool:
+        return self._items_by_path[tuple(path)].isHidden()
+
     def current_page_path(self) -> tuple[str, ...] | None:
         page = self._stack.currentWidget()
         return page.path if page is not None else None

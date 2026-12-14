@@ -9,8 +9,12 @@ signal for user edits.
   to one of the owner's Antenna attachments (its summary and plot,
   read-only, plus Open antenna...). The antenna is always evaluated at
   the transmitter's or receiver's own frequency.
-- TransmitterForm: Basic, Signal, Antenna and Relay groups.
-- ReceiverForm: Basic, Link and Antenna groups.
+- TransmitterForm: Basic, Signal, Antenna and Relay groups. Its role is
+  communication or jammer (C3b): a jammer has a technique and a jamming
+  bandwidth, and no Signal or Relay page.
+- ReceiverForm: Basic, Link and Antenna groups. Its role is
+  communication or ESM (C3b): an ESM receiver has a sensitivity, a
+  frequency range and (Simple) a gain, and no Link or Performance page.
 - ReceiverPerformancePanel: the read-only Performance page, filled
   from the receiver's settings and its latest LinkResult.
 
@@ -28,7 +32,8 @@ from PySide6.QtWidgets import (
 
 from fgcore.attachments.model import (
     BANDWIDTH_AUTO, BANDWIDTH_MANUAL, COMM_COMPLEX, COMM_SIMPLE, MODEL_SECTOR, NOISE_NF, NOISE_TSYS,
-    RECEIVER_FIELD_RANGES, RELAY_BENT_PIPE, RELAY_REGENERATIVE, TRANSMITTER_FIELD_RANGES, AntennaSettings,
+    RECEIVER_FIELD_RANGES, RELAY_BENT_PIPE, RELAY_REGENERATIVE, ROLE_COMM, ROLE_ESM, ROLE_JAMMER,
+    TECHNIQUE_BANDWIDTH_MHZ, TECHNIQUE_BARRAGE, TECHNIQUE_SPOT, TRANSMITTER_FIELD_RANGES, AntennaSettings,
     ReceiverSettings, TransmitterSettings, comm_antenna, receiver_field_errors, transmitter_field_errors,
 )
 from fgcore.comms.link_budget import range_at_zero_margin_km, system_temperature_k
@@ -40,6 +45,9 @@ from fgcore.gui.widgets.attachment_forms import (
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 
 _MODELS = ((COMM_SIMPLE, "Simple"), (COMM_COMPLEX, "Complex"))
+_TRANSMITTER_ROLES = ((ROLE_COMM, "Communication"), (ROLE_JAMMER, "Jammer"))
+_RECEIVER_ROLES = ((ROLE_COMM, "Communication"), (ROLE_ESM, "ESM (passive intercept)"))
+_TECHNIQUES = ((TECHNIQUE_BARRAGE, "Barrage (wide band)"), (TECHNIQUE_SPOT, "Spot (narrow band)"))
 _RELAY_MODES = ((RELAY_BENT_PIPE, "Bent pipe (amplify and re-send)"),
                 (RELAY_REGENERATIVE, "Regenerative (demodulate and re-send)"))
 _NOISE_MODES = ((NOISE_NF, "Noise figure"), (NOISE_TSYS, "System temperature"))
@@ -308,6 +316,10 @@ class _CommForm(QObject):
     def name(self) -> str:
         return self.name_edit.text().strip()
 
+    def role(self) -> str:
+        """The role the form shows (role_combo, made by the subclass)."""
+        return self.role_combo.currentData()
+
     def is_enabled(self) -> bool:
         return self.enabled_checkbox.isChecked()
 
@@ -345,7 +357,10 @@ class TransmitterForm(_CommForm):
     bent-pipe relay, which passes its source's signal through), "antenna"
     (CommAntennaEditor.widget) and "relay" (off, or relay of one of the
     owner's receivers - receiver_choices() gives their names - and the
-    relay mode)."""
+    relay mode). Basic also holds the role (communication or jammer) and,
+    for a jammer, the technique and the jamming bandwidth; picking a
+    technique sets the bandwidth to that technique's default, and
+    switching to jammer turns Relay of off (a jammer can't relay)."""
 
     def __init__(self, airborne: bool, targets, antenna_choices, resolve_antenna_name,
                  receiver_choices: Callable[[], list[str]], parent=None):
@@ -353,7 +368,15 @@ class TransmitterForm(_CommForm):
                          antenna_choices, resolve_antenna_name, parent)
         self._receiver_choices = receiver_choices
         r = TRANSMITTER_FIELD_RANGES
-        self.frequency_spin = _spin(r, "frequency_mhz", 3, 1000.0, "Carrier frequency.")
+        self.role_combo = _combo(_TRANSMITTER_ROLES, "Communication: sends a data link to receivers. Jammer: "
+                                                     "radiates noise over a band, drowning radars and receivers "
+                                                     "in it.")
+        self.technique_combo = _combo(_TECHNIQUES, "Barrage spreads the power over a wide band, spot puts it into "
+                                                   "a narrow one. Picking one sets its default bandwidth (barrage "
+                                                   "4000 MHz, spot 10 MHz).")
+        self.jammer_bandwidth_spin = _spin(r, "jammer_bandwidth_mhz", 3, TECHNIQUE_BANDWIDTH_MHZ[TECHNIQUE_BARRAGE],
+                                           "Width of the jamming band, centred on the frequency.")
+        self.frequency_spin = _spin(r, "frequency_mhz", 3, 1000.0, "Carrier frequency (a jammer's band centre).")
         self.eirp_spin = _spin(r, "eirp_dbm", 2, 50.0, "Effective isotropic radiated power, the same in every direction.")
         self.power_spin = _spin(r, "power_dbm", 2, 40.0, "Power at the transmitter's output.")
         self.line_loss_spin = _spin(r, "line_loss_db", 2, 1.0, "Loss in the line between the transmitter and its antenna.")
@@ -373,12 +396,17 @@ class TransmitterForm(_CommForm):
         self._groups = {"identity": self._identity_group()}
         widget, form = form_widget()
         self._basic_form = form
+        form.addRow("Role:", self.role_combo)
+        form.addRow("", self._error("role"))
         form.addRow("Model:", self.model_combo)
         form.addRow("Frequency (MHz):", self.frequency_spin)
         form.addRow("", self._error("frequency_mhz"))
         form.addRow("EIRP (dBm):", self.eirp_spin)
         form.addRow("Power (dBm):", self.power_spin)
         form.addRow("Line loss (dB):", self.line_loss_spin)
+        form.addRow("Technique:", self.technique_combo)
+        form.addRow("Bandwidth (MHz):", self.jammer_bandwidth_spin)
+        form.addRow("", self._error("jammer_bandwidth_mhz"))
         self._groups["basic"] = widget
         widget, form = form_widget()
         form.addRow("Data rate (kbit/s):", self.data_rate_spin)
@@ -392,7 +420,13 @@ class TransmitterForm(_CommForm):
         form.addRow("", self._error("relay_of"))
         form.addRow("Relay mode:", self.relay_mode_combo)
         self._groups["relay"] = widget
+        # Connected before _connect, so the defaults are in place when
+        # changed is emitted.
+        self.role_combo.currentIndexChanged.connect(self._on_role_changed)
+        self.technique_combo.currentIndexChanged.connect(self._on_technique_changed)
         self._connect(
+            self.role_combo.currentIndexChanged, self.technique_combo.currentIndexChanged,
+            self.jammer_bandwidth_spin.valueChanged,
             self.name_edit.textChanged, self.enabled_checkbox.toggled, self.model_combo.currentIndexChanged,
             self.frequency_spin.valueChanged, self.eirp_spin.valueChanged, self.power_spin.valueChanged,
             self.line_loss_spin.valueChanged, self.data_rate_spin.valueChanged,
@@ -400,6 +434,16 @@ class TransmitterForm(_CommForm):
             self.relay_combo.currentIndexChanged, self.relay_mode_combo.currentIndexChanged,
         )
         self.set_settings(TransmitterSettings())
+
+    def _on_role_changed(self, *_args) -> None:
+        """A user switch to jammer turns Relay of off."""
+        if not self._loading and self.role() == ROLE_JAMMER:
+            select_data(self.relay_combo, None)
+
+    def _on_technique_changed(self, *_args) -> None:
+        """A user's technique pick sets that technique's default bandwidth."""
+        if not self._loading:
+            self.jammer_bandwidth_spin.setValue(TECHNIQUE_BANDWIDTH_MHZ[self.technique_combo.currentData()])
 
     def _fill_relay_combo(self, selected: str | None) -> None:
         """"Off" first, then each of the owner's receivers. A stored name
@@ -426,12 +470,16 @@ class TransmitterForm(_CommForm):
         self._fill_relay_combo(latest.relay_of if current == applied.relay_of else current)
 
     def _update_rows(self) -> None:
-        """Simple shows EIRP; Complex shows power and line loss. A bent-pipe
-        relay greys the Signal group. Pushes the frequency to the antenna."""
+        """Simple shows EIRP; Complex shows power and line loss; a jammer
+        also shows its technique and bandwidth. A bent-pipe relay greys
+        the Signal group. Pushes the frequency to the antenna."""
         is_complex = self.model_combo.currentData() == COMM_COMPLEX
+        jammer = self.role() == ROLE_JAMMER
         self._basic_form.setRowVisible(self.eirp_spin, not is_complex)
         self._basic_form.setRowVisible(self.power_spin, is_complex)
         self._basic_form.setRowVisible(self.line_loss_spin, is_complex)
+        self._basic_form.setRowVisible(self.technique_combo, jammer)
+        self._basic_form.setRowVisible(self.jammer_bandwidth_spin, jammer)
         bent_pipe = self.relay_combo.currentData() is not None and self.relay_mode_combo.currentData() == RELAY_BENT_PIPE
         for widget, tooltip in self._signal_tips.items():
             widget.setEnabled(not bent_pipe)
@@ -448,12 +496,17 @@ class TransmitterForm(_CommForm):
             line_loss_db=self.line_loss_spin.value(), data_rate_kbps=self.data_rate_spin.value(),
             modulation=self.modulation_combo.currentData(), coding_gain_db=self.coding_gain_spin.value(),
             relay_of=self.relay_combo.currentData(), relay_mode=self.relay_mode_combo.currentData(),
-            antenna=antenna, antenna_link=link,
+            antenna=antenna, antenna_link=link, role=self.role(),
+            jammer_technique=self.technique_combo.currentData(),
+            jammer_bandwidth_mhz=self.jammer_bandwidth_spin.value(),
         )
 
     def set_settings(self, settings: TransmitterSettings) -> None:
         self._loading = True
         try:
+            select_data(self.role_combo, settings.role)
+            select_data(self.technique_combo, settings.jammer_technique)
+            self.jammer_bandwidth_spin.setValue(settings.jammer_bandwidth_mhz)
             select_data(self.model_combo, settings.model)
             self.frequency_spin.setValue(settings.frequency_mhz)
             self.eirp_spin.setValue(settings.eirp_dbm)
@@ -482,7 +535,8 @@ class TransmitterForm(_CommForm):
 
     def show_errors(self, errors: dict[str, str]) -> None:
         self._show_field_errors(errors, {"frequency_mhz": self.frequency_spin, "data_rate_kbps": self.data_rate_spin,
-                                         "relay_of": self.relay_combo})
+                                         "relay_of": self.relay_combo, "role": self.role_combo,
+                                         "jammer_bandwidth_mhz": self.jammer_bandwidth_spin})
 
 
 class ReceiverForm(_CommForm):
@@ -492,7 +546,9 @@ class ReceiverForm(_CommForm):
     from, Auto centre frequency, bandwidth, target BER, Marginal below)
     and "antenna". transmitter_choices() gives (label "Owner / Name",
     owner reference, transmitter name) for every comm transmitter on
-    every owner."""
+    every owner. Basic also holds the role (communication or ESM); an ESM
+    receiver shows its sensitivity, frequency range and, Simple, its
+    gain in place of G/T (Complex: its antenna and line loss)."""
 
     def __init__(self, airborne: bool, targets, antenna_choices, resolve_antenna_name,
                  transmitter_choices: Callable[[], list[tuple[str, str, str]]], parent=None):
@@ -500,6 +556,14 @@ class ReceiverForm(_CommForm):
                          antenna_choices, resolve_antenna_name, parent)
         self._transmitter_choices = transmitter_choices
         r = RECEIVER_FIELD_RANGES
+        self.role_combo = _combo(_RECEIVER_ROLES, "Communication: receives a data link. ESM: listens for every "
+                                                  "radar, jammer and transmitter in a frequency range; an owner "
+                                                  "with one takes its RWR from it.")
+        self.sensitivity_spin = _spin(r, "sensitivity_dbm", 1, -65.0, "The weakest signal it hears, at its "
+                                                                     "antenna's output.")
+        self.esm_min_spin = _spin(r, "esm_min_mhz", 1, 500.0, "Lowest frequency it listens on.")
+        self.esm_max_spin = _spin(r, "esm_max_mhz", 1, 18000.0, "Highest frequency it listens on.")
+        self.gain_spin = _spin(r, "gain_dbi", 1, 0.0, "Antenna gain, the same in every direction (Simple model).")
         self.gt_spin = _spin(r, "gt_dbk", 2, -28.0, "Figure of merit: antenna gain over system noise temperature.")
         self.noise_mode_combo = _combo(_NOISE_MODES, "Work the system temperature out from a noise figure, "
                                                      "or type it in.")
@@ -522,6 +586,8 @@ class ReceiverForm(_CommForm):
         self._groups = {"identity": self._identity_group()}
         widget, form = form_widget()
         self._basic_form = form
+        form.addRow("Role:", self.role_combo)
+        form.addRow("", self._error("role"))
         form.addRow("Model:", self.model_combo)
         form.addRow("G/T (dB/K):", self.gt_spin)
         form.addRow("Noise:", self.noise_mode_combo)
@@ -529,6 +595,11 @@ class ReceiverForm(_CommForm):
         form.addRow("Antenna temperature (K):", self.antenna_temp_spin)
         form.addRow("System temperature (K):", self.tsys_spin)
         form.addRow("Line loss (dB):", self.line_loss_spin)
+        form.addRow("Sensitivity (dBm):", self.sensitivity_spin)
+        form.addRow("Lowest frequency (MHz):", self.esm_min_spin)
+        form.addRow("Highest frequency (MHz):", self.esm_max_spin)
+        form.addRow("", self._error("esm_max_mhz"))
+        form.addRow("Gain (dBi):", self.gain_spin)
         self._groups["basic"] = widget
         widget, form = form_widget()
         self._link_form = form
@@ -542,6 +613,8 @@ class ReceiverForm(_CommForm):
         self._groups["link"] = widget
         self._groups["antenna"] = self.antenna_editor.widget
         self._connect(
+            self.role_combo.currentIndexChanged, self.sensitivity_spin.valueChanged, self.esm_min_spin.valueChanged,
+            self.esm_max_spin.valueChanged, self.gain_spin.valueChanged,
             self.name_edit.textChanged, self.enabled_checkbox.toggled, self.model_combo.currentIndexChanged,
             self.gt_spin.valueChanged, self.noise_mode_combo.currentIndexChanged,
             self.noise_figure_spin.valueChanged, self.antenna_temp_spin.valueChanged, self.tsys_spin.valueChanged,
@@ -584,16 +657,23 @@ class ReceiverForm(_CommForm):
 
     def _update_rows(self) -> None:
         """Simple shows G/T; Complex the noise rows for its noise mode and
-        the line loss. The Auto centre shows only for Auto, the bandwidth
-        only for Manual. Pushes the frequency to the antenna."""
+        the line loss. An ESM receiver shows its sensitivity and frequency
+        range instead of G/T and the noise rows, plus its gain when Simple
+        (Complex keeps the line loss). The Auto centre shows only for
+        Auto, the bandwidth only for Manual. Pushes the frequency to the
+        antenna."""
         is_complex = self.model_combo.currentData() == COMM_COMPLEX
         nf = self.noise_mode_combo.currentData() == NOISE_NF
-        self._basic_form.setRowVisible(self.gt_spin, not is_complex)
-        self._basic_form.setRowVisible(self.noise_mode_combo, is_complex)
-        self._basic_form.setRowVisible(self.noise_figure_spin, is_complex and nf)
-        self._basic_form.setRowVisible(self.antenna_temp_spin, is_complex and nf)
-        self._basic_form.setRowVisible(self.tsys_spin, is_complex and not nf)
+        esm = self.role() == ROLE_ESM
+        self._basic_form.setRowVisible(self.gt_spin, not is_complex and not esm)
+        self._basic_form.setRowVisible(self.noise_mode_combo, is_complex and not esm)
+        self._basic_form.setRowVisible(self.noise_figure_spin, is_complex and nf and not esm)
+        self._basic_form.setRowVisible(self.antenna_temp_spin, is_complex and nf and not esm)
+        self._basic_form.setRowVisible(self.tsys_spin, is_complex and not nf and not esm)
         self._basic_form.setRowVisible(self.line_loss_spin, is_complex)
+        for widget in (self.sensitivity_spin, self.esm_min_spin, self.esm_max_spin):
+            self._basic_form.setRowVisible(widget, esm)
+        self._basic_form.setRowVisible(self.gain_spin, esm and not is_complex)
         self._link_form.setRowVisible(self.frequency_spin, self.link_combo.currentData() is None)
         self._link_form.setRowVisible(self.bandwidth_spin, self.bandwidth_mode_combo.currentData() == BANDWIDTH_MANUAL)
         self.antenna_editor.set_complex(is_complex)
@@ -608,12 +688,19 @@ class ReceiverForm(_CommForm):
             line_loss_db=self.line_loss_spin.value(), link_from=self._link_from(),
             frequency_mhz=self.frequency_spin.value(), bandwidth_mode=self.bandwidth_mode_combo.currentData(),
             bandwidth_mhz=self.bandwidth_spin.value(), target_ber=self.target_ber_combo.currentData(),
-            marginal_below_db=self.marginal_spin.value(), antenna=antenna, antenna_link=link,
+            marginal_below_db=self.marginal_spin.value(), antenna=antenna, antenna_link=link, role=self.role(),
+            sensitivity_dbm=self.sensitivity_spin.value(), esm_min_mhz=self.esm_min_spin.value(),
+            esm_max_mhz=self.esm_max_spin.value(), gain_dbi=self.gain_spin.value(),
         )
 
     def set_settings(self, settings: ReceiverSettings) -> None:
         self._loading = True
         try:
+            select_data(self.role_combo, settings.role)
+            self.sensitivity_spin.setValue(settings.sensitivity_dbm)
+            self.esm_min_spin.setValue(settings.esm_min_mhz)
+            self.esm_max_spin.setValue(settings.esm_max_mhz)
+            self.gain_spin.setValue(settings.gain_dbi)
             select_data(self.model_combo, settings.model)
             self.gt_spin.setValue(settings.gt_dbk)
             select_data(self.noise_mode_combo, settings.noise_mode)
@@ -652,7 +739,8 @@ class ReceiverForm(_CommForm):
         return errors
 
     def show_errors(self, errors: dict[str, str]) -> None:
-        self._show_field_errors(errors, {"link_from": self.link_combo})
+        self._show_field_errors(errors, {"link_from": self.link_combo, "role": self.role_combo,
+                                         "esm_max_mhz": self.esm_max_spin})
 
 
 class ReceiverPerformancePanel(QWidget):

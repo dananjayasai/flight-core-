@@ -5319,7 +5319,8 @@ class MainWindow(QMainWindow):
                 return build_transmitter_properties_window(
                     attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
                     self._apply_attachment, self,
-                    receiver_choices=lambda: [a.name for a in on_owner() if a.type is AttachmentType.RECEIVER],
+                    receiver_choices=lambda: [a.name for a in on_owner() if a.type is AttachmentType.RECEIVER
+                                              and a.receiver.role == ROLE_COMM],
                     **comm_args,
                 )
             return build_receiver_properties_window(

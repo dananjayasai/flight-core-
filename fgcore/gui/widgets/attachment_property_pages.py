@@ -30,7 +30,7 @@ from typing import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from fgcore.attachments.model import Attachment, AttachmentType, DETECT_EOIR
+from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType, DETECT_EOIR
 from fgcore.gui.icons import icon
 from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
@@ -243,6 +243,17 @@ def build_antenna_properties_window(
     return window
 
 
+def _hide_pages_for_role(window: PropertiesWindow, form, role: str, paths) -> None:
+    """Hides the pages at paths while the form's Role combo shows role,
+    now and whenever the combo changes (loading included)."""
+    def update() -> None:
+        for path in paths:
+            window.set_page_hidden(path, form.role() == role)
+
+    form.role_combo.currentIndexChanged.connect(update)
+    update()
+
+
 def build_transmitter_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
     on_apply: ApplyAttachment, parent=None, *, antenna_choices, resolve_antenna_name, receiver_choices,
@@ -251,7 +262,8 @@ def build_transmitter_properties_window(
     Transmitting, model, frequency, EIRP or power and line loss), Signal
     (data rate, modulation, coding gain), Antenna (embedded or linked;
     used by the Complex model) and Relay - one TransmitterForm committed
-    by one AttachmentBinding."""
+    by one AttachmentBinding. A jammer's Signal and Relay pages are
+    hidden, following the Role combo as it is loaded or edited."""
     form = TransmitterForm(airborne, targets, antenna_choices, resolve_antenna_name, receiver_choices)
     binding = AttachmentBinding(form, attachment, on_apply)
     window = PropertiesWindow(_title(binding, owner_label), [
@@ -260,6 +272,7 @@ def build_transmitter_properties_window(
         PropertyPage(("Antenna",), form.group("antenna"), binding),
         PropertyPage(("Relay",), form.group("relay"), binding),
     ], parent, title_for=lambda: _title(binding, owner_label))
+    _hide_pages_for_role(window, form, ROLE_JAMMER, (("Signal",), ("Relay",)))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
@@ -276,7 +289,9 @@ def build_receiver_properties_window(
     bandwidth, target BER, Marginal below), Antenna and a read-only
     Performance page. The Performance page follows the form as it is
     edited; MainWindow also points it at the receiver's latest link
-    result (performance_panel.follow) and refreshes it every tick."""
+    result (performance_panel.follow) and refreshes it every tick. An ESM
+    receiver's Link and Performance pages are hidden, following the Role
+    combo as it is loaded or edited."""
     form = ReceiverForm(airborne, targets, antenna_choices, resolve_antenna_name, transmitter_choices)
     binding = AttachmentBinding(form, attachment, on_apply)
     performance = ReceiverPerformancePanel()
@@ -288,6 +303,7 @@ def build_receiver_properties_window(
         PropertyPage(("Performance",), performance,
                      note="Read-only. Follows the latest tick; before the first tick, this window's current values."),
     ], parent, title_for=lambda: _title(binding, owner_label))
+    _hide_pages_for_role(window, form, ROLE_ESM, (("Link",), ("Performance",)))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
