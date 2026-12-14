@@ -8014,6 +8014,10 @@ class MainWindow(QMainWindow):
                 "save_id": marker.id,
                 "route": route,
             })
+            # The description is written only when there is one, so files
+            # without notes look exactly as before.
+            if marker.description:
+                emitters[-1]["description"] = marker.description
 
         sut = None
         if self._last_aircraft_position is not None:
@@ -8158,6 +8162,7 @@ class MainWindow(QMainWindow):
                 kind = MarkerKind(emitter["kind"])
                 route = emitter.get("route")
                 attachment_dicts = emitter_attachment_dicts(emitter)
+                description = emitter.get("description") or ""
 
                 # A "pattern" route is reconstructed by _on_pattern_start_requested
                 # alone, the SAME entry point a live "Fly Pattern Here" uses -
@@ -8177,6 +8182,8 @@ class MainWindow(QMainWindow):
                     self._on_pattern_start_requested(route["pattern_kind"], route["params"])
                     marker_id = self._marker_store.load_all()[-1].id
                     self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
+                    if description:
+                        self._marker_store.update_fields(marker_id, description=description)
                     continue
 
                 # No presets are passed: the entry's attachments are stored
@@ -8187,6 +8194,8 @@ class MainWindow(QMainWindow):
                     None, None, emitter.get("facing_deg"), None, None,
                 )
                 self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
+                if description and marker_id is not None:
+                    self._marker_store.update_fields(marker_id, description=description)
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
                     continue

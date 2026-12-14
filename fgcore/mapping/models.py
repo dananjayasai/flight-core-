@@ -79,4 +79,8 @@ class MapMarker:
     arrival. None means no heading was set. Where a radar or sensor
     points is no longer stored here; each attachment carries its own
     pointing (ruling 16 of the attached-objects plan)."""
+    description: str = ""
+    """Free-text notes shown on the Properties window's Basic >
+    Description page (sub-project D). Saved in scenario files for
+    emitters; empty means none."""
     id: int | None = None

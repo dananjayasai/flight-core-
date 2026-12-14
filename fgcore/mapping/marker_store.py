@@ -45,6 +45,7 @@ class MarkerStore:
                 range_km=row["range_km"],
                 mast_height_agl_m=row["mast_height_agl_m"],
                 facing_deg=row["facing_deg"],
+                description=row["description"] or "",
             )
             for row in rows
         ]
@@ -53,7 +54,7 @@ class MarkerStore:
         marker_id = database.insert_marker(
             self._conn, marker.kind.value, marker.name, marker.lat, marker.lon,
             marker.range_km, marker.mast_height_agl_m,
-            marker.facing_deg,
+            marker.facing_deg, marker.description,
         )
         marker.id = marker_id
         return marker

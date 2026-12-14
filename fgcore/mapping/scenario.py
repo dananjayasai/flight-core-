@@ -196,6 +196,11 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
         elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
             errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
+    # An optional "description" holds the object's free-text notes
+    # (sub-project D); absent means none.
+    description = emitter.get("description")
+    if description is not None and not isinstance(description, str):
+        errors.append(f"{prefix}: 'description' must be a string if present")
     # An optional integer "save_id" records the marker's database id at save
     # time, so the loader can re-point sensor targets at the reloaded ids.
     save_id = emitter.get("save_id")

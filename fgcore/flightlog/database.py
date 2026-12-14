@@ -215,6 +215,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     marker_columns = {row[1] for row in conn.execute("PRAGMA table_info(map_markers)")}
     if "mast_height_agl_m" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN mast_height_agl_m REAL")
+    # description: free-text notes per object (sub-project D, the
+    # Properties window's Basic > Description page). Rows from before it
+    # existed hold NULL, which MarkerStore reads as "".
+    if "description" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN description TEXT")
     # The ALTER TABLE columns below are kept so a pre-C1 database can be
     # migrated; no longer read or written outside
     # _migrate_flat_columns_to_attachments.
@@ -501,11 +506,12 @@ def insert_marker(
     range_km: float | None,
     mast_height_agl_m: float | None = None,
     facing_deg: float | None = None,
+    description: str = "",
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description),
     )
     conn.commit()
     return cur.lastrowid
@@ -538,7 +544,7 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
 # deliberately not here: changing an object's kind would change which
 # FlightGear model/slot it owns, so a different kind means delete + insert.
 EDITABLE_MARKER_COLUMNS = frozenset({
-    "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg",
+    "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg", "description",
 })
 
 
@@ -673,7 +679,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "facing_deg FROM map_markers ORDER BY id"
+        "facing_deg, description FROM map_markers ORDER BY id"
     ).fetchall()
 
 

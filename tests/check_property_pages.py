@@ -92,4 +92,50 @@ binding.errors = {}
 assert window.apply() is True and binding.applied == 1
 window.reject()
 
+
+# -- 2. Per-emitter description: database, store and scenario file (spec 4.5) --
+
+import sqlite3  # noqa: E402
+import tempfile  # noqa: E402
+
+from fgcore.flightlog import database  # noqa: E402
+from fgcore.mapping.marker_store import MarkerStore  # noqa: E402
+from fgcore.mapping.models import MapMarker, MarkerKind  # noqa: E402
+from fgcore.mapping.scenario import SCHEMA_VERSION, build_scenario_dict, validate_scenario_dict  # noqa: E402
+
+temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+db_path = Path(temp_dir.name) / "check.sqlite3"
+store = MarkerStore(db_path)
+facility = store.add(MapMarker(MarkerKind.EMITTER_STATIC, "SAM North", 13.0, 77.5, description="SA-6 battery"))
+plain = store.add(MapMarker(MarkerKind.EMITTER_SHIP, "Ship 1", 13.1, 77.6))
+loaded = {m.id: m for m in store.load_all()}
+assert loaded[facility.id].description == "SA-6 battery"
+assert loaded[plain.id].description == "", "a marker without a description reads as empty"
+store.update_fields(plain.id, description="Picket ship\nsecond line")
+assert {m.id: m for m in store.load_all()}[plain.id].description == "Picket ship\nsecond line"
+store.close()
+
+# A database made before the column existed gains it, and its rows read "".
+old_path = Path(temp_dir.name) / "old.sqlite3"
+old = sqlite3.connect(old_path)
+old.execute(
+    "CREATE TABLE map_markers (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, "
+    "lat REAL NOT NULL, lon REAL NOT NULL, range_km REAL, mast_height_agl_m REAL)"
+)
+old.execute("INSERT INTO map_markers (kind, name, lat, lon) VALUES ('emitter_static', 'Old', 1.0, 2.0)")
+old.commit()
+old.close()
+old_store = MarkerStore(old_path)
+assert [m.description for m in old_store.load_all()] == [""]
+old_store.close()
+
+# Scenario files: "description" is optional, and must be a string if present.
+base_emitter = {"kind": "emitter_static", "name": "SAM North", "lat": 13.0, "lon": 77.5, "attachments": []}
+assert validate_scenario_dict(build_scenario_dict("S", [base_emitter], None, None)) == []
+assert validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description="notes")], None, None)) == []
+errors = validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description=5)], None, None))
+assert errors == ["emitters[0]: 'description' must be a string if present"], errors
+assert SCHEMA_VERSION == 4, "scenario files stay at version 4"
+assert "description" in database.EDITABLE_MARKER_COLUMNS
+
 print("PROPERTY_PAGES_OK")
