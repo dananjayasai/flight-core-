@@ -1,14 +1,21 @@
 """Properties windows for scenario objects (docs/superpowers/specs/
 2026-12-06-stk-style-workspace-design.md, section 4):
 
-- Emitters (Aircraft, Facility, Ship, Marine craft): Basic (the basic
-  group of one EmitterForm, committed by one EmitterBinding), Attachments
-  (the platform's radars and sensors, each edited in its own Properties
-  window - see attachment_property_pages), Route/Pattern (airborne
-  only), 3D Model. Route/Pattern opens the aircraft's live flight-control dialog (routes
-  and patterns act immediately, so there is nothing to Apply). 3D Model
-  shows the model its kind uses, read-only, with a button to the Platform
-  Library where it is changed.
+- Emitters (Aircraft, Facility, Ship, Marine craft), in STK's groups
+  (sub-project D, docs/superpowers/specs/2026-12-14-stk-property-pages-
+  d-design.md section 2):
+  Basic > Position (Facility/Ship/Marine: name, position, heading, mast
+  height, and the ground and antenna height lines) or Basic > Definition
+  (Aircraft: the same fields, position read-only); Basic > AzElMask
+  (Facility/Ship/Marine: the terrain horizon chart); Basic > Route
+  (Aircraft: opens the live flight-control dialog; routes and patterns
+  act immediately, so there is nothing to Apply); Basic > Description;
+  Attachments (the platform's radars and sensors, each edited in its own
+  Properties window - see attachment_property_pages); 2D Graphics >
+  Range (the range ring); 3D Graphics > Model (the model its kind uses,
+  read-only, with a button to the Platform Library where it is changed).
+  Position/Definition, Description and Range show groups of one
+  EmitterForm, committed together by one EmitterBinding.
 - Map points (waypoint, destination, airport): one Basic page with the
   name editable and the position read-only (ruling 19 of the workspace
   plan: a waypoint is also in FlightGear's route, so it isn't moved from
@@ -25,6 +32,8 @@ from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPushButton, QVBox
 from fgcore.gui.widgets.emitter_form import EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
+from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
+from fgcore.los.engine import AzElMask
 from fgcore.mapping.models import MapMarker, MarkerKind
 
 ApplyFields = Callable[[int, dict], None]
@@ -80,29 +89,70 @@ def _button_page_body(text: str, button_text: str, on_click: Callable[[], None])
     return body
 
 
+def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWidget:
+    """The Position page body: the form's basic group, then the ground
+    height and antenna height lines (ground_height_lines), refreshed
+    whenever a field changes so they follow the unapplied latitude,
+    longitude and mast height."""
+    body = QWidget()
+    layout = QVBoxLayout(body)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(8)
+    ground_label = QLabel()
+    antenna_label = QLabel()
+    layout.addWidget(form.group("basic"))
+    layout.addWidget(ground_label)
+    layout.addWidget(antenna_label)
+    layout.addStretch(1)
+
+    def update() -> None:
+        ground, antenna = ground_height_lines(get_terrain(), form.lat(), form.lon(), form.mast_height_agl_m())
+        ground_label.setText(ground)
+        antenna_label.setText(antenna)
+
+    form.changed.connect(update)
+    update()
+    body.ground_label = ground_label
+    body.antenna_label = antenna_label
+    return body
+
+
 def build_emitter_properties_window(
     marker: MapMarker, model_path: str, attachments_page: QWidget, on_apply: ApplyFields,
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
+    get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
 ) -> PropertiesWindow:
+    """get_terrain returns the line-of-sight terrain library (or None)
+    for the Position page's height lines; get_mask returns the platform's
+    applied AzElMask for the AzElMask page. Both are only used for a
+    Facility, Ship or Marine craft (an aircraft has no fixed site)."""
     form = EmitterForm(marker.kind, show_position=True)
     binding = EmitterBinding(form, marker, on_apply)
-    pages = [
-        PropertyPage(("Basic",), form.group("basic"), binding),
-        PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on this platform. "
-                     "Add and Remove take effect at once; each one has its own Properties window."),
-    ]
-    if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+    airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
+    if airborne:
+        pages = [PropertyPage(("Basic", "Definition"), form.group("basic"), binding)]
         pages.append(PropertyPage(
-            ("Route/Pattern",),
+            ("Basic", "Route"),
             _button_page_body(
                 "This aircraft's route, pattern, speed and altitude are set in its flight-control window.",
                 "Open Flight Control...", lambda: on_open_flight_control(marker.id),
             ),
             note="Route and pattern commands take effect immediately.",
         ))
+    else:
+        pages = [
+            PropertyPage(("Basic", "Position"), _position_body(form, get_terrain), binding),
+            PropertyPage(("Basic", "AzElMask"), AzElMaskPage(get_mask)),
+        ]
+    pages += [
+        PropertyPage(("Basic", "Description"), form.group("description"), binding),
+        PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on this platform. "
+                     "Add and Remove take effect at once; each one has its own Properties window."),
+        PropertyPage(("2D Graphics", "Range"), form.group("range"), binding),
+    ]
     model_text = model_path or "(none - this kind is shown on the map only)"
     pages.append(PropertyPage(
-        ("3D Model",),
+        ("3D Graphics", "Model"),
         _button_page_body(
             f"FlightGear model for every {marker.kind.display_name}:\n{model_text}\n\n"
             "Models are assigned per kind in the Platform Library.",

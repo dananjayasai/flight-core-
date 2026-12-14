@@ -3487,7 +3487,20 @@ class MainWindow(QMainWindow):
             marker, model_path, self._make_attachments_page(marker.id), self._apply_marker_fields,
             self._on_platform_library_requested,
             self._emitters_panel.open_control_dialog_for_marker, self,
+            get_terrain=self._get_elevation_grid,
+            get_mask=lambda: self._applied_az_el_mask(marker.id),
         )
+
+    def _applied_az_el_mask(self, marker_id: int) -> AzElMask | None:
+        """The AzElMask page's mask: the one line of sight uses for the
+        marker as stored now (so after an Apply it is rebuilt from the new
+        position). None if the marker is gone or no terrain library can
+        be loaded."""
+        marker = self._marker_by_id(marker_id)
+        elevation_grid = self._get_elevation_grid()
+        if marker is None or elevation_grid is None:
+            return None
+        return self._get_az_el_mask(marker, elevation_grid)
 
     def _apply_marker_fields(self, marker_id: int, fields: dict) -> None:
         """Properties window Apply for one marker: stores the fields, drops

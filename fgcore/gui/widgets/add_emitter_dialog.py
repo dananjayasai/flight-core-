@@ -20,7 +20,7 @@ from fgcore.mapping.models import MarkerKind
 
 __all__ = ["AddEmitterDialog", "DEFAULT_EMITTER_RANGE_KM", "DEFAULT_EMITTER_MAST_HEIGHT_M"]
 
-_LEFT_GROUPS = (("basic", "Basic"), ("radar", "Radar"), ("eoir", "EOIR"))
+_LEFT_GROUPS = (("basic", "Basic"), ("range", "Range Ring"), ("radar", "Radar"), ("eoir", "EOIR"))
 _RIGHT_GROUPS = (
     ("mode", "Radar - Mode"), ("antenna", "Radar - Antenna"),
     ("transmitter", "Radar - Transmitter"), ("receiver", "Radar - Receiver"),

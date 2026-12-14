@@ -198,4 +198,92 @@ page.show()
 assert page.plot.profile == [] and "No mask" in page.plot.message, "refreshed on every show"
 page.close()
 
+
+# -- 4. Emitter Properties trees, Position lines, Description and MainWindow --
+
+from PySide6.QtWidgets import QMessageBox, QWidget  # noqa: E402
+
+from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog  # noqa: E402
+from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window  # noqa: E402
+
+for _name in ("information", "warning", "critical"):
+    setattr(QMessageBox, _name, staticmethod(lambda *a, **k: QMessageBox.Ok))
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+
+
+def _noop(*_args):
+    return None
+
+
+ground_paths = [("Basic", "Position"), ("Basic", "AzElMask"), ("Basic", "Description"), ("Attachments",),
+                ("2D Graphics", "Range"), ("3D Graphics", "Model")]
+for kind in (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_SHIP, MarkerKind.EMITTER_MARINE):
+    w = build_emitter_properties_window(MapMarker(kind, "E", 13.0, 77.5, id=5), "m.ac", QWidget(), _noop, _noop, _noop)
+    assert w.page_paths() == ground_paths, (kind, w.page_paths())
+    w.reject()
+air = build_emitter_properties_window(
+    MapMarker(MarkerKind.EMITTER_AIRBORNE, "A", 13.0, 77.5, id=6), "", QWidget(), _noop, _noop, _noop)
+assert air.page_paths() == [("Basic", "Definition"), ("Basic", "Route"), ("Basic", "Description"),
+                            ("Attachments",), ("2D Graphics", "Range"), ("3D Graphics", "Model")]
+air.reject()
+
+applied = []
+site = MapMarker(MarkerKind.EMITTER_STATIC, "SAM", 13.0, 77.5, range_km=40.0, mast_height_agl_m=15.0,
+                 description="old", id=7)
+w = build_emitter_properties_window(site, "m.ac", QWidget(), lambda mid, fields: applied.append((mid, fields)),
+                                    _noop, _noop, get_terrain=_Terrain, get_mask=lambda: ridge)
+w.show()
+w.select_page(("Basic",))
+assert w.current_page_path() == ("Basic", "Position"), "Rename's ('Basic',) lands on the name field"
+position_body = w._pages[0]._scroll.widget()
+assert position_body.ground_label.text() == "Ground height: 800.0 m (DTED)"
+form = w._pages[0].binding._form
+form.lat_spin.setValue(15.0)
+assert position_body.ground_label.text().startswith("Ground height: no terrain data"), "follows unapplied edits"
+assert position_body.antenna_label.text() == "Antenna height: 15.0 m above sea level"
+assert form.description_edit.toPlainText() == "old"
+form.description_edit.setPlainText("  SA-6 battery, seen 12 Dec  ")
+form.range_spin.setValue(60.0)
+assert w.apply()
+assert applied[-1][0] == 7 and applied[-1][1]["description"] == "SA-6 battery, seen 12 Dec"
+assert applied[-1][1]["range_km"] == 60.0 and applied[-1][1]["lat"] == 15.0
+w.select_page(("Basic", "AzElMask"))
+assert w._pages[1]._scroll.widget().plot.profile == ridge.horizon_profile()
+w.reject()
+
+dialog = AddEmitterDialog(MarkerKind.EMITTER_STATIC)
+assert dialog.form.group("range").window() is dialog, "the Add Emitter dialog still shows the range ring"
+dialog.form.range_spin.setValue(33.0)
+assert dialog.range_km() == 33.0
+dialog.reject()
+
+import fgcore.gui.main_window as mw  # noqa: E402
+
+main = mw.MainWindow(db_path=str(Path(temp_dir.name) / "main.sqlite3"))
+main._on_emitter_added(13.2, 77.7, MarkerKind.EMITTER_STATIC, "SAM 1", 50.0, 10.0, None, None, None, None, None)
+marker_id = [m for m in main._marker_store.load_all() if m.kind.is_emitter][0].id
+main._on_object_properties_requested(marker_id)
+win = main._properties_windows.window(("marker", marker_id))
+assert win.page_paths() == ground_paths
+win.select_page(("Basic", "AzElMask"))
+mask_page = win._pages[1]._scroll.widget()
+assert mask_page.plot.profile and mask_page.plot.profile == main._applied_az_el_mask(marker_id).horizon_profile()
+win._pages[0].binding._form.description_edit.setPlainText("Battery notes")
+assert win.apply()
+assert main._marker_by_id(marker_id).description == "Battery notes"
+win.reject()
+
+data = main._build_scenario_data()
+saved = [e for e in data["emitters"] if e["name"] == "SAM 1"][0]
+assert saved["description"] == "Battery notes" and validate_scenario_dict(data) == []
+main._on_emitter_added(13.3, 77.8, MarkerKind.EMITTER_SHIP, "Ship 2", None, 10.0, None, None, None, None, None)
+assert "description" not in [e for e in main._build_scenario_data()["emitters"] if e["name"] == "Ship 2"][0], \
+    "no description key when there are no notes"
+main._clear_scenario_objects()
+assert main._populate_scenario(data)
+reloaded = [m for m in main._marker_store.load_all() if m.name == "SAM 1"]
+assert len(reloaded) == 1 and reloaded[0].description == "Battery notes", "a description survives save and load"
+main._set_scenario_modified(False)
+main.close()
+
 print("PROPERTY_PAGES_OK")

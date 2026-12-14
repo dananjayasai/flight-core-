@@ -30,7 +30,7 @@ fields drive the dBm link budget (docs/superpowers/specs/2026-11-11-dbm-
 radar-link-budget-design.md)."""
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QComboBox, QLineEdit, QWidget
+from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QWidget
 
 from fgcore.attachments.model import RF_FIELD_NAMES, RadarSettings
 from fgcore.gui.widgets.attachment_forms import FALLBACK_RF_PRESET_NAME, RadarForm, form_widget, make_spin, select_data
@@ -99,6 +99,9 @@ class EmitterForm(QObject):
             0.0, 500.0, 1, DEFAULT_EMITTER_MAST_HEIGHT_M,
             "Antenna/mast height above ground - used for real line-of-sight calculations.",
         )
+        self.description_edit = QPlainTextEdit()
+        self.description_edit.setPlaceholderText("Optional notes about this object")
+        self.description_edit.setMinimumHeight(120)
         self.eoir_sensor_combo = QComboBox()
         self.eoir_sensor_combo.addItem("None (no EOIR sensor)", None)
         for preset_name in EOIR_SENSOR_PRESETS:
@@ -119,6 +122,7 @@ class EmitterForm(QObject):
         self._groups = self._build_groups()
 
         self.name_edit.textChanged.connect(self._emit_changed)
+        self.description_edit.textChanged.connect(self._emit_changed)
         self.eoir_sensor_combo.currentIndexChanged.connect(self._emit_changed)
         spins = [self.range_spin, self.mast_height_spin]
         spins += [s for s in (self.lat_spin, self.lon_spin, self.heading_spin) if s is not None]
@@ -144,9 +148,19 @@ class EmitterForm(QObject):
             form.addRow("Longitude:", self.lon_spin)
         if self.heading_spin is not None:
             form.addRow("Heading (°):", self.heading_spin)
-        form.addRow("Detection range ring (km):", self.range_spin)
         form.addRow("Mast/antenna height (m AGL):", self.mast_height_spin)
         groups["basic"] = widget
+
+        # The range ring is a 2D Graphics > Range page of its own in the
+        # Properties window (sub-project D), and the Add Emitter dialog's
+        # "Range Ring" box.
+        widget, form = form_widget()
+        form.addRow("Detection range ring (km):", self.range_spin)
+        groups["range"] = widget
+
+        widget, form = form_widget()
+        form.addRow("Description:", self.description_edit)
+        groups["description"] = widget
 
         for name in ("radar", "mode", "antenna", "transmitter", "receiver"):
             groups[name] = self.radar_form.group(name)
@@ -205,7 +219,8 @@ class EmitterForm(QObject):
 
     def set_from_marker(self, marker: MapMarker) -> None:
         """Shows an existing emitter's Basic values (Properties window):
-        name, latitude/longitude, heading, range ring and mast height. The
+        name, latitude/longitude, heading, range ring, mast height and
+        description. The
         radar and EOIR fields are not touched; they belong to the
         platform's attachments."""
         self._loading = True
@@ -217,6 +232,7 @@ class EmitterForm(QObject):
             if self.heading_spin is not None:
                 self.heading_spin.setValue(marker.facing_deg or 0.0)
             self.range_spin.setValue(marker.range_km or 0.0)
+            self.description_edit.setPlainText(marker.description)
             self.mast_height_spin.setValue(
                 marker.mast_height_agl_m if marker.mast_height_agl_m is not None else DEFAULT_EMITTER_MAST_HEIGHT_M
             )
@@ -225,7 +241,8 @@ class EmitterForm(QObject):
 
     def marker_fields(self) -> dict:
         """The Basic page's values as MarkerStore.update_fields keyword
-        arguments: name, range ring, mast height, latitude/longitude (not
+        arguments: name, range ring, mast height, description,
+        latitude/longitude (not
         for an airborne emitter, whose position its route drives) and
         facing_deg (the heading, when the form has one). Radar and EOIR
         columns are not included, so applying Basic never overwrites them."""
@@ -233,6 +250,7 @@ class EmitterForm(QObject):
             "name": self.name() or self._kind.display_name,
             "range_km": self.range_km(),
             "mast_height_agl_m": self.mast_height_agl_m(),
+            "description": self.description_edit.toPlainText().strip(),
         }
         if self.heading_spin is not None:
             fields["facing_deg"] = self.heading_spin.value()
