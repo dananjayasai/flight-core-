@@ -279,16 +279,24 @@ class PropertiesWindow(QDialog):
         page = self._stack.currentWidget()
         return page.path if page is not None else None
 
-    def _on_page_item_changed(self, current, _previous) -> None:
+    def _on_page_item_changed(self, current, previous) -> None:
         """Shows the selected page. A header has no page, so selecting
         one selects its first child that isn't hidden instead (which
-        calls this again for that child)."""
+        calls this again for that child). If the user arrived at the
+        header from its first child (pressing Up), that
+        redirect would trap them in the group, so the item above the
+        header is selected instead."""
         if current is None:
             return
         index = current.data(0, _ROLE_PAGE_INDEX)
         if index is not None:
             self._stack.setCurrentIndex(index)
             return
+        if previous is not None and self._tree.itemAbove(previous) is current:
+            above = self._tree.itemAbove(current)
+            if above is not None:
+                self._tree.setCurrentItem(above)
+                return
         for row in range(current.childCount()):
             child = current.child(row)
             if not child.isHidden():

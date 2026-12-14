@@ -140,9 +140,15 @@ def build_emitter_properties_window(
             note="Route and pattern commands take effect immediately.",
         ))
     else:
+        mask_page = AzElMaskPage(get_mask)
+        # binding.changed fires with dirty False right after Apply (the
+        # on_apply callback has already dropped the cached mask), so redraw
+        # the chart when the page is on screen. The page and binding both
+        # belong to the window, so the connection cannot outlive the page.
+        binding.changed.connect(lambda: mask_page.isVisible() and not binding.is_dirty() and mask_page.refresh())
         pages = [
             PropertyPage(("Basic", "Position"), _position_body(form, get_terrain), binding),
-            PropertyPage(("Basic", "AzElMask"), AzElMaskPage(get_mask)),
+            PropertyPage(("Basic", "AzElMask"), mask_page),
         ]
     pages += [
         PropertyPage(("Basic", "Description"), form.group("description"), binding),

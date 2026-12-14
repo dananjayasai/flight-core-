@@ -326,7 +326,7 @@ _COVERAGE_STALE_DATA_AGE_SEC = 3.0
 # outside real terrain coverage - matches architecture.md's own "STK
 # simple mode" (flat ground at the facility's own altitude): mast_height_
 # agl_m alone, since there's no real ground elevation to add it to.
-_LOS_DEFAULT_MAST_HEIGHT_M = 10.0
+_LOS_DEFAULT_MAST_HEIGHT_M = DEFAULT_EMITTER_MAST_HEIGHT_M  # same value the Position page shows
 # Wedge length on the 2D map for a radar or sensor whose platform has no
 # range ring and (for a sensor) no max range of its own.
 _DEFAULT_WEDGE_RADIUS_KM = 50.0

@@ -11,6 +11,8 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 Branch `feature/property-pages-d` (plan `docs/superpowers/plans/2026-12-14-stk-property-pages-d.md`, spec `docs/superpowers/specs/2026-12-14-stk-property-pages-d-design.md`), built task by task with a review after each. **The live checklist (`docs/superpowers/plans/2026-12-14-stk-property-pages-d-live-checklist.md`) has not been run yet.**
 
+Final-review fixes: the AzElMask chart now redraws after Apply on its own page, Up from a group's first child leaves the group (was a keyboard trap), the no-mask text is accurate, and the line-of-sight default mast height is tied to the form's default (same 10 m).
+
 **User ask (verbatim):** "continue with next sub porject compltete everything then push". D is the "STK-style Scenario/Aircraft/Facility property pages" from the session 110 split (the user's STK screenshots). The design calls were made without the user and are listed in the spec's section 8.
 
 **What was built:**

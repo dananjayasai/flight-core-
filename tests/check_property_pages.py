@@ -251,6 +251,45 @@ w.select_page(("Basic", "AzElMask"))
 assert w._pages[1]._scroll.widget().plot.profile == ridge.horizon_profile()
 w.reject()
 
+# Apply pressed while the AzElMask page is visible redraws the chart.
+mask_now = [flat]
+site2 = MapMarker(MarkerKind.EMITTER_STATIC, "SAM2", 13.0, 77.5, range_km=40.0, mast_height_agl_m=15.0, id=8)
+w = build_emitter_properties_window(site2, "m.ac", QWidget(), lambda mid, fields: mask_now.__setitem__(0, ridge),
+                                    _noop, _noop, get_terrain=_Terrain, get_mask=lambda: mask_now[0])
+w.show()
+w.select_page(("Basic", "AzElMask"))
+shown = w._pages[1]._scroll.widget()
+assert shown.plot.profile == flat.horizon_profile()
+w._pages[0].binding._form.mast_height_spin.setValue(400.0)
+assert w.apply()
+assert shown.plot.profile == ridge.horizon_profile(), "AzElMask chart refreshes after Apply on its own page"
+shown.plot.grab()  # exercises the horizon chart's paintEvent once
+w.reject()
+
+# Up from the first child of a group leaves the group; clicking a header or
+# select_page(("Basic",)) still lands on the group's first child.
+w = build_emitter_properties_window(
+    MapMarker(MarkerKind.EMITTER_STATIC, "K", 13.0, 77.5, id=9), "m.ac", QWidget(), _noop, _noop, _noop)
+w.show()
+tree = w._tree
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+w.select_page(("3D Graphics", "Model"))
+tree.setFocus()
+assert w.current_page_path() == ("3D Graphics", "Model")
+QTest.keyClick(tree, Qt.Key_Up)
+assert w.current_page_path() != ("3D Graphics", "Model"), "Up from a group's first child leaves the group"
+QTest.keyClick(tree, Qt.Key_Down)
+assert w.current_page_path() == ("3D Graphics", "Model"), "Down still enters the group's first child"
+header3d = tree.currentItem().parent()
+w.select_page(("Basic", "Position"))
+tree.setCurrentItem(header3d)  # what clicking a header does
+assert w.current_page_path() == ("3D Graphics", "Model"), "a header click selects its first child"
+w.select_page(("Basic",))
+assert w.current_page_path() == ("Basic", "Position")
+w.reject()
+
 dialog = AddEmitterDialog(MarkerKind.EMITTER_STATIC)
 assert dialog.form.group("range").window() is dialog, "the Add Emitter dialog still shows the range ring"
 dialog.form.range_spin.setValue(33.0)

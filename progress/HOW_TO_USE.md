@@ -268,7 +268,8 @@ Graphics**, **3D Graphics**). Clicking a group name shows its first page.
   the applied position: Apply first after moving the platform. Under the
   chart: the highest and lowest angles and their azimuths.
 - **Description** holds free-text notes. Notes are saved in the scenario file.
-- **Range** holds the detection range ring (it used to be on Basic). The Add
+- **Range** holds the detection range ring: it moved from Basic to
+  **2D Graphics > Range** on the emitter Properties window. The Add
   Emitter dialog shows it in a **Range Ring** box.
 
 Buttons are **OK**, **Cancel** and **Apply**. Closing the window with its X

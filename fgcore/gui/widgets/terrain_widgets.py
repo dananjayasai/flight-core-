@@ -130,7 +130,8 @@ class HorizonMaskPlot(QWidget):
 class AzElMaskPage(QWidget):
     """The AzElMask page: get_mask() returns the platform's mask as line
     of sight uses it (MainWindow._get_az_el_mask for the applied marker),
-    or None when it can't be built. Rebuilt on every show."""
+    or None when it can't be built. Rebuilt on every show, and by the
+    Emitter window right after Apply so the chart never shows a stale mask."""
 
     def __init__(self, get_mask: Callable[[], AzElMask | None], parent=None):
         super().__init__(parent)
@@ -154,7 +155,7 @@ class AzElMaskPage(QWidget):
     def refresh(self) -> None:
         mask = self._get_mask()
         if mask is None:
-            self.plot.set_profile([], "No mask: this platform has no fixed position yet.")
+            self.plot.set_profile([], "No mask: the terrain library is unavailable or the platform was deleted.")
             self.summary.setText("")
             return
         self.plot.set_profile(mask.horizon_profile())
