@@ -4311,7 +4311,7 @@ class MainWindow(QMainWindow):
 
     def _owner_line_of_sight(self, owners: dict, markers: dict, elevation_grid):
         """A line_of_sight(owner_a, owner_b) -> bool callback over this
-        tick's owners (None = the SUT), memoised per pair, always evaluated in one canonical order: when
+        tick's owners (None = the SUT), memoised per tick on the ordered pair (each direction computed once, since a ground observer's mask makes it directional): when
         either end is a ground or sea platform, its cached Az-El mask
         reading toward the other end, as the radar path uses; between the
         SUT and an aircraft, or two aircraft, the straight-line terrain
@@ -4319,13 +4319,12 @@ class MainWindow(QMainWindow):
         memo: dict = {}
 
         def line_of_sight(owner_a, owner_b) -> bool:
-            # One canonical order per pair (the SUT, None, first, then
-            # marker ids ascending), so the answer never depends on which
-            # end asked first: _owners_visible uses the first end's mask.
-            first, second = sorted((owner_a, owner_b), key=lambda owner: (owner is not None, owner or 0))
-            key = (first, second)
+            # Keyed on the ordered pair: a ground observer's Az-El mask
+            # makes line of sight directional, so (a, b) and (b, a) are
+            # cached separately and each caller gets its own answer.
+            key = (owner_a, owner_b)
             if key not in memo:
-                memo[key] = self._owners_visible(owners, markers, elevation_grid, first, second)
+                memo[key] = self._owners_visible(owners, markers, elevation_grid, owner_a, owner_b)
             return memo[key]
 
         return line_of_sight
