@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from fgcore.attachments.model import COMM_COMPLEX, ROLE_COMM, ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType
 from fgcore.comms.link_budget import band_overlap_mhz
-from fgcore.comms.links import TX_RELAYING, LinkTick, _bandwidth_mhz, _Evaluator
+from fgcore.comms.links import TX_RELAYING, LinkTick, _bandwidth_mhz, _Evaluator, log_skipped_once
 from fgcore.los.attachment_detection import radar_rf_value, target_az_el_range
 from fgcore.los.detection import free_space_path_loss_db
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -92,33 +92,40 @@ def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, li
         if esm_state is None:
             continue
         for esm in filter(is_esm, attachments):
-            settings = esm.receiver
-            esm_centre = (settings.esm_min_mhz + settings.esm_max_mhz) / 2.0
-            esm_width = settings.esm_max_mhz - settings.esm_min_mhz
-            heard: list[EsmHit] = []
-            for owner, emitters in attachments_by_owner.items():
-                state = owners.get(owner)
-                if state is None or owner == esm_owner or not evaluator.visible(owner, esm_owner):
-                    continue
-                for emitter in emitters:
-                    band = _emitter_band(emitter, link_tick)
-                    if band is None or band_overlap_mhz(band[0], band[1], esm_centre, esm_width) <= 0.0:
+            # An ESM receiver whose maths raises (values it can't take) is
+            # left out of hits, so its owner falls back to the RWR model;
+            # the other receivers are still evaluated. Logged once.
+            try:
+                settings = esm.receiver
+                esm_centre = (settings.esm_min_mhz + settings.esm_max_mhz) / 2.0
+                esm_width = settings.esm_max_mhz - settings.esm_min_mhz
+                heard: list[EsmHit] = []
+                for owner, emitters in attachments_by_owner.items():
+                    state = owners.get(owner)
+                    if state is None or owner == esm_owner or not evaluator.visible(owner, esm_owner):
                         continue
-                    frequency = band[0]
-                    if emitter.type is AttachmentType.RADAR:
-                        eirp = radar_eirp(emitter, owner, esm_owner)
-                        if eirp is None:
+                    for emitter in emitters:
+                        band = _emitter_band(emitter, link_tick)
+                        if band is None or band_overlap_mhz(band[0], band[1], esm_centre, esm_width) <= 0.0:
                             continue
-                    else:
-                        eirp = evaluator.eirp_toward(emitter, state, esm_state)[0]
-                    if settings.model == COMM_COMPLEX:
-                        gain = evaluator.antenna_gain_dbi(esm, esm_state, state, frequency) - settings.line_loss_db
-                    else:
-                        gain = settings.gain_dbi
-                    _az, _el, range_km = target_az_el_range(state, esm_state)
-                    power = eirp + gain - free_space_path_loss_db(range_km, frequency)
-                    if power >= settings.sensitivity_dbm:
-                        heard.append(EsmHit(emitter.id, owner, power, label(emitter)))
-            heard.sort(key=lambda hit: hit.power_dbm, reverse=True)
-            hits[esm.id] = heard
+                        frequency = band[0]
+                        if emitter.type is AttachmentType.RADAR:
+                            eirp = radar_eirp(emitter, owner, esm_owner)
+                            if eirp is None:
+                                continue
+                        else:
+                            eirp = evaluator.eirp_toward(emitter, state, esm_state)[0]
+                        if settings.model == COMM_COMPLEX:
+                            gain = evaluator.antenna_gain_dbi(esm, esm_state, state, frequency) - settings.line_loss_db
+                        else:
+                            gain = settings.gain_dbi
+                        _az, _el, range_km = target_az_el_range(state, esm_state)
+                        power = eirp + gain - free_space_path_loss_db(range_km, frequency)
+                        if power >= settings.sensitivity_dbm:
+                            heard.append(EsmHit(emitter.id, owner, power, label(emitter)))
+                heard.sort(key=lambda hit: hit.power_dbm, reverse=True)
+                hits[esm.id] = heard
+            except (ValueError, OverflowError, ZeroDivisionError):
+                hits.pop(esm.id, None)
+                log_skipped_once(esm.id, "ESM receiver")
     return hits

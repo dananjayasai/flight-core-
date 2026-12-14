@@ -4086,7 +4086,8 @@ class MainWindow(QMainWindow):
                 # the SUT (C3 spec 4.2): a jammer on the SUT is
                 # self-protection, any other stand-off.
                 platform_jammers = jammer_sources(owners, self._attachments_by_owner, line_of_sight, now_s,
-                                                  marker.id, None)
+                                                  marker.id, None) if any(
+                    a.type is AttachmentType.RADAR for a in attachments) else []
                 # Directions 1 and 2: each platform attachment detects the
                 # SUT; the SUT's RWR hears each radiating platform radar.
                 # Each call goes through _evaluate_attachment, so one
@@ -4310,7 +4311,7 @@ class MainWindow(QMainWindow):
 
     def _owner_line_of_sight(self, owners: dict, markers: dict, elevation_grid):
         """A line_of_sight(owner_a, owner_b) -> bool callback over this
-        tick's owners (None = the SUT), memoised per unordered pair: when
+        tick's owners (None = the SUT), memoised per pair, always evaluated in one canonical order: when
         either end is a ground or sea platform, its cached Az-El mask
         reading toward the other end, as the radar path uses; between the
         SUT and an aircraft, or two aircraft, the straight-line terrain
@@ -4318,9 +4319,13 @@ class MainWindow(QMainWindow):
         memo: dict = {}
 
         def line_of_sight(owner_a, owner_b) -> bool:
-            key = frozenset((owner_a, owner_b))
+            # One canonical order per pair (the SUT, None, first, then
+            # marker ids ascending), so the answer never depends on which
+            # end asked first: _owners_visible uses the first end's mask.
+            first, second = sorted((owner_a, owner_b), key=lambda owner: (owner is not None, owner or 0))
+            key = (first, second)
             if key not in memo:
-                memo[key] = self._owners_visible(owners, markers, elevation_grid, owner_a, owner_b)
+                memo[key] = self._owners_visible(owners, markers, elevation_grid, first, second)
             return memo[key]
 
         return line_of_sight
@@ -5198,12 +5203,13 @@ class MainWindow(QMainWindow):
     def _open_link_budget(self, receiver_id: int) -> None:
         """Link Budget... / double-clicking a Receiver row (spec 3.5): opens
         that receiver's Link Budget window, or raises it when it is open
-        already. Anything but a Receiver id is ignored. The window follows
+        already. Anything but a comm Receiver id (an ESM receiver has no link) is ignored. The window follows
         every tick and every rename."""
         window = self._link_budget_windows.get(receiver_id)
         if window is None:
             attachment = self._attachment_by_id(receiver_id)
-            if attachment is None or attachment.type is not AttachmentType.RECEIVER:
+            if (attachment is None or attachment.type is not AttachmentType.RECEIVER
+                    or attachment.receiver.role != ROLE_COMM):
                 return
             window = LinkBudgetWindow(
                 lambda: self._link_budget_title(receiver_id), lambda: self._link_budget_text(receiver_id), self,

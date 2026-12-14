@@ -14,6 +14,7 @@ passes the owners' end states, their attachments, a line-of-sight
 callback and the scenario time, and gets a LinkTick back. Plain Python,
 no Qt."""
 
+import logging
 import math
 from dataclasses import dataclass, field, replace
 
@@ -30,6 +31,19 @@ from fgcore.comms.link_budget import (
 from fgcore.comms.modulation import ber, required_ebno_db, signal_bandwidth_hz
 from fgcore.los.attachment_detection import EndState, antenna_boresight, beam_gain, target_az_el_range
 from fgcore.los.detection import free_space_path_loss_db
+
+logger = logging.getLogger(__name__)
+# Attachment ids already logged as skipped, so a bad jammer or ESM receiver
+# is reported once rather than every 1 Hz tick.
+_logged_skipped: set[int] = set()
+
+
+def log_skipped_once(attachment_id: int, what: str) -> None:
+    """Log (once per attachment id) that a jammer or ESM receiver was
+    skipped because its maths raised."""
+    if attachment_id not in _logged_skipped:
+        _logged_skipped.add(attachment_id)
+        logger.warning("%s %d skipped: its values can't be evaluated", what, attachment_id, exc_info=True)
 
 # Why a link is Down without a margin to show (spec section 2.7).
 REASON_OFF = "off"
@@ -355,10 +369,17 @@ class _Evaluator:
                     continue
                 if not self.visible(owner, victim_owner):
                     continue
-                azimuth, elevation, range_km = target_az_el_range(victim, state)
                 settings = attachment.transmitter
+                try:
+                    azimuth, elevation, range_km = target_az_el_range(victim, state)
+                    erp = self.eirp_toward(attachment, state, victim)[0]
+                except (ValueError, OverflowError, ZeroDivisionError):
+                    # Values the maths can't take: this jammer is left out
+                    # (and logged once); the other jammers are still used.
+                    log_skipped_once(attachment.id, "Jammer")
+                    continue
                 sources.append(JammerSource(
-                    attachment.id, owner, azimuth, elevation, range_km, self.eirp_toward(attachment, state, victim)[0],
+                    attachment.id, owner, azimuth, elevation, range_km, erp,
                     settings.frequency_mhz, settings.jammer_bandwidth_mhz, owner == target_owner,
                 ))
         return sources

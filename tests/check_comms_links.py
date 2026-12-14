@@ -175,4 +175,51 @@ loop_atts = {5: [a_in, tx(5, "Out", relay_of="In")], 6: [b_in, tx(6, "Out", rela
 tick = evaluate_links({5: ground_at(50.0), 6: ground_at(60.0)}, loop_atts, always, 0.0)
 assert tick.results[a_in.id].reason == tick.results[b_in.id].reason == REASON_RELAY_LOOP
 
+# 2. A jammer or ESM receiver whose maths raises is skipped, not fatal: the
+# good jammer is still returned and the good ESM still gets its hits.
+import fgcore.comms.links as links_module  # noqa: E402
+from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER  # noqa: E402
+from fgcore.comms.esm import evaluate_esm  # noqa: E402
+
+good_jam = tx(7, "Good jam", role=ROLE_JAMMER, eirp_dbm=60.0, frequency_mhz=10000.0)
+bad_jam = tx(8, "Bad jam", role=ROLE_JAMMER, eirp_dbm=60.0, frequency_mhz=10000.0)
+jam_owners = {None: ground_at(0.0), 7: ground_at(20.0), 8: ground_at(30.0)}
+jam_atts = {7: [good_jam], 8: [bad_jam]}
+evaluator = links_module._Evaluator(jam_owners, jam_atts, always, 0.0)
+real_eirp = evaluator.eirp_toward
+
+
+def flaky_eirp(transmitter, tx_state, toward):
+    if transmitter.id == bad_jam.id:
+        raise ValueError("antenna maths")
+    return real_eirp(transmitter, tx_state, toward)
+
+
+evaluator.eirp_toward = flaky_eirp
+sources = evaluator.jammer_sources(None)
+assert [source.attachment_id for source in sources] == [good_jam.id]
+
+esm_good = rx(1, "ESM good", role=ROLE_ESM, esm_min_mhz=9000.0, esm_max_mhz=11000.0, sensitivity_dbm=-120.0)
+esm_bad = rx(2, "ESM bad", role=ROLE_ESM, esm_min_mhz=9000.0, esm_max_mhz=11000.0, sensitivity_dbm=-120.0)
+emitter = tx(3, "Emitter", role=ROLE_JAMMER, eirp_dbm=60.0, frequency_mhz=10000.0)
+esm_owners = {1: ground_at(0.0), 2: ground_at(1.0), 3: ground_at(20.0)}
+esm_atts = {1: [esm_good], 2: [esm_bad], 3: [emitter]}
+real_gain = links_module._Evaluator.antenna_gain_dbi
+
+
+def flaky_gain(self, attachment, observer, toward, frequency_mhz):
+    if attachment.id == esm_bad.id:
+        raise OverflowError("antenna maths")
+    return real_gain(self, attachment, observer, toward, frequency_mhz)
+
+
+esm_bad.receiver.model = COMM_COMPLEX
+links_module._Evaluator.antenna_gain_dbi = flaky_gain
+try:
+    esm_hits = evaluate_esm(esm_owners, esm_atts, always, 0.0, evaluate_links(esm_owners, esm_atts, always, 0.0),
+                            lambda radar, owner, esm_owner: None, lambda attachment: attachment.name)
+finally:
+    links_module._Evaluator.antenna_gain_dbi = real_gain
+assert esm_bad.id not in esm_hits and [hit.attachment_id for hit in esm_hits[esm_good.id]] == [emitter.id]
+
 print("COMMS_LINKS_OK")
