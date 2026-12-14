@@ -21,6 +21,10 @@ Pieces:
   window closes.
 - PropertiesWindow's optional title_for callback rebuilds the title after
   each Apply (a renamed object shows its new name at once).
+- Group headers (sub-project D, STK's Basic / 2D Graphics / 3D Graphics):
+  a page at ("Basic", "Time") with no ("Basic",) page gets a header item
+  "Basic" made for it. A header has no page: selecting it, by click or by
+  select_page, selects its first child that isn't hidden.
 - PropertiesWindowManager: one window per object key. open() raises an
   existing window instead of building a second one; close() is used when
   the object is deleted.
@@ -59,6 +63,12 @@ class EditBinding(QObject):
 
     def validation_errors(self) -> dict[str, str]:
         return {}
+
+    def error_page(self, errors: dict[str, str]) -> tuple[str, ...] | None:
+        """The page Apply should show for these errors when this binding's
+        fields span several pages (the scenario Time and Description
+        pages). None means the binding's first page."""
+        return None
 
     def show_errors(self, errors: dict[str, str]) -> None:
         pass
@@ -165,7 +175,7 @@ class PropertiesWindow(QDialog):
         for index, page in enumerate(pages):
             item = QTreeWidgetItem([page.path[-1]])
             item.setData(0, _ROLE_PAGE_INDEX, index)
-            parent_item = self._items_by_path.get(page.path[:-1])
+            parent_item = self._group_item(page.path[:-1])
             if parent_item is None:
                 self._tree.addTopLevelItem(item)
             else:
@@ -198,6 +208,24 @@ class PropertiesWindow(QDialog):
         self._update_apply_button()
         # Set once the first showEvent has sized the window to its widest page.
         self._fitted = False
+
+    def _group_item(self, path: tuple[str, ...]) -> QTreeWidgetItem | None:
+        """The tree item for path, or None for the root (an empty path).
+        A path no page owns gets a header item (page index None), made
+        once and nested under its own parent the same way."""
+        if not path:
+            return None
+        item = self._items_by_path.get(path)
+        if item is None:
+            item = QTreeWidgetItem([path[-1]])
+            item.setData(0, _ROLE_PAGE_INDEX, None)
+            parent_item = self._group_item(path[:-1])
+            if parent_item is None:
+                self._tree.addTopLevelItem(item)
+            else:
+                parent_item.addChild(item)
+            self._items_by_path[path] = item
+        return item
 
     def showEvent(self, event) -> None:
         """On the first show only, widens the window to its widest page
@@ -252,8 +280,20 @@ class PropertiesWindow(QDialog):
         return page.path if page is not None else None
 
     def _on_page_item_changed(self, current, _previous) -> None:
-        if current is not None:
-            self._stack.setCurrentIndex(current.data(0, _ROLE_PAGE_INDEX))
+        """Shows the selected page. A header has no page, so selecting
+        one selects its first child that isn't hidden instead (which
+        calls this again for that child)."""
+        if current is None:
+            return
+        index = current.data(0, _ROLE_PAGE_INDEX)
+        if index is not None:
+            self._stack.setCurrentIndex(index)
+            return
+        for row in range(current.childCount()):
+            child = current.child(row)
+            if not child.isHidden():
+                self._tree.setCurrentItem(child)
+                return
 
     def is_dirty(self) -> bool:
         return any(binding.is_dirty() for binding in self._bindings)
@@ -279,8 +319,10 @@ class PropertiesWindow(QDialog):
             if errors and first_invalid is None:
                 first_invalid = binding
         if first_invalid is not None:
-            page = next(p for p in self._pages if p.binding is first_invalid)
-            self.select_page(page.path)
+            path = first_invalid.error_page(first_invalid.validation_errors())
+            if path is None or tuple(path) not in self._items_by_path:
+                path = next(p for p in self._pages if p.binding is first_invalid).path
+            self.select_page(path)
             return False
         for binding in self._bindings:
             if binding.is_dirty():
