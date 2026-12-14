@@ -7,6 +7,26 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-14 (session 116) - STK-style property pages (sub-project D of 5)
+
+Branch `feature/property-pages-d` (plan `docs/superpowers/plans/2026-12-14-stk-property-pages-d.md`, spec `docs/superpowers/specs/2026-12-14-stk-property-pages-d-design.md`), built task by task with a review after each. **The live checklist (`docs/superpowers/plans/2026-12-14-stk-property-pages-d-live-checklist.md`) has not been run yet.**
+
+**User ask (verbatim):** "continue with next sub porject compltete everything then push". D is the "STK-style Scenario/Aircraft/Facility property pages" from the session 110 split (the user's STK screenshots). The design calls were made without the user and are listed in the spec's section 8.
+
+**What was built:**
+- Properties windows grouped the STK way (Basic / 2D Graphics / 3D Graphics). A group name is a header: clicking it shows its first page, and `select_page(("Basic",))` still lands on the name field. A binding can name the page its error is on (`EditBinding.error_page`).
+- Scenario: Basic > Time, Terrain, Description; 2D Graphics > Global Attributes; 3D Graphics > Models (the Platform Library); Environment; FlightGear. **Terrain** lists the DTED tiles line of sight uses, with Import / Download / Reload. **Global Attributes** mirrors the map's Show boxes and the View menu's coverage and comm-link switches both ways.
+- SUT: Basic > Start Position, Route; Signature; Attachments.
+- Facility, Ship, Marine craft: Basic > Position (now with the ground height from DTED and the antenna height above sea level), AzElMask (a chart of the terrain horizon line of sight already uses, from the new `AzElMask.horizon_profile()`), Description; Attachments; 2D Graphics > Range; 3D Graphics > Model. Aircraft: Basic > Definition, Route, Description; the same lower pages.
+- A per-emitter **description**: `MapMarker.description`, a migrated `description` column, an optional `"description"` string on scenario emitters (written only when set; scenario files stay version 4).
+- The range ring moved to 2D Graphics > Range; the Add Emitter dialog shows it in a "Range Ring" box.
+
+No detection, line-of-sight or link maths changed: the C3b numbers baseline still matches exactly (REGRESSION_OK).
+
+Verify: new in-repo `tests/check_property_pages.py` (PROPERTY_PAGES_OK); every earlier scratch verify script, the two comms tests and the numbers regression pass. Four earlier scratch scripts asserted the old page paths or `marker_fields` keys (`verify_emitter_form_t11.py`, `verify_properties_window_t12a.py`, `verify_scenario_sut_properties_t12b.py`, `verify_attachment_properties_c1t8.py`); their updated copies only change those paths and keys.
+
+---
+
 ## 2026-12-14 (session 115) - Jamming, interference and ESM receivers (sub-project C3b of 5)
 
 Branch `feature/jamming-c3b` (plan `docs/superpowers/plans/2026-12-14-jamming-esm-c3b.md`, spec `docs/superpowers/specs/2026-12-12-comm-links-jamming-c3-design.md` section 4 and the C3b parts of sections 6 and 7), built task by task with a review after each. **Not yet merged. The live checklist (`docs/superpowers/plans/2026-12-14-jamming-c3b-live-checklist.md`) has not been run yet.** A Transmitter can now be a noise jammer and a Receiver an ESM receiver.

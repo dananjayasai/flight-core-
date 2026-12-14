@@ -215,7 +215,7 @@ between runs.
 ## Object Browser and Properties windows
 
 **The tree.** Top row: the scenario. Under it the **SUT** (your aircraft),
-which has a **Route** row (it opens SUT Properties > Route), then the
+which has a **Route** row (it opens SUT Properties > Basic > Route), then the
 groups **Aircraft**, **Facilities**, **Ships**, **Marine craft** and
 **Map points** (waypoints, destinations, airports). Each emitter has a
 **Radar** and an **EOIR** sensor child row. Each row shows the same icon its
@@ -232,14 +232,44 @@ click on empty map).
 
 **Properties windows** don't block the rest of the app: you can keep flying,
 move the map and open several at once. Each has a page tree on the left and
-the page on the right.
-- Emitter pages: **Basic**, **Radar** (with **Mode**, **Antenna**,
-  **Transmitter**, **Receiver** below it), **EOIR**, **Route/Pattern** (for
-  aircraft) and **3D Model**.
-- Scenario Properties (Scenario menu): **Basic**, **Environment**,
-  **Platform Library**, **FlightGear**.
-- SUT Properties (Scenario menu): **Basic**, **Signature**, **Route**.
+the page on the right, grouped the way STK groups them (**Basic**, **2D
+Graphics**, **3D Graphics**). Clicking a group name shows its first page.
+- Scenario Properties (Scenario menu): **Basic** > **Time** (start and stop),
+  **Terrain** and **Description** (name and notes); **2D Graphics** >
+  **Global Attributes**; **3D Graphics** > **Models** (the Platform
+  Library); **Environment**; **FlightGear**.
+- SUT Properties (Scenario menu): **Basic** > **Start Position** and
+  **Route**; **Signature**; **Attachments**.
+- Facility, Ship and Marine craft: **Basic** > **Position**, **AzElMask** and
+  **Description**; **Attachments**; **2D Graphics** > **Range**; **3D
+  Graphics** > **Model**.
+- Aircraft: **Basic** > **Definition**, **Route** and **Description**;
+  **Attachments**; **2D Graphics** > **Range**; **3D Graphics** > **Model**.
+- Radars, sensors, antennas, transmitters and receivers each have their own
+  window (see their sections below).
 - Map points (waypoint, destination, airport) have a small name-only window.
+
+**What the new pages show:**
+- **Terrain** lists every DTED tile line of sight uses (file, level, corners,
+  post spacing) and any file it skipped. **Import DTED...** and **Download
+  Region Scenery...** are the Tools > Terrain commands; **Reload** re-scans
+  the terrain folder.
+- **Global Attributes** has a tick box for each map layer (SUT aircraft and
+  trail, emitter trails, points on map, planned patterns, replay, sensor
+  coverage, comm links). They are the same switches as the map's Show boxes
+  and the View menu: change one and the other follows.
+- **Position** (Facility, Ship, Marine craft) shows the **ground height**
+  under the site from DTED (or says there is no terrain data, so sea level is
+  used) and the **antenna height above sea level** (ground plus mast). Both
+  follow your edits before you Apply.
+- **AzElMask** charts the terrain horizon around the antenna: for each
+  azimuth, the lowest elevation angle a target must be above to be seen past
+  the terrain within 50 km. It is the mask line of sight uses, so it shows
+  the applied position: Apply first after moving the platform. Under the
+  chart: the highest and lowest angles and their azimuths.
+- **Description** holds free-text notes. Notes are saved in the scenario file.
+- **Range** holds the detection range ring (it used to be on Basic). The Add
+  Emitter dialog shows it in a **Range Ring** box.
 
 Buttons are **OK**, **Cancel** and **Apply**. Closing the window with its X
 acts as Cancel. A field with a problem is outlined and explained underneath,
@@ -759,7 +789,7 @@ data, not something you place or remove.)
 ## Live panels
 
 **Telemetry**, **Autopilot** and **Navigation** are docks, opened from **View**.
-The **Route Manager** is **Scenario > SUT Properties... > Route**.
+The **Route Manager** is **Scenario > SUT Properties... > Basic > Route**.
 
 ### Telemetry
 
@@ -884,7 +914,7 @@ under `/autopilot/route-manager/...`.
 
 Both are docks, opened from **View**. Airborne Emitter Setup moved to
 **Scenario Properties > FlightGear**, and the Platform Library to **Scenario
-Properties > Platform Library** (or **Tools > Platform Library...**). New
+Properties > 3D Graphics > Models** (or **Tools > Platform Library...**). New
 objects can also be added with **Insert > Insert Object...**.
 
 ### Emitters
