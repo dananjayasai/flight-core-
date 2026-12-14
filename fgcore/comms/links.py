@@ -550,8 +550,10 @@ class _Evaluator:
         bandwidth; the whole chain's transmitters are left out), and the
         segments combine the hops' effective C/N0, C/(N0 + J0 + I0). The
         margin without them is worked out the same way from the plain
-        C/N0; a link whose margin is negative only because of them, with
-        a jammer in band on any hop, is Down with reason "jammed"."""
+        C/N0; a link whose margin is negative only because of them (margin
+        without them at least 0, with them below 0) is Down with reason
+        "jammed", whatever the source of the loss (jammer or other comm
+        transmitter)."""
         rx = receiver.receiver
         source = transmitters[0].transmitter
         data_rate_bps = source.data_rate_kbps * 1000.0
@@ -560,9 +562,14 @@ class _Evaluator:
         for transmitter, hop in zip(transmitters, hops):
             hop_receiver = self._attachment_by_id(hop.receiver_id, hop.receiver_owner)
             hop_rx = hop_receiver.receiver
-            band_mhz = (hop_rx.bandwidth_mhz if hop_rx.bandwidth_mode != BANDWIDTH_AUTO
-                        else _bandwidth_mhz(transmitter))
-            jn_db, in_db, jammed_by = self.interference(hop_receiver, hop.frequency_mhz, band_mhz, chain_ids)
+            # A manual-bandwidth receiver listens on its own band (spec 2.8: f_rx +- B_rx / 2),
+            # so its J and I are taken at its own frequency; an automatic one tracks the linked
+            # transmitter, so the hop's frequency stands.
+            if hop_rx.bandwidth_mode != BANDWIDTH_AUTO:
+                band_mhz, band_centre_mhz = hop_rx.bandwidth_mhz, hop_rx.frequency_mhz
+            else:
+                band_mhz, band_centre_mhz = _bandwidth_mhz(transmitter), hop.frequency_mhz
+            jn_db, in_db, jammed_by = self.interference(hop_receiver, band_centre_mhz, band_mhz, chain_ids)
             interfered.append(replace(hop, jn_db=jn_db, in_db=in_db, jammed_by=jammed_by))
         hops = interfered
         segments: list[tuple[Attachment, list[float], list[float]]] = []
@@ -600,7 +607,7 @@ class _Evaluator:
         ebno, required, margin, worst_modulation, worst_coding_gain = worst
         if not all(hop.visible for hop in hops):
             status, reason = STATUS_DOWN, REASON_TERRAIN
-        elif margin < 0.0 <= worst_clear and any(hop.jn_db is not None for hop in hops):
+        elif margin < 0.0 <= worst_clear:
             status, reason = STATUS_DOWN, REASON_JAMMED
         else:
             status, reason = link_status(margin, rx.marginal_below_db), ""
