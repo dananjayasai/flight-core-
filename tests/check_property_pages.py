@@ -138,4 +138,64 @@ assert errors == ["emitters[0]: 'description' must be a string if present"], err
 assert SCHEMA_VERSION == 4, "scenario files stay at version 4"
 assert "description" in database.EDITABLE_MARKER_COLUMNS
 
+
+# -- 3. Terrain horizon mask and ground height readout (spec 4.3, 4.4) -------
+
+import math  # noqa: E402
+
+from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines, mask_summary  # noqa: E402
+from fgcore.los.engine import AZIMUTH_STEP_DEG, AzElMask  # noqa: E402
+
+
+class _Terrain:
+    """A terrain library stand-in: 800 m ground, rising to 1100 m (a
+    300 m ridge) north of 13.05 N, with coverage only south of 14 N."""
+
+    def has_coverage(self, lat, lon):
+        return lat < 14.0
+
+    def height_m(self, lat, lon):
+        return 1100.0 if 13.05 < lat < 14.0 else 800.0
+
+
+class _NoTerrain:
+    def has_coverage(self, lat, lon):
+        return False
+
+    def height_m(self, lat, lon):
+        return 0.0
+
+
+assert ground_height_lines(_Terrain(), 13.0, 77.5, 15.0) == (
+    "Ground height: 800.0 m (DTED)", "Antenna height: 815.0 m above sea level")
+assert ground_height_lines(None, 13.0, 77.5, 10.0) == (
+    "Ground height: no terrain data here (sea level, 0 m, is used)", "Antenna height: 10.0 m above sea level")
+assert ground_height_lines(_Terrain(), 15.0, 77.5, 10.0)[0].startswith("Ground height: no terrain data")
+
+flat = AzElMask(13.0, 77.5, 10.0, _NoTerrain())
+profile = flat.horizon_profile()
+assert len(profile) == round(360 / AZIMUTH_STEP_DEG) and profile[0][0] == 0.0 and profile[1][0] == AZIMUTH_STEP_DEG
+assert len({el for _az, el in profile}) == 1, "smooth earth: every azimuth sees the same horizon"
+# A 10 m mast over a smooth 4/3 earth: horizon dip of about sqrt(2h/R_eff).
+dip_deg = -math.degrees(math.sqrt(2 * 10.0 / (6371000.0 * 4 / 3)))
+assert abs(profile[0][1] - dip_deg) < 0.005, (profile[0][1], dip_deg)
+assert "smooth earth" in mask_summary(flat)
+
+ridge = AzElMask(13.0, 77.5, 815.0, _Terrain())
+by_az = dict(ridge.horizon_profile())
+assert by_az[0.0] > 2.5, "the ridge to the north raises the mask"
+assert by_az[180.0] < 0.0, "flat ground to the south stays below the horizon"
+summary = mask_summary(ridge)
+assert "at azimuth 0°" in summary and "DTED terrain" in summary, summary
+
+masks = [ridge]
+page = AzElMaskPage(lambda: masks[0])
+page.show()
+assert page.plot.profile == ridge.horizon_profile() and page.summary.text() == summary
+masks[0] = None
+page.hide()
+page.show()
+assert page.plot.profile == [] and "No mask" in page.plot.message, "refreshed on every show"
+page.close()
+
 print("PROPERTY_PAGES_OK")

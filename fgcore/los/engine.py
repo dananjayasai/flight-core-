@@ -171,6 +171,16 @@ class AzElMask:
         distance_m = min(max(horizon_m, start_m), end_m)
         return elevation_angle_deg(self.height_m, 0.0, distance_m)
 
+    def horizon_profile(self) -> list[tuple[float, float]]:
+        """[(azimuth_deg, elevation_deg), ...] every AZIMUTH_STEP_DEG from
+        0: the highest terrain elevation angle seen in that direction out
+        to MAX_MASK_RANGE_KM, which is the last entry of each stored
+        profile (no new terrain sampling). This is the classic Az-El
+        mask the Properties window's AzElMask page draws;
+        required_elevation_deg is the range-dependent form line of sight
+        checks against."""
+        return [(i * AZIMUTH_STEP_DEG, profile[-1]) for i, profile in enumerate(self._profiles)]
+
     def required_elevation_deg(self, azimuth_deg: float, range_km: float) -> float:
         """Minimum elevation angle a target at this azimuth and horizontal
         range needs to be visible. Linearly interpolated between the two
