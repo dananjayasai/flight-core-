@@ -1,7 +1,10 @@
 """The Link Budget window's text: one receiver's LinkResult written out
 term by term, hop by hop, as plain text (spec section 3.5). Pure: the
 window shows it and its Copy button puts the same text on the
-clipboard. Plain Python, no Qt."""
+clipboard. C3b (spec 4.5) adds each hop's jamming J/N, interference
+I/N, C/(N0 + J0 + I0) and the jammers above the noise ("Jammed by"),
+the end-to-end C/(N + J + I) and the margin without jamming and
+interference. Plain Python, no Qt."""
 
 from fgcore.comms.link_budget import BOLTZMANN_DBM_PER_K_HZ
 from fgcore.comms.links import HopResult, LinkResult
@@ -31,7 +34,9 @@ def _row(label: str, value: str) -> str:
 
 
 def _hop_lines(hop: HopResult, label_for) -> list[str]:
-    """The budget lines of one hop."""
+    """The budget lines of one hop. A hop with jamming or interference
+    also gets J/N, I/N, C/(N0 + J0 + I0) and one "Jammed by" line per
+    jammer whose J/N alone is above 0 dB (label_for(None, jammer id))."""
     lines = [
         f"{label_for(hop.transmitter_owner, hop.transmitter_id)} -> {label_for(hop.receiver_owner, hop.receiver_id)}",
         _row("Range", f"{hop.range_km:.2f} km"),
@@ -64,14 +69,23 @@ def _hop_lines(hop: HopResult, label_for) -> list[str]:
         _row("G/T", f"{hop.gt_dbk:.2f} dB/K"),
         _row("Boltzmann's constant", f"{BOLTZMANN_DBM_PER_K_HZ:.1f} dBm/K/Hz"),
         _row("C/N0", f"{hop.cn0_dbhz:.2f} dB-Hz"),
-        _row("Line of sight", "clear" if hop.visible else "blocked by terrain"),
     ]
+    if hop.jn_db is not None:
+        lines.append(_row("Jamming J/N", f"{hop.jn_db:.2f} dB"))
+    if hop.in_db is not None:
+        lines.append(_row("Interference I/N", f"{hop.in_db:.2f} dB"))
+    if hop.jn_db is not None or hop.in_db is not None:
+        lines.append(_row("C/(N0+J0+I0)", f"{hop.effective_cn0_dbhz:.2f} dB-Hz"))
+    lines += [_row("Jammed by", label_for(None, jammer_id)) for jammer_id in hop.jammed_by]
+    lines.append(_row("Line of sight", "clear" if hop.visible else "blocked by terrain"))
     return lines
 
 
 def link_budget_text(title: str, result: LinkResult | None, label_for) -> str:
     """The whole report. title: the first line ("Receiver 1 on F1").
-    label_for(owner_key, attachment_id) -> "Owner / Name" names each end.
+    label_for(owner_key, attachment_id) -> "Owner / Name" names each end
+    (and each jammer, with owner_key None: label_for names it by its own
+    owner).
     With no result (no SUT telemetry yet) it says so; with no hops it
     gives the status and reason only."""
     lines = [title, ""]
@@ -89,6 +103,7 @@ def link_budget_text(title: str, result: LinkResult | None, label_for) -> str:
     # between regenerative relays with the least margin), so say so.
     multi = len(result.hops) > 1
     worst = " (worst segment)" if multi else ""
+    jammed = any(hop.jn_db is not None or hop.in_db is not None for hop in result.hops)
     lines += [
         "",
         "End to end" if multi else "Link",
@@ -99,9 +114,13 @@ def link_budget_text(title: str, result: LinkResult | None, label_for) -> str:
         _row(f"Required Eb/N0{worst}", f"{result.required_ebno_db:.2f} dB"),
         _row("Target BER", format_ber(result.target_ber)),
         _row(f"Margin{worst}", f"{result.margin_db:.2f} dB"),
+    ]
+    if jammed and result.margin_clear_db is not None:
+        lines.append(_row(f"Margin without J and I{worst}", f"{result.margin_clear_db:.2f} dB"))
+    lines += [
         _row("BER", format_ber(result.ber)),
         _row("Bandwidth", f"{result.bandwidth_hz / 1e6:.4f} MHz"),
-        _row("C/N", f"{result.cn_db:.2f} dB"),
+        _row("C/(N+J+I)" if jammed else "C/N", f"{result.cn_db:.2f} dB"),
         _row("Received power", f"{result.received_dbm:.2f} dBm"),
     ]
     return "\n".join(lines)

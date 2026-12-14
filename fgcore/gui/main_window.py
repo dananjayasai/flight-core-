@@ -5227,8 +5227,9 @@ class MainWindow(QMainWindow):
 
     def _link_budget_text(self, receiver_id: int) -> str:
         """The Link Budget window's text for one receiver: its latest
-        LinkResult written out by link_budget_text, each hop's ends named
-        "Owner / Name"."""
+        LinkResult written out by link_budget_text, each hop's ends and
+        each jammer named "Owner / Name" (by the attachment's own owner
+        while it exists, else by the owner the hop recorded)."""
         attachment = self._attachment_by_id(receiver_id)
         if attachment is None:
             return "This receiver no longer exists."
@@ -5236,7 +5237,9 @@ class MainWindow(QMainWindow):
 
         def label_for(owner, attachment_id) -> str:
             end = self._attachment_by_id(attachment_id)
-            return f"{self._owner_label(owner)} / {end.name if end is not None else f'#{attachment_id}'}"
+            if end is None:
+                return f"{self._owner_label(owner)} / #{attachment_id}"
+            return f"{self._owner_label(end.owner_marker_id)} / {end.name}"
 
         return link_budget_text(f"{attachment.name} on {self._owner_label(attachment.owner_marker_id)}", result,
                                 label_for)
