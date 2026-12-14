@@ -111,9 +111,20 @@ SCAN_SECTOR = "sector_scan"
 SCAN_TRACK = "track"
 SCAN_MODES = (SCAN_FIXED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK)
 
-# Transmitter and Receiver keywords (spec sections 1.2 and 1.3). C3b
-# adds the "jammer" and "esm" roles.
+# Transmitter and Receiver keywords (spec sections 1.2 and 1.3). A
+# Transmitter's role is "comm" or "jammer" (C3b, spec 4.1); a Receiver's
+# is "comm" or "esm" (C3b, spec 4.6).
 ROLE_COMM = "comm"
+ROLE_JAMMER = "jammer"
+ROLE_ESM = "esm"
+TRANSMITTER_ROLES = (ROLE_COMM, ROLE_JAMMER)
+RECEIVER_ROLES = (ROLE_COMM, ROLE_ESM)
+# A jammer's technique (spec 4.1): barrage and spot noise use the same
+# maths; the technique sets the default bandwidth (the form switches to it
+# when the technique changes) and the label shown in the results.
+TECHNIQUE_BARRAGE = "barrage"
+TECHNIQUE_SPOT = "spot"
+TECHNIQUE_BANDWIDTH_MHZ = {TECHNIQUE_BARRAGE: 4000.0, TECHNIQUE_SPOT: 10.0}
 COMM_SIMPLE = "simple"
 COMM_COMPLEX = "complex"
 RELAY_BENT_PIPE = "bent_pipe"
@@ -135,6 +146,7 @@ TRANSMITTER_FIELD_RANGES = {
     "line_loss_db": (0.0, 30.0),
     "data_rate_kbps": (0.001, 10000000.0),
     "coding_gain_db": (0.0, 15.0),
+    "jammer_bandwidth_mhz": (0.001, 20000.0),
 }
 RECEIVER_FIELD_RANGES = {
     "gt_dbk": (-60.0, 40.0),
@@ -146,6 +158,10 @@ RECEIVER_FIELD_RANGES = {
     "bandwidth_mhz": (0.001, 20000.0),
     "target_ber": (1e-12, 1e-2),
     "marginal_below_db": (0.0, 20.0),
+    "sensitivity_dbm": (-130.0, 0.0),
+    "esm_min_mhz": (1.0, 100000.0),
+    "esm_max_mhz": (1.0, 100000.0),
+    "gain_dbi": (-10.0, 60.0),
 }
 
 
@@ -497,8 +513,8 @@ def comm_antenna() -> AntennaSettings:
 
 @dataclass
 class TransmitterSettings:
-    """A communication transmitter (spec section 1.2). role: "comm" (C3b
-    adds "jammer"). model: "simple" (eirp_dbm in every direction) or
+    """A communication transmitter or a jammer (spec sections 1.2 and
+    4.1). role: "comm" or "jammer". model: "simple" (eirp_dbm in every direction) or
     "complex" (power_dbm - line_loss_db + the antenna's gain toward the
     receiver). The signal is data_rate_kbps of modulation (a MODULATIONS
     name) with coding_gain_db of forward error correction. relay_of: the
@@ -506,7 +522,12 @@ class TransmitterSettings:
     re-sends (None = an ordinary transmitter), in relay_mode
     "bent_pipe" or "regenerative". Exactly one of antenna (embedded) and
     antenna_link (the name of an ANTENNA on the same owner) is set, as
-    for a radar."""
+    for a radar. A jammer uses frequency_mhz as its centre,
+    jammer_bandwidth_mhz as its width and eirp_dbm (Simple) or power,
+    line loss and antenna (Complex) as its ERP; jammer_technique is
+    "barrage" or "spot". The signal and relay fields mean nothing for a
+    jammer (it can't relay); the jammer fields mean nothing for a comm
+    transmitter."""
     role: str = "comm"
     model: str = "simple"
     frequency_mhz: float = 1000.0
@@ -520,12 +541,14 @@ class TransmitterSettings:
     relay_mode: str = "bent_pipe"
     antenna: AntennaSettings | None = field(default_factory=comm_antenna)
     antenna_link: str | None = None
+    jammer_technique: str = "barrage"
+    jammer_bandwidth_mhz: float = 4000.0
 
 
 @dataclass
 class ReceiverSettings:
-    """A communication receiver (spec section 1.3). role: "comm" (C3b
-    adds "esm"). model: "simple" (gt_dbk) or "complex" (the antenna's
+    """A communication receiver or an ESM receiver (spec sections 1.3
+    and 4.6). role: "comm" or "esm". model: "simple" (gt_dbk) or "complex" (the antenna's
     gain toward the transmitter and a system temperature from
     noise_mode "nf" - noise_figure_db, antenna_temp_k and line_loss_db -
     or "tsys" - tsys_k typed in, line_loss_db then taken off the gain).
@@ -534,7 +557,12 @@ class ReceiverSettings:
     transmitter's name>}. bandwidth_mode "auto" uses the linked signal's
     own bandwidth, "manual" uses bandwidth_mhz. target_ber sets the
     required Eb/N0; a margin below marginal_below_db reads Marginal.
-    antenna / antenna_link as for a transmitter."""
+    antenna / antenna_link as for a transmitter. An ESM receiver hears
+    every emitter whose band overlaps esm_min_mhz..esm_max_mhz and whose
+    power at it is at least sensitivity_dbm; its antenna gain is gain_dbi
+    in every direction (Simple) or its antenna's gain minus line_loss_db
+    (Complex). The comm fields mean nothing for an ESM receiver, and the
+    ESM fields nothing for a comm one."""
     role: str = "comm"
     model: str = "simple"
     gt_dbk: float = -28.0
@@ -551,6 +579,10 @@ class ReceiverSettings:
     marginal_below_db: float = 3.0
     antenna: AntennaSettings | None = field(default_factory=comm_antenna)
     antenna_link: str | None = None
+    sensitivity_dbm: float = -65.0
+    esm_min_mhz: float = 500.0
+    esm_max_mhz: float = 18000.0
+    gain_dbi: float = 0.0
 
 
 @dataclass
@@ -811,18 +843,24 @@ def _comm_antenna_errors(settings) -> dict[str, str]:
 
 def transmitter_field_errors(settings: TransmitterSettings) -> dict[str, str]:
     """Field name -> message for every invalid transmitter value: role
-    "comm" (C3a), model simple/complex, every number inside
+    comm/jammer, model simple/complex, every number inside
     TRANSMITTER_FIELD_RANGES, a known modulation, relay_of None or a
-    non-empty name, relay_mode bent_pipe/regenerative, and the antenna
-    rule (_comm_antenna_errors)."""
+    non-empty name (and None for a jammer, which can't relay),
+    relay_mode bent_pipe/regenerative, jammer_technique barrage/spot, and
+    the antenna rule (_comm_antenna_errors)."""
     errors = _range_errors(settings, TRANSMITTER_FIELD_RANGES)
-    if settings.role != ROLE_COMM:
-        errors["role"] = "Role must be communication."
+    if settings.role not in TRANSMITTER_ROLES:
+        errors["role"] = "Role must be communication or jammer."
+    if settings.jammer_technique not in TECHNIQUE_BANDWIDTH_MHZ:
+        errors["jammer_technique"] = "Technique must be barrage or spot."
+    if settings.role == ROLE_JAMMER and settings.relay_of is not None:
+        errors["relay_of"] = "A jammer can't be a relay."
     if settings.model not in (COMM_SIMPLE, COMM_COMPLEX):
         errors["model"] = "Model must be simple or complex."
     if settings.modulation not in MODULATIONS:
         errors["modulation"] = f"Unknown modulation {settings.modulation!r}."
-    if settings.relay_of is not None and not (isinstance(settings.relay_of, str) and settings.relay_of.strip()):
+    if (settings.relay_of is not None and "relay_of" not in errors
+            and not (isinstance(settings.relay_of, str) and settings.relay_of.strip())):
         errors["relay_of"] = "The relay's input receiver name is empty."
     if settings.relay_mode not in (RELAY_BENT_PIPE, RELAY_REGENERATIVE):
         errors["relay_mode"] = "Relay mode must be bent-pipe or regenerative."
@@ -849,13 +887,16 @@ def link_from_errors(link_from) -> str | None:
 
 def receiver_field_errors(settings: ReceiverSettings) -> dict[str, str]:
     """Field name -> message for every invalid receiver value: role
-    "comm" (C3a), model simple/complex, noise_mode nf/tsys,
+    comm/esm, model simple/complex, noise_mode nf/tsys,
     bandwidth_mode auto/manual, every number inside
-    RECEIVER_FIELD_RANGES, a valid link_from (link_from_errors), and the
-    antenna rule (_comm_antenna_errors)."""
+    RECEIVER_FIELD_RANGES, esm_min_mhz below esm_max_mhz, a valid
+    link_from (link_from_errors), and the antenna rule
+    (_comm_antenna_errors)."""
     errors = _range_errors(settings, RECEIVER_FIELD_RANGES)
-    if settings.role != ROLE_COMM:
-        errors["role"] = "Role must be communication."
+    if settings.role not in RECEIVER_ROLES:
+        errors["role"] = "Role must be communication or ESM."
+    if "esm_min_mhz" not in errors and "esm_max_mhz" not in errors and settings.esm_min_mhz >= settings.esm_max_mhz:
+        errors["esm_max_mhz"] = "Must be above the lowest frequency."
     if settings.model not in (COMM_SIMPLE, COMM_COMPLEX):
         errors["model"] = "Model must be simple or complex."
     if settings.noise_mode not in (NOISE_NF, NOISE_TSYS):
@@ -1011,14 +1052,15 @@ def radar_warnings(settings: RadarSettings) -> list[str]:
 
 # -- construction ----------------------------------------------------------------
 
-def next_attachment_name(kind: AttachmentType, existing_names) -> str:
-    """"Radar 1", "Radar 2", ...: the type's name plus the lowest number
-    not already used on the same owner."""
+def next_attachment_name(kind: AttachmentType, existing_names, prefix: str | None = None) -> str:
+    """"Radar 1", "Radar 2", ...: the type's name (or prefix, such as
+    "Jammer") plus the lowest number not already used on the same owner."""
     taken = set(existing_names)
+    base = prefix or kind.display_name
     number = 1
-    while f"{kind.display_name} {number}" in taken:
+    while f"{base} {number}" in taken:
         number += 1
-    return f"{kind.display_name} {number}"
+    return f"{base} {number}"
 
 
 def legacy_attachments(
@@ -1082,6 +1124,19 @@ def default_attachment(
         cone_half_angle_deg=DEFAULT_SENSOR_HALF_ANGLE_DEG, pointing=POINT_TARGETED, target_ref=TARGET_SUT,
         detection=DETECT_EOIR, eoir_preset_id=preset,
     ))
+
+
+def default_jammer(existing_names) -> Attachment:
+    """Insert Default jammer (spec 4.1): a Simple barrage Transmitter,
+    ERP 70 dBm, centred on 10,000 MHz and 4000 MHz wide (8 to 12 GHz),
+    named "Jammer 1", "Jammer 2", ... (next_attachment_name)."""
+    return Attachment(
+        type=AttachmentType.TRANSMITTER, name=next_attachment_name(AttachmentType.TRANSMITTER, existing_names, "Jammer"),
+        transmitter=TransmitterSettings(
+            role=ROLE_JAMMER, eirp_dbm=70.0, frequency_mhz=10000.0, jammer_technique=TECHNIQUE_BARRAGE,
+            jammer_bandwidth_mhz=TECHNIQUE_BANDWIDTH_MHZ[TECHNIQUE_BARRAGE],
+        ),
+    )
 
 
 def antenna_settings_holder(attachment: Attachment):
