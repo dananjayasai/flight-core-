@@ -160,12 +160,15 @@ class LinkTick:
     receiver attachment id, a status text by transmitter attachment id,
     the map lines, and the ids of receivers whose values the maths
     could not take this tick (MainWindow logs each once). jam_lines: one
-    per jammer owner and comm receiver owner it jams (C3b)."""
+    per jammer owner and comm receiver owner it jams (C3b). esm: each ESM
+    receiver's fgcore.comms.esm.EsmHit list by its attachment id, which
+    MainWindow fills in after evaluate_esm (empty from evaluate_links)."""
     results: dict[int, LinkResult]
     transmitters: dict[int, str]
     lines: list[LinkLine]
     invalid_ids: set[int] = field(default_factory=set)
     jam_lines: list[JamLine] = field(default_factory=list)
+    esm: dict = field(default_factory=dict)
 
 
 def owner_key(ref: str):
