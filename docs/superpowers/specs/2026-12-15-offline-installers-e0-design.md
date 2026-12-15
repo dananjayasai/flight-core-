@@ -34,7 +34,7 @@ Out of scope here (later sub-projects): the osgEarth viewer itself (E1; E0 only 
 
 - Install folder: the user chooses; default `C:\Users\<user>\FlightCore`. FlightCore itself needs no admin rights; only the FlightGear component asks for elevation.
 - Uninstall removes `{app}` except the database and user scenarios, which it asks about (default: keep).
-- Expected size: several GB, dominated by FlightGear data (1.9 GB packed), map tiles (~1.9 GB), DTED (~1 GB) and the TerraSync folder (measured by the build script and printed). The setup is split into `setup.exe` plus `.bin` parts when it passes 2 GB (Inno Setup disk spanning); the whole output folder is what gets copied.
+- Expected size: several GB, dominated by FlightGear data (1.9 GB packed), map data in `fgcore/data` (3.1 GB measured), DTED (967 MB measured) and the TerraSync folder (measured by the build script and printed). The setup is split into `setup.exe` plus `.bin` parts when it passes 2 GB (Inno Setup disk spanning); the whole output folder is what gets copied.
 
 ## 4. C++ DevKit setup
 
