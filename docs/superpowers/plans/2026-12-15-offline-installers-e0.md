@@ -36,7 +36,7 @@
 7. **Microsoft's layout is checked with Microsoft's own `--verify`**, not our SHA-256 list (thousands of signed files, its own catalogue).
 8. **Uninstall never deletes user data** (the database, scenarios the user saved); there is no prompt (spec §3 said "asks, default keep"). It removes everything the setup installed plus the pip-installed libraries.
 9. **VLC comes from the RWTH Aachen VideoLAN mirror** (`ftp.halifax.rwth-aachen.de/videolan`): `download.videolan.org`'s TLS handshake stalls from this PC. The SHA-256 `fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323` is pinned; the RWTH and OSUOSL mirrors publish the same value.
-10. **Large local folders are read in place by Inno Setup** (DTED, FlightGear program, FlightGear data, TerraSync; paths in `installer/local_paths.json`), not copied into the stage folder.
+10. **Large local folders are read in place by Inno Setup** (measured 2026-12-15: map tiles 3.1 GB, DTED 967 MB, FlightGear program 307 MB, fgdata 2.8 GB, TerraSync 2.0 GB) (DTED, FlightGear program, FlightGear data, TerraSync; paths in `installer/local_paths.json`), not copied into the stage folder.
 11. **Pinned versions** (checked 2026-12-15): Python 3.14.11 (NuGet `python`), PySide6 6.11.1, numpy 2.5.2, openpyxl 3.1.5, opencv-python 5.1.0.95, python-vlc 3.0.21203, VLC 3.0.24, Inno Setup 7.1.1, MSYS2 base 20261120, Git for Windows 2.56.1.2, vcpkg 2026.10.16, Visual Studio 2022 Build Tools (`aka.ms/vs/17`). Every MSYS2 package in `cpp-packages.txt` exists in the UCRT64 repo (osgEarth 3.8.1, OpenSceneGraph 3.6.5).
 
 ## File map
@@ -720,7 +720,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
     flags = [ok for _, ok, _ in selfcheck.check_flightgear(store)]
     assert flags == [True, False, True], flags
 
-    # 6. main() prints one line per check and a final verdict.
+    # 6. The library list is exactly what the setup promises.
     assert selfcheck.LIBRARIES == ("PySide6", "numpy", "openpyxl", "cv2", "vlc"), "the promised libraries"
 
 print("INSTALLER_SELFCHECK_OK")
@@ -1285,7 +1285,7 @@ exit $LASTEXITCODE
 - [ ] **Step 3: Run the real gather** (network, this PC only; several hundred MB)
 
 Run (background, timeout 600000 ms): `python installer/build.py --stage gather --only flightcore`
-Expected: `BUILD_OK`; `installer/cache/downloads/` holds `innosetup-7.1.1-x64.exe`, `python.3.14.11.nupkg`, `vlc-3.0.24-win64.zip`; `installer/cache/wheels/` holds wheels for PySide6, PySide6_Essentials, PySide6_Addons, shiboken6, numpy, openpyxl, et_xmlfile, opencv_python, python_vlc; `ISCC.exe` exists in one of `ISCC_CANDIDATES`; `git diff installer/sources.json` shows only the python and vs-unrelated hash fields filled and the `wheels` map. Run it a second time: it must download nothing and still print `BUILD_OK`.
+Expected: `BUILD_OK`; `installer/cache/downloads/` holds `innosetup-7.1.1-x64.exe`, `python.3.14.11.nupkg`, `vlc-3.0.24-win64.zip`; `installer/cache/wheels/` holds wheels for PySide6, PySide6_Essentials, PySide6_Addons, shiboken6, numpy, openpyxl, et_xmlfile, opencv_python, python_vlc; `ISCC.exe` exists in one of `ISCC_CANDIDATES`; `git diff installer/sources.json` shows only the `python` entry's hash filled in and the `wheels` map. Run it a second time: it must download nothing and still print `BUILD_OK`.
 
 If `pip download` rejects `--abi cp314` for the abi3 PySide6/opencv wheels, add `"--abi", "abi3", "--abi", "none"` after it (pip accepts `--abi` more than once) and say so in the report.
 
@@ -1854,7 +1854,7 @@ Name: "git"; Description: "Git for Windows (installed only if this PC has no git
 [Files]
 Source: "{#Msys64Dir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Components: core
 Source: "{#GitInstaller}"; DestDir: "{tmp}"; DestName: "git-setup.exe"; Flags: deleteafterinstall; Components: git; Check: NoGitOnPath
-Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion; Components: core
+Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist; Components: core
 
 [Icons]
 Name: "{autoprograms}\C++ DevKit\UCRT64 shell"; Filename: "{app}\ucrt64.exe"; WorkingDir: "{app}"
@@ -1863,9 +1863,15 @@ Name: "{autoprograms}\C++ DevKit\Check C++ DevKit"; Filename: "{app}\devkit_chec
 Name: "{autoprograms}\C++ DevKit\Install guide"; Filename: "{app}\INSTALL.md"
 
 [UninstallDelete]
-; Files MSYS2 creates after installation (home folders, the keyring,
-; anything installed later) are removed with it.
-Type: filesandordirs; Name: "{app}"
+; Files MSYS2 creates after installation (the keyring, packages installed
+; later, temp files) are removed with it. The home folder is deliberately
+; kept: it holds the user's own projects.
+Type: filesandordirs; Name: "{app}\ucrt64"
+Type: filesandordirs; Name: "{app}\usr"
+Type: filesandordirs; Name: "{app}\etc"
+Type: filesandordirs; Name: "{app}\var"
+Type: filesandordirs; Name: "{app}\tmp"
+Type: files; Name: "{app}\install.log"
 
 #include "common.iss"
 
@@ -1912,7 +1918,7 @@ Run (background): `"installer/dist/CppDevKit-Setup/CppDevKit-Setup.exe" /VERYSIL
 
 Expected: exits 0; `D:\DevKitInstallTest\msys64\install.log` shows `== First MSYS2 start: OK` (Git is skipped on this PC because git is on PATH); `D:\DevKitInstallTest\msys64\etc\pacman.d\gnupg` exists again (created by the first start). Then run `"D:\DevKitInstallTest\msys64\devkit_check.cmd" --no-pause`; expected last line `DEVKIT_OK`.
 
-Uninstall: `"D:\DevKitInstallTest\msys64\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`; expected `D:\DevKitInstallTest\msys64` gone. Delete `D:\DevKitInstallTest` and the setup log yourself.
+Uninstall: `"D:\DevKitInstallTest\msys64\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`; expected `D:\DevKitInstallTest\msys64\ucrt64` and `\usr` gone and `\home` kept. Delete `D:\DevKitInstallTest` and the setup log yourself.
 
 - [ ] **Step 6: Re-run the in-repo tests** — `python tests/check_installer_sources.py`, `python tests/check_installer_selfcheck.py`, `python tests/check_installer_settings.py`.
 
@@ -2147,7 +2153,7 @@ WizardStyle=modern
 Source: "{#LayoutDir}\*"; DestDir: "{tmp}\vs-layout"; Flags: recursesubdirs createallsubdirs ignoreversion deleteafterinstall
 Source: "{#VcpkgExportDir}\*"; DestDir: "{app}\vcpkg"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "devkit\devkit_check_msvc.cmd"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\C++ DevKit\Check Microsoft Build Tools"; Filename: "{app}\devkit_check_msvc.cmd"; WorkingDir: "{app}"
@@ -2255,7 +2261,7 @@ Your other Python work can use FlightCore's Python: `<FlightCore>\python\python.
 - **Microsoft Build Tools setup fails:** it needs admin rights and about <n> GB free on C:.
 
 ## Uninstalling
-Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes its whole folder.
+Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes everything it installed and anything installed into MSYS2 later, but keeps the home folder (your own files); delete it yourself if you want it gone.
 
 ## Rebuilding the setups (development PC, with internet)
 1. Copy installer\local_paths.example.json to installer\local_paths.json and set the four folders (DTED, installed FlightGear, FlightGear data, TerraSync).
