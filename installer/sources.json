@@ -12,7 +12,7 @@
       "component": "flightcore",
       "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.11/python.3.14.11.nupkg",
       "file": "python.3.14.11.nupkg",
-      "sha256": ""
+      "sha256": "8a4fa1ea5416120d30b6488ac4757cd0ccca3f132e3b7da22d696ccad30090ae"
     },
     {
       "id": "vlc",
@@ -43,6 +43,16 @@
       "sha256": ""
     }
   ],
-  "wheels": {},
+  "wheels": {
+    "et_xmlfile-2.0.0-py3-none-any.whl": "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa",
+    "numpy-2.5.2-cp314-cp314-win_amd64.whl": "7587f53dfbd5edc0f7b87c6217b4c6d2d1f2ef9c3da70bc1315e7db5f8d7ec9d",
+    "opencv_python-5.1.0.95-cp37-abi3-win_amd64.whl": "ab505983b1c1e21e89b5c43bf59cccc805b8aa7981f4385a17812efa63ceccb9",
+    "openpyxl-3.1.5-py2.py3-none-any.whl": "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
+    "pyside6-6.11.1-cp310-abi3-win_amd64.whl": "0968877ab1fb4ef3587a284da6fe05e8647ada56a6a3750b6395188e01f4aba6",
+    "pyside6_addons-6.11.1-cp310-abi3-win_amd64.whl": "0d13c4dfd671b050a48e4f8d8ddc724b7248f9c0437e7fc47fdf316278572923",
+    "pyside6_essentials-6.11.1-cp310-abi3-win_amd64.whl": "63311bd48e32c584599ab04b9ef7c324082374cd2c9fa533f978fb893bb47e40",
+    "python_vlc-3.0.21203-py3-none-any.whl": "1613451a31b692ec276296ceeae0c0ba82bfc2d094dabf9aceb70f58944a6320",
+    "shiboken6-6.11.1-cp310-abi3-win_amd64.whl": "c2c6863aa80ec18c0f82cea3417837b279cdc60024ac17123461dc9042577df7"
+  },
   "msys2_packages": {}
 }
