@@ -25,6 +25,23 @@ DEFAULT_FG_HOME_GUESS = str(Path(os.environ.get("APPDATA", "")) / "flightgear.or
 # default too so the GUI launcher behaves the same way out of the box.
 DEFAULT_AIRPORT_GUESS = "VABB"
 
+# Where the FlightCore setup (installer/flightcore.iss) puts the FlightGear
+# it bundles, relative to the project root (the folder holding main.py).
+# The FlightGear path getters below fall back to these only when the user
+# has not saved a path of their own, and only if the file or folder
+# exists, so a development checkout without a bundled FlightGear behaves
+# exactly as before.
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_FGFS_EXE = _PROJECT_ROOT / "FlightGear" / "bin" / "fgfs.exe"
+BUNDLED_FG_ROOT = _PROJECT_ROOT / "FlightGear-data" / "fgdata_2024_1"
+BUNDLED_TERRASYNC_DIR = _PROJECT_ROOT / "FlightGear-scenery" / "TerraSync"
+
+
+def _bundled_or_empty(path: Path) -> str:
+    """Returns the bundled FlightGear path as a string if it exists on
+    disk, or "" (the getters' old "not set" value) if it does not."""
+    return str(path) if path.exists() else ""
+
 
 def fg_home_problem(path: str) -> str | None:
     """Checks whether path looks like a real FlightGear home folder
@@ -108,19 +125,25 @@ class AppSettingsStore:
         self._set(_FG_HOME_KEY, path)
 
     def get_fgfs_exe_path(self) -> str:
-        return self._get(_FGFS_EXE_PATH_KEY) or ""
+        """The fgfs.exe the launcher starts: the saved path, or the
+        bundled FlightGear's program when nothing is saved."""
+        return self._get(_FGFS_EXE_PATH_KEY) or _bundled_or_empty(BUNDLED_FGFS_EXE)
 
     def set_fgfs_exe_path(self, path: str) -> None:
         self._set(_FGFS_EXE_PATH_KEY, path)
 
     def get_fg_root_path(self) -> str:
-        return self._get(_FG_ROOT_PATH_KEY) or ""
+        """FlightGear's data folder (FG_ROOT): the saved path, or the
+        bundled data folder when nothing is saved."""
+        return self._get(_FG_ROOT_PATH_KEY) or _bundled_or_empty(BUNDLED_FG_ROOT)
 
     def set_fg_root_path(self, path: str) -> None:
         self._set(_FG_ROOT_PATH_KEY, path)
 
     def get_terrasync_dir_path(self) -> str:
-        return self._get(_TERRASYNC_DIR_PATH_KEY) or ""
+        """The scenery folder FlightGear reads: the saved path, or the
+        bundled TerraSync folder when nothing is saved."""
+        return self._get(_TERRASYNC_DIR_PATH_KEY) or _bundled_or_empty(BUNDLED_TERRASYNC_DIR)
 
     def set_terrasync_dir_path(self, path: str) -> None:
         self._set(_TERRASYNC_DIR_PATH_KEY, path)
@@ -198,9 +221,10 @@ class AppSettingsStore:
 
     def get_offline_scenery_enabled(self) -> bool:
         """Whether FlightCore's launcher starts FlightGear with TerraSync
-        off and only the already-downloaded scenery (see
-        build_launch_args' offline_scenery). Off by default."""
-        return self._get(_OFFLINE_SCENERY_KEY) == "1"
+        off and only the scenery already on disk (see build_launch_args'
+        offline_scenery). On unless the user saved "off": FlightCore is
+        for offline use, where TerraSync can only fail."""
+        return self._get(_OFFLINE_SCENERY_KEY) != "0"
 
     def set_offline_scenery_enabled(self, enabled: bool) -> None:
         self._set(_OFFLINE_SCENERY_KEY, "1" if enabled else "0")
