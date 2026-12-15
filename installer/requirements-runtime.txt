@@ -1,0 +1,7 @@
+# Python libraries FlightCore itself imports (checked 2026-12-15 by listing
+# every third-party import under fgcore/ and main.py). Exact versions, so
+# every setup built from this list installs the same code. The FlightCore
+# setup installs these offline from the wheels bundled with it.
+PySide6==6.11.1
+numpy==2.5.2
+openpyxl==3.1.5

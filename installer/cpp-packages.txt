@@ -1,0 +1,36 @@
+# MSYS2 packages the C++ DevKit setup installs (spec section 4.1). Each name
+# gets the UCRT64 prefix "mingw-w64-ucrt-x86_64-" in build.py; every
+# dependency is fetched too. All names checked against repo.msys2.org
+# 2026-12-15.
+
+# Compilers, debuggers and build tools
+gcc
+gdb
+clang
+clang-tools-extra   # clangd, clang-tidy, clang-format
+lldb
+cmake
+ninja
+make
+pkgconf
+ccache
+
+# Libraries
+boost
+eigen3
+fmt
+spdlog
+nlohmann-json
+gtest
+catch               # Catch2
+sqlite3
+zlib
+openssl
+protobuf
+gdal
+proj
+geos
+OpenSceneGraph
+osgEarth
+opencv
+qt6-base

@@ -38,3 +38,10 @@ graphify-out/.graphify_python
 graphify-out/.graphify_root
 graphify-out/cache/
 terrain_data/
+
+# Sub-project E0 offline installers: downloads, staged payloads and the
+# finished setups are build output (several GB); installer/local_paths.json
+# holds this PC's folder paths (copy local_paths.example.json to make it).
+installer/cache/
+installer/dist/
+installer/local_paths.json

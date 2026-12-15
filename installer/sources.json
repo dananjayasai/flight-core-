@@ -1,0 +1,48 @@
+{
+  "files": [
+    {
+      "id": "innosetup",
+      "component": "tool",
+      "url": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
+      "file": "innosetup-7.1.1-x64.exe",
+      "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+    },
+    {
+      "id": "python",
+      "component": "flightcore",
+      "url": "https://api.nuget.org/v3-flatcontainer/python/3.14.11/python.3.14.11.nupkg",
+      "file": "python.3.14.11.nupkg",
+      "sha256": ""
+    },
+    {
+      "id": "vlc",
+      "component": "flightcore",
+      "url": "https://ftp.halifax.rwth-aachen.de/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.zip",
+      "file": "vlc-3.0.24-win64.zip",
+      "sha256": "fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323"
+    },
+    {
+      "id": "msys2-base",
+      "component": "cppdevkit",
+      "url": "https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.sfx.exe",
+      "file": "msys2-base-x86_64-20261120.sfx.exe",
+      "sha256": "4f6dadfdb2c9be5fc1938e30b635cb72bb4344c35e8b6fd225bc3250fcab5897"
+    },
+    {
+      "id": "git",
+      "component": "cppdevkit",
+      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe",
+      "file": "Git-2.56.1.2-64-bit.exe",
+      "sha256": "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f"
+    },
+    {
+      "id": "vs_buildtools",
+      "component": "msvc",
+      "url": "https://aka.ms/vs/17/release/vs_BuildTools.exe",
+      "file": "vs_BuildTools.exe",
+      "sha256": ""
+    }
+  ],
+  "wheels": {},
+  "msys2_packages": {}
+}

@@ -1,0 +1,8 @@
+# vcpkg ports built with MSVC and shipped, ready to use, in the optional
+# CppDevKit-MSVC setup (spec section 4.2). Triplet x64-windows.
+eigen3
+fmt
+spdlog
+nlohmann-json
+gtest
+opencv

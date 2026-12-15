@@ -1,0 +1,6 @@
+# Extra Python libraries the FlightCore setup installs for the user's other
+# work (requested 2026-12-15). FlightCore does not import them.
+opencv-python==5.1.0.95
+# python-vlc is the Python binding; the setup also installs the libVLC
+# runtime it loads into <FlightCore>\runtime\vlc.
+python-vlc==3.0.21203
