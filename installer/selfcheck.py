@@ -1,0 +1,162 @@
+"""Checks that a FlightCore installation is complete and working
+(sub-project E0, spec section 7).
+
+Run it with FlightCore's own Python from the FlightCore folder:
+
+    python\\python.exe installer\\selfcheck.py
+
+The Start Menu's "Check FlightCore installation" does exactly that. It
+prints one OK or FAIL line per check, then SELFCHECK_OK or
+SELFCHECK_FAILED, and exits 0 only when every check passes. The only
+thing it writes is one temporary file (created and deleted at once) to
+test that the folder is writable; reading the settings creates the
+database if FlightCore has never run, exactly as FlightCore would.
+"""
+
+import importlib
+import sys
+import tempfile
+from pathlib import Path
+
+# The FlightCore folder: this file lives in <FlightCore>\installer\.
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+# Every third-party library the FlightCore setup promises: FlightCore's
+# own (requirements-runtime.txt) and the extras (requirements-extras.txt),
+# by the name each is imported under.
+LIBRARIES = ("PySide6", "numpy", "openpyxl", "cv2", "vlc")
+
+# The three map tile caches the 2D map reads, under fgcore/data.
+TILE_FOLDERS = ("tile_cache", "tile_cache_standard", "tile_cache_terrain")
+
+
+def check_imports(names) -> list:
+    """Imports each library. OK with its version if it imports; FAIL with
+    the error otherwise. Any exception counts as a failure, because a
+    library whose DLL is missing raises OSError rather than ImportError."""
+    results = []
+    for name in names:
+        label = f"Python library {name}"
+        try:
+            module = importlib.import_module(name)
+        except Exception as exc:
+            results.append((label, False, f"{type(exc).__name__}: {exc}"))
+            continue
+        results.append((label, True, f"version {getattr(module, '__version__', 'unknown')}"))
+    return results
+
+
+def check_libvlc() -> list:
+    """Starts libVLC through python-vlc. The setup installs libVLC into
+    runtime\\vlc and points PYTHON_VLC_LIB_PATH and PYTHON_VLC_MODULE_PATH
+    at it; vlc.Instance() returns None when it cannot load the DLL or its
+    plugins."""
+    label = "libVLC runtime"
+    try:
+        import vlc
+
+        instance = vlc.Instance("--quiet")
+    except Exception as exc:
+        return [(label, False, f"{type(exc).__name__}: {exc}")]
+    if instance is None:
+        return [(label, False, "vlc.Instance() returned None: libvlc.dll or its plugins folder was not found")]
+    version = vlc.libvlc_get_version().decode(errors="replace")
+    instance.release()
+    return [(label, True, f"version {version}")]
+
+
+def check_tile_folders(data_dir) -> list:
+    """Each map tile cache folder must exist and hold at least one entry
+    (its zoom-level folders)."""
+    results = []
+    for name in TILE_FOLDERS:
+        folder = Path(data_dir) / name
+        ok = folder.is_dir() and any(folder.iterdir())
+        results.append((f"Map tiles {name}", ok, str(folder) if ok else f"{folder} is missing or empty"))
+    return results
+
+
+def check_dted(folder) -> list:
+    """Opens the DTED folder with the same reader line of sight uses and
+    reports how many tiles it can read; zero readable tiles is a failure."""
+    label = "DTED terrain"
+    try:
+        from fgcore.los.dted import TerrainLibrary
+
+        library = TerrainLibrary([folder])
+    except Exception as exc:
+        return [(label, False, f"{type(exc).__name__}: {exc}")]
+    count, skipped = len(library.tiles), len(library.skipped)
+    library.close()
+    if count == 0:
+        return [(label, False, f"no readable DTED tile under {folder}")]
+    detail = f"{count} tiles in {folder}" + (f", {skipped} unreadable" if skipped else "")
+    return [(label, True, detail)]
+
+
+def check_flightgear(store) -> list:
+    """FlightGear's program, data folder (FG_ROOT) and scenery folder as
+    FlightCore's launcher will use them: the saved setting, or the bundled
+    FlightGear when nothing is saved (AppSettingsStore's fallback)."""
+    hint = "install the FlightGear component, or set the path in FlightCore's FlightGear launcher"
+    checks = (
+        ("FlightGear program", store.get_fgfs_exe_path(), Path.is_file),
+        ("FlightGear data (FG_ROOT)", store.get_fg_root_path(), Path.is_dir),
+        ("FlightGear scenery (TerraSync)", store.get_terrasync_dir_path(), Path.is_dir),
+    )
+    results = []
+    for label, value, exists in checks:
+        if not value:
+            results.append((label, False, f"not set and not bundled: {hint}"))
+        elif not exists(Path(value)):
+            results.append((label, False, f"{value} does not exist: {hint}"))
+        else:
+            results.append((label, True, value))
+    return results
+
+
+def check_writable(folder) -> list:
+    """Creates and deletes one temporary file in folder; FlightCore keeps
+    its database there, so the folder must be writable."""
+    label = "Install folder writable"
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix="selfcheck-"):
+            pass
+    except OSError as exc:
+        return [(label, False, f"{folder}: {exc}")]
+    return [(label, True, str(folder))]
+
+
+def run_all(app_dir=APP_DIR) -> list:
+    """Runs every check against a FlightCore folder and returns the results
+    in the order they are printed."""
+    app_dir = Path(app_dir)
+    results = check_imports(LIBRARIES) + check_libvlc()
+    results += check_tile_folders(app_dir / "fgcore" / "data")
+    results += check_dted(app_dir / "terrain_data" / "dted")
+    try:
+        from fgcore.settings_store import AppSettingsStore
+
+        results += check_flightgear(AppSettingsStore(app_dir / "flightgear_logs.sqlite3"))
+    except Exception as exc:
+        results.append(("FlightGear settings", False, f"{type(exc).__name__}: {exc}"))
+    results += check_writable(app_dir)
+    return results
+
+
+def main() -> int:
+    """Prints every result as an aligned OK/FAIL line, then the verdict,
+    and returns the process exit code (0 only if everything passed)."""
+    results = run_all()
+    width = max(len(label) for label, _, _ in results)
+    for label, ok, detail in results:
+        print(f"{'OK  ' if ok else 'FAIL'}  {label:<{width}}  {detail}")
+    failed = sum(1 for _, ok, _ in results if not ok)
+    print("SELFCHECK_OK" if failed == 0 else f"SELFCHECK_FAILED ({failed} of {len(results)} checks)")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
