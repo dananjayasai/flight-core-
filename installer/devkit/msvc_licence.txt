@@ -1,0 +1,17 @@
+Microsoft C++ Build Tools (offline)
+
+This setup installs Microsoft's Visual Studio 2022 Build Tools (the MSVC
+C++ compiler, the Windows SDK and CMake) from Microsoft's own offline
+layout, and a ready-built set of vcpkg libraries for them (Eigen, fmt,
+spdlog, nlohmann-json, GoogleTest, OpenCV) in the "vcpkg" folder. Use the
+vcpkg libraries from CMake with
+  -DCMAKE_TOOLCHAIN_FILE=<this folder>\vcpkg\scripts\buildsystems\vcpkg.cmake
+
+Licence: the Build Tools are covered by Microsoft's Visual Studio licence
+terms. They are free for individuals, open-source projects, classroom and
+academic use, and small organisations; larger organisations need Visual
+Studio licences for the people who use them. Only install this on a PC
+whose use is covered.
+
+Windows asks for administrator rights for this setup. No internet is
+needed.

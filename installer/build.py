@@ -47,6 +47,14 @@ CPP_PACKAGES = INSTALLER_DIR / "cpp-packages.txt"
 DEVKIT_DIR = INSTALLER_DIR / "devkit"
 # Every name in cpp-packages.txt is a UCRT64 package: this prefix is added.
 MSYS2_PREFIX = "mingw-w64-ucrt-x86_64-"
+VS_LAYOUT_DIR = CACHE_DIR / "vs-layout"
+VCPKG_DIR = CACHE_DIR / "vcpkg"
+VCPKG_EXPORT_DIR = CACHE_DIR / "vcpkg-export"
+VCPKG_PORTS = INSTALLER_DIR / "vcpkg-ports.txt"
+VCPKG_URL = "https://github.com/microsoft/vcpkg"
+VCPKG_TAG = "2026.10.16"
+VS_WORKLOAD = "Microsoft.VisualStudio.Workload.VCTools"
+VSWHERE = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
 
 # The folders local_paths.json must name for the FlightCore setup, with a
 # short description for error messages.
@@ -233,6 +241,46 @@ rm -rf "$root"
     print(f"  {len(recorded)} packages")
 
 
+def find_vs_install():
+    """Returns the folder of an installed Visual Studio product that has the
+    MSVC x64 compiler, as vswhere reports it, or None."""
+    if not VSWHERE.is_file():
+        return None
+    found = subprocess.run([str(VSWHERE), "-products", "*", "-latest", "-requires",
+                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                           capture_output=True, text=True).stdout.strip()
+    return Path(found) if found else None
+
+
+def gather_msvc(data: dict) -> None:
+    """Builds Microsoft's offline layout of the C++ Build Tools (the
+    bootstrapper downloads it from Microsoft), then the vcpkg export. The
+    export needs MSVC installed on this PC: if it is not, the build stops
+    and says how to install it from the layout (Windows asks for admin
+    rights, so a person starts that step)."""
+    bootstrapper = DOWNLOADS_DIR / sources.entry(data, "vs_buildtools")["file"]
+    print("[gather] Microsoft C++ Build Tools offline layout")
+    run([bootstrapper, "--layout", VS_LAYOUT_DIR, "--add", VS_WORKLOAD, "--includeRecommended",
+         "--lang", "en-US", "--passive", "--wait"])
+    if find_vs_install() is None:
+        raise SourceError(
+            "Microsoft C++ Build Tools are not installed on this PC yet; the vcpkg libraries are built with them.\n"
+            f"Install them from the layout (Windows will ask for admin rights):\n"
+            f'  "{VS_LAYOUT_DIR / "vs_BuildTools.exe"}" --noweb --passive --wait --norestart --add {VS_WORKLOAD} --includeRecommended\n'
+            "then run the gather stage with --with-msvc again.")
+    print("[gather] vcpkg libraries")
+    if not (VCPKG_DIR / ".git").is_dir():
+        run(["git", "clone", "--branch", VCPKG_TAG, "--depth", "1", VCPKG_URL, VCPKG_DIR])
+    vcpkg_env = dict(os.environ, VCPKG_DISABLE_METRICS="1")
+    if not (VCPKG_DIR / "vcpkg.exe").is_file():
+        run(["cmd", "/c", VCPKG_DIR / "bootstrap-vcpkg.bat", "-disableMetrics"], cwd=VCPKG_DIR, env=vcpkg_env)
+    ports = [f"{port}:x64-windows" for port in sources.read_list(VCPKG_PORTS)]
+    run([VCPKG_DIR / "vcpkg.exe", "install", *ports], cwd=VCPKG_DIR, env=vcpkg_env)
+    remove_tree(VCPKG_EXPORT_DIR)
+    run([VCPKG_DIR / "vcpkg.exe", "export", *ports, "--raw", f"--output-dir={CACHE_DIR}", "--output=vcpkg-export"],
+        cwd=VCPKG_DIR, env=vcpkg_env)
+
+
 def gather(components: set, with_msvc: bool) -> None:
     """The gather stage for the chosen setups."""
     data = sources.load()
@@ -242,6 +290,8 @@ def gather(components: set, with_msvc: bool) -> None:
         gather_wheels(data)
     if "cppdevkit" in components:
         gather_msys2_packages(data)
+        if with_msvc:
+            gather_msvc(data)
 
 
 # ----------------------------------------------------------------- stage
@@ -386,6 +436,20 @@ pacman -U --noconfirm --needed "${files[@]}"
     print(f"  msys64 {size / 1e9:.2f} GB, {files} files")
 
 
+def stage_msvc(data: dict) -> None:
+    """Checks the MSVC payload: the bootstrapper's hash, Microsoft's own
+    verification of the layout (ruling 7), and that the vcpkg export holds
+    its CMake toolchain file."""
+    item = sources.entry(data, "vs_buildtools")
+    sources.verify_file(DOWNLOADS_DIR / item["file"], item["sha256"], "vs_buildtools")
+    print("[stage] verifying the Microsoft layout")
+    run([VS_LAYOUT_DIR / "vs_BuildTools.exe", "--layout", VS_LAYOUT_DIR, "--verify", "--passive", "--wait"])
+    if not (VCPKG_EXPORT_DIR / "scripts" / "buildsystems" / "vcpkg.cmake").is_file():
+        raise SourceError(f"{VCPKG_EXPORT_DIR} has no scripts/buildsystems/vcpkg.cmake; run gather --with-msvc")
+    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(DEVKIT_DIR / "devkit_check_msvc.cmd", STAGE_DIR / "devkit_check_msvc.cmd")
+
+
 def stage(components: set, with_msvc: bool) -> None:
     """The stage step for the chosen setups."""
     data = sources.load()
@@ -393,6 +457,8 @@ def stage(components: set, with_msvc: bool) -> None:
         stage_flightcore(data)
     if "cppdevkit" in components:
         stage_cppdevkit(data)
+    if "cppdevkit" in components and with_msvc:
+        stage_msvc(data)
 
 
 # --------------------------------------------------------------- compile
@@ -432,6 +498,19 @@ def compile_cppdevkit(iscc: Path, version: str) -> None:
     run([iscc, "/Qp", *[f"/D{key}={value}" for key, value in defines.items()], INSTALLER_DIR / "cppdevkit.iss"])
 
 
+def compile_msvc(iscc: Path, version: str) -> None:
+    """Compiles installer/msvc.iss into installer/dist/CppDevKit-MSVC-Setup/."""
+    defines = {
+        "AppVersion": version,
+        "OutputDir": DIST_DIR / "CppDevKit-MSVC-Setup",
+        "LayoutDir": VS_LAYOUT_DIR,
+        "VcpkgExportDir": VCPKG_EXPORT_DIR,
+        "Workload": VS_WORKLOAD,
+    }
+    remove_tree(DIST_DIR / "CppDevKit-MSVC-Setup")
+    run([iscc, "/Qp", *[f"/D{key}={value}" for key, value in defines.items()], INSTALLER_DIR / "msvc.iss"])
+
+
 def compile_setups(components: set, with_msvc: bool) -> None:
     """The compile stage for the chosen setups."""
     iscc = find_iscc()
@@ -442,6 +521,8 @@ def compile_setups(components: set, with_msvc: bool) -> None:
         compile_flightcore(iscc, version)
     if "cppdevkit" in components:
         compile_cppdevkit(iscc, version)
+    if "cppdevkit" in components and with_msvc:
+        compile_msvc(iscc, version)
 
 
 # ------------------------------------------------------------------ main
