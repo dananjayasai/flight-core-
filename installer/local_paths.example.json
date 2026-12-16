@@ -3,5 +3,6 @@
   "flightgear_program_dir": "D:/Project jaitra/Flight gear/folder 1/FlightGear 2024.1",
   "flightgear_data_dir": "D:/Project jaitra/Flight gear/FlightGear-2024.1.3-data/fgdata_2024_1",
   "terrasync_dir": "D:/Project jaitra/Flight gear/TerraSync",
-  "vs_layout_dir": "D:/fc-vs-layout"
+  "vs_layout_dir": "D:/fc-vs-layout",
+  "vcpkg_dir": "D:/fc-vcpkg"
 }

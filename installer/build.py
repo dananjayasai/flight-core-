@@ -49,20 +49,21 @@ DEVKIT_DIR = INSTALLER_DIR / "devkit"
 MSYS2_PREFIX = "mingw-w64-ucrt-x86_64-"
 
 
-def _vs_layout_dir() -> Path:
-    """Where Microsoft's offline layout lives: installer/cache/vs-layout, or
-    the optional "vs_layout_dir" in local_paths.json. Microsoft's bootstrapper
-    refuses a layout path of 80 characters or more (exit code 5007), which a
-    deep checkout or worktree can exceed, so a short folder can be named."""
+def _optional_local_dir(key: str, default: Path) -> Path:
+    """Returns the folder local_paths.json names under an optional key, or
+    the default inside installer/cache. Two tools need short, space-free
+    folders: Microsoft's bootstrapper refuses a layout path of 80 characters
+    or more (exit code 5007), and vcpkg's OpenCV build cannot find pkgconf
+    when its folder path has spaces. A deep checkout or worktree breaks both."""
     if LOCAL_PATHS_JSON.is_file():
-        override = json.loads(LOCAL_PATHS_JSON.read_text(encoding="utf-8")).get("vs_layout_dir")
+        override = json.loads(LOCAL_PATHS_JSON.read_text(encoding="utf-8")).get(key)
         if override:
             return Path(override)
-    return CACHE_DIR / "vs-layout"
+    return default
 
 
-VS_LAYOUT_DIR = _vs_layout_dir()
-VCPKG_DIR = CACHE_DIR / "vcpkg"
+VS_LAYOUT_DIR = _optional_local_dir("vs_layout_dir", CACHE_DIR / "vs-layout")
+VCPKG_DIR = _optional_local_dir("vcpkg_dir", CACHE_DIR / "vcpkg")
 VCPKG_EXPORT_DIR = CACHE_DIR / "vcpkg-export"
 VCPKG_PORTS = INSTALLER_DIR / "vcpkg-ports.txt"
 VCPKG_URL = "https://github.com/microsoft/vcpkg"
