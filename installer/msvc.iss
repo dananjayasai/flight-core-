@@ -38,6 +38,12 @@ Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoes
 [Icons]
 Name: "{autoprograms}\C++ DevKit\Check Microsoft Build Tools"; Filename: "{app}\devkit_check_msvc.cmd"; WorkingDir: "{app}"
 
+[UninstallDelete]
+; The install log is written by the installer, not copied, so uninstall
+; would not remove it; {app} goes too once it is empty.
+Type: files; Name: "{app}\install.log"
+Type: dirifempty; Name: "{app}"
+
 #include "common.iss"
 
 [Code]

@@ -4,7 +4,7 @@ FlightCore and its tools install on a Windows PC with **no internet**. Three set
 
 | Setup | Folder in installer\dist | Size | Admin rights | What it installs |
 |---|---|---|---|---|
-| FlightCore | FlightCore-Setup | 5.6 GB (41 MB exe + 5.9 GB .bin) | no | FlightCore, a private Python 3.14 with PySide6, numpy, openpyxl, OpenCV and python-vlc, the VLC runtime, map data, Karnataka DTED, and (component "FlightGear", ticked by default) FlightGear 2024.1.3 with its data and offline scenery |
+| FlightCore | FlightCore-Setup | 5.9 GB (41 MB exe + 5.9 GB .bin) | no | FlightCore, a private Python 3.14 with PySide6, numpy, openpyxl, OpenCV and python-vlc, the VLC runtime, map data, Karnataka DTED, and (component "FlightGear", ticked by default) FlightGear 2024.1.3 with its data and offline scenery |
 | C++ DevKit | CppDevKit-Setup | 1.8 GB (14.6 MB exe + 1.79 GB .bin) | no | MSYS2 UCRT64: GCC, Clang, GDB, LLDB, CMake, Ninja, Make, pkg-config, ccache; Boost, Eigen, fmt, spdlog, nlohmann-json, GoogleTest, Catch2, SQLite, zlib, OpenSSL, Protobuf, GDAL, PROJ, GEOS, OpenSceneGraph, osgEarth, OpenCV, Qt 6; Git for Windows if the PC has no git |
 | Microsoft Build Tools (optional) | CppDevKit-MSVC-Setup | 2.9 GB (2.4 MB exe + 2.9 GB .bin) | yes | Visual Studio 2022 Build Tools (MSVC, Windows SDK, CMake) and ready-built vcpkg libraries (Eigen, fmt, spdlog, nlohmann-json, GoogleTest, OpenCV). Microsoft licence: free for individuals, open source and small organisations; larger organisations need Visual Studio licences. |
 
@@ -25,6 +25,7 @@ Silent install (for scripts): run it from **PowerShell**, not Git Bash (Git Bash
 `& ".\FlightCore-Setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\FlightCore" /COMPONENTS=core,flightgear | Out-Null`
 (the pipe to Out-Null makes PowerShell wait for the setup to finish). Use `/COMPONENTS=core` for "FlightCore only". The uninstaller takes the same switches.
 The same applies to the C++ DevKit and Build Tools setups and to all three uninstallers (unins000.exe): run any of them with switches from PowerShell, never Git Bash.
+A silent install exits 0 even if a step failed, so check that install.log ends with `Install Python libraries: OK`, or run `python\python.exe installer\selfcheck.py` in the install folder and use its exit code.
 
 ## Installing the C++ DevKit
 1. Run CppDevKit-Setup.exe; keep the folder C:\msys64 (any folder without spaces works).
@@ -56,7 +57,7 @@ The first MSYS2 start creates the package keyring from the bundled msys2-keyring
 - **Microsoft Build Tools setup fails:** it needs admin rights and about 10 GB (estimate) free on C:.
 
 ## Uninstalling
-Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes everything it installed and anything installed into MSYS2 later, but keeps the home folder (your own files); delete it yourself if you want it gone.
+Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes everything it installed and anything installed into MSYS2 later, but keeps the home folder (your own files); delete it yourself if you want it gone. The Build Tools themselves are removed separately, under Settings > Apps > "Visual Studio Build Tools 2022".
 
 ## Rebuilding the setups (development PC, with internet)
 1. Copy installer\local_paths.example.json to installer\local_paths.json and set the four folders (DTED, installed FlightGear, FlightGear data, TerraSync). Two more keys are optional and only matter for the Build Tools setup:

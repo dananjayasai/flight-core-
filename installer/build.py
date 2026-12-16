@@ -366,6 +366,11 @@ def stage_flightcore(data: dict) -> None:
     The wheels stay in installer/cache/wheels and the big local folders
     stay where they are (ruling 10); compile points Inno Setup at them."""
     sources.verify_group(data["wheels"], WHEELS_DIR, "wheel")
+    # flightcore.iss ships every *.whl in the folder and pip --find-links would
+    # install any of them, so a wheel sources.json does not record must not ride along.
+    strays = sorted(path.name for path in WHEELS_DIR.glob("*.whl") if path.name not in data["wheels"])
+    if strays:
+        raise SourceError(f"{WHEELS_DIR} holds wheels sources.json does not record: {strays}; delete them or re-run gather")
     for entry_id in ("python", "vlc"):
         item = sources.entry(data, entry_id)
         sources.verify_file(DOWNLOADS_DIR / item["file"], item["sha256"], entry_id)
@@ -409,6 +414,9 @@ def stage_cppdevkit(data: dict) -> None:
     sources.verify_group(data["msys2_packages"], MSYS2_PKGS_DIR, "MSYS2 package")
     item = sources.entry(data, "msys2-base")
     sources.verify_file(DOWNLOADS_DIR / item["file"], item["sha256"], "msys2-base")
+    # CppDevKit-Setup ships the Git for Windows installer too, so it is hash-checked like the base archive.
+    git_item = sources.entry(data, "git")
+    sources.verify_file(DOWNLOADS_DIR / git_item["file"], git_item["sha256"], "git")
     out = STAGE_DIR / "cppdevkit"
     remove_tree(out)
     out.mkdir(parents=True)
@@ -464,8 +472,6 @@ def stage_msvc(data: dict) -> None:
     run([VS_LAYOUT_DIR / "vs_BuildTools.exe", "--layout", VS_LAYOUT_DIR, "--verify", "--passive", "--wait"])
     if not (VCPKG_EXPORT_DIR / "scripts" / "buildsystems" / "vcpkg.cmake").is_file():
         raise SourceError(f"{VCPKG_EXPORT_DIR} has no scripts/buildsystems/vcpkg.cmake; run gather --with-msvc")
-    STAGE_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(DEVKIT_DIR / "devkit_check_msvc.cmd", STAGE_DIR / "devkit_check_msvc.cmd")
 
 
 def stage(components: set, with_msvc: bool) -> None:
