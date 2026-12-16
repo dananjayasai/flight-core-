@@ -1,0 +1,201 @@
+"""The scene and state messages FlightCore sends the viewer (spec
+section 5, field names in the E1 plan's Task 2), built from plain
+snapshots of FlightCore's data. MainWindow gathers the snapshots
+(SceneInputs every 0.5 s, StateInputs every 100 ms; plan rulings 2 and 3)
+and these pure functions turn them into dicts, so all of it is checked
+without Qt (tests/check_view3d_feed.py).
+
+Also here: access_entries (this tick's detection results as access lines)
+and validate_edit, which checks an edit from the viewer before
+MainWindow applies it through the Properties code path. Nothing the
+viewer sends is trusted."""
+
+import json
+import math
+from dataclasses import dataclass
+
+from fgcore.attachments.model import Attachment
+from fgcore.los.attachment_detection import AttachmentReadout
+from fgcore.mapping.models import MapMarker, MarkerKind
+
+_FT_TO_M = 0.3048
+
+# FlightCore's emitter kinds as the viewer names them.
+KIND_NAMES = {
+    MarkerKind.EMITTER_STATIC: "facility",
+    MarkerKind.EMITTER_AIRBORNE: "aircraft",
+    MarkerKind.EMITTER_MARINE: "marine",
+    MarkerKind.EMITTER_SHIP: "ship",
+}
+# Ground and sea objects can be dragged and turned in 3D; the SUT and
+# aircraft follow FlightGear and their patterns (spec section 7).
+EDITABLE_KINDS = frozenset({"facility", "marine", "ship"})
+# The toolbar's toggles before the user changes any.
+DEFAULT_LAYERS = {"beams": True, "access": True, "rings": "off", "trails": True, "routes": True, "labels": True,
+                  "edit": False}
+# The SUT route is drawn at the SUT's altitude rounded to this (plan ruling 6).
+SUT_ROUTE_ALT_STEP_FT = 500.0
+
+
+class EditRejected(ValueError):
+    """An edit from the viewer that FlightCore won't apply (the message
+    says why; it is logged)."""
+
+
+@dataclass
+class SutState:
+    """The SUT's last telemetry: degrees and metres above MSL."""
+    lat: float
+    lon: float
+    alt_m: float
+    heading_deg: float
+    pitch_deg: float
+    roll_deg: float
+
+
+@dataclass
+class SceneInputs:
+    """Everything a scene message is built from.
+    markers: the emitter markers (MainWindow._emitter_markers);
+    models: marker id -> resolved model dict or None;
+    routes: (owner id, [(lat, lon, alt_m), ...]) per drawn route;
+    layers: the toolbar toggles (DEFAULT_LAYERS' keys)."""
+    markers: list[MapMarker]
+    models: dict[int, dict | None]
+    sut_name: str
+    sut_model: dict | None
+    routes: list[tuple[str, list[tuple[float, float, float]]]]
+    basemap: str | None
+    labels_dir: str | None
+    layers: dict
+    trail_seconds: float
+    default_mast_height_m: float
+
+
+@dataclass
+class StateInputs:
+    """Everything a state message is built from.
+    airborne: marker id -> MainWindow._airborne_emitter_state entry (lat,
+    lon, altitude_ft, heading_deg, pitch_deg, bank_deg);
+    beams: beam_shapes() results; access: access_entries() results."""
+    t: float
+    sut: SutState | None
+    airborne: dict[int, dict]
+    beams: list[dict]
+    access: list[dict]
+
+
+def route_points(latlons: list[tuple[float, float]], alt_m: float) -> list[tuple[float, float, float]]:
+    """A 2D route (the map's pattern preview points) at one altitude."""
+    return [(lat, lon, alt_m) for lat, lon in latlons]
+
+
+def sut_route_alt_m(altitude_ft: float) -> float:
+    """The SUT's altitude rounded to the nearest 500 ft, in metres."""
+    return round(altitude_ft / SUT_ROUTE_ALT_STEP_FT) * SUT_ROUTE_ALT_STEP_FT * _FT_TO_M
+
+
+def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float) -> dict:
+    """One emitter as a scene object. Aircraft get no position (it comes
+    in state messages); ground and sea objects their marker position and
+    mast height (the default when the marker has none)."""
+    kind = KIND_NAMES[marker.kind]
+    moving = kind == "aircraft"
+    mast = marker.mast_height_agl_m if marker.mast_height_agl_m is not None else default_mast_height_m
+    return {
+        "id": str(marker.id), "kind": kind, "name": marker.name,
+        "lat": None if moving else marker.lat, "lon": None if moving else marker.lon, "alt_m": None,
+        "mast_height_m": 0.0 if moving else float(mast),
+        "facing_deg": float(marker.facing_deg) if marker.facing_deg is not None else 0.0,
+        "range_m": marker.range_km * 1000.0 if marker.range_km else None,
+        "model": model, "editable": kind in EDITABLE_KINDS,
+    }
+
+
+def build_scene(inputs: SceneInputs) -> dict:
+    """The scene message: the SUT first, then every emitter marker with an
+    id, the routes with at least two points, the imagery folders, the
+    layer toggles and the trail length."""
+    objects = [{"id": "sut", "kind": "sut", "name": inputs.sut_name, "lat": None, "lon": None, "alt_m": None,
+                "mast_height_m": 0.0, "facing_deg": 0.0, "range_m": None, "model": inputs.sut_model,
+                "editable": False}]
+    for marker in inputs.markers:
+        if marker.id is not None and marker.kind in KIND_NAMES:
+            objects.append(_object(marker, inputs.models.get(marker.id), inputs.default_mast_height_m))
+    routes = [{"owner_id": owner, "points": [{"lat": lat, "lon": lon, "alt_m": alt} for lat, lon, alt in points]}
+              for owner, points in inputs.routes if len(points) >= 2]
+    return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
+            "labels_dir": inputs.labels_dir, "layers": dict(inputs.layers),
+            "trail_seconds": float(inputs.trail_seconds)}
+
+
+def build_state(inputs: StateInputs) -> dict:
+    """The state message: the SUT's and each aircraft's pose (altitudes
+    converted to metres, an aircraft's roll from its bank_deg), the beams
+    and the access entries."""
+    moving = []
+    if inputs.sut is not None:
+        s = inputs.sut
+        moving.append({"id": "sut", "lat": s.lat, "lon": s.lon, "alt_m": s.alt_m, "heading_deg": s.heading_deg,
+                       "pitch_deg": s.pitch_deg, "roll_deg": s.roll_deg})
+    for marker_id, st in inputs.airborne.items():
+        moving.append({"id": str(marker_id), "lat": st["lat"], "lon": st["lon"],
+                       "alt_m": st["altitude_ft"] * _FT_TO_M, "heading_deg": st["heading_deg"],
+                       "pitch_deg": st.get("pitch_deg", 0.0), "roll_deg": st.get("bank_deg", 0.0)})
+    return {"type": "state", "t": inputs.t, "moving": moving, "beams": inputs.beams, "access": inputs.access}
+
+
+def access_entries(readouts: dict[int, AttachmentReadout],
+                   attachments_by_owner: dict[int | None, list[Attachment]]) -> list[dict]:
+    """One access line per platform attachment with a detection result
+    this tick: from its owner to the SUT, green when it detects, with its
+    Pd. The SUT's own attachments draw none (their targets are platforms;
+    the 2D map shows those)."""
+    entries = []
+    for owner_id, attachments in attachments_by_owner.items():
+        if owner_id is None:
+            continue
+        for attachment in attachments:
+            readout = readouts.get(attachment.id)
+            if readout is None:
+                continue
+            entries.append({"emitter_id": str(owner_id), "attachment_id": attachment.id, "target_id": "sut",
+                            "detected": bool(readout.detected), "pd": readout.pd})
+    return entries
+
+
+def _number(message: dict, key: str) -> float:
+    """message[key] as a finite float; bools and anything else rejected."""
+    value = message.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise EditRejected(f"{key} is not a number: {value!r}")
+    return float(value)
+
+
+def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[int, dict]:
+    """(marker id, Properties fields) for an edit message: {"lat", "lon"}
+    or {"facing_deg"} (wrapped to 0..360). Raises EditRejected for an
+    unknown or non-editable object, a bad or missing value, or a position
+    off the Earth."""
+    raw_id = message.get("id")
+    if not isinstance(raw_id, str) or not raw_id.isdigit():
+        raise EditRejected(f"bad object id {raw_id!r}")
+    marker = markers_by_id.get(int(raw_id))
+    if marker is None:
+        raise EditRejected(f"no object {raw_id}")
+    if KIND_NAMES.get(marker.kind) not in EDITABLE_KINDS:
+        raise EditRejected(f"{marker.name} can't be moved or turned in 3D")
+    if "facing_deg" in message:
+        return marker.id, {"facing_deg": _number(message, "facing_deg") % 360.0}
+    if "lat" in message or "lon" in message:
+        lat, lon = _number(message, "lat"), _number(message, "lon")
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise EditRejected(f"position {lat}, {lon} is off the Earth")
+        return marker.id, {"lat": lat, "lon": lon}
+    raise EditRejected("the edit changes nothing")
+
+
+def scene_text(scene: dict) -> str:
+    """The scene as compact JSON with sorted keys: equal scenes give equal
+    text, which is how MainWindow decides whether to resend it."""
+    return json.dumps(scene, separators=(",", ":"), sort_keys=True)
