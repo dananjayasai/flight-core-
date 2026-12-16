@@ -42,9 +42,9 @@ public:
 private:
     // The reader thread: recv, split on '\n', parse, queue; ends when the
     // socket closes.
-    void readLoop();
+    void readLoop(SOCKET sock);
 
-    SOCKET socket_ = INVALID_SOCKET;
+    SOCKET socket_ = INVALID_SOCKET;  // guarded by sendMutex_ once connected
     bool wsaStarted_ = false;
     std::thread reader_;
     std::mutex inboxMutex_, sendMutex_;
