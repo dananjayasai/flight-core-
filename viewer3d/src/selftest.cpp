@@ -391,9 +391,13 @@ double timePerformanceScene(App& app, Report& report) {
         std::snprintf(d, sizeof d, "trail points: SUT %zu, aircraft 900 %zu, aircraft 901 %zu, beams %zu, access %zu",
                       o.trailPoints("sut"), o.trailPoints("900"), o.trailPoints("901"), o.beamCount(),
                       o.accessCount());
+        // The beam alpha must keep n + 2 stacked beams under the 0.35 budget.
+        char a[64];
+        std::snprintf(a, sizeof a, ", beam alpha %.5f (limit %.5f)", o.beamAlpha(), 0.35 / (n + 2));
         report.add(o.trailPoints("900") >= 20 && o.trailPoints("901") >= 20 && o.beamCount() == size_t(n + 2) &&
-                       o.accessCount() == size_t(n + 2),
-                   "perf_trails", d);
+                       o.accessCount() == size_t(n + 2) && o.beamAlpha() > 0.0f &&
+                       o.beamAlpha() <= 0.35 / (n + 2) + 1e-6,
+                   "perf_trails", std::string(d) + a);
     }
     char detail[128];
     std::snprintf(detail, sizeof detail, "median %.2f ms over %zu frames, %d emitters, every layer on, 1920x1080",

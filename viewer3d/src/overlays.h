@@ -16,6 +16,7 @@
 //             each waypoint.
 // Rings, domes and routes are rebuilt only when the scene changes them.
 #pragma once
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <string>
@@ -35,15 +36,21 @@
 
 namespace fc3d {
 
-constexpr float kBeamAlpha = 0.28f;       // a beam's fill opacity
-constexpr float kFaintBeamAlpha = 0.12f;  // a scan's whole coverage, drawn lighter
-// Dome fill opacity: min(kDomeAlphaMax, kDomeStackBudget / N) for N domes.
-// N stacked layers of alpha a blend to about 1-(1-a)^N, which for a <= 0.35/N
-// stays at or below roughly 30% however many domes overlap, so terrain,
-// models and beams always show through and the base outline (not the fill)
-// marks each dome's extent.
-constexpr float kDomeAlphaMax = 0.05f;
-constexpr float kDomeStackBudget = 0.35f;
+constexpr float kBeamAlphaMax = 0.28f;       // a beam's fill opacity when only a few are drawn
+constexpr float kFaintBeamAlphaMax = 0.12f;  // a scan's whole coverage, drawn lighter
+// The most opacity a translucent overlay layer may add up to however many
+// overlap. N stacked layers of alpha a blend to about 1-(1-a)^N, and for
+// a <= 0.35/N that stays at or below roughly 30%, so terrain, models and
+// lines always show through.
+constexpr float kStackBudget = 0.35f;
+constexpr float kDomeAlphaMax = 0.05f;  // a dome's fill opacity when only a few are drawn
+
+// The fill alpha for count overlapping translucent shapes of one kind:
+// min(maxAlpha, kStackBudget / count), or maxAlpha for count 0. Used by both
+// the domes and the beams (each is drawn as one shell, so one layer per shape).
+inline float stackedAlpha(float maxAlpha, size_t count) {
+    return count == 0 ? maxAlpha : std::min(maxAlpha, kStackBudget / static_cast<float>(count));
+}
 constexpr float kDomeOutlineAlpha = 0.6f; // the base-circle outline drawn under each dome
 constexpr double kTrailStepM = 20.0;      // trail points at least this far apart...
 constexpr double kTrailStepS = 1.0;       // ...or this long apart
@@ -81,6 +88,8 @@ public:
     size_t routeVertexCount() const;
     // The fill alpha of the domes as last built (0 when there are none).
     float domeAlpha() const { return domeAlpha_; }
+    // The fill alpha of the (non-faint) beams as last built (0 when there are none).
+    float beamAlpha() const { return beamAlpha_; }
     size_t trailPoints(const std::string& id) const;
 
 private:
@@ -135,6 +144,8 @@ private:
     std::string ringsKey_, routesKey_;
     double trailSeconds_ = 300.0;
     float domeAlpha_ = 0.0f;  // set whenever the rings are rebuilt
+    float beamAlpha_ = 0.0f;  // set whenever the beam list is replaced
+    size_t beamCount_ = 0;    // beams in the current list, the N of stackedAlpha
 };
 
 }  // namespace fc3d

@@ -129,7 +129,7 @@ Overlays::Overlays(osgEarth::MapNode* mapNode, const ObjectSet& objects)
 }
 
 osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotation) {
-    float alpha = beam.faint ? kFaintBeamAlpha : kBeamAlpha;
+    float alpha = stackedAlpha(beam.faint ? kFaintBeamAlphaMax : kBeamAlphaMax, beamCount_);
     osg::Vec4 colour(beam.colour[0], beam.colour[1], beam.colour[2], alpha);
     double range = std::max(100.0, roundTo(beam.range_m, 100.0));
     char key[200];
@@ -141,7 +141,7 @@ osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotat
         double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.5, 90.0);
         double elMin = std::max(-90.0, roundTo(beam.el_deg, 0.1) - halfEl);
         double elMax = std::min(90.0, roundTo(beam.el_deg, 0.1) + halfEl);
-        std::snprintf(key, sizeof key, "S %.1f %.1f %.1f %.0f %.3f %.3f %.3f %.2f", halfAz, elMin, elMax, range,
+        std::snprintf(key, sizeof key, "S %.1f %.1f %.1f %.0f %.3f %.3f %.3f %.5f", halfAz, elMin, elMax, range,
                       colour.r(), colour.g(), colour.b(), alpha);
         rotation = toOsg(rotZ(-beam.az_deg));
         auto found = meshCache_.find(key);
@@ -153,7 +153,7 @@ osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotat
         // A cone wider than 89.9 degrees isn't a cone (FlightCore never sends one).
         double halfAz = std::clamp(roundTo(beam.half_az_deg, 0.1), 0.2, 89.9);
         double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.2, 89.9);
-        std::snprintf(key, sizeof key, "C %.1f %.1f %.0f %.3f %.3f %.3f %.2f", halfAz, halfEl, range, colour.r(),
+        std::snprintf(key, sizeof key, "C %.1f %.1f %.0f %.3f %.3f %.3f %.5f", halfAz, halfEl, range, colour.r(),
                       colour.g(), colour.b(), alpha);
         // Mat3 product: first raise to the elevation, then turn to the azimuth.
         rotation = toOsg(rotZ(-beam.az_deg) * rotX(beam.el_deg));
@@ -164,7 +164,8 @@ osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotat
     // ponytail: the cache is simply emptied past 512 shapes; an LRU would
     // keep hot shapes, needed only if attachments change size constantly.
     if (meshCache_.size() >= 512) meshCache_.clear();
-    osg::ref_ptr<osg::Geode> geode = meshGeode(mesh, colour);
+    // One shell only (front faces culled): beams stack as much as domes do.
+    osg::ref_ptr<osg::Geode> geode = meshGeode(mesh, colour, true);
     meshCache_[key] = geode;
     return geode;
 }
@@ -195,6 +196,12 @@ void Overlays::applyScene(const SceneMsg& scene) {
 void Overlays::applyState(const StateMsg& state) {
     beamsRoot_->removeChildren(0, beamsRoot_->getNumChildren());
     beams_.clear();
+    // N for the stacked alpha: the beams that will actually be drawn.
+    beamCount_ = 0;
+    for (const Beam& beam : state.beams) {
+        if (beam.range_m > 0.0) ++beamCount_;
+    }
+    beamAlpha_ = beamCount_ ? stackedAlpha(kBeamAlphaMax, beamCount_) : 0.0f;
     for (const Beam& beam : state.beams) {
         if (beam.range_m <= 0.0) continue;
         BeamDraw draw{beam.owner_id, osg::Matrixd(), new osg::MatrixTransform()};
@@ -224,14 +231,14 @@ void Overlays::rebuildRings(const SceneMsg& scene) {
     domeAlpha_ = 0.0f;
     if (scene.layers.rings == "off") return;
     // Every dome gets the same alpha, chosen from how many are being built,
-    // so the stacked opacity stays bounded (see kDomeStackBudget). Recomputed
+    // so the stacked opacity stays bounded (see kStackBudget). Recomputed
     // here, i.e. exactly when the dome set changes; the meshes are built with it.
     if (scene.layers.rings == "dome") {
         size_t domes = 0;
         for (const SceneObject& o : scene.objects) {
             if (o.range_m && *o.range_m > 0.0) ++domes;
         }
-        if (domes > 0) domeAlpha_ = std::min(kDomeAlphaMax, kDomeStackBudget / static_cast<float>(domes));
+        if (domes > 0) domeAlpha_ = stackedAlpha(kDomeAlphaMax, domes);
     }
 
     for (const SceneObject& o : scene.objects) {
