@@ -94,6 +94,12 @@ void App::configureOffline() {
     if (fs::is_directory(dir / "share" / "proj", ec)) _putenv_s("PROJ_DATA", (dir / "share" / "proj").string().c_str());
     // No disk cache and nothing that could reach a server.
     _putenv_s("OSGEARTH_CACHE_PATH", "");
+    // Turns off the rex terrain engine's geometry pool. With it on, a camera
+    // close to the ground (about 1 km above it, DTED loaded) crashes this PC
+    // with an access violation inside the NVIDIA driver, called from the
+    // terrain draw. Found by the self-test's "close" step; with the pool off
+    // it passes with full terrain detail and the same frame time.
+    _putenv_s("OSGEARTH_REX_NO_POOL", "1");
     _putenv_s("GDAL_DRIVER_PATH", "");
     CPLSetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
     CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
@@ -257,7 +263,9 @@ int App::run() {
     if (linkOpen) send(camera_->poseLine());
     link.close();
     setSender(nullptr);
-    return linkOpen ? 0 : 4;
+    // A quit and the socket closing can arrive in the same drain(): the
+    // quit wins, so a clean shutdown never reports "link lost".
+    return (linkOpen || viewer_.done()) ? 0 : 4;
 }
 
 int loadModelCheck(const std::string& path) {

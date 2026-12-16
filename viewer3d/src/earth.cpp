@@ -30,11 +30,6 @@ osg::ref_ptr<osgEarth::MapNode> buildEarth(const std::string& dtedDir, const std
         if (buildDtedVrt(files, vrt, error)) {
             osg::ref_ptr<osgEarth::GDALElevationLayer> elevation = new osgEarth::GDALElevationLayer();
             elevation->setName("fc3d-dted");
-            // Cap the elevation detail at level 9 (about 150 m posts, close to
-            // the DTED 90 m data). Asking for level 10 or deeper (a camera
-            // under ~4 km from the ground) crashes this PC's NVIDIA driver
-            // inside the terrain draw call; deeper tiles are upsampled.
-            elevation->setMaxDataLevel(9);
             elevation->setURL(osgEarth::URI(vrt.string()));
             map->addLayer(elevation.get());
             if (elevation->getStatus().isError()) {
@@ -69,12 +64,16 @@ static osg::ref_ptr<osgEarth::XYZImageLayer> makeTileLayer(const std::string& na
 void setImagery(osgEarth::MapNode* mapNode, const std::string& basemapDir, const std::string& labelsDir) {
     osgEarth::Map* map = mapNode->getMap();
     static std::string currentBasemap, currentLabels;
-    if (basemapDir == currentBasemap && labelsDir == currentLabels && findLayer(map, kBasemapLayer)) return;
+    // Compare normalised paths: init passes backslashes, scene messages forward slashes.
+    auto norm = [](const std::string& path) {
+        return path.empty() ? path : fs::path(path).lexically_normal().generic_string();
+    };
+    if (norm(basemapDir) == currentBasemap && norm(labelsDir) == currentLabels && findLayer(map, kBasemapLayer)) return;
     for (const char* name : {kBasemapLayer, kLabelsLayer}) {
         if (osgEarth::Layer* old = findLayer(map, name)) map->removeLayer(old);
     }
-    currentBasemap = basemapDir;
-    currentLabels = labelsDir;
+    currentBasemap = norm(basemapDir);
+    currentLabels = norm(labelsDir);
     std::error_code ec;
     if (basemapDir.empty() || !fs::is_directory(basemapDir, ec)) {
         spdlog::warn("no map tiles at '{}': plain globe", basemapDir);

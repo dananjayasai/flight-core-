@@ -186,6 +186,10 @@ void checkPick(App& app, Report& report) {
     double x = 0, y = 0;
     bool projected = app.objects().worldCenter("1", centre) &&
                      projectToWindow(app.viewer().getCamera(), centre, x, y);
+    // An object off screen cannot be clicked: the pixel must be in the viewport.
+    const osg::Viewport* vp = app.viewer().getCamera()->getViewport();
+    bool onScreen = projected && x >= 0 && x < vp->width() && y >= 0 && y < vp->height();
+    projected = onScreen;
     Pick pick;
     int found = -1;  // distance in px from the centre at which the object was hit
     for (int radius = 0; projected && radius <= 12 && found < 0; ++radius) {
@@ -203,7 +207,12 @@ void checkPick(App& app, Report& report) {
     char detail[128];
     std::snprintf(detail, sizeof detail, "pixel (%.0f, %.0f) -> '%s' (hit %d px from the centre)", x, y,
                   pick.id.c_str(), found);
-    report.add(found >= 0, "pick", detail);
+    report.add(onScreen && found >= 0, "pick", onScreen ? std::string(detail) : std::string(detail) + " OFF SCREEN");
+
+    // Negative probe: a corner pixel shows only terrain, which is not in the
+    // pick root, so it must find nothing.
+    Pick empty = pickAt(app.viewer().getCamera(), app.objects().pickRoot(), 10, 10);
+    report.add(empty.id.empty(), "pick_empty", "corner pixel (10, 10) -> '" + empty.id + "'");
 }
 
 }  // namespace
@@ -221,10 +230,27 @@ int runSelftest(App& app) {
     checkTerrain(app, report);
     checkImage(app, image.get(), report);
 
+    // Close to the ground: focal point at sea level under Nandi Hills puts
+    // the camera about 1 km above the 1,440 m summit. This view crashed the
+    // terrain draw before OSGEARTH_REX_NO_POOL was set (see app.cpp), so it
+    // passes only if rendering 5 s of frames survives.
+    lookAt(app, 13.3702, 77.6835, 3000.0, -60.0, 0.0);
+    {
+        int frames = 0;
+        double end = nowSeconds() + 5.0;
+        while (nowSeconds() < end) {
+            app.viewer().frame();
+            ++frames;
+        }
+        report.add(frames > 0, "close", std::to_string(frames) + " frames rendered 1 km above the ground");
+    }
+
     // The test scene, seen from 3 km above the facility.
     loadTestScene(app, report);
     double nandiHeight = 0.0;
-    terrainHeight(app.mapNode(), 13.3702, 77.6835, nandiHeight);
+    if (!terrainHeight(app.mapNode(), 13.3702, 77.6835, nandiHeight)) {
+        report.add(false, "scene_view", "no terrain height at Nandi Hills; cannot frame the scene");
+    }
     lookAt(app, 13.3702, 77.6835, 3000.0, -60.0, nandiHeight);
     double end = nowSeconds() + 5.0;
     while (nowSeconds() < end) {

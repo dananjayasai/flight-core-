@@ -70,7 +70,10 @@ struct ObjectNode {
     osg::ref_ptr<osg::MatrixTransform> attitude, scaler, offsets, handle;
     osg::ref_ptr<osgEarth::LabelNode> label;
     Smoother smoother;                               // moving kinds only
-    Pose pose;                                       // what is drawn now
+    // What is drawn now. pose.alt_m is the mast height above the ground for
+    // ground kinds (facility, marine, ship) and the absolute altitude above
+    // sea level for moving kinds (sut, aircraft).
+    Pose pose;
     bool placed = false;                             // has a position to draw
     bool markerOnly = false;                         // the model was missing
     double scale = 1.0;                              // the scaler's current factor
