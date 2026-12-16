@@ -7,6 +7,29 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-16 (session 117) - Offline installers (sub-project E0 of E)
+
+Branch `feature/offline-installers-e0` (spec `docs/superpowers/specs/2026-12-15-offline-installers-e0-design.md`), built task by task with a review after each. **The first install on a second, offline PC (the INSTALL.md checklist) has not been done.** Everything below was proven on the build PC only.
+
+**What was built:** three Windows setups from one build tool (`installer/build.py`, wrapper `installer/build_installers.ps1`; gather -> stage -> compile; only gather uses the internet, every file's SHA-256 is recorded in `installer/sources.json` and the stage step refuses a changed file).
+- **FlightCore-Setup** (41 MB exe + 5.9 GB .bin, no admin): FlightCore, a private Python 3.14 with PySide6, numpy, openpyxl, OpenCV and python-vlc installed offline from bundled wheels, the VLC runtime, map data, Karnataka DTED, and a ticked-by-default FlightGear component (program, data, offline scenery). Install log, `installer/selfcheck.py` ("Check FlightCore installation" shortcut), FlightCore's FlightGear paths and offline scenery default to the bundled copy.
+- **CppDevKit-Setup** (14.6 MB exe + 1.79 GB .bin, no admin): MSYS2 UCRT64 (7.14 GB installed) with GCC, Clang, CMake, Ninja, Boost, Qt 6, GDAL, OpenSceneGraph, osgEarth, OpenCV and more; "Check C++ DevKit" ends DEVKIT_OK. The first MSYS2 start no longer contacts a keyserver (the build strips `pacman-key --refresh-keys` from `etc/post-install/07-pacman-key.post`).
+- **CppDevKit-MSVC-Setup** (2.4 MB exe + 2.9 GB .bin, needs admin, optional): VS 2022 Build Tools plus ready-built vcpkg libraries. Optional `installer/local_paths.json` keys `vs_layout_dir` and `vcpkg_dir` (short, space-free folders: Microsoft's bootstrapper rejects layout paths of 80+ chars, vcpkg's OpenCV build fails under spaces).
+- `INSTALL.md` (new, also shipped inside the setups and linked from the Start Menu), README pointer, HOW_TO_USE note on the bundled FlightGear and offline-scenery default.
+
+**Rulings** (full text in the spec and plan): everything offline at runtime; vendor every library; exact version pins; hash-pinned sources; per-user install with no admin except MSVC; the FlightCore uninstall keeps `flightgear_logs.sqlite3` and saved scenarios; the DevKit uninstall keeps the MSYS2 home folder; the MSVC setup is optional and licence-noted; no downloads proposed to end users.
+
+**Results (final rebuild, `python installer/build.py --with-msvc`, ~2 h, nothing downloaded):** BUILD_OK, all three setups rebuilt.
+- FlightCore install (PowerShell, silent, `/COMPONENTS=core,flightgear`) exit 0 in 1275 s; `INSTALL.md` present and the "FlightCore install guide" shortcut target exists (earlier it was missing and the shortcut dangled); install.log ends "Install Python libraries: OK"; self-check SELFCHECK_OK, `check_property_pages.py` PROPERTY_PAGES_OK, `check_installer_settings.py` INSTALLER_SETTINGS_OK; uninstall exit 0 (100 s), python gone, database kept, registry values removed.
+- DevKit install exit 0 in 374 s; `INSTALL.md` present, "Install guide" shortcut target exists; install.log ends "First MSYS2 start: OK" with 0 keyserver lines; `devkit_check.cmd` ends DEVKIT_OK; uninstall exit 0, ucrt64 gone, home kept.
+- The MSVC setup was built and its check script passed (MSVC_DEVKIT_OK) on the build PC's own Build Tools, but the MSVC setup itself was not installed here.
+
+**Gotchas found:** Git Bash rewrites `/SWITCHES` (run setups and uninstallers from PowerShell); a shell started before an install does not see the new PYTHON_VLC_* variables (selfcheck then fails the two VLC lines until the shell is restarted); the `vs_buildtools` hash is of a moving aka.ms URL (if a fresh-cache gather mismatches, delete its `sha256` in sources.json and re-gather); the FlightCore uninstall leaves `__pycache__` folders under `fgcore/`.
+
+**Open:** first install on a second, offline PC (INSTALL.md checklist); MSVC setup install not tried; `graphify update` not trusted (known broken).
+
+---
+
 ## 2026-12-14 (session 116) - STK-style property pages (sub-project D of 5)
 
 Branch `feature/property-pages-d` (plan `docs/superpowers/plans/2026-12-14-stk-property-pages-d.md`, spec `docs/superpowers/specs/2026-12-14-stk-property-pages-d-design.md`), built task by task with a review after each. **The live checklist (`docs/superpowers/plans/2026-12-14-stk-property-pages-d-live-checklist.md`) has not been run yet.**
