@@ -1,0 +1,17 @@
+C++ DevKit (offline)
+
+This setup installs MSYS2 with its UCRT64 environment: the GCC and Clang
+compilers, GDB and LLDB debuggers, CMake, Ninja, Make, pkg-config and
+ccache, and these libraries: Boost, Eigen, fmt, spdlog, nlohmann-json,
+GoogleTest, Catch2, SQLite, zlib, OpenSSL, Protobuf, GDAL, PROJ, GEOS,
+OpenSceneGraph, osgEarth, OpenCV and Qt 6.
+
+Everything installs from files inside this setup; no internet is needed.
+Git for Windows is installed too if this PC has no git.
+
+After installing, run "Check C++ DevKit" from the Start Menu: it builds and
+runs small test programs and prints DEVKIT_OK when everything works.
+
+MSYS2 and the packages are open-source software under their own licences
+(mostly GPL with runtime exceptions, LGPL, MIT, BSD and Apache-2.0); the
+programs you build with them are yours.

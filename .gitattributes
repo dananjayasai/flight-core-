@@ -1,1 +1,2 @@
 *.ac text eol=lf
+installer/devkit/*.sh text eol=lf

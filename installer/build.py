@@ -42,6 +42,11 @@ WHEELS_DIR = CACHE_DIR / "wheels"
 TOOLS_DIR = CACHE_DIR / "tools"
 LOCAL_PATHS_JSON = INSTALLER_DIR / "local_paths.json"
 REQUIREMENTS = (INSTALLER_DIR / "requirements-runtime.txt", INSTALLER_DIR / "requirements-extras.txt")
+MSYS2_PKGS_DIR = CACHE_DIR / "msys2-pkgs"
+CPP_PACKAGES = INSTALLER_DIR / "cpp-packages.txt"
+DEVKIT_DIR = INSTALLER_DIR / "devkit"
+# Every name in cpp-packages.txt is a UCRT64 package: this prefix is added.
+MSYS2_PREFIX = "mingw-w64-ucrt-x86_64-"
 
 # The folders local_paths.json must name for the FlightCore setup, with a
 # short description for error messages.
@@ -165,6 +170,69 @@ def gather_wheels(data: dict) -> None:
     sources.save(data)
 
 
+def msys_bash(root: Path, script: str, env=None) -> subprocess.CompletedProcess:
+    """Runs a bash script inside an MSYS2 folder's UCRT64 environment (a
+    login shell, so /etc/profile sets PATH and, on the very first run,
+    creates the home folder and the pacman keyring). Extra environment
+    variables pass Windows paths in; scripts turn them into MSYS2 paths
+    with cygpath."""
+    full_env = dict(os.environ, MSYSTEM="UCRT64", CHERE_INVOKING="1", **(env or {}))
+    return run([Path(root) / "usr" / "bin" / "bash.exe", "-lc", script], env=full_env)
+
+
+def ensure_tool_msys2(data: dict) -> Path:
+    """Unpacks the cached MSYS2 base archive into installer/cache/tools once
+    and initialises it. This private copy is only the build's download
+    tool; the DevKit's own copy is made fresh in the stage step."""
+    root = TOOLS_DIR / "msys64"
+    if not (root / "usr" / "bin" / "bash.exe").is_file():
+        TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+        sfx = DOWNLOADS_DIR / sources.entry(data, "msys2-base")["file"]
+        run([sfx, "-y", f"-o{TOOLS_DIR}"])
+        msys_bash(root, "exit 0")
+    return root
+
+
+def gather_msys2_packages(data: dict) -> None:
+    """Downloads every package in cpp-packages.txt plus all dependencies.
+    pacman works against a throwaway empty root, so it fetches the full
+    dependency closure, not just what the tool copy lacks; it checks each
+    package's signature with the MSYS2 keyring while downloading. The
+    exact file list (-Sp) is recorded with hashes in sources.json."""
+    tool = ensure_tool_msys2(data)
+    names = [MSYS2_PREFIX + name for name in sources.read_list(CPP_PACKAGES)]
+    MSYS2_PKGS_DIR.mkdir(parents=True, exist_ok=True)
+    list_file = CACHE_DIR / "msys2-files.txt"
+    script = r'''
+set -euo pipefail
+root=$(mktemp -d)
+mkdir -p "$root/var/lib/pacman"
+pkgdir=$(cygpath -u "$PKG_DIR")
+# The tool copy's keyring is created once; the throwaway root has none, so
+# pacman is pointed at the tool copy's keyring with --gpgdir.
+if [ ! -d /etc/pacman.d/gnupg/private-keys-v1.d ]; then
+    pacman-key --init
+    pacman-key --populate msys2
+fi
+opts=(--root "$root" --dbpath "$root/var/lib/pacman" --gpgdir /etc/pacman.d/gnupg)
+pacman "${opts[@]}" -Sy --noconfirm
+pacman "${opts[@]}" -Sp --print-format '%f' $PACKAGES > "$(cygpath -u "$LIST_FILE")"
+pacman "${opts[@]}" -Sw --noconfirm --cachedir "$pkgdir" $PACKAGES
+rm -rf "$root"
+'''
+    print("[gather] MSYS2 packages")
+    msys_bash(tool, script, {"PKG_DIR": str(MSYS2_PKGS_DIR), "LIST_FILE": str(list_file), "PACKAGES": " ".join(names)})
+    files = [line.strip() for line in list_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    recorded = sources.record_group(MSYS2_PKGS_DIR, files)
+    for name, digest in recorded.items():
+        previous = data["msys2_packages"].get(name)
+        if previous and previous != digest:
+            raise SourceError(f"MSYS2 package {name} now has SHA-256 {digest}, sources.json recorded {previous}")
+    data["msys2_packages"] = recorded
+    sources.save(data)
+    print(f"  {len(recorded)} packages")
+
+
 def gather(components: set, with_msvc: bool) -> None:
     """The gather stage for the chosen setups."""
     data = sources.load()
@@ -172,6 +240,8 @@ def gather(components: set, with_msvc: bool) -> None:
     ensure_inno_setup(data)
     if "flightcore" in components:
         gather_wheels(data)
+    if "cppdevkit" in components:
+        gather_msys2_packages(data)
 
 
 # ----------------------------------------------------------------- stage
@@ -261,11 +331,58 @@ def stage_flightcore(data: dict) -> None:
         print(f"  {label:<24} {size / 1e9:7.2f} GB  {files:>8} files  {folder}")
 
 
+def stage_cppdevkit(data: dict) -> None:
+    """Assembles installer/cache/stage/cppdevkit/msys64: a fresh MSYS2 from
+    the base archive with every recorded package installed offline
+    (pacman -U on the local files, ruling 4), the check scripts copied in,
+    and the DevKit check run once right here. Then the per-builder parts
+    are removed: the home folders, the package cache, temp files and the
+    pacman keyring (each installation creates its own on first launch)."""
+    sources.verify_group(data["msys2_packages"], MSYS2_PKGS_DIR, "MSYS2 package")
+    item = sources.entry(data, "msys2-base")
+    sources.verify_file(DOWNLOADS_DIR / item["file"], item["sha256"], "msys2-base")
+    out = STAGE_DIR / "cppdevkit"
+    remove_tree(out)
+    out.mkdir(parents=True)
+    print("[stage] MSYS2 base")
+    run([DOWNLOADS_DIR / item["file"], "-y", f"-o{out}"])
+    root = out / "msys64"
+    msys_bash(root, "exit 0")
+    list_file = out / "packages.txt"
+    # newline="\n" keeps Windows from writing CRLF, which bash would read as part of each file name.
+    with open(list_file, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(str(MSYS2_PKGS_DIR / name) for name in data["msys2_packages"]) + "\n")
+    print(f"[stage] installing {len(data['msys2_packages'])} packages offline")
+    script = r'''
+set -euo pipefail
+# pacman -U checks each package's signature file, so the keyring must exist
+# first; it is deleted again below.
+pacman-key --init
+pacman-key --populate msys2
+mapfile -t files < <(while IFS= read -r line; do cygpath -u "${line%$'\r'}"; done < "$(cygpath -u "$LIST_FILE")")
+pacman -U --noconfirm --needed "${files[@]}"
+'''
+    msys_bash(root, script, {"LIST_FILE": str(list_file)})
+    list_file.unlink()
+    for name in ("devkit_check.sh", "devkit_check.cmd", "env.cmd"):
+        shutil.copy2(DEVKIT_DIR / name, root / name)
+    print("[stage] running the DevKit check in the staged copy")
+    run([root / "devkit_check.cmd", "--no-pause"])
+    for leftover in ("home", "tmp", "var/cache/pacman/pkg", "etc/pacman.d/gnupg"):
+        remove_tree(root / leftover)
+    (root / "home").mkdir()
+    (root / "tmp").mkdir()
+    size, files = folder_size(root)
+    print(f"  msys64 {size / 1e9:.2f} GB, {files} files")
+
+
 def stage(components: set, with_msvc: bool) -> None:
     """The stage step for the chosen setups."""
     data = sources.load()
     if "flightcore" in components:
         stage_flightcore(data)
+    if "cppdevkit" in components:
+        stage_cppdevkit(data)
 
 
 # --------------------------------------------------------------- compile
@@ -292,6 +409,19 @@ def compile_flightcore(iscc: Path, version: str) -> None:
     run([iscc, "/Qp", *[f"/D{key}={value}" for key, value in defines.items()], INSTALLER_DIR / "flightcore.iss"])
 
 
+def compile_cppdevkit(iscc: Path, version: str) -> None:
+    """Compiles installer/cppdevkit.iss into installer/dist/CppDevKit-Setup/."""
+    data = sources.load()
+    defines = {
+        "AppVersion": version,
+        "OutputDir": DIST_DIR / "CppDevKit-Setup",
+        "Msys64Dir": STAGE_DIR / "cppdevkit" / "msys64",
+        "GitInstaller": DOWNLOADS_DIR / sources.entry(data, "git")["file"],
+    }
+    remove_tree(DIST_DIR / "CppDevKit-Setup")
+    run([iscc, "/Qp", *[f"/D{key}={value}" for key, value in defines.items()], INSTALLER_DIR / "cppdevkit.iss"])
+
+
 def compile_setups(components: set, with_msvc: bool) -> None:
     """The compile stage for the chosen setups."""
     iscc = find_iscc()
@@ -300,6 +430,8 @@ def compile_setups(components: set, with_msvc: bool) -> None:
     version = app_version()
     if "flightcore" in components:
         compile_flightcore(iscc, version)
+    if "cppdevkit" in components:
+        compile_cppdevkit(iscc, version)
 
 
 # ------------------------------------------------------------------ main
@@ -309,11 +441,11 @@ def main(argv=None) -> int:
     """Parses the command line and runs the chosen stages in order."""
     parser = argparse.ArgumentParser(description="Build FlightCore's offline setups.")
     parser.add_argument("--stage", choices=("gather", "stage", "compile", "all"), default="all")
-    parser.add_argument("--only", choices=("flightcore",), default=None,
+    parser.add_argument("--only", choices=("flightcore", "cppdevkit"), default=None,
                         help="build one setup (default: every setup)")
     parser.add_argument("--with-msvc", action="store_true", help="also build the Microsoft Build Tools setup")
     args = parser.parse_args(argv)
-    components = {args.only} if args.only else {"flightcore"}
+    components = {args.only} if args.only else {"flightcore", "cppdevkit"}
     try:
         if args.stage in ("gather", "all"):
             gather(components, args.with_msvc)

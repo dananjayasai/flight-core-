@@ -23,7 +23,7 @@ spdlog
 nlohmann-json
 gtest
 catch               # Catch2
-sqlite3
+sqlite
 zlib
 openssl
 protobuf
@@ -31,6 +31,6 @@ gdal
 proj
 geos
 OpenSceneGraph
-osgEarth
+osgearth
 opencv
 qt6-base
