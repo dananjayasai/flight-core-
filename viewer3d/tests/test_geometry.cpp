@@ -87,3 +87,61 @@ TEST_CASE("sectorMesh surface, sides and full circle") {
     fc3d::Mesh band = fc3d::sectorMesh(20, -5, 25, 1000, 4, 3);
     CHECK(band.triangles.size() / 3 == 2 * 4 * 3 + 3 + 3 + 4 + 4);
 }
+
+TEST_CASE("modelOffsets matches SimGear: pitch, then roll, then heading, all right-handed") {
+    // heading alone: rotZ(90) sends x (aft) to y (right).
+    checkVec(fc3d::modelOffsets(90, 0, 0).apply({1, 0, 0}), {0, 1, 0});
+    // pitch alone: rotY(90) sends x (aft) down, so the nose goes up.
+    checkVec(fc3d::modelOffsets(0, 90, 0).apply({1, 0, 0}), {0, 0, -1});
+    // roll alone: rotX(90) sends y (right) to z (up).
+    checkVec(fc3d::modelOffsets(0, 0, 90).apply({0, 1, 0}), {0, 0, 1});
+    // order: pitch 90 takes z to x, then heading 90 takes x to y (the other order would give x).
+    checkVec(fc3d::modelOffsets(90, 90, 0).apply({0, 0, 1}), {0, 1, 0});
+    checkVec((fc3d::rotY(90) * fc3d::rotZ(90)).apply({0, 0, 1}), {1, 0, 0});
+    // roll then heading: roll 90 takes y to z, heading leaves z alone; pitch first would differ.
+    checkVec(fc3d::modelOffsets(90, 0, 90).apply({0, 1, 0}), {0, 0, 1});
+    // pitch before roll: pitch 90 leaves y alone, roll 90 then takes y to z (roll first would end at x).
+    checkVec(fc3d::modelOffsets(0, 90, 90).apply({0, 1, 0}), {0, 0, 1});
+}
+
+// True when triangle tri of the mesh has its right-hand normal pointing away
+// from the interior point (so the face is wound outward).
+static bool outward(const fc3d::Mesh& m, size_t tri, const Vec3& interior) {
+    const Vec3 &a = m.vertices[m.triangles[3 * tri]], &b = m.vertices[m.triangles[3 * tri + 1]],
+               &c = m.vertices[m.triangles[3 * tri + 2]];
+    Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z}, v{c.x - a.x, c.y - a.y, c.z - a.z};
+    Vec3 n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    Vec3 g{(a.x + b.x + c.x) / 3 - interior.x, (a.y + b.y + c.y) / 3 - interior.y, (a.z + b.z + c.z) / 3 - interior.z};
+    return n.x * g.x + n.y * g.y + n.z * g.z > 0;
+}
+
+TEST_CASE("meshes are wound outward") {
+    // Faces through the apex have zero normal-dot-from-apex, so test against an interior point.
+    fc3d::Mesh cone = fc3d::coneMesh(10, 5, 1000, 24);
+    Vec3 in{0, 500, 0};
+    CHECK(outward(cone, 0, in));   // side
+    CHECK(outward(cone, 1, in));   // far cap
+    fc3d::Mesh wedge = fc3d::sectorMesh(30, 0, 90, 5000, 12, 6);
+    Vec3 win = fc3d::directionEnu(0, 45);
+    win = {win.x * 2500, win.y * 2500, win.z * 2500};
+    CHECK(outward(wedge, 0, win));    // surface
+    CHECK(outward(wedge, 144, win));  // left side
+    CHECK(outward(wedge, 145, win));  // right side
+    CHECK(outward(wedge, 156, win));  // bottom (el_min = 0)
+    fc3d::Mesh band = fc3d::sectorMesh(20, -5, 25, 1000, 4, 3);
+    Vec3 bin = fc3d::directionEnu(0, 10);
+    bin = {bin.x * 500, bin.y * 500, bin.z * 500};
+    CHECK(outward(band, 2 * 4 * 3 + 3 + 3 + 4, bin));  // top cap (after sides and bottom)
+}
+
+TEST_CASE("wrap360 never returns 360") {
+    CHECK(fc3d::wrap360(-1e-20) == 0.0);
+    CHECK(fc3d::wrap360(360.0) == Approx(0).margin(1e-12));
+}
+
+TEST_CASE("zero step counts still give finite meshes") {
+    fc3d::Mesh s = fc3d::sectorMesh(30, 0, 90, 1000, 0, 0);
+    for (const Vec3& v : s.vertices) CHECK(std::isfinite(length(v)));
+    fc3d::Mesh c = fc3d::coneMesh(10, 5, 1000, 0);
+    for (const Vec3& v : c.vertices) CHECK(std::isfinite(length(v)));
+}

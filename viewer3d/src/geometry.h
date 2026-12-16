@@ -45,8 +45,11 @@ Mat3 rotZ(double deg);
 // FlightGear nose (-x) to north and its right wing (+y) to east.
 Mat3 bodyToEnu(double heading_deg, double pitch_deg, double roll_deg);
 
-// The rotation part of a FlightGear XML <offsets> block, applied in the
-// model's own frame: rotZ(heading) * rotY(pitch) * rotX(roll).
+// The rotation part of a FlightGear XML <offsets> block, as SimGear's
+// makeOffsetsMatrix (simgear/scene/model/model.cxx) builds it: pitch about
+// y first, then roll about x, then heading about z, each right-handed about
+// the model axes (x aft, y right, z up), no sign flips. In column-vector
+// form: rotZ(heading) * rotX(roll) * rotY(pitch).
 Mat3 modelOffsets(double heading_deg, double pitch_deg, double roll_deg);
 
 // deg folded into [0, 360).
@@ -79,7 +82,8 @@ Mesh coneMesh(double half_az_deg, double half_el_deg, double range_m, int segmen
 // faces to the apex. The left and right sides are omitted when half_az >=
 // 180 (a full circle has no sides). The bottom face is omitted when el_min
 // <= -90 and the top face when el_max >= 90 (those edges collapse to a
-// point).
+// point). Every face is wound counter-clockwise seen from outside, like
+// coneMesh.
 Mesh sectorMesh(double half_az_deg, double el_min_deg, double el_max_deg, double range_m, int az_steps,
                 int el_steps);
 

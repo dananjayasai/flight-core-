@@ -1,6 +1,7 @@
 // See geometry.h.
 #include "geometry.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace fc3d {
@@ -60,15 +61,16 @@ Mat3 bodyToEnu(double heading_deg, double pitch_deg, double roll_deg) {
     return rotZ(-heading_deg) * rotX(pitch_deg) * rotY(roll_deg) * rotZ(-90.0);
 }
 
-// Chains heading (z), pitch (y), roll (x) rotations of an XML <offsets> block.
+// Chains pitch (y) first, then roll (x), then heading (z), as SimGear does.
 Mat3 modelOffsets(double heading_deg, double pitch_deg, double roll_deg) {
-    return rotZ(heading_deg) * rotY(pitch_deg) * rotX(roll_deg);
+    return rotZ(heading_deg) * rotX(roll_deg) * rotY(pitch_deg);
 }
 
 // fmod into (-360, 360) then shifts negatives up by 360.
 double wrap360(double deg) {
     double d = std::fmod(deg, 360.0);
-    return d < 0 ? d + 360.0 : d;
+    if (d < 0) d += 360.0;
+    return d >= 360.0 ? 0.0 : d;  // -1e-20 + 360 rounds to exactly 360
 }
 
 // Wraps the difference into [0, 360) then folds anything above 180 down by 360.
@@ -90,6 +92,7 @@ static Vec3 scaled(const Vec3& v, double k) { return {v.x * k, v.y * k, v.z * k}
 
 // Builds apex, ring vertices at (az, el) = (half_az cos t, half_el sin t), a cap centre, then side and cap triangles.
 Mesh coneMesh(double half_az_deg, double half_el_deg, double range_m, int segments) {
+    segments = std::max(segments, 3);  // fewer is not a cone (and would divide by zero)
     Mesh mesh;
     mesh.vertices.push_back({0, 0, 0});
     for (int i = 0; i < segments; ++i) {
@@ -109,6 +112,8 @@ Mesh coneMesh(double half_az_deg, double half_el_deg, double range_m, int segmen
 // Builds the az/el grid on the sphere plus an apex, then surface quads and the optional side, bottom and top faces.
 Mesh sectorMesh(double half_az_deg, double el_min_deg, double el_max_deg, double range_m, int az_steps,
                 int el_steps) {
+    az_steps = std::max(az_steps, 1);  // 0 steps would divide by zero
+    el_steps = std::max(el_steps, 1);
     Mesh mesh;
     const int cols = az_steps + 1;
     for (int e = 0; e <= el_steps; ++e) {
@@ -123,23 +128,23 @@ Mesh sectorMesh(double half_az_deg, double el_min_deg, double el_max_deg, double
     auto index = [cols](int e, int a) { return static_cast<unsigned>(e * cols + a); };
     for (int e = 0; e < el_steps; ++e) {
         for (int a = 0; a < az_steps; ++a) {
-            mesh.triangles.insert(mesh.triangles.end(), {index(e, a), index(e, a + 1), index(e + 1, a + 1)});
-            mesh.triangles.insert(mesh.triangles.end(), {index(e, a), index(e + 1, a + 1), index(e + 1, a)});
+            mesh.triangles.insert(mesh.triangles.end(), {index(e, a), index(e + 1, a + 1), index(e, a + 1)});
+            mesh.triangles.insert(mesh.triangles.end(), {index(e, a), index(e + 1, a), index(e + 1, a + 1)});
         }
     }
     if (half_az_deg < 180.0) {
         for (int e = 0; e < el_steps; ++e) {
-            mesh.triangles.insert(mesh.triangles.end(), {apex, index(e, 0), index(e + 1, 0)});
-            mesh.triangles.insert(mesh.triangles.end(), {apex, index(e + 1, az_steps), index(e, az_steps)});
+            mesh.triangles.insert(mesh.triangles.end(), {apex, index(e + 1, 0), index(e, 0)});
+            mesh.triangles.insert(mesh.triangles.end(), {apex, index(e, az_steps), index(e + 1, az_steps)});
         }
     }
     if (el_min_deg > -90.0) {
         for (int a = 0; a < az_steps; ++a)
-            mesh.triangles.insert(mesh.triangles.end(), {apex, index(0, a + 1), index(0, a)});
+            mesh.triangles.insert(mesh.triangles.end(), {apex, index(0, a), index(0, a + 1)});
     }
     if (el_max_deg < 90.0) {
         for (int a = 0; a < az_steps; ++a)
-            mesh.triangles.insert(mesh.triangles.end(), {apex, index(el_steps, a), index(el_steps, a + 1)});
+            mesh.triangles.insert(mesh.triangles.end(), {apex, index(el_steps, a + 1), index(el_steps, a)});
     }
     return mesh;
 }
