@@ -1,0 +1,429 @@
+"""Runs the 3D View (sub-project E1, spec sections 5 and 8).
+
+View3DController owns the three parts FlightCore has:
+- ViewerLink (link.py), which starts fc3d.exe and carries the messages;
+- View3DPanel (panel.py), the toolbar and the embedded viewer window;
+- the frame the panel sits in: a dock in the main window, or a plain
+  top-level window after Pop out. Never a floating QDockWidget: Qt
+  overrides a floating dock's window flags (session 78).
+
+It feeds the viewer from its host (MainWindow; see the host contract in
+docs/superpowers/plans/2026-12-16-osgearth-3d-view-e1.md, Task 9):
+- a state message every 100 ms while the view is visible;
+- the scene every 500 ms, sent only when its text changed, plus at once
+  after ready, a toolbar change or an edit;
+- visible true/false when the frame is shown, hidden or minimised.
+
+It acts on what the viewer sends: selected (selects that marker in
+FlightCore), edit (applied like a Properties Apply, or refused with a
+note), key (F11 and Esc), camera_pose (kept and saved).
+
+The frame state (docked or popped out, full screen, window geometry,
+toggles, last camera) is saved in the settings store whenever the 3D
+View closes or FlightCore quits, and restored by open()."""
+
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QDockWidget, QVBoxLayout, QWidget
+
+from fgcore.view3d.link import ViewerLink
+from fgcore.view3d.panel import NOT_BUILT_TEXT, STANDALONE_TEXT, STARTING_TEXT, View3DPanel, window_root
+from fgcore.view3d.scene_feed import EditRejected, scene_text
+
+logger = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# The built viewer; the installer ships it at the same place under the app
+# folder, so this path works in the repository and in an installed copy.
+VIEWER_EXE = REPO_ROOT / "viewer3d" / "bin" / "fc3d.exe"
+STATE_INTERVAL_MS = 100
+SCENE_INTERVAL_MS = 500
+EMBED_CHECK_MS = 1000
+_DEFAULT_WINDOW_SIZE = (1280, 800)
+_CAMERA_KEYS = ("lat", "lon", "alt_m", "heading_deg", "pitch_deg", "range_m")
+
+
+class _View3DDock(QDockWidget):
+    """The docked frame: movable and closable, not floatable. Emits
+    closed when the user closes it."""
+    closed = Signal()
+
+    def __init__(self, parent):
+        super().__init__("3D View", parent)
+        self.setObjectName("view3dDock")
+        self.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
+
+    def closeEvent(self, event) -> None:
+        super().closeEvent(event)
+        self.closed.emit()
+
+
+class _View3DWindow(QWidget):
+    """The popped-out frame: a plain top-level window with the normal
+    minimise, maximise and close buttons and its own taskbar button.
+    Emits closed when the user closes it."""
+    closed = Signal()
+
+    def __init__(self):
+        super().__init__(None, Qt.Window)
+        self.setWindowTitle("FlightCore 3D View")
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+
+    def hold(self, panel: QWidget) -> None:
+        """Moves panel into this window (out of the dock if it was there)."""
+        self._layout.addWidget(panel)
+
+    def closeEvent(self, event) -> None:
+        super().closeEvent(event)
+        self.closed.emit()
+
+
+class View3DController(QObject):
+    def __init__(self, host, settings_store, command: list[str] | None = None, log_path: Path | None = None,
+                 data_root: Path = REPO_ROOT, dted_dir: Path | None = None, env: dict | None = None, parent=None):
+        """host: the QMainWindow that docks the frame and answers the
+        view3d_* calls. command: how to start the viewer (default
+        VIEWER_EXE; the checks pass the fake viewer). log_path: the
+        viewer's --log file, also named in the failure messages."""
+        super().__init__(parent)
+        self._host = host
+        self._settings = settings_store
+        self._command = command
+        self._log_path = Path(log_path) if log_path else REPO_ROOT / "fc3d.log"
+        self._data_root = Path(data_root)
+        self._dted_dir = Path(dted_dir) if dted_dir else self._data_root / "terrain_data" / "dted"
+
+        saved = settings_store.get_view3d_state()
+        self._popped_out = bool(saved.get("popped_out", False))
+        self._full_screen = bool(saved.get("full_screen", False))
+        self._geometry = saved.get("geometry")
+        camera = saved.get("camera")
+        self._camera = camera if isinstance(camera, dict) and all(k in camera for k in _CAMERA_KEYS) else None
+
+        self.panel = View3DPanel()
+        self.panel.set_layers(saved.get("layers") or {})
+        self.panel.set_popped_out(self._popped_out)
+        self.panel.layers_changed.connect(lambda _layers: self._send_scene(force=True))
+        self.panel.camera_requested.connect(self._send_camera)
+        self.panel.look_at_requested.connect(self._look_at_selected)
+        self.panel.pop_out_toggled.connect(self._toggle_pop_out)
+        self.panel.full_screen_requested.connect(self._toggle_full_screen)
+        self.panel.leave_full_screen_requested.connect(self._leave_full_screen)
+        self.panel.restart_requested.connect(self._start)
+
+        self._dock: _View3DDock | None = None
+        self._window: _View3DWindow | None = None
+        self._open = False
+        self._closing = False
+        self._standalone = False
+        self._visible: bool | None = None
+        self._last_scene: str | None = None
+
+        self.link = ViewerLink(command or [str(VIEWER_EXE)], env=env, parent=self)
+        self.link.ready.connect(self._on_ready)
+        self.link.message.connect(self._on_message)
+        self.link.failed.connect(self._on_failed)
+        self.link.stopped.connect(self._on_stopped)
+
+        self._state_timer = QTimer(self)
+        self._state_timer.setInterval(STATE_INTERVAL_MS)
+        self._state_timer.timeout.connect(self._tick_state)
+        self._scene_timer = QTimer(self)
+        self._scene_timer.setInterval(SCENE_INTERVAL_MS)
+        self._scene_timer.timeout.connect(self._tick_scene)
+
+    # --- opening and closing ---------------------------------------------
+
+    @property
+    def is_open(self) -> bool:
+        """True from open() until the 3D View is closed."""
+        return self._open
+
+    def open(self) -> None:
+        """View ▸ 3D View: shows the frame as it was last left (docked or
+        popped out, size, full screen) and raises it, then starts the
+        viewer unless it is already running."""
+        self._open = True
+        self._show_frame()
+        if not self.link.running:
+            self._start()
+
+    def close(self) -> None:
+        """Closes the 3D View: saves the frame state, hides the frame and
+        asks the viewer to quit (it is killed by PID if still running
+        after 3 s)."""
+        if self._closing or not self._open:
+            return
+        self._closing = True
+        self._save_state()
+        self._open = False
+        self._stop_feed()
+        self.panel.release()
+        self.link.stop()
+        for frame in (self._dock, self._window):
+            if frame is not None:
+                frame.hide()
+        self._closing = False
+
+    def shutdown(self) -> None:
+        """FlightCore is quitting: saves the frame state if the 3D View is
+        open, then quits the viewer and waits for it to end (or kills
+        it), so no fc3d.exe is left running."""
+        if self._open:
+            self._save_state()
+        self._open = False
+        self._closing = True
+        self._stop_feed()
+        self.panel.release()
+        self.link.stop_blocking()
+        if self._window is not None:
+            self._window.hide()
+            self._window.deleteLater()
+            self._window = None
+
+    def _save_state(self) -> None:
+        """Writes the frame state to the settings store."""
+        if self._window is not None:
+            self._full_screen = self._window.isFullScreen()
+            self._geometry = bytes(self._window.saveGeometry().toBase64()).decode("ascii")
+        self._settings.set_view3d_state({
+            "popped_out": self._popped_out, "full_screen": self._full_screen and self._popped_out,
+            "geometry": self._geometry, "layers": self.panel.layers(), "camera": self._camera,
+        })
+
+    # --- frames -----------------------------------------------------------
+
+    def _ensure_dock(self) -> _View3DDock:
+        if self._dock is None:
+            self._dock = _View3DDock(self._host)
+            self._host.addDockWidget(Qt.RightDockWidgetArea, self._dock)
+            self._dock.closed.connect(self._on_frame_closed)
+            self._dock.hide()
+        return self._dock
+
+    def _ensure_window(self) -> _View3DWindow:
+        if self._window is None:
+            self._window = _View3DWindow()
+            self._window.setWindowIcon(self._host.windowIcon())
+            if self._geometry:
+                self._window.restoreGeometry(QByteArray.fromBase64(self._geometry.encode("ascii")))
+            else:
+                self._window.resize(*_DEFAULT_WINDOW_SIZE)
+            self._window.closed.connect(self._on_frame_closed)
+        return self._window
+
+    def _show_frame(self) -> None:
+        """Puts the panel in the dock or the window (per _popped_out),
+        shows and raises that frame and hides the other one. hide() never
+        runs closeEvent, so moving the panel never closes the 3D View."""
+        if self._popped_out:
+            window = self._ensure_window()
+            window.hold(self.panel)
+            if self._dock is not None:
+                self._dock.hide()
+            if self._full_screen:
+                window.showFullScreen()
+            else:
+                window.showNormal()
+            window.raise_()
+            window.activateWindow()
+        else:
+            dock = self._ensure_dock()
+            dock.setWidget(self.panel)
+            if self._window is not None:
+                self._window.hide()
+            dock.show()
+            dock.raise_()
+        self.panel.set_popped_out(self._popped_out)
+
+    def _on_frame_closed(self) -> None:
+        """The user closed the dock or the window (not a move)."""
+        if not self._closing:
+            self.close()
+
+    def _toggle_pop_out(self) -> None:
+        """Pop out/Dock: moves the panel to the other frame. The viewer
+        keeps running; embedding is checked again after the move."""
+        if self._popped_out and self._window is not None:
+            self._full_screen = False
+            if self._window.isFullScreen():
+                self._window.showNormal()
+            self._geometry = bytes(self._window.saveGeometry().toBase64()).decode("ascii")
+        self._popped_out = not self._popped_out
+        self._show_frame()
+        if self.panel.hwnd is not None:
+            QTimer.singleShot(EMBED_CHECK_MS, self._check_embed)
+
+    def _toggle_full_screen(self) -> None:
+        """F11 or Full screen: a docked view pops out first; the window
+        then switches between full screen and normal."""
+        if not self._popped_out:
+            self._toggle_pop_out()
+        window = self._ensure_window()
+        if window.isFullScreen():
+            window.showNormal()
+        else:
+            window.showFullScreen()
+        self._full_screen = window.isFullScreen()
+
+    def _leave_full_screen(self) -> None:
+        """Esc: back to a normal window if full screen, else nothing."""
+        if self._window is not None and self._window.isFullScreen():
+            self._window.showNormal()
+            self._full_screen = False
+
+    # --- the viewer process ----------------------------------------------
+
+    def _start(self) -> None:
+        """Starts the viewer and shows "Starting 3D View…". A missing
+        fc3d.exe (and no other command given) shows how to build it."""
+        if self.link.running:
+            return
+        self.panel.release()
+        self._standalone = False
+        self._visible = None
+        self._last_scene = None
+        if self._command is None and not VIEWER_EXE.is_file():
+            self.panel.show_message(NOT_BUILT_TEXT, restart=True)
+            logger.warning("3D View: %s is missing", VIEWER_EXE)
+            return
+        self.panel.show_message(STARTING_TEXT)
+        self.link.start(["--log", str(self._log_path), "--data-root", str(self._data_root),
+                         "--dted-dir", str(self._dted_dir)])
+
+    def _on_ready(self, hwnd: int) -> None:
+        """The viewer is up: embed its window (or let it show its own),
+        send the scene and the visibility, restore the saved camera and
+        start the feed."""
+        if self.panel.embed(hwnd):
+            QTimer.singleShot(EMBED_CHECK_MS, self._check_embed)
+        else:
+            self._go_standalone(f"window {hwnd} is not a window")
+        self._send_scene(force=True)
+        if self._camera is not None:
+            self.link.send({"type": "camera", "mode": "pose", **self._camera})
+        self._update_visible(force=True)
+        self._state_timer.start()
+        self._scene_timer.start()
+
+    def _check_embed(self) -> None:
+        """After ready or a move: the viewer's window must sit inside the
+        panel's top-level window; if not, the viewer shows its own."""
+        hwnd = self.panel.hwnd
+        if hwnd is None or not self.link.is_ready:
+            return
+        if window_root(hwnd) != int(self.panel.window().winId()):
+            self._go_standalone("its window did not move into FlightCore's")
+
+    def _go_standalone(self, reason: str) -> None:
+        logger.warning("3D View: embedding failed (%s); the viewer opens its own window", reason)
+        self.panel.release()
+        self.panel.show_message(STANDALONE_TEXT)
+        self._standalone = True
+        self.link.send({"type": "standalone"})
+        self._update_visible(force=True)
+
+    def _on_failed(self, reason: str) -> None:
+        self._stop_feed()
+        self.panel.release()
+        self.panel.show_message(f"3D View did not start: {reason} (see {self._log_path})", restart=True)
+        logger.warning("3D View did not start: %s", reason)
+
+    def _on_stopped(self, closed_by_user: bool) -> None:
+        """The viewer ended without being asked. Exit 0 means the user
+        closed its own (standalone) window: the 3D View closes. Anything
+        else is a crash or a lost link: the frame offers Restart."""
+        self._stop_feed()
+        self.panel.release()
+        if closed_by_user:
+            self.close()
+            return
+        self.panel.show_message(f"3D View stopped (see {self._log_path})", restart=True)
+        logger.warning("3D View stopped unexpectedly")
+
+    def _stop_feed(self) -> None:
+        self._state_timer.stop()
+        self._scene_timer.stop()
+
+    # --- the feed ---------------------------------------------------------
+
+    def _tick_state(self) -> None:
+        """Every 100 ms: the moving objects, beams and access lines,
+        only while the view is visible (the viewer pauses otherwise)."""
+        if self.link.is_ready and self._visible:
+            self.link.send(self._host.view3d_state())
+
+    def _tick_scene(self) -> None:
+        """Every 500 ms: the scene if it changed, and the visibility."""
+        self._send_scene()
+        self._update_visible()
+
+    def _send_scene(self, force: bool = False) -> None:
+        """Builds the scene from the host and sends it when its text
+        differs from the last one sent (or always, with force)."""
+        if not self.link.is_ready:
+            return
+        scene = self._host.view3d_scene(self.panel.layers())
+        text = scene_text(scene)
+        if (force or text != self._last_scene) and self.link.send(scene):
+            self._last_scene = text
+
+    def _frame_visible(self) -> bool:
+        if self._standalone:
+            return True
+        if self._popped_out:
+            return self._window is not None and self._window.isVisible() and not self._window.isMinimized()
+        return self._dock is not None and self._dock.isVisible() and not self._host.isMinimized()
+
+    def _update_visible(self, force: bool = False) -> None:
+        """Sends visible true/false when it changed (or always, with force)."""
+        visible = self._frame_visible()
+        if force or visible != self._visible:
+            self._visible = visible
+            self.link.send({"type": "visible", "value": visible})
+
+    def _send_camera(self, camera: dict) -> None:
+        self.panel.set_status("")
+        self.link.send({"type": "camera", **camera})
+
+    def _look_at_selected(self) -> None:
+        object_id = self._host.view3d_selected_id()
+        if object_id is None:
+            self.panel.set_status("Select an object on the map or in the Object Browser first")
+            return
+        self._send_camera({"mode": "look_at", "id": object_id})
+
+    # --- messages from the viewer ----------------------------------------
+
+    def _on_message(self, message: dict) -> None:
+        kind = message.get("type")
+        if kind == "selected":
+            object_id = message.get("id")
+            # The SUT has no marker to select (plan ruling 5).
+            if isinstance(object_id, str) and object_id.isdigit():
+                self._host.view3d_select(int(object_id))
+        elif kind == "edit":
+            try:
+                self._host.view3d_edit(message)
+                self.panel.set_status("")
+            except EditRejected as error:
+                logger.warning("3D View: edit refused: %s", error)
+                self.panel.set_status(f"Not applied: {error}")
+            # Applied or not, the viewer redraws the object where FlightCore
+            # now has it (a refused drag snaps back).
+            self._send_scene(force=True)
+        elif kind == "key":
+            if message.get("key") == "F11":
+                self._toggle_full_screen()
+            elif message.get("key") == "Esc":
+                self._leave_full_screen()
+        elif kind == "camera_pose":
+            try:
+                self._camera = {key: float(message[key]) for key in _CAMERA_KEYS}
+            except (KeyError, TypeError, ValueError):
+                logger.warning("3D View: bad camera_pose %r", message)
+        else:
+            logger.warning("3D View: unknown message %r", message)

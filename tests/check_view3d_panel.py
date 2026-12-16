@@ -1,0 +1,307 @@
+"""Self-check of the 3D View's FlightCore side above the link (sub-project
+E1, spec section 8): the saved settings, the map getters the scene uses,
+the panel's toolbar, the controller against tests/fake_fc3d.py (start,
+embed or standalone, scene/state/visible feed, viewer messages in, pop
+out and full screen, close and reopen with the camera restored, crash
+with Restart, a missing viewer) and the MainWindow wiring. Run from the
+repository root:
+
+    python tests/check_view3d_panel.py
+
+Qt runs offscreen, and the controller's embed is replaced by a stand-in
+(the real embed is checked by tests/check_view3d_embed.py). Prints
+VIEW3D_PANEL_OK when every check passes and stops at the first failing
+assert otherwise."""
+
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtWidgets import QApplication, QMainWindow  # noqa: E402
+
+app = QApplication.instance() or QApplication(sys.argv)
+
+from fgcore.gui.widgets.map_view import MapView  # noqa: E402
+from fgcore.settings_store import AppSettingsStore  # noqa: E402
+
+tmp = Path(tempfile.mkdtemp(prefix="view3d_panel_"))
+
+# 1. Settings: nothing saved reads as {}, a saved state reads back equal.
+settings = AppSettingsStore(tmp / "settings.sqlite3")
+assert settings.get_view3d_state() == {}
+saved = {"popped_out": True, "full_screen": False, "geometry": None,
+         "layers": {"beams": False, "rings": "dome"}, "camera": {"lat": 13.0, "lon": 77.0}}
+settings.set_view3d_state(saved)
+assert settings.get_view3d_state() == saved
+settings.set_view3d_state({})
+print("ok settings round trip")
+
+# 2. MapView getters: the active layer's folder (labels only on satellite)
+#    and copies of the pattern previews.
+view = MapView()
+assert view.active_tile_dirs() == (None, None)
+view.set_layer_tile_cache_dir("satellite", str(tmp / "sat"))
+view.set_layer_tile_cache_dir("terrain", str(tmp / "ter"))
+view.set_label_tile_cache_dir(str(tmp / "labels"))
+assert view.active_tile_dirs() == (str(tmp / "sat"), str(tmp / "labels"))
+view.set_map_layer("terrain")
+assert view.active_tile_dirs() == (str(tmp / "ter"), None)
+view.set_sut_pattern_preview([(13.0, 77.0), (13.1, 77.1)])
+view.set_emitter_pattern_preview(5, [(12.0, 76.0), (12.2, 76.2)])
+sut_points, emitter_points = view.pattern_previews()
+assert sut_points == [(13.0, 77.0), (13.1, 77.1)] and emitter_points == {5: [(12.0, 76.0), (12.2, 76.2)]}
+sut_points.append((0.0, 0.0))
+assert len(view.pattern_previews()[0]) == 2, "pattern_previews must return copies"
+print("ok map getters")
+
+from fgcore.view3d import controller as controller_module  # noqa: E402
+from fgcore.view3d.controller import View3DController  # noqa: E402
+from fgcore.view3d.panel import NOT_BUILT_TEXT, STANDALONE_TEXT, View3DPanel  # noqa: E402
+from fgcore.view3d.scene_feed import DEFAULT_LAYERS, EditRejected  # noqa: E402
+
+FAKE = str(ROOT / "tests" / "fake_fc3d.py")
+
+
+def wait_until(predicate, timeout_s: float) -> bool:
+    """Runs the Qt event loop until predicate() is true or timeout_s passes."""
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    app.processEvents()
+    return predicate()
+
+
+def recorded(path: Path) -> list[dict]:
+    """The messages the fake viewer received, in order."""
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def types(path: Path) -> list[str]:
+    return [m["type"] for m in recorded(path)]
+
+
+class FakeHost(QMainWindow):
+    """The MainWindow side of the host contract, recording each call."""
+
+    def __init__(self):
+        super().__init__()
+        self.scenes = 0
+        self.selected: list[int] = []
+        self.edits: list[dict] = []
+        self.selection: str | None = None
+
+    def view3d_scene(self, layers: dict) -> dict:
+        self.scenes += 1
+        return {"type": "scene", "objects": [], "routes": [], "basemap": None, "labels_dir": None,
+                "layers": dict(layers), "trail_seconds": 300.0}
+
+    def view3d_state(self) -> dict:
+        return {"type": "state", "t": time.monotonic(), "moving": [], "beams": [], "access": []}
+
+    def view3d_select(self, marker_id: int) -> None:
+        self.selected.append(marker_id)
+
+    def view3d_edit(self, message: dict) -> None:
+        self.edits.append(message)
+        if "facing_deg" in message:
+            raise EditRejected("turning refused for the check")
+
+    def view3d_selected_id(self) -> str | None:
+        return self.selection
+
+
+def make_controller(mode: str, record: Path, embed_ok: bool = True) -> tuple[View3DController, list[int]]:
+    """A controller running the fake viewer in mode, with the panel's
+    embed replaced by a stand-in returning embed_ok (and recording the
+    hwnd it was given)."""
+    embedded: list[int] = []
+    control = View3DController(host, settings, command=[sys.executable, FAKE], log_path=tmp / "fc3d.log",
+                               env={"FAKE_FC3D_MODE": mode, "FAKE_FC3D_RECORD": str(record)})
+
+    def fake_embed(hwnd: int) -> bool:
+        embedded.append(hwnd)
+        return embed_ok
+
+    control.panel.embed = fake_embed
+    control._check_embed = lambda: None  # no real window to check offscreen
+    return control, embedded
+
+
+# 3. The panel alone: default toggles, a toggle emits the whole dict, the
+#    Rings choice, F11/Esc signals exist, message page with Restart.
+panel = View3DPanel()
+assert panel.layers() == DEFAULT_LAYERS, panel.layers()
+emitted: list[dict] = []
+panel.layers_changed.connect(emitted.append)
+panel._toggles["beams"].setChecked(False)
+assert emitted and emitted[-1]["beams"] is False
+panel._rings.setCurrentIndex(panel._rings.findData("dome"))
+assert emitted[-1]["rings"] == "dome"
+panel.set_layers({"labels": False})
+assert panel.layers()["labels"] is False and panel.layers()["beams"] is True
+panel.show_message("x", restart=True)
+assert panel.restart_visible() and panel.message_text() == "x"
+print("ok panel toolbar")
+
+host = FakeHost()
+host.show()
+
+# 4. A normal start: embed gets the viewer's hwnd; the scene, visible true
+#    and states arrive; the chatty viewer's messages reach the host.
+record = tmp / "chatty.txt"
+control, embedded = make_controller("chatty", record)
+control.open()
+assert wait_until(lambda: embedded, 10), "the controller never embedded"
+assert embedded == [12345]
+assert wait_until(lambda: types(record).count("state") >= 3, 5), types(record)
+got = types(record)
+assert got[0] == "scene" and "visible" in got, got
+assert recorded(record)[got.index("visible")]["value"] is True
+assert wait_until(lambda: host.selected == [7] and len(host.edits) == 2, 5), (host.selected, host.edits)
+assert control.panel.status_text().startswith("Not applied: turning refused"), control.panel.status_text()
+assert control._camera == {"lat": 13.0, "lon": 77.0, "alt_m": 900.0, "heading_deg": 10.0, "pitch_deg": -40.0,
+                           "range_m": 5000.0}, control._camera
+# The fake sent F11: the view popped out to full screen.
+assert control._popped_out and control._window is not None and control._window.isFullScreen()
+print("ok start, feed and viewer messages")
+
+# 5. Edits resend the scene; a toolbar change resends it at once; camera
+#    buttons send camera messages; Look at with nothing selected says so.
+scenes_before = types(record).count("scene")
+control.panel._toggles["labels"].setChecked(False)
+assert wait_until(lambda: types(record).count("scene") > scenes_before, 3)
+assert recorded(record)[-1]["type"] in ("scene", "state", "visible")
+control.panel.look_at_requested.emit()
+assert control.panel.status_text().startswith("Select an object")
+host.selection = "7"
+control.panel.look_at_requested.emit()
+control.panel.camera_requested.emit({"mode": "follow_sut"})
+assert wait_until(lambda: [m for m in recorded(record) if m["type"] == "camera"], 3)
+cameras = [m for m in recorded(record) if m["type"] == "camera"]
+assert cameras[0] == {"type": "camera", "mode": "look_at", "id": "7"}, cameras
+assert cameras[-1] == {"type": "camera", "mode": "follow_sut"}, cameras
+print("ok scene resend and camera buttons")
+
+# 6. Esc leaves full screen; Dock puts it back in the main window; a
+#    minimised window sends visible false and stops states.
+control._leave_full_screen()
+assert not control._window.isFullScreen()
+control._toggle_pop_out()
+assert not control._popped_out and control._dock.isVisible() and not control._window.isVisible()
+control._toggle_pop_out()
+assert control._popped_out and control._window.isVisible()
+control._window.showMinimized()
+assert wait_until(lambda: control._visible is False, 3), "minimising never sent visible false"
+# The fake viewer writes its record from another process, so the line can
+# land a moment after the controller sent it: wait for it.
+assert wait_until(lambda: {"type": "visible", "value": False} in recorded(record), 3)
+states = types(record).count("state")
+wait_until(lambda: False, 0.5)
+assert types(record).count("state") == states, "states kept coming while minimised"
+control._window.showNormal()
+assert wait_until(lambda: control._visible is True, 3)
+print("ok full screen, dock/pop out, minimise")
+
+# 7. Closing sends quit, ends the viewer and saves the frame state.
+control.close()
+assert wait_until(lambda: not control.link.running, 6), "viewer still running after close"
+assert types(record)[-1] == "quit", types(record)[-3:]
+state = settings.get_view3d_state()
+assert state["popped_out"] is True and state["layers"]["labels"] is False and state["camera"]["range_m"] == 5000.0
+assert state["geometry"], "the window geometry was not saved"
+print("ok close saves state")
+
+# 8. Reopening restores the toggles and the camera (sent as a pose).
+record2 = tmp / "reopen.txt"
+control2, _embedded = make_controller("ok", record2)
+assert control2.panel.layers()["labels"] is False
+control2.open()
+assert wait_until(lambda: "camera" in types(record2), 10), types(record2)
+pose = [m for m in recorded(record2) if m["type"] == "camera"][0]
+assert pose["mode"] == "pose" and pose["range_m"] == 5000.0, pose
+control2.shutdown()
+assert not control2.link.running, "shutdown left the viewer running"
+print("ok reopen restores camera and toggles")
+
+# 9. Embedding refused: the viewer is told to go standalone.
+settings.set_view3d_state({})
+record3 = tmp / "standalone.txt"
+control3, _embedded = make_controller("ok", record3, embed_ok=False)
+control3.open()
+assert wait_until(lambda: "standalone" in types(record3), 10), types(record3)
+assert control3.panel.message_text() == STANDALONE_TEXT
+control3.shutdown()
+print("ok standalone fallback")
+
+# 10. A crash shows "3D View stopped" with Restart; Restart starts again.
+record4 = tmp / "crash.txt"
+control4, embedded4 = make_controller("crash", record4)
+control4.open()
+assert wait_until(lambda: control4.panel.message_text().startswith("3D View stopped"), 10)
+assert control4.panel.restart_visible() and str(tmp / "fc3d.log") in control4.panel.message_text()
+control4.panel.restart_requested.emit()
+assert wait_until(lambda: len(embedded4) == 2, 10), "Restart did not start the viewer again"
+control4.shutdown()
+print("ok crash and restart")
+
+# 11. The user closing a standalone viewer (exit 0) closes the 3D View.
+control5, _embedded = make_controller("userclose", tmp / "userclose.txt")
+control5.open()
+assert wait_until(lambda: not control5.is_open, 10), "a user close did not close the 3D View"
+print("ok user close")
+
+# 12. No viewer built: the frame says so, with Restart, and starts nothing.
+real_exe = controller_module.VIEWER_EXE
+controller_module.VIEWER_EXE = tmp / "missing" / "fc3d.exe"
+control6 = View3DController(host, settings, log_path=tmp / "fc3d.log")
+control6.open()
+assert control6.panel.message_text() == NOT_BUILT_TEXT and not control6.link.running
+control6.shutdown()
+controller_module.VIEWER_EXE = real_exe
+print("ok viewer not built")
+
+# 13. MainWindow: the View menu action, the host methods and shutdown.
+#     A temporary database, so nothing touches the real one.
+import fgcore.gui.main_window as mw  # noqa: E402
+from fgcore.mapping.models import MarkerKind  # noqa: E402
+
+main = mw.MainWindow(db_path=str(tmp / "main.sqlite3"))
+assert main._view3d_action.text() == "3D View"
+assert main._view3d_action in main._menus["view"].actions()
+main._on_emitter_added(13.2, 77.7, MarkerKind.EMITTER_STATIC, "SAM 1", 50.0, 10.0, None, None, None, None, None)
+marker = [m for m in main._marker_store.load_all() if m.kind.is_emitter][0]
+scene = main.view3d_scene(dict(DEFAULT_LAYERS))
+assert scene["type"] == "scene" and scene["objects"][0]["id"] == "sut"
+sam = [o for o in scene["objects"] if o["id"] == str(marker.id)][0]
+assert sam["kind"] == "facility" and sam["editable"] and abs(sam["lat"] - 13.2) < 1e-9
+state = main.view3d_state()
+assert state["type"] == "state" and state["access"] == [], "no telemetry: no access lines"
+assert all(m["id"] != "sut" for m in state["moving"]), "no telemetry: no SUT pose"
+main.view3d_edit({"type": "edit", "id": str(marker.id), "facing_deg": 450.0})
+assert main._marker_by_id(marker.id).facing_deg == 90.0
+try:
+    main.view3d_edit({"type": "edit", "id": "999999", "facing_deg": 0.0})
+    raise AssertionError("an unknown id must be refused")
+except EditRejected:
+    pass
+main.view3d_select(marker.id)
+assert main._selected_object_id == marker.id and main.view3d_selected_id() == str(marker.id)
+now_s, items = main._coverage_items()
+assert isinstance(now_s, float) and all(isinstance(i, mw._CoverageItem) for i in items)
+assert isinstance(main._coverage_wedges(), list)
+main._view3d.shutdown()
+print("ok MainWindow wiring")
+
+print("VIEW3D_PANEL_OK")

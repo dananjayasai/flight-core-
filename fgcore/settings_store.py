@@ -89,6 +89,7 @@ _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 _RECENT_SCENARIOS_KEY = "recent_scenarios"
 _WORKSPACE_STATE_KEY = "workspace_state"
 _SHOW_COMM_LINKS_KEY = "show_comm_links"
+_VIEW3D_STATE_KEY = "view3d_state"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
 # default for the settings field, so the field starts showing exactly
@@ -283,6 +284,24 @@ class AppSettingsStore:
 
     def set_rwr_scope_range_km(self, range_km: float) -> None:
         self._set(_RWR_SCOPE_RANGE_KM_KEY, str(range_km))
+
+    def get_view3d_state(self) -> dict:
+        """The 3D View's saved frame state (fgcore/view3d/controller.py):
+        popped_out, full_screen, geometry (base64 text), layers (the
+        toolbar toggles) and camera (the last camera pose). {} when the
+        3D View was never closed yet or the stored text is unreadable."""
+        raw = self._get(_VIEW3D_STATE_KEY)
+        if not raw:
+            return {}
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def set_view3d_state(self, state: dict) -> None:
+        """Stores the 3D View's frame state as JSON text."""
+        self._set(_VIEW3D_STATE_KEY, json.dumps(state))
 
     def get_recent_scenarios(self) -> list[str]:
         """Most recently opened or saved scenario files, newest first (at

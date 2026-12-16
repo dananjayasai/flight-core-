@@ -698,6 +698,17 @@ class MapView(QWidget):
         self._label_tile_pixmap_cache = {}
         self._invalidate_static()
 
+    def active_tile_dirs(self) -> tuple[str | None, str | None]:
+        """The tile folders the map shows now, for the 3D View's imagery:
+        the active layer's folder ({z}/{x}/{y}.jpg) and the place-names
+        overlay's folder ({z}/{x}/{y}.png). The overlay is only drawn on
+        the satellite layer, so it is None on the others. (None, None)
+        when the map uses a single background image instead of tiles."""
+        if not self._tile_mode_active:
+            return None, None
+        labels = self._label_tile_cache_dir if self._active_layer == "satellite" else None
+        return self._layer_tile_dirs.get(self._active_layer), labels
+
     def _invalidate_static(self) -> None:
         self._static_dirty = True
         self.update()
@@ -813,6 +824,13 @@ class MapView(QWidget):
         if self._emitter_pattern_previews:
             self._emitter_pattern_previews = {}
             self._invalidate_static()
+
+    def pattern_previews(self) -> tuple[list[tuple[float, float]], dict[int, list[tuple[float, float]]]]:
+        """Copies of the drawn route previews: the SUT's (lat, lon) points
+        and each airborne emitter's, by marker id. The 3D View draws the
+        same routes."""
+        return list(self._sut_pattern_preview), {mid: list(points) for mid, points
+                                                 in self._emitter_pattern_previews.items()}
 
     def set_coverage_wedges(self, wedges: list[CoverageWedge]) -> None:
         """Replaces the wedges (MainWindow sends them every line-of-sight

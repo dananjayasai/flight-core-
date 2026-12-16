@@ -8,6 +8,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from openpyxl import Workbook
 
@@ -202,6 +203,11 @@ from fgcore.network.udp_telemetry import UdpTelemetryReceiver
 from fgcore.settings_store import (
     DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID, DEFAULT_SUT_RCS_PRESET_ID, AppSettingsStore,
 )
+from fgcore.view3d.beams import beam_shapes
+from fgcore.view3d.controller import View3DController
+from fgcore.view3d.models import resolve_model, sut_model
+from fgcore.view3d.scene_feed import (KIND_NAMES, SceneInputs, StateInputs, SutState, access_entries, build_scene,
+                                      build_state, route_points, sut_route_alt_m, validate_edit)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -330,6 +336,23 @@ _LOS_DEFAULT_MAST_HEIGHT_M = DEFAULT_EMITTER_MAST_HEIGHT_M  # same value the Pos
 # Wedge length on the 2D map for a radar or sensor whose platform has no
 # range ring and (for a sensor) no max range of its own.
 _DEFAULT_WEDGE_RADIUS_KM = 50.0
+# How long the 3D View keeps the SUT's and each aircraft's trail.
+_VIEW3D_TRAIL_SECONDS = 300.0
+
+
+class _CoverageItem(NamedTuple):
+    """One enabled radar or sensor attachment, ready to draw: its owner
+    (None = the SUT), where the owner is now, the attachment, a radar's
+    resolved antenna, the direction it tracks or points at (None when
+    unknown) and how far its coverage reaches in km. Shared by the 2D
+    wedges (_coverage_wedges) and the 3D beams (view3d_state)."""
+    owner_id: int | None
+    observer: EndState
+    attachment: Attachment
+    antenna: AntennaSettings | None
+    ref: tuple[float, float] | None
+    radius_km: float
+
 # The blank result _evaluate_attachment returns for a radar or sensor whose
 # values made the detection maths raise: not detected, no Pd, no signal,
 # reason "invalid values" (shown as the results tree's tooltip).
@@ -1111,6 +1134,10 @@ class MainWindow(QMainWindow):
         # still flowing) so it actually shows growing staleness if the
         # feed stalls.
         self._last_sut_sample_received_at: float | None = None
+        # The last telemetry sample, for the 3D View's SUT pose (heading,
+        # pitch and roll). None before the first sample and after
+        # _disconnect, so the 3D View shows no stale access lines.
+        self._last_sut_sample: TelemetrySample | None = None
         self._sut_packet_interval_ms: float | None = None
         # Last telnet round-trip time for any autopilot command NOT
         # targeting an airborne emitter (heading bug, speed/altitude hold,
@@ -1667,6 +1694,11 @@ class MainWindow(QMainWindow):
             for key in keys[1:]:
                 self.tabifyDockWidget(self._docks[keys[0]], self._docks[key])
 
+        # The 3D View (fgcore/view3d): built now, started from
+        # View ▸ 3D View. Its log sits next to the database.
+        self._view3d = View3DController(self, self._settings_store,
+                                        log_path=self._db_path.parent / "fc3d.log",
+                                        dted_dir=DEFAULT_DTED_FOLDER)
         self._build_menus()
         self._build_scenario_toolbar()
         self._build_insert_menu()
@@ -1758,6 +1790,10 @@ class MainWindow(QMainWindow):
         for dock in self._docks.values():
             view.addAction(dock.toggleViewAction())
         view.addSeparator()
+        self._view3d_action = view.addAction("3D View")
+        self._view3d_action.setToolTip("Open the 3D View: terrain, map imagery, the SUT, every emitter and "
+                                       "their coverage, docked or in its own window")
+        self._view3d_action.triggered.connect(lambda: self._view3d.open())
         layout_menu = view.addMenu("Layout")
         layout_group = QActionGroup(self)
         self._layout_actions: dict[str, QAction] = {}
@@ -2135,6 +2171,7 @@ class MainWindow(QMainWindow):
         # rather than diffing against a stale timestamp from the previous
         # session.
         self._last_sut_sample_received_at = None
+        self._last_sut_sample = None
         self._sut_packet_interval_ms = None
         self._last_ap_command_rtt_ms = None
         self._property_tree_panel.reset_root()
@@ -2159,6 +2196,7 @@ class MainWindow(QMainWindow):
         self._last_aircraft_altitude_ft = sample.altitude_ft
         self._last_aircraft_airspeed_kt = sample.airspeed_kt
         self._last_aircraft_heading_deg = sample.heading_deg
+        self._last_sut_sample = sample
         # Real time between consecutive UDP packets actually arriving
         # (sample.received_at is stamped by UdpTelemetryWorker at the
         # moment recvfrom() returns - see models/telemetry.py), not an
@@ -3738,15 +3776,15 @@ class MainWindow(QMainWindow):
             return self._platform_end_state(marker, state["lat"], state["lon"], state["altitude_ft"] * 0.3048)
         return self._platform_end_state(marker, marker.lat, marker.lon, marker.mast_height_agl_m or 0.0)
 
-    def _coverage_wedges(self) -> list[CoverageWedge]:
-        """Every enabled attachment's 2D wedge (fov_wedge) from its owner's
-        position, for MapView. A radar draws its sector (sector antenna) or
-        its -3 dB beam where it points now, plus for a scanning radar its
-        faint coverage over a full scan and a sweep line. Antenna,
-        Transmitter and Receiver attachments draw nothing. All-round radars and 180° cones have none.
-        A targeted sensor's wedge needs its target's position this tick;
-        without it (no SUT telemetry yet) it draws nothing. Radius: plan
-        ruling 19."""
+    def _coverage_items(self) -> tuple[float, list[_CoverageItem]]:
+        """FlightCore's simulation time now and every enabled radar and
+        sensor attachment ready to draw, for the 2D wedges and the 3D
+        beams. Owners without a position this tick (an aircraft before
+        its first tick, the SUT before telemetry) are skipped. A radar's
+        ref is where its antenna tracks; a targeted sensor's is its
+        target's direction; both None when unknown. Radius: the owner's
+        range ring (or _DEFAULT_WEDGE_RADIUS_KM), a sensor's own maximum
+        range when it has one (plan ruling 19)."""
         sut = self._sut_end_state()
         platforms = {}
         for marker in self._emitter_markers:
@@ -3756,17 +3794,15 @@ class MainWindow(QMainWindow):
         now_s = self._sim_elapsed_clock.now()
         owners = [(None, sut, None)] + [(mid, state, marker) for mid, (marker, state) in platforms.items()]
         platform_states = {mid: state for mid, (_marker, state) in platforms.items()}
-        wedges = []
+        items = []
         for owner_id, observer, marker in owners:
             if observer is None:
                 continue
             ring_km = marker.range_km if marker is not None and marker.range_km else _DEFAULT_WEDGE_RADIUS_KM
             for attachment in self._attachments_by_owner.get(owner_id, []):
-                if not attachment.enabled:
-                    continue
-                # Only radars and sensors have a coverage wedge; an Antenna,
-                # Transmitter or Receiver draws nothing.
-                if attachment.type not in (AttachmentType.RADAR, AttachmentType.SENSOR):
+                # Only enabled radars and sensors have a coverage volume; an
+                # Antenna, Transmitter or Receiver draws nothing.
+                if not attachment.enabled or attachment.type not in (AttachmentType.RADAR, AttachmentType.SENSOR):
                     continue
                 ref = None
                 antenna = None
@@ -3775,23 +3811,126 @@ class MainWindow(QMainWindow):
                     ref = self._track_az_el(antenna, observer, sut, platform_states)
                 elif attachment.sensor.pointing == POINT_TARGETED:
                     ref = self._ref_az_el(attachment, observer, sut, platform_states)
-                wedge = fov_wedge(attachment, observer, now_s, ref, antenna)
                 radius = ring_km
                 if attachment.type is AttachmentType.SENSOR and attachment.sensor.max_range_km is not None:
                     radius = attachment.sensor.max_range_km
-                is_radar = attachment.type is AttachmentType.RADAR
-                if wedge is not None:
-                    wedges.append(CoverageWedge(observer.lat, observer.lon, wedge[0], wedge[1], radius, is_radar))
-                if is_radar and is_scanning(antenna):
-                    coverage = scan_coverage(antenna, observer)
-                    if coverage is not None:
-                        wedges.append(CoverageWedge(observer.lat, observer.lon, coverage[0], coverage[1], radius,
-                                                    True, "faint"))
-                    direction = beam_direction(antenna, observer, now_s, ref)
-                    if direction is not None:
-                        wedges.append(CoverageWedge(observer.lat, observer.lon, direction[0], 0.0, radius,
-                                                    True, "line"))
+                items.append(_CoverageItem(owner_id, observer, attachment, antenna, ref, radius))
+        return now_s, items
+
+    def _coverage_wedges(self) -> list[CoverageWedge]:
+        """Every enabled attachment's 2D wedge (fov_wedge) from its owner's
+        position, for MapView. A radar draws its sector (sector antenna) or
+        its -3 dB beam where it points now, plus for a scanning radar its
+        faint coverage over a full scan and a sweep line. Antenna,
+        Transmitter and Receiver attachments draw nothing. All-round radars
+        and 180° cones have none. A targeted sensor's wedge needs its
+        target's position this tick; without it (no SUT telemetry yet) it
+        draws nothing."""
+        now_s, items = self._coverage_items()
+        wedges = []
+        for item in items:
+            observer, attachment, antenna, radius = item.observer, item.attachment, item.antenna, item.radius_km
+            is_radar = attachment.type is AttachmentType.RADAR
+            wedge = fov_wedge(attachment, observer, now_s, item.ref, antenna)
+            if wedge is not None:
+                wedges.append(CoverageWedge(observer.lat, observer.lon, wedge[0], wedge[1], radius, is_radar))
+            if is_radar and is_scanning(antenna):
+                coverage = scan_coverage(antenna, observer)
+                if coverage is not None:
+                    wedges.append(CoverageWedge(observer.lat, observer.lon, coverage[0], coverage[1], radius,
+                                                True, "faint"))
+                direction = beam_direction(antenna, observer, now_s, item.ref)
+                if direction is not None:
+                    wedges.append(CoverageWedge(observer.lat, observer.lon, direction[0], 0.0, radius,
+                                                True, "line"))
         return wedges
+
+    # --- 3D View host (fgcore/view3d/controller.py calls these) -------------
+
+    def view3d_scene(self, layers: dict) -> dict:
+        """The 3D View's scene message: the SUT with its aircraft's model,
+        every emitter with its model (an airborne emitter's is the
+        app-wide emitter model setting, every other kind's its Platform
+        Profile), the routes the 2D map previews, the map's active tile
+        folders, the toolbar toggles and the trail length."""
+        fg_root = self._settings_store.get_fg_root_path()
+        airborne_model = self._settings_store.get_emitter_model_path()
+        profile_paths: dict = {}
+        models = {}
+        for marker in self._emitter_markers:
+            if marker.id is None or marker.kind not in KIND_NAMES:
+                continue
+            if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+                path = airborne_model
+            else:
+                if marker.kind not in profile_paths:
+                    profile_paths[marker.kind] = self._platform_profile_store.get(marker.kind).model_path
+                path = profile_paths[marker.kind]
+            models[marker.id] = resolve_model(path, fg_root) if path else None
+        sut_points, emitter_points = self._map_panel.map_view.pattern_previews()
+        routes = []
+        if sut_points:
+            routes.append(("sut", route_points(sut_points, sut_route_alt_m(self._last_aircraft_altitude_ft or 0.0))))
+        for marker_id, points in emitter_points.items():
+            state = self._airborne_emitter_state.get(marker_id)
+            if state is not None and points:
+                altitude_ft = state.get("target_altitude_ft", state["altitude_ft"])
+                routes.append((str(marker_id), route_points(points, altitude_ft * 0.3048)))
+        basemap, labels = self._map_panel.map_view.active_tile_dirs()
+        return build_scene(SceneInputs(
+            markers=list(self._emitter_markers), models=models,
+            sut_name=self._settings_store.get_aircraft_id() or "SUT",
+            sut_model=sut_model(self._settings_store.get_aircraft_id(), fg_root,
+                                self._settings_store.get_custom_aircraft_dir()),
+            routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
+            trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M))
+
+    def view3d_state(self) -> dict:
+        """The 3D View's state message: the SUT's last telemetry pose,
+        each airborne emitter's live pose, every radar and sensor beam
+        (the same items as the 2D wedges) and the platform sensors'
+        access lines to the SUT. With no telemetry (never connected, or
+        disconnected) there is no SUT pose and no access line."""
+        sample = self._last_sut_sample
+        sut = None
+        if sample is not None:
+            sut = SutState(sample.latitude_deg, sample.longitude_deg, sample.altitude_ft * 0.3048,
+                           sample.heading_deg, sample.pitch_deg, sample.roll_deg)
+        airborne = {m.id: self._airborne_emitter_state[m.id] for m in self._emitter_markers
+                    if m.kind is MarkerKind.EMITTER_AIRBORNE and m.id in self._airborne_emitter_state}
+        now_s, items = self._coverage_items()
+        beams = []
+        for item in items:
+            owner = "sut" if item.owner_id is None else str(item.owner_id)
+            beams.extend(beam_shapes(owner, item.attachment, item.observer, now_s, item.ref, item.antenna,
+                                     item.radius_km * 1000.0))
+        access = access_entries(self._attachment_readouts, self._attachments_by_owner) if sut is not None else []
+        return build_state(StateInputs(time.monotonic(), sut, airborne, beams, access))
+
+    def view3d_select(self, marker_id: int) -> None:
+        """An object clicked in the 3D View: selected on the map and in the
+        Object Browser, like a map click."""
+        if self._marker_by_id(marker_id) is None:
+            return
+        self._map_panel.map_view.set_selected_marker(marker_id)
+        self._on_map_marker_selected(marker_id)
+
+    def view3d_edit(self, message: dict) -> None:
+        """An object moved or turned in the 3D View: checked by
+        validate_edit (EditRejected propagates to the controller) and
+        applied exactly like the Properties window's Apply."""
+        markers = {m.id: m for m in self._emitter_markers if m.id is not None}
+        marker_id, fields = validate_edit(message, markers)
+        self._apply_marker_fields(marker_id, fields)
+
+    def view3d_selected_id(self) -> str | None:
+        """The selected emitter's id for Look at selected, or None when
+        nothing (or a waypoint, the scenario or the SUT row) is selected."""
+        object_id = self._selected_object_id
+        if object_id is None or object_id < 1:
+            return None
+        marker = self._marker_by_id(object_id)
+        return str(object_id) if marker is not None and marker.kind in KIND_NAMES else None
 
     def _evaluate_attachment(self, attachment: Attachment, evaluate, fallback):
         """Returns evaluate() (one radar_detects, rwr_hears or
@@ -8706,6 +8845,9 @@ class MainWindow(QMainWindow):
         if self._welcome_window is not None:
             self._welcome_window.cancel_flightgear_readiness_wait()
             self._welcome_window.hide()
+        # Quits fc3d.exe (killed by PID after 3 s) and saves the 3D View's
+        # frame state, so no viewer outlives FlightCore.
+        self._view3d.shutdown()
         self._save_workspace_state()
         self._disconnect()
         self._logger.stop()
