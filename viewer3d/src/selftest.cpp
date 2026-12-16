@@ -22,6 +22,7 @@
 #include "earth.h"
 #include "messages.h"
 #include "objects.h"
+#include "overlays.h"
 
 namespace fc3d {
 
@@ -35,6 +36,8 @@ struct Report {
         lines.push_back(std::string(passed ? "OK    " : "FAIL  ") + name + "  " + detail);
         ok = ok && passed;
     }
+    // A line that only reports (the frame time), never failing the run.
+    void info(const std::string& name, const std::string& detail) { lines.push_back("INFO  " + name + "  " + detail); }
 };
 
 // Renders frames for up to seconds, so terrain and imagery tiles near the
@@ -125,17 +128,25 @@ std::string testSceneJson(const App& app) {
            R"("edit":true},"trail_seconds":300})";
 }
 
-// One state for the test scene: the SUT 6 km south-east of the facility at
-// 2,500 m heading north-east, the aircraft 4 km north of it at 3,000 m
-// heading west.
-std::string testStateJson(double t) {
-    char line[512];
+// One state for the test scene. The SUT is at sutLat, 77.72 at 2,500 m,
+// heading north; the aircraft is 4 km north of the facility at 3,000 m,
+// heading west. The facility's radar is a 60 x 20 degree sector toward
+// north-east, the aircraft's a 10 x 10 degree cone pointing west and 5
+// degrees down. The facility detects the SUT (Pd 0.9); the aircraft
+// doesn't (Pd 0.1).
+std::string testStateJson(double t, double sutLat) {
+    char line[1400];
     std::snprintf(line, sizeof line,
                   R"({"type":"state","t":%.3f,"moving":[)"
-                  R"({"id":"sut","lat":13.33,"lon":77.72,"alt_m":2500,"heading_deg":45,"pitch_deg":2,"roll_deg":10},)"
+                  R"({"id":"sut","lat":%.6f,"lon":77.72,"alt_m":2500,"heading_deg":0,"pitch_deg":2,"roll_deg":10},)"
                   R"({"id":"2","lat":13.406,"lon":77.6835,"alt_m":3000,"heading_deg":270,"pitch_deg":0,"roll_deg":0}],)"
-                  R"("beams":[],"access":[]})",
-                  t);
+                  R"("beams":[{"owner_id":"1","attachment_id":11,"shape":"sector","faint":false,"az_deg":45,)"
+                  R"("half_az_deg":30,"el_deg":10,"half_el_deg":10,"range_m":40000,"colour":[0.9,0.3,0.3]},)"
+                  R"({"owner_id":"2","attachment_id":21,"shape":"cone","faint":false,"az_deg":270,"half_az_deg":5,)"
+                  R"("el_deg":-5,"half_el_deg":5,"range_m":20000,"colour":[1.0,0.6,0.1]}],)"
+                  R"("access":[{"emitter_id":"1","attachment_id":11,"target_id":"sut","detected":true,"pd":0.9},)"
+                  R"({"emitter_id":"2","attachment_id":21,"target_id":"sut","detected":false,"pd":0.1}]})",
+                  t, sutLat);
     return line;
 }
 
@@ -152,13 +163,28 @@ bool applyJson(App& app, const std::string& line, Report& report, const std::str
     return true;
 }
 
-// Loads the test scene and two state samples 0.1 s apart, so the moving
-// objects have a smoothed pose.
+// Loads the test scene and its first state.
 void loadTestScene(App& app, Report& report) {
     if (!applyJson(app, testSceneJson(app), report, "scene")) return;
-    applyJson(app, testStateJson(0.0), report, "state");
-    Sleep(100);
-    applyJson(app, testStateJson(0.1), report, "state");
+    applyJson(app, testStateJson(0.0, 13.33), report, "state");
+}
+
+// Draws for seconds while the SUT flies north at about 550 m/s of
+// latitude (a state every 100 ms, as FlightCore sends them), so it moves,
+// its trail grows and the smoother has two samples.
+void flyTestScene(App& app, Report& report, double seconds) {
+    double start = nowSeconds(), nextState = start;
+    double sutLat = 13.33;
+    while (nowSeconds() - start < seconds) {
+        double now = nowSeconds();
+        if (now >= nextState) {
+            sutLat += 0.0005;
+            applyJson(app, testStateJson(now - start, sutLat), report, "state");
+            nextState += 0.1;
+        }
+        app.updateScene(nowSeconds());
+        app.viewer().frame();
+    }
 }
 
 // The objects check: three objects, the facility's model really loaded
@@ -215,6 +241,105 @@ void checkPick(App& app, Report& report) {
     report.add(empty.id.empty(), "pick_empty", "corner pixel (10, 10) -> '" + empty.id + "'");
 }
 
+// The overlays check: both beams and both access lines drawn, one ring per
+// object with a range (the facility's draped, the aircraft's level), and a
+// SUT trail of at least 20 points after flying.
+void checkOverlays(App& app, Report& report) {
+    Overlays& o = app.overlays();
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "beams %zu, access %zu, rings %zu, SUT trail %zu points", o.beamCount(),
+                  o.accessCount(), o.ringCount(), o.trailPoints("sut"));
+    report.add(o.beamCount() == 2 && o.accessCount() == 2 && o.ringCount() == 2 && o.trailPoints("sut") >= 20,
+               "overlays", detail);
+}
+
+// The performance scene (spec section 9): the SUT flying and n facilities
+// on an 8-wide grid 5.5 km apart around Nandi Hills. Each facility has
+// FlightCore's ground-radar model, a 40 km range shown as a dome, a
+// rotating 60 x 20 degree sector beam and an access line to the SUT.
+// Labels, trails and every other layer are on.
+std::string perfSceneJson(const App& app, int n) {
+    namespace fs = std::filesystem;
+    std::string root = fs::path(app.options().dataRoot).generic_string();
+    std::string radar = root + "/fgcore/platform_models/assets/static_emitter_ground_radar.ac";
+    std::string json = R"({"type":"scene","objects":[)"
+                       R"({"id":"sut","kind":"sut","name":"SUT","lat":null,"lon":null,"alt_m":null,)"
+                       R"("mast_height_m":0,"facing_deg":0,"range_m":null,"model":null,"editable":false})";
+    char object[640];
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(object, sizeof object,
+                      R"(,{"id":"%d","kind":"facility","name":"Radar %d","lat":%.4f,"lon":%.4f,"alt_m":null,)"
+                      R"("mast_height_m":10,"facing_deg":%d,"range_m":40000,"model":{"path":"%s","x_m":0,"y_m":0,)"
+                      R"("z_m":0,"heading_deg":0,"pitch_deg":0,"roll_deg":0},"editable":true})",
+                      100 + i, i + 1, 13.20 + (i / 8) * 0.05, 77.50 + (i % 8) * 0.05, (i * 37) % 360, radar.c_str());
+        json += object;
+    }
+    json += R"(],"routes":[],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
+            R"("layers":{"beams":true,"access":true,"rings":"dome","trails":true,"routes":true,"labels":true,)"
+            R"("edit":false},"trail_seconds":300})";
+    return json;
+}
+
+// One state for the performance scene at time t: the SUT at sutLat, every
+// facility's beam turned to its own angle, every access line alternating
+// detected / not detected.
+std::string perfStateJson(double t, int n, double sutLat) {
+    char head[256];
+    std::snprintf(head, sizeof head,
+                  R"({"type":"state","t":%.3f,"moving":[{"id":"sut","lat":%.6f,"lon":77.68,"alt_m":3000,)"
+                  R"("heading_deg":0,"pitch_deg":0,"roll_deg":0}],"beams":[)",
+                  t, sutLat);
+    std::string json = head;
+    char item[320];
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(item, sizeof item,
+                      R"(%s{"owner_id":"%d","attachment_id":%d,"shape":"sector","faint":false,"az_deg":%.1f,)"
+                      R"("half_az_deg":30,"el_deg":10,"half_el_deg":10,"range_m":40000,"colour":[0.9,0.3,0.3]})",
+                      i ? "," : "", 100 + i, 1000 + i, std::fmod(t * 36.0 + i * 10.0, 360.0));
+        json += item;
+    }
+    json += R"(],"access":[)";
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(item, sizeof item,
+                      R"(%s{"emitter_id":"%d","attachment_id":%d,"target_id":"sut","detected":%s,"pd":%.2f})",
+                      i ? "," : "", 100 + i, 1000 + i, i % 2 ? "false" : "true", i % 2 ? 0.2 : 0.8);
+        json += item;
+    }
+    return json + "]}";
+}
+
+// Loads the performance scene, warms it up for 10 s (tiles and models
+// load), then times 600 frames with a state every 6th frame (10 Hz at 60
+// fps). Returns the median frame time in ms.
+double timePerformanceScene(App& app, Report& report) {
+    const int n = app.options().selftestEmitters;
+    applyJson(app, perfSceneJson(app, n), report, "perf scene");
+    lookAt(app, 13.37, 77.67, 60000.0, -35.0);
+    double start = nowSeconds();
+    double sutLat = 13.10;
+    int frame = 0;
+    std::vector<double> frames;
+    while (true) {
+        double now = nowSeconds();
+        if (frame % 6 == 0) {
+            sutLat += 0.0003;
+            applyJson(app, perfStateJson(now - start, n, sutLat), report, "perf state");
+        }
+        app.updateScene(now);
+        app.viewer().frame();
+        ++frame;
+        if (now - start >= 10.0) frames.push_back((nowSeconds() - now) * 1000.0);
+        if (frames.size() >= 600) break;
+    }
+    std::sort(frames.begin(), frames.end());
+    double median = frames[frames.size() / 2];
+    char detail[128];
+    std::snprintf(detail, sizeof detail, "median %.2f ms over %zu frames, %d emitters, every layer on, 1920x1080",
+                  median, frames.size(), n);
+    report.info("performance", detail);
+    return median;
+}
+
 }  // namespace
 
 int runSelftest(App& app) {
@@ -245,31 +370,20 @@ int runSelftest(App& app) {
         report.add(frames > 0, "close", std::to_string(frames) + " frames rendered 1 km above the ground");
     }
 
-    // The test scene, seen from 3 km above the facility.
+    // The test scene, seen from 3 km above the facility while the SUT flies.
     loadTestScene(app, report);
     double nandiHeight = 0.0;
     if (!terrainHeight(app.mapNode(), 13.3702, 77.6835, nandiHeight)) {
         report.add(false, "scene_view", "no terrain height at Nandi Hills; cannot frame the scene");
     }
     lookAt(app, 13.3702, 77.6835, 3000.0, -60.0, nandiHeight);
-    double end = nowSeconds() + 5.0;
-    while (nowSeconds() < end) {
-        app.updateScene(nowSeconds());
-        app.viewer().frame();
-    }
+    flyTestScene(app, report, 5.0);
     checkObjects(app, report);
     checkPick(app, report);
+    checkOverlays(app, report);
 
-    // Frame time over 120 frames of the loaded scene, vsync off.
-    std::vector<double> frames;
-    for (int i = 0; i < 120; ++i) {
-        double t0 = nowSeconds();
-        app.updateScene(t0);
-        app.viewer().frame();
-        frames.push_back((nowSeconds() - t0) * 1000.0);
-    }
-    std::sort(frames.begin(), frames.end());
-    double median = frames[frames.size() / 2];
+    // Frame time with the performance scene (n emitters, every layer on).
+    double median = timePerformanceScene(app, report);
 
     osgDB::writeImageFile(*image, app.options().selftestPng);
     for (const auto& line : report.lines) {

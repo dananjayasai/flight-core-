@@ -23,6 +23,7 @@ namespace fc3d {
 
 class ObjectSet;
 class CameraControl;
+class Overlays;
 
 // Seconds on a steady clock (the viewer's own time base for smoothing).
 double nowSeconds();
@@ -88,6 +89,7 @@ public:
     const Layers& layers() const { return layers_; }
     ObjectSet& objects() { return *objects_; }
     CameraControl& cameraControl() { return *camera_; }
+    Overlays& overlays() { return *overlays_; }
     osgGA::GUIEventHandler* keyForwarder() { return keys_.get(); }
 
 private:
@@ -109,6 +111,7 @@ private:
     osg::ref_ptr<osgGA::GUIEventHandler> keys_;
     std::unique_ptr<ObjectSet> objects_;
     std::unique_ptr<CameraControl> camera_;
+    std::unique_ptr<Overlays> overlays_;
     std::function<void(const std::string&)> sender_;
     Layers layers_;
     bool visible_ = true;

@@ -44,6 +44,7 @@ add_executable(fc3d WIN32
     src/earth.cpp
     src/objects.cpp
     src/camera.cpp
+    src/overlays.cpp
     src/selftest.cpp
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})

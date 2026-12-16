@@ -24,6 +24,7 @@
 #include "earth.h"
 #include "link.h"
 #include "objects.h"
+#include "overlays.h"
 #include "smoothing.h"
 #include "window.h"
 
@@ -168,6 +169,7 @@ bool App::init(std::string& error) {
     manipulator_->setViewpoint(home);
 
     objects_ = std::make_unique<ObjectSet>(mapNode_.get());
+    overlays_ = std::make_unique<Overlays>(mapNode_.get(), *objects_);
     camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
     keys_ = new KeyForwarder(*this);
     viewer_.addEventHandler(keys_.get());
@@ -190,12 +192,14 @@ void App::showStandalone() {
 void App::apply(const Incoming& message, double now_s) {
     if (const auto* scene = std::get_if<SceneMsg>(&message)) {
         objects_->applyScene(*scene);
+        overlays_->applyScene(*scene);
         setImagery(mapNode_.get(), scene->basemap, scene->layers.labels ? scene->labels_dir : "");
         layers_ = scene->layers;
         objects_->setLabelsVisible(layers_.labels);
         objects_->setHandlesVisible(layers_.edit);
     } else if (const auto* state = std::get_if<StateMsg>(&message)) {
         objects_->applyState(*state, now_s);
+        overlays_->applyState(*state);
     } else if (const auto* camera = std::get_if<CameraMsg>(&message)) {
         camera_->apply(*camera, *objects_);
     } else if (const auto* visible = std::get_if<VisibleMsg>(&message)) {
@@ -211,6 +215,7 @@ void App::apply(const Incoming& message, double now_s) {
 
 void App::updateScene(double now_s) {
     objects_->update(now_s - kRenderDelay, viewer_.getCamera());
+    overlays_->update(now_s - kRenderDelay);
 }
 
 // The interactive loop; see app.h.
