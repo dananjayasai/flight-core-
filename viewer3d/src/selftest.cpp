@@ -11,6 +11,7 @@
 #include <osg/Image>
 #include <osgDB/WriteFile>
 #include <osgEarth/EarthManipulator>
+#include <osgEarth/Map>
 #include <osgEarth/Viewpoint>
 #include <spdlog/spdlog.h>
 
@@ -70,9 +71,24 @@ void checkTerrain(App& app, Report& report) {
     report.add(passed, "terrain", detail);
 }
 
-// The imagery check: the rendered frame must not be one flat colour. The
-// spread (standard deviation) of pixel brightness must exceed 10 of 255.
-void checkImage(const osg::Image* image, Report& report) {
+// The imagery check, in two parts. (1) The "fc3d-basemap" image layer must
+// exist in the map and its Status must not be an error, so a missing or
+// unreadable tile cache fails even when lit DTED relief alone would colour
+// the frame. (2) The rendered frame must not be one flat colour: the spread
+// (standard deviation) of pixel brightness must exceed 10 of 255.
+void checkImage(App& app, const osg::Image* image, Report& report) {
+    osgEarth::Layer* layer = app.mapNode()->getMap()->getLayerByName("fc3d-basemap");
+    std::string layerState;
+    bool layerOk = false;
+    if (!layer) {
+        layerState = "layer fc3d-basemap missing";
+    } else if (layer->getStatus().isError()) {
+        layerState = "layer fc3d-basemap error: " + layer->getStatus().message();
+    } else {
+        layerState = "layer fc3d-basemap open";
+        layerOk = true;
+    }
+
     const unsigned char* data = image->data();
     const size_t pixels = static_cast<size_t>(image->s()) * image->t();
     double sum = 0, sumSq = 0;
@@ -84,8 +100,8 @@ void checkImage(const osg::Image* image, Report& report) {
     double mean = sum / pixels;
     double spread = std::sqrt(std::max(0.0, sumSq / pixels - mean * mean));
     char detail[96];
-    std::snprintf(detail, sizeof detail, "brightness spread %.1f", spread);
-    report.add(spread > 10.0, "imagery", detail);
+    std::snprintf(detail, sizeof detail, ", brightness spread %.1f", spread);
+    report.add(layerOk && spread > 10.0, "imagery", layerState + detail);
 }
 
 }  // namespace
@@ -99,7 +115,7 @@ int runSelftest(App& app) {
     lookAt(app, 13.2, 77.65, 60000.0, -35.0);
     renderFor(app, 20.0);
     checkTerrain(app, report);
-    checkImage(image.get(), report);
+    checkImage(app, image.get(), report);
 
     // Frame time over 120 frames of the loaded scene, vsync off.
     std::vector<double> frames;

@@ -2,10 +2,12 @@
 #include "dted_index.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 
 #include <gdal.h>
 #include <gdal_utils.h>
+#include <spdlog/spdlog.h>
 
 namespace fs = std::filesystem;
 
@@ -30,14 +32,17 @@ std::vector<fs::path> findDtedFiles(const fs::path& root) {
     std::map<std::string, std::pair<int, fs::path>> best;
     for (const auto& lonDir : fs::directory_iterator(root, ec)) {
         if (!lonDir.is_directory()) continue;
-        for (const auto& entry : fs::directory_iterator(lonDir.path(), ec)) {
+        std::error_code subEc;
+        for (const auto& entry : fs::directory_iterator(lonDir.path(), subEc)) {
             int level = dtedLevel(entry.path());
             if (level < 0 || !entry.is_regular_file()) continue;
             std::string key = lonDir.path().filename().string() + "/" + entry.path().stem().string();
             auto it = best.find(key);
             if (it == best.end() || level > it->second.first) best[key] = {level, entry.path()};
         }
+        if (subEc) spdlog::warn("DTED folder '{}' not fully read: {}", lonDir.path().string(), subEc.message());
     }
+    if (ec) spdlog::warn("DTED root '{}' not fully read: {}", root.string(), ec.message());
     for (const auto& [key, value] : best) result.push_back(value.second);
     std::sort(result.begin(), result.end());
     return result;

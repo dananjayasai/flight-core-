@@ -16,8 +16,10 @@ src_plugins="/ucrt64/bin/$plugin_dir_name"
 mkdir -p "$bin/$plugin_dir_name" "$bin/share"
 
 # 1. Plugins: OSG readers fc3d uses, plus every osgEarth plugin.
+# osgdb_stbdxt is OSG's DXT/S3TC image processor: osgEarth compresses tile
+# textures through it, and without it every draw raised GL 'invalid enumerant'.
 # MSYS2 names every OSG plugin mingw_osgdb_<name>.dll; OSG finds it by that name.
-for name in osgdb_ac osgdb_jpeg osgdb_png osgdb_rgb osgdb_osg osgdb_freetype osgdb_glsl osgdb_earth; do
+for name in osgdb_ac osgdb_jpeg osgdb_png osgdb_rgb osgdb_osg osgdb_freetype osgdb_glsl osgdb_earth osgdb_stbdxt; do
     if [ -f "$src_plugins/mingw_$name.dll" ]; then cp "$src_plugins/mingw_$name.dll" "$bin/$plugin_dir_name/"; fi
 done
 cp "$src_plugins"/mingw_osgdb_osgearth_*.dll "$bin/$plugin_dir_name/" 2>/dev/null || true

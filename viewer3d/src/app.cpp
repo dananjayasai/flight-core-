@@ -87,6 +87,9 @@ bool App::init(std::string& error) {
     }
     viewer_.setThreadingModel(osgViewer::ViewerBase::SingleThreaded);
     viewer_.setKeyEventSetsDone(0);  // Esc must not quit (it leaves full screen)
+    // Note: GL "invalid enumerant" warnings after RenderBin::draw meant the
+    // osgdb_stbdxt plugin (texture compression) was missing from the bundle;
+    // bundle.sh now copies it, so none should appear.
     viewer_.setRealizeOperation(new osgEarth::GL3RealizeOperation());
 
     fs::path tempDir = fs::temp_directory_path() / "fc3d";
