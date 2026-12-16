@@ -67,6 +67,8 @@ class ViewerLink(QObject):
         self._start_timeout_ms = start_timeout_ms
         self._quit_grace_ms = quit_grace_ms
         self._env = dict(env or {})
+        # Message types already warned about for holding NaN/infinity (send()).
+        self._warned_non_finite: set[str] = set()
         self._server: QTcpServer | None = None
         self._process: QProcess | None = None
         self._socket: QTcpSocket | None = None
@@ -134,10 +136,20 @@ class ViewerLink(QObject):
 
     def send(self, message: dict) -> bool:
         """Writes one compact JSON line to the viewer. False (nothing sent)
-        before ready or after the connection is gone."""
+        before ready or after the connection is gone, or when the message
+        holds a NaN or infinity: those have no JSON form (the viewer would
+        reject the whole line), so it is refused here, logged once per
+        message type, and never raises."""
         if self._socket is None or not self._is_ready or self._socket.state() != QTcpSocket.ConnectedState:
             return False
-        line = json.dumps(message, separators=(",", ":")) + "\n"
+        try:
+            line = json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"
+        except ValueError:
+            kind = str(message.get("type"))
+            if kind not in self._warned_non_finite:
+                self._warned_non_finite.add(kind)
+                logger.warning("3D View: not sending a %r message holding NaN or infinity", kind)
+            return False
         self._socket.write(line.encode("utf-8"))
         return True
 

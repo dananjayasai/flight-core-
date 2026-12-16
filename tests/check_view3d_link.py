@@ -75,6 +75,8 @@ link, rec = start("ok", record)
 assert wait_until(lambda: rec.ready, 10), "no ready from the fake viewer"
 assert rec.ready == [12345] and link.is_ready and link.running and link.pid > 0
 assert link.send({"type": "visible", "value": True})
+# NaN has no JSON form: refused, not raised, and nothing is written.
+assert link.send({"type": "state", "t": float("nan")}) is False
 pid = link.pid
 link.stop()
 assert wait_until(lambda: not link.running, 5), "viewer still running after quit"

@@ -173,6 +173,20 @@ assert bandit_pose == {"id": "6", "lat": 13.3, "lon": 77.4, "alt_m": 3048.0, "he
                        "pitch_deg": 2.0, "roll_deg": 25.0}, bandit_pose
 assert state["beams"] == [cone]
 assert build_state(StateInputs(t=0.0, sut=None, airborne={}, beams=[], access=[]))["moving"] == []
+nan = float("nan")
+bad_beam = dict(cone, half_el_deg=nan)
+mixed = build_state(StateInputs(
+    t=1.0, sut=SutState(95.0, 77.0, 1500.0, 0.0, 0.0, 0.0),
+    airborne={6: {"lat": 13.3, "lon": 77.4, "altitude_ft": nan, "heading_deg": 90.0},
+              7: {"lat": nan, "lon": 77.4, "altitude_ft": 100.0, "heading_deg": 90.0},
+              8: {"lat": 13.3, "lon": 77.4, "altitude_ft": 100.0, "heading_deg": 90.0}},
+    beams=[bad_beam, cone],
+    access=[{"emitter_id": "5", "attachment_id": 11, "target_id": "sut", "detected": True, "pd": nan},
+            {"emitter_id": "5", "attachment_id": 11, "target_id": "sut", "detected": True, "pd": None}],
+))
+assert [p["id"] for p in mixed["moving"]] == ["8"], mixed["moving"]
+assert mixed["beams"] == [cone] and len(mixed["access"]) == 1
+json.dumps(mixed, allow_nan=False)  # strict JSON: no NaN token survives
 print("ok state message")
 
 # -- 5. Access entries ---------------------------------------------------------

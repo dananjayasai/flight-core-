@@ -95,6 +95,36 @@ def sut_route_alt_m(altitude_ft: float) -> float:
     return round(altitude_ft / SUT_ROUTE_ALT_STEP_FT) * SUT_ROUTE_ALT_STEP_FT * _FT_TO_M
 
 
+def _finite_numbers(entry: dict, keys: tuple[str, ...]) -> bool:
+    """True when every entry[key] is a real finite number (None, bools and
+    NaN/infinity fail). The viewer rejects a whole state message over one
+    bad value, so build_state uses this to drop just the offending entry."""
+    for key in keys:
+        value = entry.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return False
+    return True
+
+
+_POSE_KEYS = ("lat", "lon", "alt_m", "heading_deg", "pitch_deg", "roll_deg")
+_BEAM_KEYS = ("az_deg", "half_az_deg", "el_deg", "half_el_deg", "range_m")
+
+
+def _valid_pose(pose: dict) -> bool:
+    """A moving pose with finite numbers and a lat/lon on the Earth."""
+    return _finite_numbers(pose, _POSE_KEYS) and -90.0 <= pose["lat"] <= 90.0 and -180.0 <= pose["lon"] <= 180.0
+
+
+def _valid_beam(beam: dict) -> bool:
+    """A beam whose angles and range are finite numbers."""
+    return _finite_numbers(beam, _BEAM_KEYS)
+
+
+def _valid_access(entry: dict) -> bool:
+    """An access entry whose pd is None or a finite number."""
+    return entry.get("pd") is None or _finite_numbers(entry, ("pd",))
+
+
 def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float) -> dict:
     """One emitter as a scene object. Aircraft get no position (it comes
     in state messages); ground and sea objects their marker position and
@@ -142,7 +172,11 @@ def build_state(inputs: StateInputs) -> dict:
         moving.append({"id": str(marker_id), "lat": st["lat"], "lon": st["lon"],
                        "alt_m": st["altitude_ft"] * _FT_TO_M, "heading_deg": st["heading_deg"],
                        "pitch_deg": st.get("pitch_deg", 0.0), "roll_deg": st.get("bank_deg", 0.0)})
-    return {"type": "state", "t": inputs.t, "moving": moving, "beams": inputs.beams, "access": inputs.access}
+    # Entries the viewer would reject (NaN, infinity, off-Earth positions)
+    # are dropped one by one so the rest of the frame still goes out.
+    return {"type": "state", "t": inputs.t, "moving": [p for p in moving if _valid_pose(p)],
+            "beams": [b for b in inputs.beams if _valid_beam(b)],
+            "access": [a for a in inputs.access if _valid_access(a)]}
 
 
 def access_entries(readouts: dict[int, AttachmentReadout],
