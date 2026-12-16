@@ -24,6 +24,7 @@ Your other Python work can use FlightCore's Python: `<FlightCore>\python\python.
 Silent install (for scripts): run it from **PowerShell**, not Git Bash (Git Bash rewrites `/SWITCHES` into file paths):
 `& ".\FlightCore-Setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\FlightCore" /COMPONENTS=core,flightgear | Out-Null`
 (the pipe to Out-Null makes PowerShell wait for the setup to finish). Use `/COMPONENTS=core` for "FlightCore only". The uninstaller takes the same switches.
+The same applies to the C++ DevKit and Build Tools setups and to all three uninstallers (unins000.exe): run any of them with switches from PowerShell, never Git Bash.
 
 ## Installing the C++ DevKit
 1. Run CppDevKit-Setup.exe; keep the folder C:\msys64 (any folder without spaces works).
@@ -52,7 +53,7 @@ The first MSYS2 start creates the package keyring from the bundled msys2-keyring
 - **`import vlc` fails in your own script:** sign out and back in once after installing (Windows passes the new PYTHON_VLC_LIB_PATH / PYTHON_VLC_MODULE_PATH variables only to programs started afterwards), or run the script with FlightCore's Python.
 - **FlightGear paths are empty in FlightCore:** the FlightGear component was not installed; install it (run the setup again, choose it) or set the paths in the launcher to an existing FlightGear.
 - **pacman in the C++ DevKit says the keyring is missing:** run `pacman-key --init && pacman-key --populate msys2` in the UCRT64 shell. Installing new packages needs their .pkg.tar.zst files (no internet): copy them in and use `pacman -U <files>`.
-- **Microsoft Build Tools setup fails:** it needs admin rights and about 10 GB free on C:.
+- **Microsoft Build Tools setup fails:** it needs admin rights and about 10 GB (estimate) free on C:.
 
 ## Uninstalling
 Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes everything it installed and anything installed into MSYS2 later, but keeps the home folder (your own files); delete it yourself if you want it gone.

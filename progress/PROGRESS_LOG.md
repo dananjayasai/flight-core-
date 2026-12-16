@@ -17,10 +17,21 @@ Branch `feature/offline-installers-e0` (spec `docs/superpowers/specs/2026-12-15-
 - **CppDevKit-MSVC-Setup** (2.4 MB exe + 2.9 GB .bin, needs admin, optional): VS 2022 Build Tools plus ready-built vcpkg libraries. Optional `installer/local_paths.json` keys `vs_layout_dir` and `vcpkg_dir` (short, space-free folders: Microsoft's bootstrapper rejects layout paths of 80+ chars, vcpkg's OpenCV build fails under spaces).
 - `INSTALL.md` (new, also shipped inside the setups and linked from the Start Menu), README pointer, HOW_TO_USE note on the bundled FlightGear and offline-scenery default.
 
-**Rulings** (full text in the spec and plan): everything offline at runtime; vendor every library; exact version pins; hash-pinned sources; per-user install with no admin except MSVC; the FlightCore uninstall keeps `flightgear_logs.sqlite3` and saved scenarios; the DevKit uninstall keeps the MSYS2 home folder; the MSVC setup is optional and licence-noted; no downloads proposed to end users.
+**Rulings** (the plan's 1-11):
+1. FlightGear is copied, not installed: its folder ships its own Microsoft runtime, so the FlightCore setup needs no admin rights.
+2. The build logic is Python (`installer/build.py`, `sources.py`), unit-testable; `build_installers.ps1` is a ten-line wrapper.
+3. Offline scenery is on by default (`get_offline_scenery_enabled()` is True unless the user saved "off"); a saved choice still wins.
+4. MSYS2 packages are installed at stage time into the shipped `msys64` folder, not with `pacman -U` at install time; the keyring is removed so each install creates its own.
+5. MSVC is a third setup, `CppDevKit-MSVC-Setup.exe` (admin), built only with `--with-msvc`, not a component of the admin-free DevKit setup.
+6. vcpkg ships as its prebuilt export only (headers, libraries, DLLs, `vcpkg.cmake`), not the vcpkg tool: offline it cannot install anything.
+7. Microsoft's layout is checked with Microsoft's own `--verify`, not our SHA-256 list.
+8. Uninstall never deletes user data (database, saved scenarios) and has no prompt; it removes everything the setup installed plus the pip libraries.
+9. VLC comes from the RWTH Aachen VideoLAN mirror (download.videolan.org's TLS stalls from this PC); SHA-256 `fcf30850...6323` pinned.
+10. Large local folders (DTED, FlightGear program, FlightGear data, TerraSync; paths in `installer/local_paths.json`) are read in place by Inno Setup, not copied into the stage folder.
+11. Versions pinned (2026-12-15): Python 3.14.11, PySide6 6.11.1, numpy 2.5.2, openpyxl 3.1.5, opencv-python 5.1.0.95, python-vlc 3.0.21203, VLC 3.0.24, Inno Setup 7.1.1, MSYS2 base 20261120, Git for Windows 2.56.1.2, vcpkg 2026.10.16, VS 2022 Build Tools (`aka.ms/vs/17`).
 
 **Results (final rebuild, `python installer/build.py --with-msvc`, ~2 h, nothing downloaded):** BUILD_OK, all three setups rebuilt.
-- FlightCore install (PowerShell, silent, `/COMPONENTS=core,flightgear`) exit 0 in 1275 s; `INSTALL.md` present and the "FlightCore install guide" shortcut target exists (earlier it was missing and the shortcut dangled); install.log ends "Install Python libraries: OK"; self-check SELFCHECK_OK, `check_property_pages.py` PROPERTY_PAGES_OK, `check_installer_settings.py` INSTALLER_SETTINGS_OK; uninstall exit 0 (100 s), python gone, database kept, registry values removed.
+- FlightCore install (PowerShell, silent, `/COMPONENTS=core,flightgear`) exit 0 in 1275 s; `INSTALL.md` present and the "FlightCore install guide" shortcut target exists (earlier it was missing and the shortcut dangled); install.log ends "Install Python libraries: OK"; self-check SELFCHECK_OK, `check_property_pages.py` PROPERTY_PAGES_OK, `check_installer_settings.py` INSTALLER_SETTINGS_OK; uninstall exit 0 (92 s), python gone, database kept, registry values removed.
 - DevKit install exit 0 in 374 s; `INSTALL.md` present, "Install guide" shortcut target exists; install.log ends "First MSYS2 start: OK" with 0 keyserver lines; `devkit_check.cmd` ends DEVKIT_OK; uninstall exit 0, ucrt64 gone, home kept.
 - The MSVC setup was built and its check script passed (MSVC_DEVKIT_OK) on the build PC's own Build Tools, but the MSVC setup itself was not installed here.
 
