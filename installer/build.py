@@ -47,7 +47,21 @@ CPP_PACKAGES = INSTALLER_DIR / "cpp-packages.txt"
 DEVKIT_DIR = INSTALLER_DIR / "devkit"
 # Every name in cpp-packages.txt is a UCRT64 package: this prefix is added.
 MSYS2_PREFIX = "mingw-w64-ucrt-x86_64-"
-VS_LAYOUT_DIR = CACHE_DIR / "vs-layout"
+
+
+def _vs_layout_dir() -> Path:
+    """Where Microsoft's offline layout lives: installer/cache/vs-layout, or
+    the optional "vs_layout_dir" in local_paths.json. Microsoft's bootstrapper
+    refuses a layout path of 80 characters or more (exit code 5007), which a
+    deep checkout or worktree can exceed, so a short folder can be named."""
+    if LOCAL_PATHS_JSON.is_file():
+        override = json.loads(LOCAL_PATHS_JSON.read_text(encoding="utf-8")).get("vs_layout_dir")
+        if override:
+            return Path(override)
+    return CACHE_DIR / "vs-layout"
+
+
+VS_LAYOUT_DIR = _vs_layout_dir()
 VCPKG_DIR = CACHE_DIR / "vcpkg"
 VCPKG_EXPORT_DIR = CACHE_DIR / "vcpkg-export"
 VCPKG_PORTS = INSTALLER_DIR / "vcpkg-ports.txt"
@@ -258,6 +272,9 @@ def gather_msvc(data: dict) -> None:
     export needs MSVC installed on this PC: if it is not, the build stops
     and says how to install it from the layout (Windows asks for admin
     rights, so a person starts that step)."""
+    if len(str(VS_LAYOUT_DIR)) >= 80:
+        raise SourceError(f"the layout path {VS_LAYOUT_DIR} is {len(str(VS_LAYOUT_DIR))} characters; Microsoft's bootstrapper needs "
+                          'fewer than 80. Set "vs_layout_dir" in installer/local_paths.json to a short folder such as D:/fc-vs-layout')
     bootstrapper = DOWNLOADS_DIR / sources.entry(data, "vs_buildtools")["file"]
     print("[gather] Microsoft C++ Build Tools offline layout")
     run([bootstrapper, "--layout", VS_LAYOUT_DIR, "--add", VS_WORKLOAD, "--includeRecommended",

@@ -40,7 +40,7 @@
       "component": "msvc",
       "url": "https://aka.ms/vs/17/release/vs_BuildTools.exe",
       "file": "vs_BuildTools.exe",
-      "sha256": ""
+      "sha256": "83fd908a87523ed6430a7ab69473ff075ee55f04b69d7c6ee0cee1b9a30aa2f0"
     }
   ],
   "wheels": {
