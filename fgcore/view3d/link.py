@@ -76,6 +76,7 @@ class ViewerLink(QObject):
         self._is_ready = False
         self._stopping = False
         self._failed = False
+        self._refused = False  # a connection without the right ready line was refused
         self._start_timer = QTimer(self)
         self._start_timer.setSingleShot(True)
         self._start_timer.timeout.connect(self._on_start_timeout)
@@ -105,6 +106,7 @@ class ViewerLink(QObject):
         if self._process is not None:
             raise RuntimeError("ViewerLink.start: the viewer is already running")
         self._is_ready = self._stopping = self._failed = False
+        self._refused = False
         self._buffer = bytearray()
         self._server = QTcpServer(self)
         if not self._server.listen(QHostAddress(QHostAddress.LocalHost), 0):
@@ -147,6 +149,12 @@ class ViewerLink(QObject):
             return
         self._stopping = True
         self._start_timer.stop()
+        if not self._is_ready:
+            # No link yet, so there is nothing to send quit on: kill the
+            # process at once. _on_finished stays silent because _stopping is set.
+            self._kill()
+            self._close_network()
+            return
         if self.send({"type": "quit"}):
             self._socket.flush()
         self._kill_timer.start(self._quit_grace_ms)
@@ -158,11 +166,13 @@ class ViewerLink(QObject):
         if not self.running:
             self._close_network()
             return
+        was_ready = self._is_ready
         self.stop()
         if self._socket is not None:
             self._socket.waitForBytesWritten(500)
         process = self._process
-        if not process.waitForFinished(self._quit_grace_ms):
+        # Killed before ready: it dies at once, so only a short wait is needed.
+        if not process.waitForFinished(self._quit_grace_ms if was_ready else 2000):
             logger.warning("3D View: viewer (pid %d) ignored quit; killing it", self.pid)
             process.kill()
             process.waitForFinished(2000)
@@ -188,6 +198,11 @@ class ViewerLink(QObject):
         buffer = self._pending.get(sock)
         if buffer is None or self._is_ready:
             return
+        if self._stopping:
+            # A stop was requested: never accept a viewer that is being killed.
+            self._pending.pop(sock, None)
+            sock.abort()
+            return
         buffer += bytes(sock.readAll())
         if b"\n" not in buffer:
             if len(buffer) > _MAX_LINE_BYTES:
@@ -203,6 +218,7 @@ class ViewerLink(QObject):
         if not (isinstance(first, dict) and first.get("type") == "ready" and first.get("token") == self._token
                 and isinstance(hwnd, int) and not isinstance(hwnd, bool)):
             logger.warning("3D View: refused a connection without the right ready line")
+            self._refused = True
             self._pending.pop(sock, None)
             sock.abort()
             return
@@ -263,7 +279,10 @@ class ViewerLink(QObject):
         """The start timer fired: if no valid ready line has arrived yet,
         report the failure and kill the process."""
         if not self._is_ready:
-            self._fail(f"the viewer did not answer within {self._start_timeout_ms / 1000:g} s")
+            reason = f"the viewer did not answer within {self._start_timeout_ms / 1000:g} s"
+            if self._refused:
+                reason += " (a connection with a wrong token was refused)"
+            self._fail(reason)
 
     def _fail(self, reason: str) -> None:
         """Reports a failed start once, kills the process and closes the

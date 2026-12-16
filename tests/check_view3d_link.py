@@ -11,6 +11,7 @@ Qt runs offscreen with no window. Prints VIEW3D_LINK_OK when every check
 passes and stops at the first failing assert otherwise."""
 
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -96,7 +97,9 @@ print("ok start time-out")
 link, rec = start("badtoken", start_timeout_ms=1500)
 assert wait_until(lambda: rec.failed, 5)
 assert rec.ready == [] and not link.is_ready
-assert wait_until(lambda: not link.running, 5)
+assert "token" in rec.failed[0] or "refused" in rec.failed[0], rec.failed
+assert wait_until(lambda: not link.running, 5), "viewer with the wrong token was not killed"
+assert rec.stopped == []
 print("ok wrong token refused")
 
 # 4. Crash after ready: stopped(False).
@@ -136,6 +139,76 @@ assert wait_until(lambda: rec.ready, 10)
 t0 = time.monotonic()
 link.stop_blocking()
 assert not link.running and time.monotonic() - t0 < 4.0
+assert rec.stopped == [] and rec.failed == []
 print("ok stop_blocking")
+
+
+
+def socket_closed(sock: socket.socket) -> bool:
+    """True once the peer closed the connection (recv returns b'' or resets)."""
+    sock.setblocking(False)
+    try:
+        return sock.recv(1) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+# 9. Impostor sockets. While the viewer is still starting, a connection with
+#    a wrong token is refused (closed, no ready). After ready, a second
+#    connection is closed at once and the link stays ready and running.
+link, rec = start("silent", start_timeout_ms=5000)
+impostor = socket.create_connection(("127.0.0.1", link._server.serverPort()), timeout=5)
+impostor.sendall(b'{"type":"ready","token":"nope","hwnd":7,"version":"1"}\n')
+assert wait_until(lambda: socket_closed(impostor), 5), "impostor was not closed"
+assert rec.ready == [] and not link.is_ready
+impostor.close()
+link.stop()
+assert wait_until(lambda: not link.running, 5)
+link, rec = start("ok")
+assert wait_until(lambda: rec.ready, 10)
+second = socket.socket()
+second.settimeout(2)
+try:
+    second.connect(("127.0.0.1", link._server.serverPort() if link._server else 1))
+    refused_at_connect = False
+except OSError:
+    refused_at_connect = True  # the server is already closed: also a refusal
+if not refused_at_connect:
+    assert wait_until(lambda: socket_closed(second), 5), "second connection stayed open"
+second.close()
+assert link.is_ready and link.running and rec.ready == [12345] and rec.failed == [] and rec.stopped == []
+link.stop()
+assert wait_until(lambda: not link.running, 5)
+print("ok impostor sockets refused")
+
+# 10. A program that does not exist: failed once, nothing else.
+link = ViewerLink([os.path.join(tmp, "no_such_viewer.exe")])
+rec = Recorder(link)
+link.start([])
+assert wait_until(lambda: rec.failed, 5)
+assert wait_until(lambda: False, 0.5) is False  # let any stray second signal arrive
+assert len(rec.failed) == 1 and rec.failed[0] and rec.ready == [] and rec.stopped == []
+assert not link.running
+print("ok bad executable path")
+
+# 11. stop() before ready: silent and fast, and a late viewer is never accepted.
+link, rec = start("silent")
+link.stop()
+assert wait_until(lambda: not link.running, 1.5), "stop before ready did not end the process"
+wait_until(lambda: False, 0.3)
+assert rec.ready == [] and rec.failed == [] and rec.stopped == []
+link, rec = start("ok")
+link.stop()  # the viewer would connect during the stop: must not become ready
+assert wait_until(lambda: not link.running, 1.5)
+wait_until(lambda: False, 0.5)
+assert rec.ready == [] and rec.failed == [] and rec.stopped == [] and not link.is_ready
+link, rec = start("silent")
+t0 = time.monotonic()
+link.stop_blocking()
+assert not link.running and time.monotonic() - t0 < 2.5
+assert rec.failed == [] and rec.stopped == []
+print("ok stop before ready")
 
 print("VIEW3D_LINK_OK")
