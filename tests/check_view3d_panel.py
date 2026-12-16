@@ -210,8 +210,14 @@ assert wait_until(lambda: {"type": "visible", "value": False} in recorded(record
 states = types(record).count("state")
 wait_until(lambda: False, 0.5)
 assert types(record).count("state") == states, "states kept coming while minimised"
+# No scene is built while minimised (the host is not even asked), and one is
+# sent as soon as the view shows again, even though its text is unchanged.
+scenes_built, scenes_sent = host.scenes, types(record).count("scene")
+wait_until(lambda: False, 1.2)
+assert host.scenes == scenes_built, "a scene was built while minimised"
 control._window.showNormal()
 assert wait_until(lambda: control._visible is True, 3)
+assert wait_until(lambda: types(record).count("scene") > scenes_sent, 3), "no scene after showing again"
 print("ok full screen, dock/pop out, minimise")
 
 # 7. Closing sends quit, ends the viewer and saves the frame state.
@@ -272,6 +278,58 @@ control6.shutdown()
 controller_module.VIEWER_EXE = real_exe
 print("ok viewer not built")
 
+# 12b. (a) Close then reopen the SAME controller within the quit grace period:
+#      the old viewer is still ending, so a fresh one must start after it, and
+#      the frame must not be blank meanwhile.
+record7 = tmp / "reopen_grace.txt"
+control7, embedded7 = make_controller("ok", record7)
+control7.open()
+assert wait_until(lambda: len(embedded7) == 1, 10)
+first_pid = control7.link.pid
+control7.close()
+assert control7.panel.message_text() and control7.panel._stack.currentIndex() == 0, "close left a blank panel"
+control7.open()
+assert control7.panel._stack.currentIndex() == 0 and control7.panel.message_text()
+assert wait_until(lambda: len(embedded7) == 2, 10), "no fresh viewer after reopen during the quit grace"
+assert control7.link.pid not in (0, first_pid) and control7.link.is_ready
+control7.shutdown()
+print("ok reopen during quit grace")
+
+# (c) An edit message is followed by a forced scene resend (the scene text is
+#     unchanged, so only the force can send it).
+record8 = tmp / "edit_resend.txt"
+control8, _e = make_controller("ok", record8)
+control8.open()
+assert wait_until(lambda: "visible" in types(record8), 10)
+wait_until(lambda: False, 0.3)
+before = types(record8).count("scene")
+control8._on_message({"type": "edit", "id": "5", "lat": 13.0, "lon": 77.0})
+assert wait_until(lambda: types(record8).count("scene") > before, 0.4), "edit did not force a scene resend"
+assert host.edits[-1]["id"] == "5"
+control8.shutdown()
+print("ok edit resends the scene")
+
+# (d) F11 while the viewer is standalone does nothing (its own window
+#     handles it); Esc likewise.
+control9, _e = make_controller("ok", tmp / "standalone_key.txt", embed_ok=False)
+control9.open()
+assert wait_until(lambda: control9._standalone, 10)
+control9._on_message({"type": "key", "key": "F11"})
+assert not control9._popped_out and control9._window is None, "F11 acted in standalone mode"
+control9.shutdown()
+print("ok standalone ignores F11")
+
+# (f) Bad saved settings fall back to defaults instead of raising.
+settings.set_view3d_state({"popped_out": True, "layers": "oops", "geometry": 12345,
+                           "camera": {"lat": "x", "lon": 1, "alt_m": 1, "heading_deg": 1, "pitch_deg": 1,
+                                      "range_m": 1}})
+control10 = View3DController(host, settings, command=[sys.executable, FAKE], log_path=tmp / "fc3d.log")
+assert control10.panel.layers() == DEFAULT_LAYERS and control10._geometry is None and control10._camera is None
+control10._ensure_window()
+control10.shutdown()
+settings.set_view3d_state({})
+print("ok bad saved settings")
+
 # 13. MainWindow: the View menu action, the host methods and shutdown.
 #     A temporary database, so nothing touches the real one.
 import fgcore.gui.main_window as mw  # noqa: E402
@@ -296,6 +354,23 @@ try:
     raise AssertionError("an unknown id must be refused")
 except EditRejected:
     pass
+# (b) A lat/lon move reaches the store and an open Properties window, which
+#     keeps its unapplied edit to another field and does not undo the move.
+main._on_object_properties_requested(marker.id)
+window = main._properties_windows.window(("marker", marker.id))
+assert window is not None
+form = window.bindings()[0]._form
+form.name_edit.setText("Renamed, not applied")
+main.view3d_edit({"type": "edit", "id": str(marker.id), "lat": 13.5, "lon": 77.9})
+stored = main._marker_by_id(marker.id)
+assert abs(stored.lat - 13.5) < 1e-9 and abs(stored.lon - 77.9) < 1e-9
+assert abs(form.lat_spin.value() - 13.5) < 1e-6 and abs(form.lon_spin.value() - 77.9) < 1e-6
+assert form.heading_spin is None or abs(form.heading_spin.value() - 90.0) < 1e-6
+assert form.name_edit.text() == "Renamed, not applied"
+window.apply()
+stored = main._marker_by_id(marker.id)
+assert abs(stored.lat - 13.5) < 1e-9 and stored.name == "Renamed, not applied", "Apply undid the 3D edit"
+window.reject()
 main.view3d_select(marker.id)
 assert main._selected_object_id == marker.id and main.view3d_selected_id() == str(marker.id)
 now_s, items = main._coverage_items()

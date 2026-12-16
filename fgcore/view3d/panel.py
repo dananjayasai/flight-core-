@@ -245,6 +245,8 @@ class View3DPanel(QWidget):
         self._rings.blockSignals(False)
 
     def _emit_layers(self, *_args) -> None:
+        """A toggle or the Rings choice changed: clears the status note and
+        emits layers_changed with every toggle's current value."""
         self.set_status("")
         self.layers_changed.emit(self.layers())
 
@@ -270,6 +272,7 @@ class View3DPanel(QWidget):
         self._status.setText(text)
 
     def status_text(self) -> str:
+        """The toolbar status note's current text."""
         return self._status.text()
 
     def set_popped_out(self, popped_out: bool) -> None:

@@ -213,4 +213,24 @@ assert not link.running and time.monotonic() - t0 < 2.5
 assert rec.failed == [] and rec.stopped == []
 print("ok stop before ready")
 
+# 12. exited() fires once after a requested stop (which emits neither failed
+#     nor stopped), and start() called from that slot gives a fresh viewer.
+link, rec = start("ok")
+assert wait_until(lambda: rec.ready, 5)
+exits = []
+
+
+def on_exited() -> None:
+    exits.append(1)
+    if len(exits) == 1:
+        link.start(["--log", "unused.log"])
+
+
+link.exited.connect(on_exited)
+link.stop()
+assert wait_until(lambda: len(rec.ready) == 2, 8), (rec.ready, exits)
+assert exits == [1] and rec.failed == [] and rec.stopped == []
+link.stop_blocking()
+print("ok exited signal and restart from it")
+
 print("VIEW3D_LINK_OK")

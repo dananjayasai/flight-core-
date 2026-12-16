@@ -23,6 +23,7 @@ toggles, last camera) is saved in the settings store whenever the 3D
 View closes or FlightCore quits, and restored by open()."""
 
 import logging
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, Signal
@@ -96,15 +97,25 @@ class View3DController(QObject):
         self._data_root = Path(data_root)
         self._dted_dir = Path(dted_dir) if dted_dir else self._data_root / "terrain_data" / "dted"
 
+        # The saved state comes from the settings database, so every part is
+        # type-checked: a wrong type falls back to its default (and is
+        # logged) instead of raising out of MainWindow.__init__ or open().
         saved = settings_store.get_view3d_state()
         self._popped_out = bool(saved.get("popped_out", False))
         self._full_screen = bool(saved.get("full_screen", False))
-        self._geometry = saved.get("geometry")
-        camera = saved.get("camera")
-        self._camera = camera if isinstance(camera, dict) and all(k in camera for k in _CAMERA_KEYS) else None
+        geometry = saved.get("geometry")
+        if geometry is not None and not isinstance(geometry, str):
+            logger.warning("3D View: ignoring saved window geometry %r (not text)", geometry)
+            geometry = None
+        self._geometry = geometry
+        self._camera = self._valid_camera(saved.get("camera"))
+        layers = saved.get("layers")
+        if layers is not None and not isinstance(layers, dict):
+            logger.warning("3D View: ignoring saved toggles %r (not a dict)", layers)
+            layers = None
 
         self.panel = View3DPanel()
-        self.panel.set_layers(saved.get("layers") or {})
+        self.panel.set_layers(layers or {})
         self.panel.set_popped_out(self._popped_out)
         self.panel.layers_changed.connect(lambda _layers: self._send_scene(force=True))
         self.panel.camera_requested.connect(self._send_camera)
@@ -121,12 +132,18 @@ class View3DController(QObject):
         self._standalone = False
         self._visible: bool | None = None
         self._last_scene: str | None = None
+        # close() asked the viewer to quit and it has not ended yet; open()
+        # during that time sets _restart_pending so the exited signal starts
+        # a fresh viewer instead of leaving a dead frame.
+        self._stop_pending = False
+        self._restart_pending = False
 
         self.link = ViewerLink(command or [str(VIEWER_EXE)], env=env, parent=self)
         self.link.ready.connect(self._on_ready)
         self.link.message.connect(self._on_message)
         self.link.failed.connect(self._on_failed)
         self.link.stopped.connect(self._on_stopped)
+        self.link.exited.connect(self._on_exited)
 
         self._state_timer = QTimer(self)
         self._state_timer.setInterval(STATE_INTERVAL_MS)
@@ -150,6 +167,11 @@ class View3DController(QObject):
         self._show_frame()
         if not self.link.running:
             self._start()
+        elif self._stop_pending:
+            # A close() is still waiting for the old viewer to end (up to
+            # the quit grace period): start the new one when it has.
+            self._restart_pending = True
+            self.panel.show_message(STARTING_TEXT)
 
     def close(self) -> None:
         """Closes the 3D View: saves the frame state, hides the frame and
@@ -161,7 +183,12 @@ class View3DController(QObject):
         self._save_state()
         self._open = False
         self._stop_feed()
+        self._restart_pending = False
+        self._stop_pending = self.link.running
         self.panel.release()
+        # Leave the message page showing (release() only drops the embed
+        # page), so a reopen before the viewer is up never shows a blank.
+        self.panel.show_message(STARTING_TEXT)
         self.link.stop()
         for frame in (self._dock, self._window):
             if frame is not None:
@@ -176,6 +203,7 @@ class View3DController(QObject):
             self._save_state()
         self._open = False
         self._closing = True
+        self._restart_pending = False
         self._stop_feed()
         self.panel.release()
         self.link.stop_blocking()
@@ -197,6 +225,9 @@ class View3DController(QObject):
     # --- frames -----------------------------------------------------------
 
     def _ensure_dock(self) -> _View3DDock:
+        """The docked frame, created on first use: a non-floatable dock
+        added to the main window's right dock area (not one of its managed
+        _docks, so Layout presets never touch it) and hidden until shown."""
         if self._dock is None:
             self._dock = _View3DDock(self._host)
             self._host.addDockWidget(Qt.RightDockWidgetArea, self._dock)
@@ -205,6 +236,9 @@ class View3DController(QObject):
         return self._dock
 
     def _ensure_window(self) -> _View3DWindow:
+        """The popped-out frame, created on first use: a top-level window
+        with the main window's icon, at the saved geometry or the default
+        size."""
         if self._window is None:
             self._window = _View3DWindow()
             self._window.setWindowIcon(self._host.windowIcon())
@@ -319,6 +353,10 @@ class View3DController(QObject):
             self._go_standalone("its window did not move into FlightCore's")
 
     def _go_standalone(self, reason: str) -> None:
+        """Embedding failed: drops the embed page, shows the "open in its
+        own window" message, tells the viewer to show its own window
+        (standalone) and marks the view always visible, since the frame
+        can no longer tell whether the viewer is on screen."""
         logger.warning("3D View: embedding failed (%s); the viewer opens its own window", reason)
         self.panel.release()
         self.panel.show_message(STANDALONE_TEXT)
@@ -327,6 +365,8 @@ class View3DController(QObject):
         self._update_visible(force=True)
 
     def _on_failed(self, reason: str) -> None:
+        """The viewer never became ready: stops the feed and shows the
+        reason, the log path and a Restart button on the message page."""
         self._stop_feed()
         self.panel.release()
         self.panel.show_message(f"3D View did not start: {reason} (see {self._log_path})", restart=True)
@@ -344,7 +384,30 @@ class View3DController(QObject):
         self.panel.show_message(f"3D View stopped (see {self._log_path})", restart=True)
         logger.warning("3D View stopped unexpectedly")
 
+    def _on_exited(self) -> None:
+        """The viewer process has ended (any reason). If View > 3D View was
+        chosen while a close was still waiting for it, starts the new one."""
+        self._stop_pending = False
+        if self._restart_pending:
+            self._restart_pending = False
+            if self._open:
+                self._start()
+
+    @staticmethod
+    def _valid_camera(camera) -> dict | None:
+        """The six camera numbers of a saved state or a camera_pose message
+        as floats, or None when it is not a dict, lacks one or holds a
+        non-number or a NaN/infinity."""
+        if not isinstance(camera, dict):
+            return None
+        try:
+            values = {key: float(camera[key]) for key in _CAMERA_KEYS}
+        except (KeyError, TypeError, ValueError):
+            return None
+        return values if all(math.isfinite(v) for v in values.values()) else None
+
     def _stop_feed(self) -> None:
+        """Stops the 100 ms state and 500 ms scene timers."""
         self._state_timer.stop()
         self._scene_timer.stop()
 
@@ -357,9 +420,12 @@ class View3DController(QObject):
             self.link.send(self._host.view3d_state())
 
     def _tick_scene(self) -> None:
-        """Every 500 ms: the scene if it changed, and the visibility."""
-        self._send_scene()
+        """Every 500 ms: the visibility, then the scene if it changed. While
+        the frame is not visible (minimised or hidden) the scene is not even
+        built; _update_visible forces one when it becomes visible again."""
         self._update_visible()
+        if self._visible:
+            self._send_scene()
 
     def _send_scene(self, force: bool = False) -> None:
         """Builds the scene from the host and sends it when its text
@@ -372,6 +438,9 @@ class View3DController(QObject):
             self._last_scene = text
 
     def _frame_visible(self) -> bool:
+        """True when the viewer is on screen: always in standalone mode;
+        otherwise the frame is shown and not minimised (when docked, the
+        main window must not be minimised either)."""
         if self._standalone:
             return True
         if self._popped_out:
@@ -382,14 +451,24 @@ class View3DController(QObject):
         """Sends visible true/false when it changed (or always, with force)."""
         visible = self._frame_visible()
         if force or visible != self._visible:
+            became_visible = visible and not self._visible
             self._visible = visible
             self.link.send({"type": "visible", "value": visible})
+            if became_visible and not force:
+                # The scene may have changed while it was not being sent.
+                self._send_scene(force=True)
 
     def _send_camera(self, camera: dict) -> None:
+        """Sends a camera message (mode follow_sut, look_at or pose) and
+        clears the toolbar's status note. Silently dropped by the link
+        before ready."""
         self.panel.set_status("")
         self.link.send({"type": "camera", **camera})
 
     def _look_at_selected(self) -> None:
+        """Look at selected: asks the host for the selected emitter's id
+        and sends a look_at camera, or tells the user in the toolbar to
+        select an object first."""
         object_id = self._host.view3d_selected_id()
         if object_id is None:
             self.panel.set_status("Select an object on the map or in the Object Browser first")
@@ -399,6 +478,11 @@ class View3DController(QObject):
     # --- messages from the viewer ----------------------------------------
 
     def _on_message(self, message: dict) -> None:
+        """Acts on one viewer message by its type: selected (select that
+        marker in FlightCore), edit (apply it through the host, show a note
+        if refused, then resend the scene either way), key (F11/Esc, ignored
+        while the viewer has its own window), camera_pose (remember it for
+        the saved state); anything else is logged."""
         kind = message.get("type")
         if kind == "selected":
             object_id = message.get("id")
@@ -416,14 +500,19 @@ class View3DController(QObject):
             # now has it (a refused drag snaps back).
             self._send_scene(force=True)
         elif kind == "key":
+            # In standalone mode the viewer's own window handles F11 and Esc;
+            # acting here would full-screen FlightCore's placeholder frame.
+            if self._standalone:
+                return
             if message.get("key") == "F11":
                 self._toggle_full_screen()
             elif message.get("key") == "Esc":
                 self._leave_full_screen()
         elif kind == "camera_pose":
-            try:
-                self._camera = {key: float(message[key]) for key in _CAMERA_KEYS}
-            except (KeyError, TypeError, ValueError):
+            camera = self._valid_camera(message)
+            if camera is None:
                 logger.warning("3D View: bad camera_pose %r", message)
+            else:
+                self._camera = camera
         else:
             logger.warning("3D View: unknown message %r", message)

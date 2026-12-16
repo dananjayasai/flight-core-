@@ -56,6 +56,15 @@ class EmitterBinding(EditBinding):
         """The marker as last applied (its name feeds the window title)."""
         return self._marker
 
+    def update_position(self, marker: MapMarker) -> None:
+        """The marker was moved or turned elsewhere (the 3D View): shows its
+        new latitude/longitude/facing in the form and in the last-applied
+        copy, keeping every other field, any unapplied edits to them and the
+        dirty flag as they are. Without this the next Apply would write the
+        form's old position back over the 3D edit."""
+        self._form.set_position(marker.lat, marker.lon, marker.facing_deg)
+        self._marker = replace(self._marker, lat=marker.lat, lon=marker.lon, facing_deg=marker.facing_deg)
+
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()
 

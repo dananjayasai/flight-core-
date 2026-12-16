@@ -254,6 +254,11 @@ class PropertiesWindow(QDialog):
         if needed > self.width():
             self.resize(needed, self.height())
 
+    def bindings(self) -> list[EditBinding]:
+        """The distinct bindings behind this window's pages, so the host can
+        push a change made elsewhere (a 3D edit) into them."""
+        return list(self._bindings)
+
     def page_paths(self) -> list[tuple[str, ...]]:
         return [page.path for page in self._pages]
 

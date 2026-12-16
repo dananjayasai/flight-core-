@@ -239,6 +239,20 @@ class EmitterForm(QObject):
         finally:
             self._loading = False
 
+    def set_position(self, lat: float, lon: float, facing_deg: float | None) -> None:
+        """Shows a new latitude, longitude and heading without touching any
+        other field or reporting a user change (the same _loading guard
+        set_from_marker uses). Fields the form does not have are skipped."""
+        self._loading = True
+        try:
+            if self.lat_spin is not None:
+                self.lat_spin.setValue(lat)
+                self.lon_spin.setValue(lon)
+            if self.heading_spin is not None:
+                self.heading_spin.setValue(facing_deg or 0.0)
+        finally:
+            self._loading = False
+
     def marker_fields(self) -> dict:
         """The Basic page's values as MarkerStore.update_fields keyword
         arguments: name, range ring, mast height, description,

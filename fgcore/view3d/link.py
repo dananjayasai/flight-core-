@@ -49,13 +49,17 @@ class ViewerLink(QObject):
     Signals: ready(hwnd) once the viewer's valid ready line arrives;
     message(dict) for each later JSON line; failed(reason) when it never
     became ready; stopped(closed_by_user) for an unrequested exit after
-    ready. Methods start/send/stop/stop_blocking drive it; running,
+    ready; exited() once the process has ended for ANY reason (after
+    failed/stopped, and also after an exit that stop() asked for), so a
+    caller that wants a new viewer right after stop() knows when start()
+    is allowed again. Methods start/send/stop/stop_blocking drive it; running,
     is_ready and pid report its state."""
 
     ready = Signal(int)
     message = Signal(dict)
     failed = Signal(str)
     stopped = Signal(bool)
+    exited = Signal()
 
     def __init__(self, command: list[str], start_timeout_ms: int = START_TIMEOUT_MS,
                  quit_grace_ms: int = QUIT_GRACE_MS, env: dict[str, str] | None = None, parent=None):
@@ -335,13 +339,15 @@ class ViewerLink(QObject):
         self._process = None
         self._is_ready = False
         logger.info("3D View: viewer exited with code %d", exit_code)
-        if asked or already_failed:
-            return
-        if not was_ready:
-            self._failed = True
-            self.failed.emit(f"the viewer exited before it was ready (exit code {exit_code})")
-            return
-        self.stopped.emit(exit_status == QProcess.NormalExit and exit_code == 0)
+        if not (asked or already_failed):
+            if not was_ready:
+                self._failed = True
+                self.failed.emit(f"the viewer exited before it was ready (exit code {exit_code})")
+            else:
+                self.stopped.emit(exit_status == QProcess.NormalExit and exit_code == 0)
+        # Last, after the process reference is cleared and failed/stopped
+        # have been handled, so a slot may call start() from here.
+        self.exited.emit()
 
     def _close_network(self) -> None:
         """Closes the server, the accepted connection and any held one."""

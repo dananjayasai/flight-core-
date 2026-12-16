@@ -1562,6 +1562,11 @@ class MainWindow(QMainWindow):
         )
         self._flightgear_launcher_panel.airport_changed.connect(self._settings_store.set_default_airport)
         self._flightgear_launcher_panel.aircraft_changed.connect(self._settings_store.set_aircraft_id)
+        # The 3D View caches these settings (see _view3d_settings).
+        for changed in (self._flightgear_launcher_panel.fg_root_path_changed,
+                        self._flightgear_launcher_panel.aircraft_changed,
+                        self._flightgear_launcher_panel.custom_aircraft_dir_changed):
+            changed.connect(self._invalidate_view3d_settings)
         self._sut_signature_form.sut_rcs_preset_changed.connect(self._settings_store.set_sut_rcs_preset_id)
         self._sut_signature_form.sut_eoir_signature_changed.connect(self._settings_store.set_sut_eoir_signature_preset_id)
         self._flightgear_launcher_panel.custom_aircraft_dir_changed.connect(self._settings_store.set_custom_aircraft_dir)
@@ -1696,6 +1701,7 @@ class MainWindow(QMainWindow):
 
         # The 3D View (fgcore/view3d): built now, started from
         # View ▸ 3D View. Its log sits next to the database.
+        self._view3d_settings_cache: tuple[str, str, str, str] | None = None
         self._view3d = View3DController(self, self._settings_store,
                                         log_path=self._db_path.parent / "fc3d.log",
                                         dted_dir=DEFAULT_DTED_FOLDER)
@@ -1793,7 +1799,7 @@ class MainWindow(QMainWindow):
         self._view3d_action = view.addAction("3D View")
         self._view3d_action.setToolTip("Open the 3D View: terrain, map imagery, the SUT, every emitter and "
                                        "their coverage, docked or in its own window")
-        self._view3d_action.triggered.connect(lambda: self._view3d.open())
+        self._view3d_action.triggered.connect(self._open_view3d)
         layout_menu = view.addMenu("Layout")
         layout_group = QActionGroup(self)
         self._layout_actions: dict[str, QAction] = {}
@@ -3847,14 +3853,35 @@ class MainWindow(QMainWindow):
 
     # --- 3D View host (fgcore/view3d/controller.py calls these) -------------
 
+    def _open_view3d(self) -> None:
+        """View > 3D View: re-reads the settings the scene uses, then opens."""
+        self._invalidate_view3d_settings()
+        self._view3d.open()
+
+    def _view3d_settings(self) -> tuple[str, str, str, str]:
+        """FG_ROOT, the airborne emitter model, the SUT's aircraft id and the
+        custom aircraft folder, read from the settings store once and kept:
+        each read opens a database connection, which cost about 12 ms per
+        scene when done every 500 ms. The copy is dropped (and re-read on the
+        next scene) when View > 3D View is chosen and whenever the FlightGear
+        panel or the emitter model setting changes one of these."""
+        if self._view3d_settings_cache is None:
+            store = self._settings_store
+            self._view3d_settings_cache = (store.get_fg_root_path(), store.get_emitter_model_path(),
+                                           store.get_aircraft_id(), store.get_custom_aircraft_dir())
+        return self._view3d_settings_cache
+
+    def _invalidate_view3d_settings(self, *_args) -> None:
+        """Forgets the cached 3D View settings (any signal argument is ignored)."""
+        self._view3d_settings_cache = None
+
     def view3d_scene(self, layers: dict) -> dict:
         """The 3D View's scene message: the SUT with its aircraft's model,
         every emitter with its model (an airborne emitter's is the
         app-wide emitter model setting, every other kind's its Platform
         Profile), the routes the 2D map previews, the map's active tile
         folders, the toolbar toggles and the trail length."""
-        fg_root = self._settings_store.get_fg_root_path()
-        airborne_model = self._settings_store.get_emitter_model_path()
+        fg_root, airborne_model, aircraft_id, custom_dir = self._view3d_settings()
         profile_paths: dict = {}
         models = {}
         for marker in self._emitter_markers:
@@ -3879,9 +3906,8 @@ class MainWindow(QMainWindow):
         basemap, labels = self._map_panel.map_view.active_tile_dirs()
         return build_scene(SceneInputs(
             markers=list(self._emitter_markers), models=models,
-            sut_name=self._settings_store.get_aircraft_id() or "SUT",
-            sut_model=sut_model(self._settings_store.get_aircraft_id(), fg_root,
-                                self._settings_store.get_custom_aircraft_dir()),
+            sut_name=aircraft_id or "SUT",
+            sut_model=sut_model(aircraft_id, fg_root, custom_dir),
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M))
 
@@ -3922,6 +3948,17 @@ class MainWindow(QMainWindow):
         markers = {m.id: m for m in self._emitter_markers if m.id is not None}
         marker_id, fields = validate_edit(message, markers)
         self._apply_marker_fields(marker_id, fields)
+        # An open Properties window holds the old position in its form and
+        # would write it back on its next Apply. Its form is updated in
+        # place (position and facing only) rather than reloaded from the
+        # store, so unapplied edits to other fields survive (like Rename's
+        # guard, but without losing the user's work).
+        window = self._properties_windows.window(("marker", marker_id))
+        updated = self._marker_by_id(marker_id)
+        if window is not None and updated is not None:
+            for binding in window.bindings():
+                if hasattr(binding, "update_position"):
+                    binding.update_position(updated)
 
     def view3d_selected_id(self) -> str | None:
         """The selected emitter's id for Look at selected, or None when
@@ -7516,6 +7553,7 @@ class MainWindow(QMainWindow):
 
     def _on_emitter_model_path_changed(self, path: str) -> None:
         self._settings_store.set_emitter_model_path(path)
+        self._invalidate_view3d_settings()
 
     def _on_emitter_chase_view_enabled_changed(self, enabled: bool) -> None:
         self._settings_store.set_emitter_chase_view_enabled(enabled)
