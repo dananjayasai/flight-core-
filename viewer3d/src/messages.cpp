@@ -1,0 +1,287 @@
+// See messages.h. Parsing uses nlohmann::json; every field read goes
+// through the small helpers below, which throw FieldError naming the full
+// path (e.g. "scene.objects[2].kind"), so parseLine reports exactly which
+// field was wrong.
+#include "messages.h"
+
+#include <cmath>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+namespace fc3d {
+
+using nlohmann::json;
+
+namespace {
+
+// Thrown by the helpers; parseLine turns it into the error text.
+struct FieldError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// The JSON value at j[key]; throws "<where>.<key>: missing" if absent.
+const json& field(const json& j, const char* key, const std::string& where) {
+    auto it = j.find(key);
+    if (it == j.end()) throw FieldError(where + "." + key + ": missing");
+    return *it;
+}
+
+// A finite number at j[key].
+double num(const json& j, const char* key, const std::string& where) {
+    const json& v = field(j, key, where);
+    if (!v.is_number()) throw FieldError(where + "." + key + ": not a number");
+    double d = v.get<double>();
+    if (!std::isfinite(d)) throw FieldError(where + "." + key + ": not finite");
+    return d;
+}
+
+// A number or null at j[key] (a missing key counts as null).
+std::optional<double> optNum(const json& j, const char* key, const std::string& where) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return std::nullopt;
+    return num(j, key, where);
+}
+
+// A string at j[key].
+std::string str(const json& j, const char* key, const std::string& where) {
+    const json& v = field(j, key, where);
+    if (!v.is_string()) throw FieldError(where + "." + key + ": not a string");
+    return v.get<std::string>();
+}
+
+// A string or null at j[key]; null and missing give "".
+std::string optStr(const json& j, const char* key, const std::string& where) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return "";
+    return str(j, key, where);
+}
+
+// A boolean at j[key].
+bool boolean(const json& j, const char* key, const std::string& where) {
+    const json& v = field(j, key, where);
+    if (!v.is_boolean()) throw FieldError(where + "." + key + ": not true/false");
+    return v.get<bool>();
+}
+
+// The array at j[key].
+const json& array(const json& j, const char* key, const std::string& where) {
+    const json& v = field(j, key, where);
+    if (!v.is_array()) throw FieldError(where + "." + key + ": not a list");
+    return v;
+}
+
+// Checks a latitude/longitude pair is on the Earth.
+void checkLatLon(double lat, double lon, const std::string& where) {
+    if (lat < -90.0 || lat > 90.0) throw FieldError(where + ".lat: out of range");
+    if (lon < -180.0 || lon > 180.0) throw FieldError(where + ".lon: out of range");
+}
+
+// The "scene" message: objects, routes, imagery folders, layers, trail length.
+SceneMsg parseScene(const json& j) {
+    SceneMsg scene;
+    const json& objects = array(j, "objects", "scene");
+    for (size_t i = 0; i < objects.size(); ++i) {
+        std::string where = "scene.objects[" + std::to_string(i) + "]";
+        const json& o = objects[i];
+        SceneObject obj;
+        obj.id = str(o, "id", where);
+        obj.kind = str(o, "kind", where);
+        if (obj.kind != "sut" && obj.kind != "facility" && obj.kind != "aircraft" && obj.kind != "marine" &&
+            obj.kind != "ship") {
+            throw FieldError(where + ".kind: unknown '" + obj.kind + "'");
+        }
+        obj.name = str(o, "name", where);
+        obj.lat = optNum(o, "lat", where);
+        obj.lon = optNum(o, "lon", where);
+        obj.alt_m = optNum(o, "alt_m", where);
+        bool moving = obj.kind == "sut" || obj.kind == "aircraft";
+        if (!moving) {
+            if (!obj.lat || !obj.lon) throw FieldError(where + ".lat: missing for a ground object");
+            checkLatLon(*obj.lat, *obj.lon, where);
+        }
+        obj.mast_height_m = num(o, "mast_height_m", where);
+        obj.facing_deg = num(o, "facing_deg", where);
+        obj.range_m = optNum(o, "range_m", where);
+        const json& model = field(o, "model", where);
+        if (!model.is_null()) {
+            std::string mw = where + ".model";
+            ModelRef ref;
+            ref.path = str(model, "path", mw);
+            ref.x_m = num(model, "x_m", mw);
+            ref.y_m = num(model, "y_m", mw);
+            ref.z_m = num(model, "z_m", mw);
+            ref.heading_deg = num(model, "heading_deg", mw);
+            ref.pitch_deg = num(model, "pitch_deg", mw);
+            ref.roll_deg = num(model, "roll_deg", mw);
+            obj.model = ref;
+        }
+        obj.editable = boolean(o, "editable", where);
+        scene.objects.push_back(std::move(obj));
+    }
+    const json& routes = array(j, "routes", "scene");
+    for (size_t i = 0; i < routes.size(); ++i) {
+        std::string where = "scene.routes[" + std::to_string(i) + "]";
+        Route route;
+        route.owner_id = str(routes[i], "owner_id", where);
+        const json& points = array(routes[i], "points", where);
+        for (size_t k = 0; k < points.size(); ++k) {
+            std::string pw = where + ".points[" + std::to_string(k) + "]";
+            RoutePoint p{num(points[k], "lat", pw), num(points[k], "lon", pw), num(points[k], "alt_m", pw)};
+            checkLatLon(p.lat, p.lon, pw);
+            route.points.push_back(p);
+        }
+        scene.routes.push_back(std::move(route));
+    }
+    scene.basemap = optStr(j, "basemap", "scene");
+    scene.labels_dir = optStr(j, "labels_dir", "scene");
+    const json& layers = field(j, "layers", "scene");
+    scene.layers.beams = boolean(layers, "beams", "scene.layers");
+    scene.layers.access = boolean(layers, "access", "scene.layers");
+    scene.layers.rings = str(layers, "rings", "scene.layers");
+    if (scene.layers.rings != "off" && scene.layers.rings != "ring" && scene.layers.rings != "dome") {
+        throw FieldError("scene.layers.rings: unknown '" + scene.layers.rings + "'");
+    }
+    scene.layers.trails = boolean(layers, "trails", "scene.layers");
+    scene.layers.routes = boolean(layers, "routes", "scene.layers");
+    scene.layers.labels = boolean(layers, "labels", "scene.layers");
+    scene.layers.edit = boolean(layers, "edit", "scene.layers");
+    scene.trail_seconds = num(j, "trail_seconds", "scene");
+    return scene;
+}
+
+// The "state" message: moving poses, beam volumes, access results.
+StateMsg parseState(const json& j) {
+    StateMsg state;
+    state.t = num(j, "t", "state");
+    const json& moving = array(j, "moving", "state");
+    for (size_t i = 0; i < moving.size(); ++i) {
+        std::string where = "state.moving[" + std::to_string(i) + "]";
+        const json& m = moving[i];
+        MovingPose p;
+        p.id = str(m, "id", where);
+        p.lat = num(m, "lat", where);
+        p.lon = num(m, "lon", where);
+        checkLatLon(p.lat, p.lon, where);
+        p.alt_m = num(m, "alt_m", where);
+        p.heading_deg = num(m, "heading_deg", where);
+        p.pitch_deg = num(m, "pitch_deg", where);
+        p.roll_deg = num(m, "roll_deg", where);
+        state.moving.push_back(p);
+    }
+    const json& beams = array(j, "beams", "state");
+    for (size_t i = 0; i < beams.size(); ++i) {
+        std::string where = "state.beams[" + std::to_string(i) + "]";
+        const json& b = beams[i];
+        Beam beam;
+        beam.owner_id = str(b, "owner_id", where);
+        beam.attachment_id = static_cast<int>(num(b, "attachment_id", where));
+        beam.shape = str(b, "shape", where);
+        if (beam.shape != "cone" && beam.shape != "sector") throw FieldError(where + ".shape: unknown '" + beam.shape + "'");
+        beam.faint = boolean(b, "faint", where);
+        beam.az_deg = num(b, "az_deg", where);
+        beam.half_az_deg = num(b, "half_az_deg", where);
+        beam.el_deg = num(b, "el_deg", where);
+        beam.half_el_deg = num(b, "half_el_deg", where);
+        beam.range_m = num(b, "range_m", where);
+        const json& colour = array(b, "colour", where);
+        if (colour.size() != 3) throw FieldError(where + ".colour: needs 3 numbers");
+        for (int c = 0; c < 3; ++c) {
+            if (!colour[c].is_number()) throw FieldError(where + ".colour: not a number");
+            beam.colour[c] = colour[c].get<float>();
+        }
+        state.beams.push_back(beam);
+    }
+    const json& access = array(j, "access", "state");
+    for (size_t i = 0; i < access.size(); ++i) {
+        std::string where = "state.access[" + std::to_string(i) + "]";
+        const json& a = access[i];
+        Access entry;
+        entry.emitter_id = str(a, "emitter_id", where);
+        if (auto id = optNum(a, "attachment_id", where)) entry.attachment_id = static_cast<int>(*id);
+        entry.target_id = str(a, "target_id", where);
+        entry.detected = boolean(a, "detected", where);
+        entry.pd = optNum(a, "pd", where);
+        state.access.push_back(entry);
+    }
+    return state;
+}
+
+// The "camera" message; which fields are needed depends on the mode.
+CameraMsg parseCamera(const json& j) {
+    CameraMsg camera;
+    camera.mode = str(j, "mode", "camera");
+    if (camera.mode == "look_at") {
+        camera.id = str(j, "id", "camera");
+    } else if (camera.mode == "pose") {
+        camera.lat = num(j, "lat", "camera");
+        camera.lon = num(j, "lon", "camera");
+        checkLatLon(camera.lat, camera.lon, "camera");
+        camera.alt_m = num(j, "alt_m", "camera");
+        camera.heading_deg = num(j, "heading_deg", "camera");
+        camera.pitch_deg = num(j, "pitch_deg", "camera");
+        camera.range_m = num(j, "range_m", "camera");
+    } else if (camera.mode != "follow_sut") {
+        throw FieldError("camera.mode: unknown '" + camera.mode + "'");
+    }
+    return camera;
+}
+
+}  // namespace
+
+std::optional<Incoming> parseLine(const std::string& line, std::string& error) {
+    json j;
+    try {
+        j = json::parse(line);
+    } catch (const json::parse_error& e) {
+        error = std::string("bad JSON: ") + e.what();
+        return std::nullopt;
+    }
+    try {
+        if (!j.is_object()) throw FieldError("message: not an object");
+        std::string type = str(j, "type", "message");
+        if (type == "scene") return Incoming{parseScene(j)};
+        if (type == "state") return Incoming{parseState(j)};
+        if (type == "camera") return Incoming{parseCamera(j)};
+        if (type == "visible") return Incoming{VisibleMsg{boolean(j, "value", "visible")}};
+        if (type == "standalone") return Incoming{StandaloneMsg{}};
+        if (type == "quit") return Incoming{QuitMsg{}};
+        throw FieldError("unknown type '" + type + "'");
+    } catch (const FieldError& e) {
+        error = e.what();
+    } catch (const json::exception& e) {
+        error = std::string("bad value: ") + e.what();
+    }
+    return std::nullopt;
+}
+
+bool sameModel(const std::optional<ModelRef>& a, const std::optional<ModelRef>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a) return true;
+    return a->path == b->path && a->x_m == b->x_m && a->y_m == b->y_m && a->z_m == b->z_m &&
+           a->heading_deg == b->heading_deg && a->pitch_deg == b->pitch_deg && a->roll_deg == b->roll_deg;
+}
+
+std::string makeReady(const std::string& token, std::uint64_t hwnd, const std::string& version) {
+    return json{{"type", "ready"}, {"token", token}, {"hwnd", hwnd}, {"version", version}}.dump();
+}
+
+std::string makeSelected(const std::string& id) { return json{{"type", "selected"}, {"id", id}}.dump(); }
+
+std::string makeEditPosition(const std::string& id, double lat, double lon) {
+    return json{{"type", "edit"}, {"id", id}, {"lat", lat}, {"lon", lon}}.dump();
+}
+
+std::string makeEditFacing(const std::string& id, double facing_deg) {
+    return json{{"type", "edit"}, {"id", id}, {"facing_deg", facing_deg}}.dump();
+}
+
+std::string makeKey(const std::string& key) { return json{{"type", "key"}, {"key", key}}.dump(); }
+
+std::string makeCameraPose(double lat, double lon, double alt_m, double heading_deg, double pitch_deg, double range_m) {
+    return json{{"type", "camera_pose"}, {"lat", lat}, {"lon", lon}, {"alt_m", alt_m},
+                {"heading_deg", heading_deg}, {"pitch_deg", pitch_deg}, {"range_m", range_m}}
+        .dump();
+}
+
+}  // namespace fc3d

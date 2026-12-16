@@ -1,0 +1,112 @@
+// The FlightCore <-> viewer protocol: one JSON object per line over
+// 127.0.0.1. parseLine turns a received line into one typed message (or
+// refuses it with a reason naming the field); the make* functions build
+// the lines the viewer sends. Field names are documented in the E1 plan,
+// Task 2, and mirrored by fgcore/view3d/scene_feed.py.
+#pragma once
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace fc3d {
+
+// A model file plus the offsets from its FlightGear XML wrapper (metres
+// and degrees, in the model's own frame).
+struct ModelRef {
+    std::string path;
+    double x_m = 0, y_m = 0, z_m = 0, heading_deg = 0, pitch_deg = 0, roll_deg = 0;
+};
+
+// One SUT or emitter in a scene. Moving kinds (sut, aircraft) have no
+// position here; their positions come in state messages.
+struct SceneObject {
+    std::string id, kind, name;
+    std::optional<double> lat, lon, alt_m;
+    double mast_height_m = 0, facing_deg = 0;
+    std::optional<double> range_m;
+    std::optional<ModelRef> model;
+    bool editable = false;
+};
+
+struct RoutePoint { double lat = 0, lon = 0, alt_m = 0; };
+struct Route { std::string owner_id; std::vector<RoutePoint> points; };
+
+// The toolbar's layer toggles. rings is "off", "ring" or "dome".
+struct Layers {
+    bool beams = true, access = true;
+    std::string rings = "off";
+    bool trails = true, routes = true, labels = true, edit = false;
+};
+
+struct SceneMsg {
+    std::vector<SceneObject> objects;
+    std::vector<Route> routes;
+    std::string basemap, labels_dir;  // empty when null
+    Layers layers;
+    double trail_seconds = 300;
+};
+
+struct MovingPose {
+    std::string id;
+    double lat = 0, lon = 0, alt_m = 0, heading_deg = 0, pitch_deg = 0, roll_deg = 0;
+};
+
+// One radar/sensor volume this tick: a "cone" (elliptical, centred on
+// az/el) or a "sector" (az +-half_az by el +-half_el, the volume a sector
+// or scan covers). faint marks coverage drawn lighter.
+struct Beam {
+    std::string owner_id;
+    int attachment_id = 0;
+    std::string shape;
+    bool faint = false;
+    double az_deg = 0, half_az_deg = 0, el_deg = 0, half_el_deg = 0, range_m = 0;
+    std::array<float, 3> colour{1.0f, 1.0f, 1.0f};
+};
+
+struct Access {
+    std::string emitter_id;
+    std::optional<int> attachment_id;
+    std::string target_id;
+    bool detected = false;
+    std::optional<double> pd;
+};
+
+struct StateMsg {
+    double t = 0;
+    std::vector<MovingPose> moving;
+    std::vector<Beam> beams;
+    std::vector<Access> access;
+};
+
+// mode is "follow_sut", "look_at" (uses id) or "pose" (uses the numbers).
+struct CameraMsg {
+    std::string mode, id;
+    double lat = 0, lon = 0, alt_m = 0, heading_deg = 0, pitch_deg = -45, range_m = 10000;
+};
+
+struct VisibleMsg { bool value = true; };
+struct StandaloneMsg {};
+struct QuitMsg {};
+
+using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg>;
+
+// Parses one received line. Returns the message, or nothing with error set
+// ("bad JSON: ...", "unknown type 'x'", "scene.objects[2].kind: missing",
+// "state.moving[0].lat: out of range"). Nothing half-parsed is returned.
+std::optional<Incoming> parseLine(const std::string& line, std::string& error);
+
+// True when both are empty, or both name the same path with the same offsets.
+bool sameModel(const std::optional<ModelRef>& a, const std::optional<ModelRef>& b);
+
+// Outgoing lines, without the trailing newline (Link::send adds it).
+std::string makeReady(const std::string& token, std::uint64_t hwnd, const std::string& version);
+std::string makeSelected(const std::string& id);
+std::string makeEditPosition(const std::string& id, double lat, double lon);
+std::string makeEditFacing(const std::string& id, double facing_deg);
+std::string makeKey(const std::string& key);
+std::string makeCameraPose(double lat, double lon, double alt_m, double heading_deg, double pitch_deg, double range_m);
+
+}  // namespace fc3d

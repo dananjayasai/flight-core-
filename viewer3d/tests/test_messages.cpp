@@ -1,0 +1,124 @@
+// Unit tests for messages: every incoming type parses into its struct, bad
+// or partial lines are refused with a reason naming the field, and the
+// outgoing builders write the protocol's field names.
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include "messages.h"
+
+using Catch::Matchers::ContainsSubstring;
+
+TEST_CASE("scene parses objects, routes and layers") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        R"({"type":"scene","objects":[)"
+        R"({"id":"7","kind":"facility","name":"Radar 1","lat":13.1,"lon":77.6,"alt_m":null,)"
+        R"("mast_height_m":12,"facing_deg":45,"range_m":40000,)"
+        R"("model":{"path":"C:/m/r.ac","x_m":1,"y_m":0,"z_m":0,"heading_deg":0,"pitch_deg":0,"roll_deg":0},"editable":true},)"
+        R"({"id":"sut","kind":"sut","name":"SUT","lat":null,"lon":null,"alt_m":null,)"
+        R"("mast_height_m":0,"facing_deg":0,"range_m":null,"model":null,"editable":false}],)"
+        R"("routes":[{"owner_id":"sut","points":[{"lat":13,"lon":77,"alt_m":900}]}],)"
+        R"("basemap":"D:/tiles","labels_dir":null,)"
+        R"("layers":{"beams":true,"access":false,"rings":"dome","trails":true,"routes":true,"labels":false,"edit":true},)"
+        R"("trail_seconds":120})",
+        error);
+    REQUIRE(msg.has_value());
+    const auto& scene = std::get<fc3d::SceneMsg>(*msg);
+    REQUIRE(scene.objects.size() == 2);
+    CHECK(scene.objects[0].id == "7");
+    CHECK(scene.objects[0].lat.value() == 13.1);
+    CHECK(scene.objects[0].model->path == "C:/m/r.ac");
+    CHECK(scene.objects[0].model->x_m == 1.0);
+    CHECK(scene.objects[0].editable);
+    CHECK_FALSE(scene.objects[1].lat.has_value());
+    CHECK_FALSE(scene.objects[1].model.has_value());
+    CHECK(scene.routes[0].points[0].alt_m == 900.0);
+    CHECK(scene.basemap == "D:/tiles");
+    CHECK(scene.labels_dir.empty());
+    CHECK(scene.layers.rings == "dome");
+    CHECK_FALSE(scene.layers.access);
+    CHECK(scene.layers.edit);
+    CHECK(scene.trail_seconds == 120.0);
+}
+
+TEST_CASE("state parses moving poses, beams and access with null pd") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        R"({"type":"state","t":12.5,"moving":[{"id":"sut","lat":13,"lon":77,"alt_m":1000,)"
+        R"("heading_deg":90,"pitch_deg":2,"roll_deg":-5}],)"
+        R"("beams":[{"owner_id":"7","attachment_id":3,"shape":"cone","faint":false,"az_deg":10,)"
+        R"("half_az_deg":1.5,"el_deg":2,"half_el_deg":1.5,"range_m":50000,"colour":[1,0.5,0]}],)"
+        R"("access":[{"emitter_id":"7","attachment_id":3,"target_id":"sut","detected":true,"pd":0.8},)"
+        R"({"emitter_id":"8","attachment_id":null,"target_id":"sut","detected":false,"pd":null}]})",
+        error);
+    REQUIRE(msg.has_value());
+    const auto& state = std::get<fc3d::StateMsg>(*msg);
+    CHECK(state.t == 12.5);
+    CHECK(state.moving[0].roll_deg == -5.0);
+    CHECK(state.beams[0].shape == "cone");
+    CHECK(state.beams[0].colour[1] == 0.5f);
+    CHECK(state.access[0].pd.value() == 0.8);
+    CHECK_FALSE(state.access[1].attachment_id.has_value());
+    CHECK_FALSE(state.access[1].pd.has_value());
+}
+
+TEST_CASE("small messages parse") {
+    std::string error;
+    CHECK(std::get<fc3d::VisibleMsg>(*fc3d::parseLine(R"({"type":"visible","value":false})", error)).value == false);
+    CHECK(std::holds_alternative<fc3d::StandaloneMsg>(*fc3d::parseLine(R"({"type":"standalone"})", error)));
+    CHECK(std::holds_alternative<fc3d::QuitMsg>(*fc3d::parseLine(R"({"type":"quit"})", error)));
+    auto camera = std::get<fc3d::CameraMsg>(*fc3d::parseLine(
+        R"({"type":"camera","mode":"pose","lat":13,"lon":77,"alt_m":0,"heading_deg":10,"pitch_deg":-40,"range_m":9000})",
+        error));
+    CHECK(camera.mode == "pose");
+    CHECK(camera.range_m == 9000.0);
+    auto lookAt = std::get<fc3d::CameraMsg>(*fc3d::parseLine(R"({"type":"camera","mode":"look_at","id":"7"})", error));
+    CHECK(lookAt.id == "7");
+}
+
+TEST_CASE("bad lines are refused with a reason") {
+    std::string error;
+    CHECK_FALSE(fc3d::parseLine("{not json", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("JSON"));
+    CHECK_FALSE(fc3d::parseLine(R"({"type":"teleport"})", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("teleport"));
+    CHECK_FALSE(fc3d::parseLine(R"({"value":1})", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("type"));
+    CHECK_FALSE(fc3d::parseLine(
+        R"({"type":"scene","objects":[{"id":"1","name":"x","lat":1,"lon":1,"alt_m":null,"mast_height_m":0,)"
+        R"("facing_deg":0,"range_m":null,"model":null,"editable":false}],"routes":[],"basemap":null,)"
+        R"("labels_dir":null,"layers":{"beams":true,"access":true,"rings":"off","trails":true,"routes":true,)"
+        R"("labels":true,"edit":false},"trail_seconds":300})",
+        error).has_value());
+    CHECK_THAT(error, ContainsSubstring("kind"));
+    CHECK_FALSE(fc3d::parseLine(
+        R"({"type":"state","t":1,"moving":[{"id":"sut","lat":95,"lon":77,"alt_m":0,"heading_deg":0,)"
+        R"("pitch_deg":0,"roll_deg":0}],"beams":[],"access":[]})",
+        error).has_value());
+    CHECK_THAT(error, ContainsSubstring("lat"));
+    CHECK_FALSE(fc3d::parseLine(R"({"type":"camera","mode":"orbit"})", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("mode"));
+}
+
+TEST_CASE("outgoing lines use the protocol's names") {
+    using nlohmann::json;
+    auto ready = json::parse(fc3d::makeReady("abc", 0x1234, "1"));
+    CHECK(ready["type"] == "ready");
+    CHECK(ready["token"] == "abc");
+    CHECK(ready["hwnd"] == 0x1234);
+    CHECK(ready["version"] == "1");
+    CHECK(json::parse(fc3d::makeSelected("7"))["id"] == "7");
+    auto move = json::parse(fc3d::makeEditPosition("7", 13.5, 77.25));
+    CHECK(move["type"] == "edit");
+    CHECK(move["lat"] == 13.5);
+    CHECK_FALSE(move.contains("facing_deg"));
+    auto turn = json::parse(fc3d::makeEditFacing("7", 270.0));
+    CHECK(turn["facing_deg"] == 270.0);
+    CHECK_FALSE(turn.contains("lat"));
+    CHECK(json::parse(fc3d::makeKey("F11"))["key"] == "F11");
+    auto pose = json::parse(fc3d::makeCameraPose(13, 77, 0, 10, -40, 9000));
+    CHECK(pose["type"] == "camera_pose");
+    CHECK(pose["range_m"] == 9000.0);
+}

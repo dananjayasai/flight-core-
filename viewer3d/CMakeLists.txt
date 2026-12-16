@@ -24,6 +24,8 @@ find_package(Catch2 3 CONFIG REQUIRED)
 add_library(fc3dcore STATIC
     src/log.cpp
     src/dted_index.cpp
+    src/messages.cpp
+    src/link.cpp
 )
 target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
@@ -41,6 +43,8 @@ target_link_libraries(fc3d PRIVATE fc3dcore osgEarth::osgEarth ${OPENSCENEGRAPH_
 
 add_executable(fc3d_tests
     tests/test_dted_index.cpp
+    tests/test_messages.cpp
+    tests/test_link.cpp
 )
 target_link_libraries(fc3d_tests PRIVATE fc3dcore Catch2::Catch2WithMain)
 
