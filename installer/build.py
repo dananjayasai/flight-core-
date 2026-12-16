@@ -364,6 +364,16 @@ pacman -U --noconfirm --needed "${files[@]}"
 '''
     msys_bash(root, script, {"LIST_FILE": str(list_file)})
     list_file.unlink()
+    # MSYS2's first-start script (07-pacman-key.post) runs
+    # "pacman-key --refresh-keys" after creating the keyring, which contacts
+    # keyserver.ubuntu.com. The DevKit must start offline, and the keyring
+    # package already holds every key needed, so that one line is removed.
+    post_install = root / "etc" / "post-install" / "07-pacman-key.post"
+    lines = post_install.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if "--refresh-keys" not in line]
+    if len(kept) != len(lines) - 1:
+        raise SourceError(f"{post_install} no longer has exactly one --refresh-keys line; review the first-start script")
+    post_install.write_text("".join(kept), encoding="utf-8", newline="")
     for name in ("devkit_check.sh", "devkit_check.cmd", "env.cmd"):
         shutil.copy2(DEVKIT_DIR / name, root / name)
     print("[stage] running the DevKit check in the staged copy")
