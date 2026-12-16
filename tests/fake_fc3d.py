@@ -1,0 +1,70 @@
+"""A stand-in for fc3d.exe in the Python checks. It speaks the viewer's
+side of the 3D View protocol (docs/superpowers/plans/
+2026-12-16-osgearth-3d-view-e1.md, Task 2) without drawing anything.
+
+Started like the real viewer (--port N --token T, other flags ignored).
+FAKE_FC3D_MODE picks its behaviour:
+    ok          connect, send ready (hwnd 12345), read lines until quit, exit 0
+    silent      never connect (FlightCore's start time-out must fire)
+    badtoken    connect and send ready with a wrong token, then wait
+    crash       send ready, then exit with code 3 after 0.5 s
+    userclose   send ready, then exit 0 after 0.5 s (the user closed it)
+    ignorequit  send ready, then ignore quit (FlightCore must kill it)
+    chatty      send ready, then one of each viewer message, one bad line
+                and one unknown type, then behave like ok
+FAKE_FC3D_RECORD, when set, is a file each received line is appended to.
+Exits 4 when FlightCore closes the connection (as fc3d.exe does)."""
+
+import json
+import os
+import socket
+import sys
+import time
+
+
+def send(sock: socket.socket, message: dict) -> None:
+    """Writes one JSON line."""
+    sock.sendall((json.dumps(message) + "\n").encode("utf-8"))
+
+
+def main() -> int:
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    port, token = int(args["--port"]), args["--token"]
+    mode = os.environ.get("FAKE_FC3D_MODE", "ok")
+    record = os.environ.get("FAKE_FC3D_RECORD")
+    if mode == "silent":
+        time.sleep(60)
+        return 0
+    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    if mode == "badtoken":
+        send(sock, {"type": "ready", "token": "wrong", "hwnd": 1, "version": "1"})
+        time.sleep(60)
+        return 0
+    send(sock, {"type": "ready", "token": token, "hwnd": 12345, "version": "1"})
+    if mode in ("crash", "userclose"):
+        time.sleep(0.5)
+        return 3 if mode == "crash" else 0
+    if mode == "chatty":
+        send(sock, {"type": "selected", "id": "7"})
+        send(sock, {"type": "edit", "id": "7", "lat": 13.1, "lon": 77.2})
+        send(sock, {"type": "edit", "id": "7", "facing_deg": 90})
+        send(sock, {"type": "key", "key": "F11"})
+        send(sock, {"type": "camera_pose", "lat": 13.0, "lon": 77.0, "alt_m": 900.0, "heading_deg": 10.0,
+                    "pitch_deg": -40.0, "range_m": 5000.0})
+        sock.sendall(b"this is not json\n")
+        send(sock, {"type": "mystery"})
+    sock.settimeout(None)
+    for line in sock.makefile("r", encoding="utf-8"):
+        if record:
+            with open(record, "a", encoding="utf-8") as f:
+                f.write(line)
+        message = json.loads(line)
+        if message.get("type") == "quit" and mode != "ignorequit":
+            return 0
+    if mode == "ignorequit":
+        time.sleep(60)
+    return 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())
