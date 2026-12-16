@@ -7,13 +7,16 @@ Run it with FlightCore's own Python from the FlightCore folder:
 
 The Start Menu's "Check FlightCore installation" does exactly that. It
 prints one OK or FAIL line per check, then SELFCHECK_OK or
-SELFCHECK_FAILED, and exits 0 only when every check passes. The only
-thing it writes is one temporary file (created and deleted at once) to
-test that the folder is writable; reading the settings creates the
-database if FlightCore has never run, exactly as FlightCore would.
+SELFCHECK_FAILED, and exits 0 only when every check passes. It writes
+only temporary files: one created and deleted at once to test that the
+folder is writable, and the 3D viewer's self-test picture and log in a
+temporary folder that is deleted afterwards. Reading the settings
+creates the database if FlightCore has never run, exactly as FlightCore
+would.
 """
 
 import importlib
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -30,6 +33,10 @@ LIBRARIES = ("PySide6", "numpy", "openpyxl", "cv2", "vlc")
 
 # The three map tile caches the 2D map reads, under fgcore/data.
 TILE_FOLDERS = ("tile_cache", "tile_cache_standard", "tile_cache_terrain")
+
+# How long the viewer's own self-test may take (it loads DTED, renders
+# about 2 000 frames and writes a PNG; a few seconds on this PC).
+VIEWER_SELFTEST_TIMEOUT_S = 180
 
 
 def check_imports(names) -> list:
@@ -96,6 +103,31 @@ def check_dted(folder) -> list:
     return [(label, True, detail)]
 
 
+def check_viewer3d(app_dir) -> list:
+    """Runs the 3D viewer's own self-test (fc3d.exe --selftest) in the
+    FlightCore folder. It renders the terrain, imagery and a test scene
+    off screen and exits 0 only if every part works. The PNG and the log
+    go to a temporary folder that is deleted afterwards. Passes on exit 0
+    and reports the viewer's SELFTEST_OK line; otherwise reports the
+    exit code and the viewer's last output line."""
+    label = "3D viewer"
+    exe = Path(app_dir) / "viewer3d" / "bin" / "fc3d.exe"
+    if not exe.is_file():
+        return [(label, False, f"{exe} is missing")]
+    with tempfile.TemporaryDirectory(prefix="fc3d-selfcheck-", ignore_cleanup_errors=True) as tmp:
+        cmd = [str(exe), "--selftest", str(Path(tmp) / "selftest.png"), "--data-root", str(app_dir),
+               "--log", str(Path(tmp) / "selftest.log")]
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=VIEWER_SELFTEST_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return [(label, False, f"{type(exc).__name__}: {exc}")]
+    lines = [line for line in (done.stdout or "").splitlines() if line.strip()]
+    last = lines[-1] if lines else "(no output)"
+    if done.returncode != 0:
+        return [(label, False, f"exit {done.returncode}: {last}")]
+    return [(label, True, last)]
+
+
 def check_flightgear(store) -> list:
     """FlightGear's program, data folder (FG_ROOT) and scenery folder as
     FlightCore's launcher will use them: the saved setting, or the bundled
@@ -136,6 +168,7 @@ def run_all(app_dir=APP_DIR) -> list:
     results = check_imports(LIBRARIES) + check_libvlc()
     results += check_tile_folders(app_dir / "fgcore" / "data")
     results += check_dted(app_dir / "terrain_data" / "dted")
+    results += check_viewer3d(app_dir)
     try:
         from fgcore.settings_store import AppSettingsStore
 

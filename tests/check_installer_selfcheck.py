@@ -71,4 +71,34 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
     # 6. The library list is exactly what the setup promises.
     assert selfcheck.LIBRARIES == ("PySide6", "numpy", "openpyxl", "cv2", "vlc"), "the promised libraries"
 
+    # 7. The 3D viewer: missing fails and names the file; a program that
+    #    is not the viewer fails; the real built viewer (when this
+    #    checkout has one) passes with its SELFTEST_OK line.
+    name, ok, detail = selfcheck.check_viewer3d(tmp)[0]
+    assert name == "3D viewer" and not ok and "fc3d.exe" in detail and "missing" in detail, detail
+    fake_bin = tmp / "fakeapp" / "viewer3d" / "bin"
+    fake_bin.mkdir(parents=True)
+    (fake_bin / "fc3d.exe").write_bytes(b"not a program")
+    name, ok, detail = selfcheck.check_viewer3d(tmp / "fakeapp")[0]
+    assert not ok, "a file that is not the viewer must fail"
+    built = REPO / "viewer3d" / "bin" / "fc3d.exe"
+    if built.is_file():
+        real_app = tmp / "realapp"
+        (real_app / "terrain_data").mkdir(parents=True)
+        # The viewer reads <data-root>/terrain_data/dted and fgcore/data;
+        # link the real ones in rather than copying gigabytes.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(real_app / "terrain_data" / "dted"),
+                        str(_main_checkout_dted())], check=True, capture_output=True)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(real_app / "fgcore"), str(REPO / "fgcore")],
+                       check=True, capture_output=True)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(real_app / "viewer3d"), str(REPO / "viewer3d")],
+                       check=True, capture_output=True)
+        name, ok, detail = selfcheck.check_viewer3d(real_app)[0]
+        assert ok and "SELFTEST_OK" in detail, detail
+        for junction in ("terrain_data/dted", "fgcore", "viewer3d"):
+            (real_app / junction).rmdir()  # removes the junction only, never its target
+        print("  check_viewer3d passed on the built viewer:", detail)
+    else:
+        print("  viewer3d not built in this checkout: the real-viewer part of check 7 was skipped")
+
 print("INSTALLER_SELFCHECK_OK")

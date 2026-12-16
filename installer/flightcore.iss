@@ -70,11 +70,12 @@ Name: "{autoprograms}\FlightCore\FlightCore install guide"; Filename: "{app}\INS
 Name: "{autodesktop}\FlightCore"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; Tasks: desktopicon
 
 [UninstallDelete]
-; pip-installed libraries and the install log are not files the setup
-; copied, so Inno would leave them; the database and the user's own
+; pip-installed libraries, the install log and the 3D View's log are not
+; files the setup copied, so Inno would leave them; the database and the user's own
 ; scenarios are deliberately kept (ruling 8).
 Type: filesandordirs; Name: "{app}\python"
 Type: files; Name: "{app}\install.log"
+Type: files; Name: "{app}\fc3d.log"
 
 #include "common.iss"
 

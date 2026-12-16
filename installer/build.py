@@ -64,6 +64,10 @@ def _optional_local_dir(key: str, default: Path) -> Path:
 
 VS_LAYOUT_DIR = _optional_local_dir("vs_layout_dir", CACHE_DIR / "vs-layout")
 VCPKG_DIR = _optional_local_dir("vcpkg_dir", CACHE_DIR / "vcpkg")
+# The installed C++ DevKit (installer/cppdevkit.iss) whose UCRT64
+# toolchain builds the 3D viewer during the FlightCore stage step.
+VIEWER_DEVKIT_DIR = _optional_local_dir("devkit_dir", Path("C:/msys64"))
+VIEWER_DIR = REPO_ROOT / "viewer3d"
 VCPKG_EXPORT_DIR = CACHE_DIR / "vcpkg-export"
 VCPKG_PORTS = INSTALLER_DIR / "vcpkg-ports.txt"
 VCPKG_URL = "https://github.com/microsoft/vcpkg"
@@ -336,6 +340,42 @@ def export_tracked_files(dest: Path) -> int:
     return count
 
 
+def build_viewer(bin_dir: Path | None = None) -> Path:
+    """Builds the 3D viewer from this checkout (viewer3d/build.sh: CMake,
+    Ninja, the unit tests, install and bundle) with the installed C++
+    DevKit, and returns the folder holding fc3d.exe. Stops the build when
+    the DevKit is not installed or the build fails.
+
+    bin_dir exists for building somewhere other than the checkout's
+    viewer3d/bin (for example when a stuck fc3d.exe locks that folder);
+    it is handed to build.sh as FC3D_BIN_DIR. The default is viewer3d/bin."""
+    bash = VIEWER_DEVKIT_DIR / "usr" / "bin" / "bash.exe"
+    if not bash.is_file():
+        raise SourceError(f"the 3D viewer needs the C++ DevKit at {VIEWER_DEVKIT_DIR}: install "
+                          "installer/dist/CppDevKit-Setup/CppDevKit-Setup.exe, or set \"devkit_dir\" in "
+                          "installer/local_paths.json")
+    bin_dir = Path(bin_dir) if bin_dir is not None else VIEWER_DIR / "bin"
+    # cygpath turns the Windows paths passed in the environment into MSYS2 paths.
+    msys_bash(VIEWER_DEVKIT_DIR,
+              'export FC3D_BIN_DIR="$(cygpath -u "$FC3D_BIN_WIN")"; cd "$(cygpath -u "$VIEWER_DIR")" && bash ./build.sh',
+              {"VIEWER_DIR": str(VIEWER_DIR), "FC3D_BIN_WIN": str(bin_dir)})
+    if not (bin_dir / "fc3d.exe").is_file():
+        raise SourceError(f"viewer3d/build.sh finished but {bin_dir / 'fc3d.exe'} is missing")
+    return bin_dir
+
+
+def selftest_viewer(bin_dir: Path, data_root: Path, dted_dir: Path) -> None:
+    """Runs fc3d.exe --selftest from bin_dir with only Windows' own
+    folders on PATH, so a DLL the bundle forgot fails here and not on the
+    target PC. The picture and log go to installer/cache."""
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    env = {"SystemRoot": system_root, "PATH": f"{system_root}\\system32;{system_root}",
+           "TEMP": os.environ.get("TEMP", str(CACHE_DIR)), "TMP": os.environ.get("TMP", str(CACHE_DIR))}
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    run([bin_dir / "fc3d.exe", "--selftest", CACHE_DIR / "fc3d_selftest.png", "--data-root", data_root,
+         "--dted-dir", dted_dir, "--log", CACHE_DIR / "fc3d_selftest.log"], env=env)
+
+
 def extract_zip_folder(archive_path: Path, inner_prefix: str, dest: Path) -> None:
     """Extracts the members of a zip under inner_prefix into dest, dropping
     the prefix (the NuGet package keeps Python in tools/, the VLC zip in
@@ -361,7 +401,8 @@ def folder_size(path: Path) -> tuple:
 
 
 def stage_flightcore(data: dict) -> None:
-    """Assembles installer/cache/stage/flightcore: app (the tracked files),
+    """Assembles installer/cache/stage/flightcore: app (the tracked files plus
+    the built 3D viewer in app/viewer3d/bin),
     python (CPython from the NuGet package) and vlc (libVLC and plugins).
     The wheels stay in installer/cache/wheels and the big local folders
     stay where they are (ruling 10); compile points Inno Setup at them."""
@@ -380,6 +421,9 @@ def stage_flightcore(data: dict) -> None:
     remove_tree(out)
     print("[stage] FlightCore files tracked by git")
     print(f"  {export_tracked_files(out / 'app')} files")
+    print("[stage] 3D viewer (viewer3d/build.sh with the C++ DevKit)")
+    shutil.copytree(build_viewer(), out / "app" / "viewer3d" / "bin")
+    selftest_viewer(out / "app" / "viewer3d" / "bin", out / "app", Path(local["dted_dir"]))
     print("[stage] Python 3.14 runtime")
     extract_zip_folder(DOWNLOADS_DIR / sources.entry(data, "python")["file"], "tools/", out / "python")
     if not (out / "python" / "python.exe").is_file() or not (out / "python" / "pythonw.exe").is_file():
@@ -397,7 +441,7 @@ def stage_flightcore(data: dict) -> None:
     run(cmd)
 
     print("[stage] payload sizes")
-    measured = {"app": out / "app", "python": out / "python", "vlc": out / "vlc", "wheels": WHEELS_DIR}
+    measured = {"app": out / "app", "viewer3d": out / "app" / "viewer3d" / "bin", "python": out / "python", "vlc": out / "vlc", "wheels": WHEELS_DIR}
     measured.update({key: Path(value) for key, value in local.items()})
     for label, folder in measured.items():
         size, files = folder_size(folder)
