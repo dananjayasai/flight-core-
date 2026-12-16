@@ -20,7 +20,8 @@ Architecture: FlightGear <-> Python/PySide6 GUI, using a hybrid link -
 
 1. Install [Git](https://git-scm.com/downloads) if you haven't already
    (not required to run the app, just for version control).
-2. Create/activate the virtual environment and install dependencies:
+2. For an offline PC, use the setups described in [INSTALL.md](INSTALL.md) instead of the steps below; these steps are for a development checkout.
+   Create/activate the virtual environment and install dependencies:
 
    ```powershell
    python -m venv .venv

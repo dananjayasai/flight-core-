@@ -390,6 +390,11 @@ the same telemetry/telnet/TerraSync/airborne-start flags
    (`--fg-scenery=`). Tick it when there's no internet, after downloading
    the region with **Tools > Terrain > Download Region Scenery...** (see
    "Offline terrain" below). Launch-time only, like Auto Start Engine(s).
+   **FlightGear paths and offline scenery (offline installers):** when no
+   FlightGear path is saved, FlightCore uses the FlightGear installed with
+   it (the FlightCore setup's "FlightGear" component: program, data and
+   TerraSync scenery under the install folder). Offline scenery only is now
+   on by default and stays as you set it afterwards. See INSTALL.md.
 4. **Launch FlightGear** - Status shows Starting -> Running. **Stop** asks
    it to close (falls back to a forced kill after 5 seconds if it doesn't).
 5. Once FlightGear finishes loading, use the connection bar above as
