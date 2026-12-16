@@ -2,11 +2,14 @@
 #include "selftest.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include <windows.h>
 
 #include <osg/Image>
 #include <osgDB/WriteFile>
@@ -17,6 +20,8 @@
 
 #include "app.h"
 #include "earth.h"
+#include "messages.h"
+#include "objects.h"
 
 namespace fc3d {
 
@@ -32,12 +37,6 @@ struct Report {
     }
 };
 
-// Seconds since an arbitrary start, for frame timing.
-double nowSeconds() {
-    using namespace std::chrono;
-    return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
-
 // Renders frames for up to seconds, so terrain and imagery tiles near the
 // camera finish loading.
 void renderFor(App& app, double seconds) {
@@ -45,11 +44,12 @@ void renderFor(App& app, double seconds) {
     while (nowSeconds() < end && !app.viewer().done()) app.viewer().frame();
 }
 
-// Points the camera at lat/lon from range metres, looking down at pitch.
-void lookAt(App& app, double lat, double lon, double range, double pitch) {
+// Points the camera at lat/lon (focal point alt metres above sea level)
+// from range metres, looking down at pitch.
+void lookAt(App& app, double lat, double lon, double range, double pitch, double alt = 0.0) {
     auto* manipulator = dynamic_cast<osgEarth::Util::EarthManipulator*>(app.viewer().getCameraManipulator());
     osgEarth::Viewpoint vp;
-    vp.focalPoint() = osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat, 0.0,
+    vp.focalPoint() = osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat, alt,
                                          osgEarth::ALTMODE_ABSOLUTE);
     vp.heading() = osgEarth::Angle(0.0, osgEarth::Units::DEGREES);
     vp.pitch() = osgEarth::Angle(pitch, osgEarth::Units::DEGREES);
@@ -104,6 +104,108 @@ void checkImage(App& app, const osg::Image* image, Report& report) {
     report.add(layerOk && spread > 10.0, "imagery", layerState + detail);
 }
 
+// The fixed self-test scene, as FlightCore would send it: the SUT, a
+// facility at Nandi Hills with FlightCore's static ground-radar model and
+// a 40 km range, and an aircraft with no model (a marker), all layers on,
+// edit mode on.
+std::string testSceneJson(const App& app) {
+    namespace fs = std::filesystem;
+    std::string root = fs::path(app.options().dataRoot).generic_string();
+    std::string radar = root + "/fgcore/platform_models/assets/static_emitter_ground_radar.ac";
+    return R"({"type":"scene","objects":[)"
+           R"({"id":"sut","kind":"sut","name":"SUT","lat":null,"lon":null,"alt_m":null,"mast_height_m":0,)"
+           R"("facing_deg":0,"range_m":null,"model":null,"editable":false},)"
+           R"({"id":"1","kind":"facility","name":"Nandi radar","lat":13.3702,"lon":77.6835,"alt_m":null,)"
+           R"("mast_height_m":10,"facing_deg":45,"range_m":40000,"model":{"path":")" + radar +
+           R"(","x_m":0,"y_m":0,"z_m":0,"heading_deg":0,"pitch_deg":0,"roll_deg":0},"editable":true},)"
+           R"({"id":"2","kind":"aircraft","name":"Bandit","lat":null,"lon":null,"alt_m":null,"mast_height_m":0,)"
+           R"("facing_deg":0,"range_m":30000,"model":null,"editable":false}],)"
+           R"("routes":[],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
+           R"("layers":{"beams":true,"access":true,"rings":"ring","trails":true,"routes":true,"labels":true,)"
+           R"("edit":true},"trail_seconds":300})";
+}
+
+// One state for the test scene: the SUT 6 km south-east of the facility at
+// 2,500 m heading north-east, the aircraft 4 km north of it at 3,000 m
+// heading west.
+std::string testStateJson(double t) {
+    char line[512];
+    std::snprintf(line, sizeof line,
+                  R"({"type":"state","t":%.3f,"moving":[)"
+                  R"({"id":"sut","lat":13.33,"lon":77.72,"alt_m":2500,"heading_deg":45,"pitch_deg":2,"roll_deg":10},)"
+                  R"({"id":"2","lat":13.406,"lon":77.6835,"alt_m":3000,"heading_deg":270,"pitch_deg":0,"roll_deg":0}],)"
+                  R"("beams":[],"access":[]})",
+                  t);
+    return line;
+}
+
+// Parses line with the real parser and applies it, failing the named check
+// if the parser refuses it.
+bool applyJson(App& app, const std::string& line, Report& report, const std::string& name) {
+    std::string error;
+    std::optional<Incoming> message = parseLine(line, error);
+    if (!message) {
+        report.add(false, name, "parse failed: " + error);
+        return false;
+    }
+    app.apply(*message, nowSeconds());
+    return true;
+}
+
+// Loads the test scene and two state samples 0.1 s apart, so the moving
+// objects have a smoothed pose.
+void loadTestScene(App& app, Report& report) {
+    if (!applyJson(app, testSceneJson(app), report, "scene")) return;
+    applyJson(app, testStateJson(0.0), report, "state");
+    Sleep(100);
+    applyJson(app, testStateJson(0.1), report, "state");
+}
+
+// The objects check: three objects, the facility's model really loaded
+// (not the marker), and both moving objects placed.
+void checkObjects(App& app, Report& report) {
+    const ObjectNode* facility = app.objects().find("1");
+    const ObjectNode* sut = app.objects().find("sut");
+    const ObjectNode* aircraft = app.objects().find("2");
+    bool passed = app.objects().all().size() == 3 && facility && !facility->markerOnly && sut && sut->placed &&
+                  aircraft && aircraft->placed && aircraft->markerOnly;
+    char detail[128];
+    std::snprintf(detail, sizeof detail, "%zu objects, facility model %s, moving placed %s",
+                  app.objects().all().size(), facility && !facility->markerOnly ? "loaded" : "MISSING",
+                  sut && sut->placed && aircraft && aircraft->placed ? "yes" : "no");
+    report.add(passed, "objects", detail);
+}
+
+// The pick check: the ray through the pixel where the facility's centre is
+// drawn, or failing that the nearest pixel within 12 px of it (the model is
+// a mast and dish, so its bounding-sphere centre can fall in a gap between
+// the parts, and at this range it is only about 20 px across), must find
+// the facility's id as the object itself, not its rotate handle.
+void checkPick(App& app, Report& report) {
+    osg::Vec3d centre;
+    double x = 0, y = 0;
+    bool projected = app.objects().worldCenter("1", centre) &&
+                     projectToWindow(app.viewer().getCamera(), centre, x, y);
+    Pick pick;
+    int found = -1;  // distance in px from the centre at which the object was hit
+    for (int radius = 0; projected && radius <= 12 && found < 0; ++radius) {
+        for (int dy = -radius; dy <= radius && found < 0; ++dy) {
+            for (int dx = -radius; dx <= radius && found < 0; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dy)) != radius) continue;  // the ring at this radius only
+                Pick p = pickAt(app.viewer().getCamera(), app.objects().pickRoot(), x + dx, y + dy);
+                if (p.id == "1" && !p.handle) {
+                    pick = p;
+                    found = radius;
+                }
+            }
+        }
+    }
+    char detail[128];
+    std::snprintf(detail, sizeof detail, "pixel (%.0f, %.0f) -> '%s' (hit %d px from the centre)", x, y,
+                  pick.id.c_str(), found);
+    report.add(found >= 0, "pick", detail);
+}
+
 }  // namespace
 
 int runSelftest(App& app) {
@@ -111,16 +213,32 @@ int runSelftest(App& app) {
     osg::ref_ptr<osg::Image> image = new osg::Image();
     image->allocateImage(1920, 1080, 1, GL_RGBA, GL_UNSIGNED_BYTE);
     app.viewer().getCamera()->attach(osg::Camera::COLOR_BUFFER, image.get());
+    std::vector<std::string> sent;
+    app.setSender([&sent](const std::string& line) { sent.push_back(line); });
 
     lookAt(app, 13.2, 77.65, 60000.0, -35.0);
     renderFor(app, 20.0);
     checkTerrain(app, report);
     checkImage(app, image.get(), report);
 
+    // The test scene, seen from 3 km above the facility.
+    loadTestScene(app, report);
+    double nandiHeight = 0.0;
+    terrainHeight(app.mapNode(), 13.3702, 77.6835, nandiHeight);
+    lookAt(app, 13.3702, 77.6835, 3000.0, -60.0, nandiHeight);
+    double end = nowSeconds() + 5.0;
+    while (nowSeconds() < end) {
+        app.updateScene(nowSeconds());
+        app.viewer().frame();
+    }
+    checkObjects(app, report);
+    checkPick(app, report);
+
     // Frame time over 120 frames of the loaded scene, vsync off.
     std::vector<double> frames;
     for (int i = 0; i < 120; ++i) {
         double t0 = nowSeconds();
+        app.updateScene(t0);
         app.viewer().frame();
         frames.push_back((nowSeconds() - t0) * 1000.0);
     }
@@ -140,6 +258,7 @@ int runSelftest(App& app) {
         spdlog::error("SELFTEST_FAILED");
     }
     std::fflush(stdout);
+    app.setSender(nullptr);
     return report.ok ? 0 : 1;
 }
 

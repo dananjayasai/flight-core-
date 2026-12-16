@@ -30,6 +30,11 @@ osg::ref_ptr<osgEarth::MapNode> buildEarth(const std::string& dtedDir, const std
         if (buildDtedVrt(files, vrt, error)) {
             osg::ref_ptr<osgEarth::GDALElevationLayer> elevation = new osgEarth::GDALElevationLayer();
             elevation->setName("fc3d-dted");
+            // Cap the elevation detail at level 9 (about 150 m posts, close to
+            // the DTED 90 m data). Asking for level 10 or deeper (a camera
+            // under ~4 km from the ground) crashes this PC's NVIDIA driver
+            // inside the terrain draw call; deeper tiles are upsampled.
+            elevation->setMaxDataLevel(9);
             elevation->setURL(osgEarth::URI(vrt.string()));
             map->addLayer(elevation.get());
             if (elevation->getStatus().isError()) {

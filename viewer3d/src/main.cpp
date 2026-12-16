@@ -8,7 +8,7 @@
 //   fc3d.exe --load-model FILE
 //       only checks that a model file loads.
 // Exit codes: 0 success, 1 self-test or model check failed, 2 bad command
-// line, 3 start-up failed.
+// line, 3 start-up failed or FlightCore unreachable, 4 FlightCore closed the link.
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -65,18 +65,15 @@ int main(int argc, char** argv) {
     if (!app.init(error)) {
         spdlog::error("start-up failed: {}", error);
         std::fprintf(stderr, "start-up failed: %s\n", error.c_str());
-        return 3;
+        fc3d::exitProcess(3);
     }
     if (!options.selftestPng.empty()) {
-        int result = fc3d::runSelftest(app);
-        // Leave without running C++/DLL teardown: closing the OpenGL
-        // context and osgEarth's worker threads during normal process exit
-        // hangs the process on this PC's GPU driver. Results are already
-        // written; flush the log and stdout, then end the process directly.
-        spdlog::default_logger()->flush();
-        std::fflush(stdout);
-        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(result));
+        fc3d::exitProcess(fc3d::runSelftest(app));
     }
-    spdlog::error("interactive mode needs --port and --token (Task 4)");
-    return 2;
+    if (options.port <= 0 || options.token.empty()) {
+        spdlog::error("interactive mode needs --port and --token");
+        fc3d::exitProcess(2);
+    }
+    // Same direct exit as the self-test (see exitProcess in app.h).
+    fc3d::exitProcess(app.run());
 }

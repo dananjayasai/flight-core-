@@ -13,6 +13,10 @@ project(fc3d LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Lean <windows.h>: no old winsock.h (link.h uses winsock2.h) and no
+# min/max macros (they break std::min/std::max).
+add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+
 find_package(OpenSceneGraph REQUIRED COMPONENTS osgDB osgGA osgUtil osgViewer osgText)
 find_package(osgEarth CONFIG REQUIRED)
 find_package(GDAL CONFIG REQUIRED)
@@ -38,6 +42,8 @@ add_executable(fc3d WIN32
     src/app.cpp
     src/window.cpp
     src/earth.cpp
+    src/objects.cpp
+    src/camera.cpp
     src/selftest.cpp
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})

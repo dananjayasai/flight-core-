@@ -15,7 +15,16 @@
 #include <osgEarth/Registry>
 #include <osgEarth/Viewpoint>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <vector>
+
+#include "camera.h"
 #include "earth.h"
+#include "link.h"
+#include "objects.h"
+#include "smoothing.h"
 #include "window.h"
 
 namespace fs = std::filesystem;
@@ -28,6 +37,47 @@ static fs::path exeDir() {
     GetModuleFileNameW(nullptr, buffer, MAX_PATH);
     return fs::path(buffer).parent_path();
 }
+
+double nowSeconds() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+void exitProcess(int code) {
+    spdlog::default_logger()->flush();
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    std::abort();  // not reached
+}
+
+namespace {
+
+// Sends F11 and Esc key presses to FlightCore (it toggles and leaves full
+// screen), unless an earlier handler already used the key (the edit
+// handler uses Esc to cancel a drag).
+class KeyForwarder : public osgGA::GUIEventHandler {
+public:
+    explicit KeyForwarder(App& app) : app_(app) {}
+    bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&) override {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::KEYDOWN || ea.getHandled()) return false;
+        if (ea.getKey() == osgGA::GUIEventAdapter::KEY_F11) {
+            app_.send(makeKey("F11"));
+            return true;
+        }
+        if (ea.getKey() == osgGA::GUIEventAdapter::KEY_Escape) {
+            app_.send(makeKey("Esc"));
+            return true;
+        }
+        return false;
+    }
+
+private:
+    App& app_;
+};
+
+}  // namespace
+
+App::~App() = default;
 
 App::App(const Options& options) : options_(options) {
     if (options_.dtedDir.empty() && !options_.dataRoot.empty()) {
@@ -100,20 +150,114 @@ bool App::init(std::string& error) {
     std::string basemap = (fs::path(options_.dataRoot) / "fgcore" / "data" / "tile_cache").string();
     setImagery(mapNode_.get(), basemap, "");
 
-    osg::ref_ptr<osgEarth::Util::EarthManipulator> manipulator = new osgEarth::Util::EarthManipulator();
-    viewer_.setCameraManipulator(manipulator.get());
+    manipulator_ = new osgEarth::Util::EarthManipulator();
+    viewer_.setCameraManipulator(manipulator_.get());
     osgEarth::Viewpoint home;
     home.focalPoint() = osgEarth::GeoPoint(mapNode_->getMapSRS()->getGeographicSRS(), 76.5, 13.0, 0.0,
                                            osgEarth::ALTMODE_ABSOLUTE);
     home.heading() = osgEarth::Angle(0.0, osgEarth::Units::DEGREES);
     home.pitch() = osgEarth::Angle(-60.0, osgEarth::Units::DEGREES);
     home.range() = osgEarth::Distance(600000.0, osgEarth::Units::METERS);
-    manipulator->setHomeViewpoint(home);
-    manipulator->setViewpoint(home);
+    manipulator_->setHomeViewpoint(home);
+    manipulator_->setViewpoint(home);
+
+    objects_ = std::make_unique<ObjectSet>(mapNode_.get());
+    camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
+    keys_ = new KeyForwarder(*this);
+    viewer_.addEventHandler(keys_.get());
 
     viewer_.realize();
     spdlog::info("window {:#x} ready, {}x{}", reinterpret_cast<std::uintptr_t>(hwnd_), width, height);
     return true;
+}
+
+void App::showStandalone() {
+    SetParent(hwnd_, nullptr);
+    SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd_);
+    spdlog::info("standalone: showing the viewer's own window");
+}
+
+// Dispatches one message to the part that handles it.
+void App::apply(const Incoming& message, double now_s) {
+    if (const auto* scene = std::get_if<SceneMsg>(&message)) {
+        objects_->applyScene(*scene);
+        setImagery(mapNode_.get(), scene->basemap, scene->layers.labels ? scene->labels_dir : "");
+        layers_ = scene->layers;
+        objects_->setLabelsVisible(layers_.labels);
+        objects_->setHandlesVisible(layers_.edit);
+    } else if (const auto* state = std::get_if<StateMsg>(&message)) {
+        objects_->applyState(*state, now_s);
+    } else if (const auto* camera = std::get_if<CameraMsg>(&message)) {
+        camera_->apply(*camera, *objects_);
+    } else if (const auto* visible = std::get_if<VisibleMsg>(&message)) {
+        visible_ = visible->value;
+        spdlog::info("visible: {}", visible_);
+    } else if (std::holds_alternative<StandaloneMsg>(message)) {
+        showStandalone();
+    } else if (std::holds_alternative<QuitMsg>(message)) {
+        spdlog::info("quit received");
+        viewer_.setDone(true);
+    }
+}
+
+void App::updateScene(double now_s) {
+    objects_->update(now_s - kRenderDelay, viewer_.getCamera());
+}
+
+// The interactive loop; see app.h.
+int App::run() {
+    Link link;
+    std::string error;
+    if (!link.connect(options_.port, error)) {
+        spdlog::error("cannot reach FlightCore on 127.0.0.1:{}: {}", options_.port, error);
+        return 3;
+    }
+    setSender([&link](const std::string& line) { link.send(line); });
+    send(makeReady(options_.token, reinterpret_cast<std::uintptr_t>(hwnd_), "1"));
+    spdlog::info("ready sent");
+
+    std::vector<double> frameMs;
+    double lastStats = nowSeconds();
+    bool linkOpen = true;
+    while (!viewer_.done()) {
+        std::vector<Incoming> inbox;
+        linkOpen = link.drain(inbox);
+        double now = nowSeconds();
+        for (const Incoming& message : inbox) apply(message, now);
+        if (!linkOpen) {
+            spdlog::warn("FlightCore closed the link; exiting");
+            break;
+        }
+        if (!visible_) {
+            // Paused: keep the window responsive, draw nothing.
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(50);
+            continue;
+        }
+        double start = nowSeconds();
+        updateScene(start);
+        viewer_.frame();
+        frameMs.push_back((nowSeconds() - start) * 1000.0);
+        std::string pose = camera_->poseLineIfMoved(start);
+        if (!pose.empty()) send(pose);
+        if (start - lastStats >= 60.0 && !frameMs.empty()) {
+            std::sort(frameMs.begin(), frameMs.end());
+            spdlog::info("frame time: median {:.2f} ms over {} frames", frameMs[frameMs.size() / 2], frameMs.size());
+            frameMs.clear();
+            lastStats = start;
+        }
+    }
+    if (linkOpen) send(camera_->poseLine());
+    link.close();
+    setSender(nullptr);
+    return linkOpen ? 0 : 4;
 }
 
 int loadModelCheck(const std::string& path) {

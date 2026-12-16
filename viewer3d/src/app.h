@@ -1,18 +1,36 @@
 // App owns the viewer's parts and its life cycle: the hidden window and GL
-// context, the osgViewer, the osgEarth globe and (from later tasks) the
-// objects, overlays, camera, edit handler and FlightCore link. main()
-// builds one App from the command line and runs it.
+// context, the osgViewer, the osgEarth globe, the objects, the camera
+// control and (from Tasks 5 and 6) the overlays and the edit handler.
+// main() builds one App from the command line, then either runs the
+// self-test or run(), the interactive loop connected to FlightCore.
 #pragma once
 #include <windows.h>
 
+#include <functional>
+#include <memory>
 #include <string>
 
 #include <osg/Group>
 #include <osg/ref_ptr>
+#include <osgEarth/EarthManipulator>
 #include <osgEarth/MapNode>
+#include <osgGA/GUIEventHandler>
 #include <osgViewer/Viewer>
 
+#include "messages.h"
+
 namespace fc3d {
+
+class ObjectSet;
+class CameraControl;
+
+// Seconds on a steady clock (the viewer's own time base for smoothing).
+double nowSeconds();
+
+// Flushes the log and stdout, then ends the process with code via
+// TerminateProcess. Normal exit hangs on this PC (OpenGL context and
+// osgEarth worker-thread teardown), so every way out of main() uses this.
+[[noreturn]] void exitProcess(int code);
 
 // Every command-line value (see main.cpp for the flags).
 struct Options {
@@ -29,19 +47,48 @@ struct Options {
 class App {
 public:
     explicit App(const Options& options);
+    ~App();
 
     // Sets the offline environment, creates the hidden window (1920x1080
     // for the self-test, 1280x720 otherwise) and its GL context, the viewer
-    // and the globe with the default basemap
-    // (<data-root>/fgcore/data/tile_cache). The self-test renders into an
-    // off-screen framebuffer, so nothing ever appears on screen. False with
-    // error on failure.
+    // the globe with the default basemap
+    // (<data-root>/fgcore/data/tile_cache), the objects, the camera control
+    // and the F11/Esc forwarder. The self-test renders into an off-screen
+    // framebuffer, so nothing ever appears on screen. False with error on
+    // failure.
     bool init(std::string& error);
+
+    // The interactive mode: connects to 127.0.0.1:port, sends ready with
+    // the window handle, then loops: apply received messages, update and
+    // draw a frame (or, while not visible, only keep the window's messages
+    // flowing), report the camera pose every 2 s while it moves, log the
+    // median frame time once a minute. Returns 0 on quit or when the user
+    // closes the standalone window, 4 when FlightCore's side of the link
+    // closes, 3 if the link can't be opened.
+    int run();
+
+    // Applies one message from FlightCore (now_s times state samples).
+    void apply(const Incoming& message, double now_s);
+
+    // Moves and rescales everything for the frame drawn at
+    // now_s - kRenderDelay.
+    void updateScene(double now_s);
+
+    // Where outgoing lines go: the link in run(), a list in the self-test.
+    void setSender(std::function<void(const std::string&)> sender) { sender_ = std::move(sender); }
+    void send(const std::string& line) {
+        if (sender_) sender_(line);
+    }
 
     osgViewer::Viewer& viewer() { return viewer_; }
     osgEarth::MapNode* mapNode() { return mapNode_.get(); }
+    osgEarth::Util::EarthManipulator* manipulator() { return manipulator_.get(); }
     HWND hwnd() const { return hwnd_; }
     const Options& options() const { return options_; }
+    const Layers& layers() const { return layers_; }
+    ObjectSet& objects() { return *objects_; }
+    CameraControl& cameraControl() { return *camera_; }
+    osgGA::GUIEventHandler* keyForwarder() { return keys_.get(); }
 
 private:
     // Points GDAL/PROJ at the data bundled next to fc3d.exe, turns every
@@ -49,11 +96,22 @@ private:
     // path. Must run before osgEarth::initialize().
     void configureOffline();
 
+    // standalone: gives the window back its title bar and borders, takes
+    // it out of any parent and shows it as a normal top-level window.
+    void showStandalone();
+
     Options options_;
     HWND hwnd_ = nullptr;
     osgViewer::Viewer viewer_;
     osg::ref_ptr<osg::Group> root_;
     osg::ref_ptr<osgEarth::MapNode> mapNode_;
+    osg::ref_ptr<osgEarth::Util::EarthManipulator> manipulator_;
+    osg::ref_ptr<osgGA::GUIEventHandler> keys_;
+    std::unique_ptr<ObjectSet> objects_;
+    std::unique_ptr<CameraControl> camera_;
+    std::function<void(const std::string&)> sender_;
+    Layers layers_;
+    bool visible_ = true;
 };
 
 // --load-model: reads the model file with OSG and returns 0 if it loaded
