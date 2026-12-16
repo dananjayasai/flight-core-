@@ -306,3 +306,35 @@ The plan's first task is a short spike that proves each of these on this PC befo
 - FlightGear `.ac` models load through `osgdb_ac`.
 
 If any of these fails, the plan records the finding and its ruling before continuing.
+
+## Amendments (from the implementation plan, `docs/superpowers/plans/2026-12-16-osgearth-3d-view-e1.md`)
+
+These rulings were made while writing the plan. Where they differ from the sections above, the ruling wins.
+
+1. **Beams are computed by FlightCore every tick and sent in `state.beams`.** `scene` carries no attachment list, and every beam starts at its owner's origin (attachments have no mount offset in FlightCore's model).
+2. **`scene` is rebuilt every 0.5 s and sent only when its JSON text changed**, plus at once after `ready`, a toolbar change and a 3D edit. Moving objects carry no position in `scene`.
+3. **`state` is sent by a 10 Hz timer** while the view is visible, not from `_on_sample`, so airborne emitters move with FlightGear off.
+4. **An exit with code 0 that FlightCore did not ask for means the user closed the viewer's own window.** The 3D View then closes. Any other exit is "3D View stopped".
+5. **The SUT can't be selected from 3D.** `selected "sut"` is ignored.
+6. **Route altitudes:** the SUT route is drawn at the SUT's altitude rounded to 500 ft (0 m before telemetry). An airborne emitter's route is drawn at its `target_altitude_ft`, and only once it has a live state.
+7. **Extra files:**
+   - `fgcore/view3d/beams.py`, `models.py`, `controller.py`;
+   - `viewer3d/src/app.{h,cpp}` and `window.{h,cpp}`;
+   - `viewer3d/build.sh` and `bundle.sh`.
+8. **The C++ DevKit is installed on the build PC at `C:\msys64`.** The FlightCore setup's stage step builds the viewer with it (`devkit_dir` in `installer/local_paths.json`).
+9. **The edit ghost is a translucent arrow with a heading label**, not a copy of the model.
+10. **Range rings:** a ground or sea object's ring is a `CircleNode` draped on the terrain. An aircraft's is a level loop at its altitude. A dome is a hemisphere mesh.
+11. **Performance is reported by `--selftest` as INFO, not as a pass/fail line**, because frame time depends on the PC. The numbers are recorded in the progress log.
+12. **Labels are osgEarth `LabelNode`s**, white with a black halo, 14 px, not decluttered.
+13. **Access lines are drawn only for platform attachments' detection results against the SUT** (the SUT's own attachments target platforms, which the 2D map already shows). They stop when FlightCore disconnects.
+14. **Models are scaled up so they never draw smaller than 2 px per metre**, capped at 5000×, so a distant emitter stays visible.
+15. **`ViewerLink`'s signals:**
+    - `ready(hwnd)`;
+    - `message(dict)`;
+    - `failed(reason)`: never became ready, including the 15 s start time-out;
+    - `stopped(closed_by_user)`: an exit nobody asked for, after `ready`.
+16. **The dock is not one of MainWindow's managed docks.** The Layout presets never move it. **View ▸ 3D View always opens** (show and raise); it never toggles.
+17. **F11 and Esc are panel shortcuts in FlightCore** and `key` messages from the viewer, so they work wherever the keyboard is.
+18. **Embedding is checked 1 s after `ready` and after each pop in or out**, with `GetAncestor(hwnd, GA_ROOT)`. A failure sends `standalone`.
+19. **The embedding risk (section 13) is proven in the plan's Task 9** (`tests/check_view3d_embed.py`, a real viewer in a real frame), not in the first task. Embedding needs the interactive viewer (Task 4) and the Qt frame (Task 9). The standalone fallback, built in Task 4, keeps a failure from blocking E1.
+20. **Walkthrough records:** a C++ header and its `.cpp` share one record, and small related units share one (for example `messages` and `link`). Every function still gets its own entry. The records are listed in the plan's Tasks 11 and 12.
