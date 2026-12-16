@@ -448,6 +448,28 @@ bool pixelOfLocal(App& app, const std::string& id, const osg::Vec3d& local, doub
     return app.objects().frame(id, frame) && projectToWindow(app.viewer().getCamera(), local * frame, x, y);
 }
 
+// The window pixel, within 12 px of the object's bounding-sphere centre,
+// that picks the object itself (not its rotate handle); false if none.
+bool pickPixel(App& app, const std::string& id, double& px, double& py) {
+    osg::Vec3d centre;
+    double x = 0, y = 0;
+    if (!app.objects().worldCenter(id, centre) || !projectToWindow(app.viewer().getCamera(), centre, x, y)) return false;
+    for (int r = 0; r <= 12; ++r) {
+        for (int dy = -r; dy <= r; ++dy) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+                Pick p = pickAt(app.viewer().getCamera(), app.objects().pickRoot(), x + dx, y + dy);
+                if (p.id == id && !p.handle) {
+                    px = x + dx;
+                    py = y + dy;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 // The edit checks (spec section 7), with the test scene's facility "1"
 // (editable) and aircraft "2" (not editable) and edit mode on:
 //   move   - press on the facility, drag 60 px right, release: one edit
@@ -545,6 +567,69 @@ void checkEdits(App& app, Report& report, std::vector<std::string>& sent) {
     sent.clear();
     feed(app, {makeEvent(app, GEA::KEYDOWN, 0, 0, GEA::KEY_F11)});
     report.add(sent.size() == 1 && sent[0] == makeKey("F11"), "key", sent.empty() ? "nothing sent" : sent[0]);
+
+    // Cancelling and stray buttons, with a view tilted so the top of the
+    // screen shows sky (the facility stays at the focal point, mid screen).
+    double groundAlt = 0.0;
+    terrainHeight(app.mapNode(), 13.3702, 77.6835, groundAlt);
+    lookAt(app, 13.3702, 77.6835, 3000.0, -8.0, groundAlt);
+    renderFor(app, 3.0);
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    double fx = 0, fy = 0;
+    bool found = pickPixel(app, "1", fx, fy);
+    const osg::Viewport* vp = app.viewer().getCamera()->getViewport();
+    double skyY = vp->height() - 2.0;
+    auto mouseRelease = [&](double px, double py, int button) {
+        auto ea = makeEvent(app, GEA::RELEASE, px, py);
+        ea->setButton(button);
+        return ea;
+    };
+    auto mousePush = [&](double px, double py, int button) {
+        auto ea = makeEvent(app, GEA::PUSH, px, py);
+        ea->setButton(button);
+        return ea;
+    };
+
+    // (a) Esc mid-drag: nothing sent, Esc not forwarded as a key line.
+    sent.clear();
+    feed(app, {makeEvent(app, GEA::PUSH, fx, fy), makeEvent(app, GEA::DRAG, fx + 20, fy),
+               makeEvent(app, GEA::DRAG, fx + 40, fy), makeEvent(app, GEA::KEYDOWN, 0, 0, GEA::KEY_Escape),
+               makeEvent(app, GEA::RELEASE, fx + 40, fy)});
+    report.add(found && sent.empty(), "edit esc cancel", sent.empty() ? "nothing sent" : sent[0]);
+
+    // (b) Release over the sky: nothing sent.
+    sent.clear();
+    feed(app, {makeEvent(app, GEA::PUSH, fx, fy), makeEvent(app, GEA::DRAG, fx, fy + 20),
+               makeEvent(app, GEA::DRAG, fx, skyY), makeEvent(app, GEA::RELEASE, fx, skyY)});
+    report.add(found && sent.empty(), "edit sky cancel", sent.empty() ? "nothing sent" : sent[0]);
+
+    // (c) A right-button tap during a move drag: the drag goes on and the
+    // left release sends exactly one position edit.
+    sent.clear();
+    bool rightSwallowed = false;
+    feed(app, {makeEvent(app, GEA::PUSH, fx, fy), makeEvent(app, GEA::DRAG, fx + 20, fy),
+               makeEvent(app, GEA::DRAG, fx + 40, fy)});
+    {
+        auto push = mousePush(fx + 40, fy, GEA::RIGHT_MOUSE_BUTTON);
+        auto rel = mouseRelease(fx + 40, fy, GEA::RIGHT_MOUSE_BUTTON);
+        rightSwallowed = app.edit().handle(*push, app.viewer()) && app.edit().handle(*rel, app.viewer());
+    }
+    bool stillDragging = app.edit().dragging();
+    feed(app, {makeEvent(app, GEA::DRAG, fx + 60, fy), makeEvent(app, GEA::RELEASE, fx + 60, fy)});
+    report.add(found && rightSwallowed && stillDragging && sent.size() == 1 && sent[0].find("\"lat\"") != std::string::npos,
+               "edit right button", std::to_string(sent.size()) + " line(s) sent");
+
+    // (d) After an Esc cancel with the button held, a DRAG is still
+    // handled (kept from the camera), and so is the final RELEASE.
+    sent.clear();
+    feed(app, {makeEvent(app, GEA::PUSH, fx, fy), makeEvent(app, GEA::DRAG, fx + 40, fy),
+               makeEvent(app, GEA::KEYDOWN, 0, 0, GEA::KEY_Escape)});
+    auto drag = makeEvent(app, GEA::DRAG, fx + 60, fy);
+    auto rel = makeEvent(app, GEA::RELEASE, fx + 60, fy);
+    bool dragHandled = app.edit().handle(*drag, app.viewer());
+    bool relHandled = app.edit().handle(*rel, app.viewer());
+    report.add(found && dragHandled && relHandled && sent.empty(), "edit cancel swallows", dragHandled ? "drag handled" : "drag leaked");
 }
 
 }  // namespace

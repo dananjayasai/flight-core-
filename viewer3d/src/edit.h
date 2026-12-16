@@ -60,6 +60,10 @@ private:
     Mode mode_ = Mode::None;
     std::string id_;                // the object being moved or turned
     bool pressed_ = false;          // a left press is in progress
+    // A gesture was cancelled (Esc, edit turned off, object gone) while the
+    // left button is still down: keep swallowing its DRAGs and its RELEASE so
+    // the camera manipulator never sees a drag without a PUSH.
+    bool swallowing_ = false;
     bool moved_ = false;            // ...and has moved past kClickTolerancePx
     double pressX_ = 0, pressY_ = 0;
     bool haveTarget_ = false;       // the last drag position was over terrain

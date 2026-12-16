@@ -121,6 +121,7 @@ void EditHandler::cancel(const char* why) {
     spdlog::info("edit of '{}' cancelled: {}", id_, why);
     mode_ = Mode::None;
     haveTarget_ = false;
+    swallowing_ = pressed_;  // only matters while the left button is held
     hideGhost();
 }
 
@@ -131,7 +132,15 @@ bool EditHandler::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapt
     const osg::Camera* camera = view->getCamera();
 
     switch (ea.getEventType()) {
+    // OSG's Win32 window reports a quick second press as DOUBLECLICK, so it
+    // is handled exactly like PUSH.
+    case GEA::DOUBLECLICK:
     case GEA::PUSH: {
+        // While a gesture is active (or being swallowed) only its own left
+        // button counts: another button's press is swallowed and must not
+        // reset the gesture's state.
+        if ((mode_ != Mode::None || swallowing_) && ea.getButton() != GEA::LEFT_MOUSE_BUTTON) return true;
+        swallowing_ = false;
         pressed_ = ea.getButton() == GEA::LEFT_MOUSE_BUTTON;
         moved_ = false;
         pressX_ = ea.getX();
@@ -154,6 +163,7 @@ bool EditHandler::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapt
         if (pressed_ && !moved_ && std::hypot(ea.getX() - pressX_, ea.getY() - pressY_) >= kClickTolerancePx) {
             moved_ = true;
         }
+        if (swallowing_) return true;  // a cancelled gesture's drag: keep it from the camera
         if (mode_ == Mode::None) return false;
         if (!moved_) return true;
         const ObjectNode* node = objects_.find(id_);
@@ -182,6 +192,13 @@ bool EditHandler::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapt
         return true;
     }
     case GEA::RELEASE: {
+        bool active = mode_ != Mode::None || swallowing_;
+        if (active && ea.getButton() != GEA::LEFT_MOUSE_BUTTON) return true;  // another button: ignore
+        if (swallowing_) {  // the end of a cancelled gesture: send nothing
+            swallowing_ = false;
+            pressed_ = false;
+            return true;
+        }
         bool wasClick = pressed_ && !moved_ && ea.getButton() == GEA::LEFT_MOUSE_BUTTON;
         pressed_ = false;
         if (mode_ != Mode::None) {
