@@ -358,8 +358,12 @@ double timePerformanceScene(App& app, Report& report) {
         char d[160];
         std::snprintf(d, sizeof d, "domes %zu (expected %d), routes %zu with %zu vertices (expected 2 with 5)",
                       o.ringCount(), n + 2, o.routeCount(), o.routeVertexCount());
-        report.add(o.ringCount() == static_cast<size_t>(n + 2) && o.routeCount() == 2 && o.routeVertexCount() == 5,
-                   "perf_overlays", d);
+        // The dome alpha must keep 66 stacked domes under the 0.35 budget.
+        char a[64];
+        std::snprintf(a, sizeof a, ", dome alpha %.5f (limit %.5f)", o.domeAlpha(), 0.35 / (n + 2));
+        report.add(o.ringCount() == static_cast<size_t>(n + 2) && o.routeCount() == 2 && o.routeVertexCount() == 5 &&
+                       o.domeAlpha() > 0.0f && o.domeAlpha() <= 0.35 / (n + 2) + 1e-6,
+                   "perf_overlays", std::string(d) + a);
     }
     lookAt(app, 13.37, 77.67, 60000.0, -35.0);
     double start = nowSeconds();

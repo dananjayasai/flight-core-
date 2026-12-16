@@ -221,14 +221,25 @@ void Overlays::rebuildRings(const SceneMsg& scene) {
     ringsRoot_->removeChildren(0, ringsRoot_->getNumChildren());
     draped_.clear();
     following_.clear();
+    domeAlpha_ = 0.0f;
     if (scene.layers.rings == "off") return;
+    // Every dome gets the same alpha, chosen from how many are being built,
+    // so the stacked opacity stays bounded (see kDomeStackBudget). Recomputed
+    // here, i.e. exactly when the dome set changes; the meshes are built with it.
+    if (scene.layers.rings == "dome") {
+        size_t domes = 0;
+        for (const SceneObject& o : scene.objects) {
+            if (o.range_m && *o.range_m > 0.0) ++domes;
+        }
+        if (domes > 0) domeAlpha_ = std::min(kDomeAlphaMax, kDomeStackBudget / static_cast<float>(domes));
+    }
 
     for (const SceneObject& o : scene.objects) {
         if (!o.range_m || *o.range_m <= 0.0) continue;
         osg::Vec4 colour = kindColour(o.kind);
         if (scene.layers.rings != "dome" && !isMovingKind(o.kind) && !(o.lat && o.lon)) continue;  // nowhere to drape
         if (scene.layers.rings == "dome") {
-            colour.a() = kDomeAlpha;
+            colour.a() = domeAlpha_;
             Follower follower{o.id, new osg::MatrixTransform()};
             follower.transform->addChild(meshGeode(sectorMesh(180.0, 0.0, 90.0, *o.range_m, 36, 9), colour, true).get());
             // A thin outline at the dome's base circle, so its extent stays

@@ -37,7 +37,13 @@ namespace fc3d {
 
 constexpr float kBeamAlpha = 0.28f;       // a beam's fill opacity
 constexpr float kFaintBeamAlpha = 0.12f;  // a scan's whole coverage, drawn lighter
-constexpr float kDomeAlpha = 0.05f;       // range domes (low: dozens overlap; the base outline keeps the extent readable)
+// Dome fill opacity: min(kDomeAlphaMax, kDomeStackBudget / N) for N domes.
+// N stacked layers of alpha a blend to about 1-(1-a)^N, which for a <= 0.35/N
+// stays at or below roughly 30% however many domes overlap, so terrain,
+// models and beams always show through and the base outline (not the fill)
+// marks each dome's extent.
+constexpr float kDomeAlphaMax = 0.05f;
+constexpr float kDomeStackBudget = 0.35f;
 constexpr float kDomeOutlineAlpha = 0.6f; // the base-circle outline drawn under each dome
 constexpr double kTrailStepM = 20.0;      // trail points at least this far apart...
 constexpr double kTrailStepS = 1.0;       // ...or this long apart
@@ -73,6 +79,8 @@ public:
     size_t routeCount() const { return routesRoot_->getNumChildren(); }
     // Total vertices over all route lines (0 when no route has points).
     size_t routeVertexCount() const;
+    // The fill alpha of the domes as last built (0 when there are none).
+    float domeAlpha() const { return domeAlpha_; }
     size_t trailPoints(const std::string& id) const;
 
 private:
@@ -126,6 +134,7 @@ private:
     std::map<std::string, Trail> trails_;
     std::string ringsKey_, routesKey_;
     double trailSeconds_ = 300.0;
+    float domeAlpha_ = 0.0f;  // set whenever the rings are rebuilt
 };
 
 }  // namespace fc3d
