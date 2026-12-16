@@ -1,0 +1,50 @@
+# fc3d - FlightCore's offline osgEarth 3D viewer (sub-project E1).
+# Three targets:
+#   fc3dcore   - a static library of the parts that need no window or GPU
+#                (messages, link, geometry, smoothing, DTED index, log), so the
+#                Catch2 tests can link them directly;
+#   fc3d       - the viewer program (WIN32 subsystem: no console window when
+#                FlightCore starts it);
+#   fc3d_tests - the Catch2 unit tests, run by ctest.
+# Built by build.sh with the C++ DevKit's MSYS2 UCRT64 toolchain.
+cmake_minimum_required(VERSION 3.20)
+project(fc3d LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(OpenSceneGraph REQUIRED COMPONENTS osgDB osgGA osgUtil osgViewer osgText)
+find_package(osgEarth CONFIG REQUIRED)
+find_package(GDAL CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
+find_package(Catch2 3 CONFIG REQUIRED)
+
+# Window-free code, unit-tested. Later tasks add messages/link/geometry/smoothing here.
+add_library(fc3dcore STATIC
+    src/log.cpp
+    src/dted_index.cpp
+)
+target_include_directories(fc3dcore PUBLIC src)
+target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
+
+# The viewer program. Later tasks add objects/camera/overlays/edit here.
+add_executable(fc3d WIN32
+    src/main.cpp
+    src/app.cpp
+    src/window.cpp
+    src/earth.cpp
+    src/selftest.cpp
+)
+target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})
+target_link_libraries(fc3d PRIVATE fc3dcore osgEarth::osgEarth ${OPENSCENEGRAPH_LIBRARIES} opengl32)
+
+add_executable(fc3d_tests
+    tests/test_dted_index.cpp
+)
+target_link_libraries(fc3d_tests PRIVATE fc3dcore Catch2::Catch2WithMain)
+
+enable_testing()
+add_test(NAME fc3d_tests COMMAND fc3d_tests)
+
+install(TARGETS fc3d RUNTIME DESTINATION .)
