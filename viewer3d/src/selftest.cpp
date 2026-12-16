@@ -123,7 +123,10 @@ std::string testSceneJson(const App& app) {
            R"(","x_m":0,"y_m":0,"z_m":0,"heading_deg":0,"pitch_deg":0,"roll_deg":0},"editable":true},)"
            R"({"id":"2","kind":"aircraft","name":"Bandit","lat":null,"lon":null,"alt_m":null,"mast_height_m":0,)"
            R"("facing_deg":0,"range_m":30000,"model":null,"editable":false}],)"
-           R"("routes":[],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
+           R"("routes":[{"owner_id":"sut","points":[{"lat":13.33,"lon":77.72,"alt_m":2500},)"
+           R"({"lat":13.40,"lon":77.72,"alt_m":2500},{"lat":13.40,"lon":77.65,"alt_m":2600}]},)"
+           R"({"owner_id":"2","points":[{"lat":13.406,"lon":77.6835,"alt_m":3000},)"
+           R"({"lat":13.406,"lon":77.60,"alt_m":3000}]}],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
            R"("layers":{"beams":true,"access":true,"rings":"ring","trails":true,"routes":true,"labels":true,)"
            R"("edit":true},"trail_seconds":300})";
 }
@@ -243,13 +246,16 @@ void checkPick(App& app, Report& report) {
 
 // The overlays check: both beams and both access lines drawn, one ring per
 // object with a range (the facility's draped, the aircraft's level), and a
-// SUT trail of at least 20 points after flying.
+// SUT trail of at least 20 points after flying, and the two routes (the SUT's
+// 3 points and the aircraft's 2) drawn as 5 line vertices.
 void checkOverlays(App& app, Report& report) {
     Overlays& o = app.overlays();
     char detail[160];
-    std::snprintf(detail, sizeof detail, "beams %zu, access %zu, rings %zu, SUT trail %zu points", o.beamCount(),
-                  o.accessCount(), o.ringCount(), o.trailPoints("sut"));
-    report.add(o.beamCount() == 2 && o.accessCount() == 2 && o.ringCount() == 2 && o.trailPoints("sut") >= 20,
+    std::snprintf(detail, sizeof detail, "beams %zu, access %zu, rings %zu, SUT trail %zu points, routes %zu (%zu vertices)",
+                  o.beamCount(), o.accessCount(), o.ringCount(), o.trailPoints("sut"), o.routeCount(),
+                  o.routeVertexCount());
+    report.add(o.beamCount() == 2 && o.accessCount() == 2 && o.ringCount() == 2 && o.trailPoints("sut") >= 20 &&
+                   o.routeCount() == 2 && o.routeVertexCount() == 5,
                "overlays", detail);
 }
 
@@ -257,6 +263,9 @@ void checkOverlays(App& app, Report& report) {
 // on an 8-wide grid 5.5 km apart around Nandi Hills. Each facility has
 // FlightCore's ground-radar model, a 40 km range shown as a dome, a
 // rotating 60 x 20 degree sector beam and an access line to the SUT.
+// Two aircraft emitters (ids 900, 901, 30 km range, a cone beam and an access
+// line each) circle the SUT, and the SUT and aircraft 900 have routes, so
+// aircraft domes, non-SUT trails and routes are all exercised.
 // Labels, trails and every other layer are on.
 std::string perfSceneJson(const App& app, int n) {
     namespace fs = std::filesystem;
@@ -274,7 +283,17 @@ std::string perfSceneJson(const App& app, int n) {
                       100 + i, i + 1, 13.20 + (i / 8) * 0.05, 77.50 + (i % 8) * 0.05, (i * 37) % 360, radar.c_str());
         json += object;
     }
-    json += R"(],"routes":[],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
+    for (int i = 0; i < 2; ++i) {
+        std::snprintf(object, sizeof object,
+                      R"(,{"id":"%d","kind":"aircraft","name":"Bandit %d","lat":null,"lon":null,"alt_m":null,)"
+                      R"("mast_height_m":0,"facing_deg":0,"range_m":30000,"model":null,"editable":false})", 900 + i,
+                      i + 1);
+        json += object;
+    }
+    json += R"(],"routes":[{"owner_id":"sut","points":[{"lat":13.10,"lon":77.68,"alt_m":3000},)"
+            R"({"lat":13.40,"lon":77.68,"alt_m":3000},{"lat":13.40,"lon":77.55,"alt_m":3200}]},)"
+            R"({"owner_id":"900","points":[{"lat":13.30,"lon":77.60,"alt_m":4000},)"
+            R"({"lat":13.30,"lon":77.80,"alt_m":4000}]}],"basemap":")" + root + R"(/fgcore/data/tile_cache","labels_dir":null,)"
             R"("layers":{"beams":true,"access":true,"rings":"dome","trails":true,"routes":true,"labels":true,)"
             R"("edit":false},"trail_seconds":300})";
     return json;
@@ -284,11 +303,17 @@ std::string perfSceneJson(const App& app, int n) {
 // facility's beam turned to its own angle, every access line alternating
 // detected / not detected.
 std::string perfStateJson(double t, int n, double sutLat) {
-    char head[256];
+    char head[640];
+    // The two aircraft fly small circles (about 5 km radius) around the middle of the grid.
+    double a0 = t * 0.1, a1 = t * 0.1 + 3.14159;
     std::snprintf(head, sizeof head,
                   R"({"type":"state","t":%.3f,"moving":[{"id":"sut","lat":%.6f,"lon":77.68,"alt_m":3000,)"
-                  R"("heading_deg":0,"pitch_deg":0,"roll_deg":0}],"beams":[)",
-                  t, sutLat);
+                  R"("heading_deg":0,"pitch_deg":0,"roll_deg":0},)"
+                  R"({"id":"900","lat":%.6f,"lon":%.6f,"alt_m":4000,"heading_deg":90,"pitch_deg":0,"roll_deg":0},)"
+                  R"({"id":"901","lat":%.6f,"lon":%.6f,"alt_m":4500,"heading_deg":270,"pitch_deg":0,"roll_deg":0}],)"
+                  R"("beams":[)",
+                  t, sutLat, 13.30 + 0.045 * std::sin(a0), 77.68 + 0.045 * std::cos(a0), 13.30 + 0.045 * std::sin(a1),
+                  77.68 + 0.045 * std::cos(a1));
     std::string json = head;
     char item[320];
     for (int i = 0; i < n; ++i) {
@@ -298,11 +323,24 @@ std::string perfStateJson(double t, int n, double sutLat) {
                       i ? "," : "", 100 + i, 1000 + i, std::fmod(t * 36.0 + i * 10.0, 360.0));
         json += item;
     }
+    for (int i = 0; i < 2; ++i) {
+        std::snprintf(item, sizeof item,
+                      R"(%s{"owner_id":"%d","attachment_id":%d,"shape":"cone","faint":false,"az_deg":%.1f,)"
+                      R"("half_az_deg":8,"el_deg":-10,"half_el_deg":8,"range_m":30000,"colour":[1.0,0.6,0.1]})",
+                      n || i ? "," : "", 900 + i, 2000 + i, std::fmod(t * 20.0 + i * 180.0, 360.0));
+        json += item;
+    }
     json += R"(],"access":[)";
     for (int i = 0; i < n; ++i) {
         std::snprintf(item, sizeof item,
                       R"(%s{"emitter_id":"%d","attachment_id":%d,"target_id":"sut","detected":%s,"pd":%.2f})",
                       i ? "," : "", 100 + i, 1000 + i, i % 2 ? "false" : "true", i % 2 ? 0.2 : 0.8);
+        json += item;
+    }
+    for (int i = 0; i < 2; ++i) {
+        std::snprintf(item, sizeof item,
+                      R"(%s{"emitter_id":"%d","attachment_id":%d,"target_id":"sut","detected":%s,"pd":%.2f})",
+                      n || i ? "," : "", 900 + i, 2000 + i, i ? "false" : "true", i ? 0.3 : 0.7);
         json += item;
     }
     return json + "]}";
@@ -314,6 +352,15 @@ std::string perfStateJson(double t, int n, double sutLat) {
 double timePerformanceScene(App& app, Report& report) {
     const int n = app.options().selftestEmitters;
     applyJson(app, perfSceneJson(app, n), report, "perf scene");
+    // One dome per facility plus one per aircraft emitter, and both routes drawn.
+    {
+        Overlays& o = app.overlays();
+        char d[160];
+        std::snprintf(d, sizeof d, "domes %zu (expected %d), routes %zu with %zu vertices (expected 2 with 5)",
+                      o.ringCount(), n + 2, o.routeCount(), o.routeVertexCount());
+        report.add(o.ringCount() == static_cast<size_t>(n + 2) && o.routeCount() == 2 && o.routeVertexCount() == 5,
+                   "perf_overlays", d);
+    }
     lookAt(app, 13.37, 77.67, 60000.0, -35.0);
     double start = nowSeconds();
     double sutLat = 13.10;
@@ -333,6 +380,17 @@ double timePerformanceScene(App& app, Report& report) {
     }
     std::sort(frames.begin(), frames.end());
     double median = frames[frames.size() / 2];
+    // Both aircraft emitters must have grown their own trails, not only the SUT's.
+    {
+        Overlays& o = app.overlays();
+        char d[160];
+        std::snprintf(d, sizeof d, "trail points: SUT %zu, aircraft 900 %zu, aircraft 901 %zu, beams %zu, access %zu",
+                      o.trailPoints("sut"), o.trailPoints("900"), o.trailPoints("901"), o.beamCount(),
+                      o.accessCount());
+        report.add(o.trailPoints("900") >= 20 && o.trailPoints("901") >= 20 && o.beamCount() == size_t(n + 2) &&
+                       o.accessCount() == size_t(n + 2),
+                   "perf_trails", d);
+    }
     char detail[128];
     std::snprintf(detail, sizeof detail, "median %.2f ms over %zu frames, %d emitters, every layer on, 1920x1080",
                   median, frames.size(), n);

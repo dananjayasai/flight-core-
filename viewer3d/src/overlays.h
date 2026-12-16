@@ -37,13 +37,17 @@ namespace fc3d {
 
 constexpr float kBeamAlpha = 0.28f;       // a beam's fill opacity
 constexpr float kFaintBeamAlpha = 0.12f;  // a scan's whole coverage, drawn lighter
-constexpr float kDomeAlpha = 0.12f;       // range domes
+constexpr float kDomeAlpha = 0.05f;       // range domes (low: dozens overlap; the base outline keeps the extent readable)
+constexpr float kDomeOutlineAlpha = 0.6f; // the base-circle outline drawn under each dome
 constexpr double kTrailStepM = 20.0;      // trail points at least this far apart...
 constexpr double kTrailStepS = 1.0;       // ...or this long apart
 
 // A Mesh as a translucent node of one colour (alpha in colour.a()):
-// blend on, depth writes off, both faces, unlit, transparent bin.
-osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour);
+// blend on, depth writes off, both faces, unlit, transparent bin. With
+// farShellOnly the FRONT faces are culled instead (the mesh must be wound
+// outward): only the far shell is drawn, so a closed dome blends one layer
+// per pixel, seen from outside or from inside, rather than two.
+osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly = false);
 
 class Overlays {
 public:
@@ -67,6 +71,8 @@ public:
     size_t accessCount() const { return access_.size(); }
     size_t ringCount() const { return draped_.size() + following_.size(); }
     size_t routeCount() const { return routesRoot_->getNumChildren(); }
+    // Total vertices over all route lines (0 when no route has points).
+    size_t routeVertexCount() const;
     size_t trailPoints(const std::string& id) const;
 
 private:

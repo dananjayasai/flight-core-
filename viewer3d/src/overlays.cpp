@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <set>
 
+#include <osg/CullFace>
 #include <osg/Depth>
 #include <osg/LineWidth>
 #include <osg/Point>
@@ -77,7 +78,7 @@ osgEarth::Style accessLabelStyle() {
 
 }  // namespace
 
-osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour) {
+osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly) {
     osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array();
     vertices->reserve(mesh.vertices.size());
     for (const Vec3& v : mesh.vertices) vertices->push_back(osg::Vec3(v.x, v.y, v.z));
@@ -93,6 +94,12 @@ osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour) {
     osg::ref_ptr<osg::Geode> geode = new osg::Geode();
     geode->addDrawable(geometry.get());
     makeTranslucent(geode->getOrCreateStateSet());
+    if (farShellOnly) {
+        // Cull the shell facing the camera (front faces), keep the far one.
+        // Culling back faces instead would make a dome vanish from inside.
+        geode->getStateSet()->setAttributeAndModes(new osg::CullFace(osg::CullFace::FRONT),
+                                                   osg::StateAttribute::ON);
+    }
     osgEarth::Registry::shaderGenerator().run(geode.get());
     return geode;
 }
@@ -223,7 +230,23 @@ void Overlays::rebuildRings(const SceneMsg& scene) {
         if (scene.layers.rings == "dome") {
             colour.a() = kDomeAlpha;
             Follower follower{o.id, new osg::MatrixTransform()};
-            follower.transform->addChild(meshGeode(sectorMesh(180.0, 0.0, 90.0, *o.range_m, 36, 9), colour).get());
+            follower.transform->addChild(meshGeode(sectorMesh(180.0, 0.0, 90.0, *o.range_m, 36, 9), colour, true).get());
+            // A thin outline at the dome's base circle, so its extent stays
+            // readable at the dome's very low alpha. Same ENU frame as the dome.
+            osg::Vec4 outline(colour.r(), colour.g(), colour.b(), kDomeOutlineAlpha);
+            osg::ref_ptr<osg::Geometry> base = makeLines(GL_LINE_LOOP, false, outline);
+            auto* baseVertices = static_cast<osg::Vec3Array*>(base->getVertexArray());
+            for (int i = 0; i < 72; ++i) {
+                double a = 2.0 * kPi * i / 72.0;
+                baseVertices->push_back(osg::Vec3(*o.range_m * std::sin(a), *o.range_m * std::cos(a), 0.0f));
+            }
+            static_cast<osg::DrawArrays*>(base->getPrimitiveSet(0))->setCount(baseVertices->size());
+            osg::ref_ptr<osg::Geode> baseGeode = new osg::Geode();
+            baseGeode->addDrawable(base.get());
+            lineState(baseGeode->getOrCreateStateSet());
+            baseGeode->getStateSet()->setMode(GL_BLEND, osg::StateAttribute::ON);  // the outline is translucent
+            osgEarth::Registry::shaderGenerator().run(baseGeode.get());
+            follower.transform->addChild(baseGeode.get());
             follower.transform->setNodeMask(0u);
             ringsRoot_->addChild(follower.transform.get());
             following_.push_back(follower);
@@ -401,6 +424,18 @@ void Overlays::updateTrails(double draw_t) {
         trail.vertices->dirty();
         trail.geometry->dirtyBound();
     }
+}
+
+size_t Overlays::routeVertexCount() const {
+    size_t total = 0;
+    for (unsigned i = 0; i < routesRoot_->getNumChildren(); ++i) {
+        auto* geode = routesRoot_->getChild(i)->asGroup()->getChild(0)->asGeode();
+        for (unsigned d = 0; d < geode->getNumDrawables(); ++d) {
+            auto* geometry = geode->getDrawable(d)->asGeometry();
+            if (geometry && geometry->getVertexArray()) total += geometry->getVertexArray()->getNumElements();
+        }
+    }
+    return total;
 }
 
 size_t Overlays::trailPoints(const std::string& id) const {
