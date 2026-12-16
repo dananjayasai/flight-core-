@@ -11,7 +11,9 @@
 
 #include <windows.h>
 
+#include <nlohmann/json.hpp>
 #include <osg/Image>
+#include <osgGA/GUIEventAdapter>
 #include <osgDB/WriteFile>
 #include <osgEarth/EarthManipulator>
 #include <osgEarth/Map>
@@ -20,6 +22,7 @@
 
 #include "app.h"
 #include "earth.h"
+#include "edit.h"
 #include "messages.h"
 #include "objects.h"
 #include "overlays.h"
@@ -406,6 +409,144 @@ double timePerformanceScene(App& app, Report& report) {
     return median;
 }
 
+
+// A mouse or key event as the viewer's handlers receive it, at window
+// pixel (x, y) (origin bottom-left): its input range is the viewport and
+// y increases upwards, so windowPixel() maps it straight back.
+osg::ref_ptr<osgGA::GUIEventAdapter> makeEvent(App& app, osgGA::GUIEventAdapter::EventType type, double x, double y,
+                                              int key = 0) {
+    using GEA = osgGA::GUIEventAdapter;
+    const osg::Viewport* vp = app.viewer().getCamera()->getViewport();
+    osg::ref_ptr<GEA> ea = new GEA();
+    ea->setEventType(type);
+    ea->setInputRange(vp->x(), vp->y(), vp->x() + vp->width(), vp->y() + vp->height());
+    ea->setMouseYOrientation(GEA::Y_INCREASING_UPWARDS);
+    ea->setX(x);
+    ea->setY(y);
+    ea->setButton(GEA::LEFT_MOUSE_BUTTON);
+    ea->setButtonMask(type == GEA::RELEASE ? 0 : GEA::LEFT_MOUSE_BUTTON);
+    ea->setKey(key);
+    return ea;
+}
+
+// Feeds events to the edit handler (then the key forwarder, as the viewer
+// would), drawing one frame after each so the scene stays current.
+void feed(App& app, const std::vector<osg::ref_ptr<osgGA::GUIEventAdapter>>& events) {
+    for (const auto& ea : events) {
+        bool used = app.edit().handle(*ea, app.viewer());
+        if (used) ea->setHandled(true);
+        app.keyForwarder()->handle(*ea, app.viewer());
+        app.updateScene(nowSeconds());
+        app.viewer().frame();
+    }
+}
+
+// The window pixel of a point given in an object's East-North-Up frame
+// (metres), or false if it is off screen.
+bool pixelOfLocal(App& app, const std::string& id, const osg::Vec3d& local, double& x, double& y) {
+    osg::Matrixd frame;
+    return app.objects().frame(id, frame) && projectToWindow(app.viewer().getCamera(), local * frame, x, y);
+}
+
+// The edit checks (spec section 7), with the test scene's facility "1"
+// (editable) and aircraft "2" (not editable) and edit mode on:
+//   move   - press on the facility, drag 60 px right, release: one edit
+//            line with a position 10 m to 2 km from where it was;
+//   rotate - press on its rotate handle (east side), drag to well north
+//            of it, release: one edit line with a facing of 0 +- 20;
+//   click  - press and release on the aircraft: selected "2";
+//   key    - F11 down: a key line "F11".
+void checkEdits(App& app, Report& report, std::vector<std::string>& sent) {
+    using GEA = osgGA::GUIEventAdapter;
+    using nlohmann::json;
+    const ObjectNode* facility = app.objects().find("1");
+    if (!facility) {
+        report.add(false, "edit", "facility missing");
+        return;
+    }
+
+    // Move.
+    sent.clear();
+    osg::Vec3d centre;
+    double x = 0, y = 0;
+    bool onScreen = app.objects().worldCenter("1", centre) && projectToWindow(app.viewer().getCamera(), centre, x, y);
+    // The bounding-sphere centre can fall in a gap of the model, so press on
+    // the nearest pixel (within 12 px) that really picks the facility.
+    {
+        double bx = x, by = y;
+        bool hit = false;
+        for (int r = 0; r <= 12 && onScreen && !hit; ++r) {
+            for (int dy = -r; dy <= r && !hit; ++dy) {
+                for (int dx = -r; dx <= r && !hit; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+                    Pick p = pickAt(app.viewer().getCamera(), app.objects().pickRoot(), x + dx, y + dy);
+                    if (p.id == "1" && !p.handle) {
+                        bx = x + dx;
+                        by = y + dy;
+                        hit = true;
+                    }
+                }
+            }
+        }
+        x = bx;
+        y = by;
+    }
+    feed(app, {makeEvent(app, GEA::PUSH, x, y), makeEvent(app, GEA::DRAG, x + 20, y),
+               makeEvent(app, GEA::DRAG, x + 40, y), makeEvent(app, GEA::DRAG, x + 60, y),
+               makeEvent(app, GEA::RELEASE, x + 60, y)});
+    bool moveOk = false;
+    char detail[200] = "no edit sent";
+    if (onScreen && sent.size() == 1) {
+        json j = json::parse(sent[0]);
+        if (j.value("type", "") == "edit" && j.value("id", "") == "1" && j.contains("lat")) {
+            Vec3 d = enuOffset(13.3702, 77.6835, j["lat"].get<double>(), j["lon"].get<double>());
+            double metres = std::hypot(d.x, d.y);
+            moveOk = metres > 10.0 && metres < 2000.0;
+            std::snprintf(detail, sizeof detail, "moved %.0f m", metres);
+        }
+    }
+    report.add(moveOk, "edit move", detail);
+
+    // Rotate: from the handle's east side to a point north of the object.
+    sent.clear();
+    facility = app.objects().find("1");
+    double s = facility->scale, mast = facility->info.mast_height_m;
+    double mid = 0.5 * (facility->handleInner + facility->handleOuter) * s;
+    double hx = 0, hy = 0, nx = 0, ny = 0;
+    bool handleOnScreen = pixelOfLocal(app, "1", osg::Vec3d(mid, 0.0, -mast), hx, hy) &&
+                          pixelOfLocal(app, "1", osg::Vec3d(0.0, 3.0 * mid, -mast), nx, ny);
+    feed(app, {makeEvent(app, GEA::PUSH, hx, hy), makeEvent(app, GEA::DRAG, (hx + nx) / 2, (hy + ny) / 2),
+               makeEvent(app, GEA::DRAG, nx, ny), makeEvent(app, GEA::RELEASE, nx, ny)});
+    bool rotateOk = false;
+    std::snprintf(detail, sizeof detail, "no edit sent");
+    if (handleOnScreen && sent.size() == 1) {
+        json j = json::parse(sent[0]);
+        if (j.value("type", "") == "edit" && j.value("id", "") == "1" && j.contains("facing_deg")) {
+            double facing = j["facing_deg"].get<double>();
+            rotateOk = std::min(facing, 360.0 - facing) <= 20.0;
+            std::snprintf(detail, sizeof detail, "facing %.0f", facing);
+        }
+    }
+    report.add(rotateOk, "edit rotate", detail);
+
+    // Click on the aircraft (look at it first: it is 4 km north).
+    sent.clear();
+    lookAt(app, 13.406, 77.6835, 3000.0, -60.0);
+    renderFor(app, 2.0);
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    bool aircraftOnScreen =
+        app.objects().worldCenter("2", centre) && projectToWindow(app.viewer().getCamera(), centre, x, y);
+    feed(app, {makeEvent(app, GEA::PUSH, x, y), makeEvent(app, GEA::RELEASE, x, y)});
+    bool clickOk = aircraftOnScreen && sent.size() == 1 && sent[0] == makeSelected("2");
+    report.add(clickOk, "select", sent.empty() ? "nothing sent" : sent[0]);
+
+    // F11.
+    sent.clear();
+    feed(app, {makeEvent(app, GEA::KEYDOWN, 0, 0, GEA::KEY_F11)});
+    report.add(sent.size() == 1 && sent[0] == makeKey("F11"), "key", sent.empty() ? "nothing sent" : sent[0]);
+}
+
 }  // namespace
 
 int runSelftest(App& app) {
@@ -447,6 +588,7 @@ int runSelftest(App& app) {
     checkObjects(app, report);
     checkPick(app, report);
     checkOverlays(app, report);
+    checkEdits(app, report, sent);
 
     // Frame time with the performance scene (n emitters, every layer on).
     double median = timePerformanceScene(app, report);

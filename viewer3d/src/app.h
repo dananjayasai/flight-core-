@@ -24,6 +24,7 @@ namespace fc3d {
 class ObjectSet;
 class CameraControl;
 class Overlays;
+class EditHandler;
 
 // Seconds on a steady clock (the viewer's own time base for smoothing).
 double nowSeconds();
@@ -90,6 +91,7 @@ public:
     ObjectSet& objects() { return *objects_; }
     CameraControl& cameraControl() { return *camera_; }
     Overlays& overlays() { return *overlays_; }
+    EditHandler& edit() { return *edit_; }
     osgGA::GUIEventHandler* keyForwarder() { return keys_.get(); }
 
 private:
@@ -109,6 +111,7 @@ private:
     osg::ref_ptr<osgEarth::MapNode> mapNode_;
     osg::ref_ptr<osgEarth::Util::EarthManipulator> manipulator_;
     osg::ref_ptr<osgGA::GUIEventHandler> keys_;
+    osg::ref_ptr<EditHandler> edit_;
     std::unique_ptr<ObjectSet> objects_;
     std::unique_ptr<CameraControl> camera_;
     std::unique_ptr<Overlays> overlays_;

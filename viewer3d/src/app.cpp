@@ -22,6 +22,7 @@
 
 #include "camera.h"
 #include "earth.h"
+#include "edit.h"
 #include "link.h"
 #include "objects.h"
 #include "overlays.h"
@@ -171,7 +172,13 @@ bool App::init(std::string& error) {
     objects_ = std::make_unique<ObjectSet>(mapNode_.get());
     overlays_ = std::make_unique<Overlays>(mapNode_.get(), *objects_);
     camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
+    // The edit handler goes first: it marks the events it uses as handled,
+    // so the key forwarder skips an Esc that cancelled a drag and the
+    // EarthManipulator (which always runs after the handlers) ignores a
+    // drag that moves an object.
+    edit_ = new EditHandler(*objects_, mapNode_.get(), [this](const std::string& line) { send(line); });
     keys_ = new KeyForwarder(*this);
+    viewer_.addEventHandler(edit_.get());
     viewer_.addEventHandler(keys_.get());
 
     viewer_.realize();
@@ -197,6 +204,7 @@ void App::apply(const Incoming& message, double now_s) {
         layers_ = scene->layers;
         objects_->setLabelsVisible(layers_.labels);
         objects_->setHandlesVisible(layers_.edit);
+        edit_->setEnabled(layers_.edit);
     } else if (const auto* state = std::get_if<StateMsg>(&message)) {
         objects_->applyState(*state, now_s);
         overlays_->applyState(*state);
