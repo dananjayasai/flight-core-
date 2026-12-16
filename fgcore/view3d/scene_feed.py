@@ -99,9 +99,16 @@ def _finite_numbers(entry: dict, keys: tuple[str, ...]) -> bool:
     """True when every entry[key] is a real finite number (None, bools and
     NaN/infinity fail). The viewer rejects a whole state message over one
     bad value, so build_state uses this to drop just the offending entry."""
+    isfinite = math.isfinite
     for key in keys:
         value = entry.get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        # Fast path: an exact float (what nearly every value is) needs only
+        # the finiteness test. Anything else (int, None, bool, subclass) takes
+        # the full type check below.
+        if value.__class__ is float:
+            if not isfinite(value):
+                return False
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
             return False
     return True
 
