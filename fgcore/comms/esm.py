@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from fgcore.attachments.model import COMM_COMPLEX, ROLE_COMM, ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType
 from fgcore.comms.link_budget import band_overlap_mhz
 from fgcore.comms.links import TX_RELAYING, LinkTick, _bandwidth_mhz, _Evaluator, log_skipped_once
-from fgcore.los.attachment_detection import radar_rf_value, target_az_el_range
+from fgcore.los.attachment_detection import blocked_toward, effective_body_mask, radar_rf_value, target_az_el_range
 from fgcore.los.detection import free_space_path_loss_db
 from fgcore.los.radar_presets import RADAR_PRESETS
 
@@ -107,6 +107,11 @@ def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, li
                     for emitter in emitters:
                         band = _emitter_band(emitter, link_tick)
                         if band is None or band_overlap_mhz(band[0], band[1], esm_centre, esm_width) <= 0.0:
+                            continue
+                        # E3 body masks: the ESM's own mask hides emitters in blocked directions, and an
+                        # emitter's mask hides the ESM from it.
+                        if (blocked_toward(effective_body_mask(esm, attachments), esm_state, state)
+                                or blocked_toward(effective_body_mask(emitter, emitters), state, esm_state)):
                             continue
                         frequency = band[0]
                         if emitter.type is AttachmentType.RADAR:

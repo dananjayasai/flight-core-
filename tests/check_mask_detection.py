@@ -60,6 +60,7 @@ def main():
         assert ad.REASON_KIND[reason] in ("detected", "terrain", "body", "range", "sector", "other"), reason
 
     check_comm_hop_body()
+    check_esm_body()
     print("MASK_DETECTION_OK")
 
 
@@ -85,6 +86,37 @@ def check_comm_hop_body():
     assert tick.results[receiver.id].reason == links.REASON_BODY
     assert tick.results[receiver.id].hops[-1].body_blocked
     assert tick.lines[0].blocked  # drawn dashed like a terrain-blocked hop
+
+
+def check_esm_body():
+    """An ESM receiver hears an emitter with no masks; not when its own mask blocks the direction to
+    the emitter; not when the emitter's mask blocks the direction to the ESM."""
+    from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER, Attachment, ReceiverSettings, TransmitterSettings
+    from fgcore.comms import links
+    from fgcore.comms.esm import evaluate_esm
+
+    lat, lon = destination_point_deg(12.0, 77.0, 0.0, 20.0)  # emitter due north of the ESM
+    owners = {1: ground(12.0, 77.0, 10.0, facing=0.0), 2: ground(lat, lon, 10.0, facing=0.0)}
+    esm = Attachment(AttachmentType.RECEIVER, "ESM", receiver=ReceiverSettings(
+        role=ROLE_ESM, esm_min_mhz=9000.0, esm_max_mhz=11000.0, sensitivity_dbm=-120.0), id=1, owner_marker_id=1)
+    emitter = Attachment(AttachmentType.TRANSMITTER, "Jam", transmitter=TransmitterSettings(
+        role=ROLE_JAMMER, eirp_dbm=60.0, frequency_mhz=10000.0), id=2, owner_marker_id=2)
+    attachments = {1: [esm], 2: [emitter]}
+
+    def heard():
+        tick = links.evaluate_links(owners, attachments, lambda a, b: True, 0.0)
+        hits = evaluate_esm(owners, attachments, lambda a, b: True, 0.0, tick,
+                            lambda radar, owner, esm_owner: None, lambda a: a.name)
+        return [hit.attachment_id for hit in hits[esm.id]]
+
+    assert heard() == [emitter.id]
+    esm.body_mask = bm.preset_mask("tail")
+    assert heard() == []
+    esm.body_mask = None
+    emitter.body_mask = bm.preset_mask("tail")  # the ESM is due south of it, behind its nose (facing 0)
+    assert heard() == [emitter.id]
+    owners[2].facing_deg = 180.0  # now the ESM (south) is at the emitter's nose
+    assert heard() == []
 
 
 if __name__ == "__main__":
