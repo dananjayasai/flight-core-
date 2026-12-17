@@ -75,7 +75,8 @@ class MaskBuilder(QObject):
             self.mask_failed.emit(marker_id, error)
             return
         self._status[marker_id] = "ready (cached)" if cached else f"ready (built in {seconds:.1f} s)"
-        self._files[marker_id] = self._cache.path(key)
+        # Resolved once here: resolving costs ~0.2 ms per call and the masks message asks every tick.
+        self._files[marker_id] = self._cache.path(key).resolve()
         self.mask_ready.emit(marker_id, table)
 
     def status(self, marker_id: int) -> str:

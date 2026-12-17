@@ -1209,6 +1209,7 @@ class MainWindow(QMainWindow):
         # dict holds only the finished ones; until a marker's table lands
         # here, line of sight uses the exact straight-line check for it.
         self._az_el_masks: dict[int, AzElMask] = {}
+        self._body_mask_bits_cache: dict[int, tuple] = {}  # id(BodyMask) -> (mask, encoded bits), see _body_mask_bits
         self._mask_builder = MaskBuilder(MaskCache(self._db_path.parent / "mask_cache"), parent=self)
         self._mask_builder.mask_ready.connect(self._on_mask_ready)
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
@@ -3940,15 +3941,18 @@ class MainWindow(QMainWindow):
         """Forgets the cached 3D View settings (any signal argument is ignored)."""
         self._view3d_settings_cache = None
 
-    def _model_for_owner(self, owner_id: int | None) -> dict | None:
+    def _model_for_owner(self, owner_id: int | None, marker: MapMarker | None = None) -> dict | None:
         """The resolved 3D model dict ({"path", "offsets"}) the 3D View draws for an owner, or None when
         it has none: owner_id None is the SUT (its aircraft's model), an airborne emitter uses the
         app-wide emitter model setting, every other kind its Platform Profile. The Body Mask page's
-        Generate button ray-casts the same model."""
+        Generate button ray-casts the same model. marker: the owner's already-loaded marker, which the scene
+        build passes so it does not re-read the whole marker table from the database once per emitter
+        (that was ~0.3 ms each, 17 ms per scene at 64 emitters); None looks it up by id."""
         fg_root, airborne_model, aircraft_id, custom_dir = self._view3d_settings()
         if owner_id is None:
             return sut_model(aircraft_id, fg_root, custom_dir)
-        marker = self._marker_by_id(owner_id)
+        if marker is None:
+            marker = self._marker_by_id(owner_id)
         if marker is None:
             return None
         if marker.kind is MarkerKind.EMITTER_AIRBORNE:
@@ -3964,11 +3968,12 @@ class MainWindow(QMainWindow):
         Profile), the routes the 2D map previews, the map's active tile
         folders, the toolbar toggles and the trail length."""
         fg_root, airborne_model, aircraft_id, custom_dir = self._view3d_settings()
+        self._prune_body_mask_bits()
         models = {}
         for marker in self._emitter_markers:
             if marker.id is None or marker.kind not in KIND_NAMES:
                 continue
-            models[marker.id] = self._model_for_owner(marker.id)
+            models[marker.id] = self._model_for_owner(marker.id, marker)
         sut_points, emitter_points = self._map_panel.map_view.pattern_previews()
         routes = []
         if sut_points:
@@ -3987,10 +3992,27 @@ class MainWindow(QMainWindow):
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
             body_masks={("sut" if owner is None else owner):
-                        [{"attachment_id": a.id, "bits": body_mask_to_dict(a.body_mask)["bits"]}
+                        [{"attachment_id": a.id, "bits": self._body_mask_bits(a.body_mask)}
                          for a in attachments if a.id is not None and a.body_mask is not None]
                         for owner, attachments in self._attachments_by_owner.items()
                         if any(a.id is not None and a.body_mask is not None for a in attachments)}))
+
+    def _body_mask_bits(self, mask) -> str:
+        """The base64 bit string the scene message carries for a body mask. Encoding is ~0.27 ms per
+        mask and the scene is rebuilt every 0.5 s, so the result is remembered per BodyMask object
+        (kept alive alongside it so its id cannot be reused). _reload_attachments builds new
+        objects, so an edited mask is re-encoded; view3d_scene calls _prune_body_mask_bits first."""
+        entry = self._body_mask_bits_cache.get(id(mask))
+        if entry is None or entry[0] is not mask:
+            entry = self._body_mask_bits_cache[id(mask)] = (mask, body_mask_to_dict(mask)["bits"])
+        return entry[1]
+
+    def _prune_body_mask_bits(self) -> None:
+        """Drops cached encodings of masks that are no longer attached to anything."""
+        live = {id(a.body_mask) for attachments in self._attachments_by_owner.values()
+                for a in attachments if a.body_mask is not None}
+        for stale in [key for key in self._body_mask_bits_cache if key not in live]:
+            del self._body_mask_bits_cache[stale]
 
     def view3d_masks(self) -> dict:
         """The 3D View's masks message: every ground or sea emitter whose horizon table is ready, with
@@ -4007,7 +4029,7 @@ class MainWindow(QMainWindow):
                 continue
             vs = marker.viewshed or {}
             reach = float(mask.table.ranges_m[-1])
-            entries.append({"id": str(marker.id), "file": path.resolve().as_posix(), "viewshed": {
+            entries.append({"id": str(marker.id), "file": path.as_posix(), "viewshed": {
                 "on": bool(vs.get("on", False)), "mode": vs.get("mode", "sut"),
                 "height_m": float(vs.get("height_m", 1000.0)),
                 "range_m": min(reach, marker.range_km * 1000.0) if marker.range_km else reach}})

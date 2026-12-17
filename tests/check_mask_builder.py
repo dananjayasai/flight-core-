@@ -5,9 +5,13 @@ delivered); a build error gives mask_failed; and the GUI thread is never blocked
 while a build runs. Prints MASK_BUILDER_OK."""
 
 import os
+import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
