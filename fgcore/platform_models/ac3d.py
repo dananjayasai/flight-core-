@@ -174,3 +174,86 @@ def validate_ac_file(path) -> dict:
     if objects == 0 or vertices_total == 0:
         raise AcFormatError("no polygon objects with vertices - nothing to render")
     return {"materials": materials, "objects": objects, "vertices": vertices_total, "surfaces": surfaces_total}
+
+
+def read_ac_triangles(path) -> "np.ndarray":
+    """Every polygon of an .ac file as triangles [N, 3, 3] in FlightGear's model frame (x aft, y right,
+    z up). Walks the OBJECT tree: each object's vertices are placed by its own 'rot' (3x3, row-major)
+    and 'loc', then by every parent's, as AC3D defines; polygons (SURF type 0) are fanned into
+    triangles from their first corner; line surfaces (types 1 and 2) are skipped. AC3D is Y-up, so each
+    point is turned back with fg = (ac_x, -ac_z, ac_y), the inverse of _fg_to_ac. Raises AcFormatError
+    for an unreadable or malformed file."""
+    import numpy as np
+
+    try:
+        lines = Path(path).read_text(encoding="latin-1").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise AcFormatError(f"could not read file: {exc}") from exc
+    if not lines or not lines[0].startswith("AC3D"):
+        raise AcFormatError("missing AC3D header line (first line must start with 'AC3D')")
+    triangles: list = []
+    pos = 1
+
+    def read_object(parent_rot, parent_loc):
+        """Reads one OBJECT starting at lines[pos] and its kids; appends its triangles."""
+        nonlocal pos
+        rot = np.eye(3)
+        loc = np.zeros(3)
+        verts = np.zeros((0, 3))
+        pos += 1  # the OBJECT line
+        while pos < len(lines):
+            words = lines[pos].split()
+            if not words:
+                pos += 1
+                continue
+            tag = words[0]
+            if tag == "rot":
+                rot = np.array([float(v) for v in words[1:10]]).reshape(3, 3)
+            elif tag == "loc":
+                loc = np.array([float(v) for v in words[1:4]])
+            elif tag == "numvert":
+                n = int(words[1])
+                verts = np.array([[float(v) for v in lines[pos + 1 + k].split()[:3]] for k in range(n)]).reshape(n, 3)
+                pos += n
+            elif tag == "numsurf":
+                world_rot = parent_rot @ rot
+                world_loc = parent_rot @ loc + parent_loc
+                placed = verts @ world_rot.T + world_loc
+                count = int(words[1])
+                pos += 1
+                for _ in range(count):
+                    flags = int(lines[pos].split()[1], 0)
+                    pos += 1
+                    if lines[pos].startswith("mat"):
+                        pos += 1
+                    refs = int(lines[pos].split()[1])
+                    idx = [int(lines[pos + 1 + k].split()[0]) for k in range(refs)]
+                    pos += 1 + refs
+                    if flags & 0x0F == 0 and refs >= 3:
+                        for k in range(1, refs - 1):
+                            triangles.append(placed[[idx[0], idx[k], idx[k + 1]]])
+                continue
+            elif tag == "kids":
+                kids = int(words[1])
+                pos += 1
+                world_rot = parent_rot @ rot
+                world_loc = parent_rot @ loc + parent_loc
+                for _ in range(kids):
+                    while pos < len(lines) and not lines[pos].startswith("OBJECT"):
+                        pos += 1
+                    read_object(world_rot, world_loc)
+                return
+            pos += 1
+
+    try:
+        while pos < len(lines):
+            if lines[pos].startswith("OBJECT"):
+                read_object(np.eye(3), np.zeros(3))
+            else:
+                pos += 1
+    except (IndexError, ValueError) as exc:
+        raise AcFormatError(f"truncated or malformed file near line {pos + 1}: {exc}") from exc
+    if not triangles:
+        return np.zeros((0, 3, 3))
+    ac = np.array(triangles)
+    return np.stack([ac[..., 0], -ac[..., 2], ac[..., 1]], axis=-1)
