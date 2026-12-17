@@ -144,7 +144,8 @@ assert "description" in database.EDITABLE_MARKER_COLUMNS
 import math  # noqa: E402
 
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines, mask_summary  # noqa: E402
-from fgcore.los.engine import AZIMUTH_STEP_DEG, AzElMask  # noqa: E402
+from fgcore.los.engine import AzElMask
+from fgcore.los.terrain_mask import AZ_STEP_DEG as AZIMUTH_STEP_DEG  # noqa: E402
 
 
 class _Terrain:
@@ -157,6 +158,15 @@ class _Terrain:
     def height_m(self, lat, lon):
         return 1100.0 if 13.05 < lat < 14.0 else 800.0
 
+    # The vectorised reads horizon tables (terrain_mask) use: same rule as height_m, per point.
+    def heights_m(self, lats, lons):
+        import numpy as np
+        lats = np.asarray(lats)
+        return np.where((lats > 13.05) & (lats < 14.0), 1100.0, 800.0)
+
+    def post_spacing_m(self, lat, lon):
+        return 90.0
+
 
 class _NoTerrain:
     def has_coverage(self, lat, lon):
@@ -164,6 +174,13 @@ class _NoTerrain:
 
     def height_m(self, lat, lon):
         return 0.0
+
+    def heights_m(self, lats, lons):
+        import numpy as np
+        return np.zeros(np.shape(lats))
+
+    def post_spacing_m(self, lat, lon):
+        return 90.0
 
 
 assert ground_height_lines(_Terrain(), 13.0, 77.5, 15.0) == (

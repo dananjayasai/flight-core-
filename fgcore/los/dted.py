@@ -106,6 +106,22 @@ class DtedTile:
         value = -(raw & 0x7FFF) if raw & 0x8000 else raw
         return 0.0 if value == _VOID else float(value)
 
+    def heights_m(self, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+        """Vectorised height_m for points already known to lie in this tile: the same nearest post
+        (numpy rint rounds half to even, like Python's round), the same edge clamp, the same sign/void
+        decoding, read from the memory map with fancy indexing."""
+        cols = np.clip(np.rint((lons - self.origin_lon) / self.lon_step), 0, self.cols - 1).astype(np.intp)
+        rows = np.clip(np.rint((lats - self.origin_lat) / self.lat_step), 0, self.rows - 1).astype(np.intp)
+        raw = self._open()[cols, 4 + rows].astype(np.int32)
+        value = np.where(raw & 0x8000, -(raw & 0x7FFF), raw)
+        return np.where(value == _VOID, 0.0, value).astype(np.float64)
+
+    @property
+    def post_spacing_m(self) -> float:
+        """The coarser post spacing in metres (degrees x 111,320 m), the step a horizon table uses
+        near an emitter on this tile."""
+        return self.spacing_deg * 111_320.0
+
 
 class TerrainLibrary:
     """Every DTED tile found under the given folders, plus any
@@ -171,6 +187,67 @@ class TerrainLibrary:
             if grid.has_coverage(lat, lon):
                 return grid.height_m(lat, lon)
         return 0.0
+
+    def heights_m(self, lats, lons) -> np.ndarray:
+        """Vectorised height_m: the same tile (finest wins, by whole-degree cell), then grid, then 0 m
+        rule for every point. Points are grouped by cell with one argsort, so each tile's memory map is
+        read once per call. Returns an array of lats' shape."""
+        lats = np.asarray(lats, dtype=np.float64)
+        lons = np.asarray(lons, dtype=np.float64)
+        flat_lat, flat_lon = lats.ravel(), lons.ravel()
+        out = np.zeros(flat_lat.size)
+        done = np.zeros(flat_lat.size, dtype=bool)
+        cell_lat = np.floor(flat_lat).astype(np.int64)
+        cell_lon = np.floor(flat_lon).astype(np.int64)
+        keys = (cell_lat + 90) * 400 + (cell_lon + 180)
+        order = np.argsort(keys, kind="stable")
+        sorted_keys = keys[order]
+        starts = np.flatnonzero(np.r_[True, sorted_keys[1:] != sorted_keys[:-1]])
+        ends = np.r_[starts[1:], sorted_keys.size]
+        for start, end in zip(starts, ends):
+            idx = order[start:end]
+            tile = self._tiles.get((int(cell_lat[idx[0]]), int(cell_lon[idx[0]])))
+            if tile is None:
+                continue
+            la, lo = flat_lat[idx], flat_lon[idx]
+            inside = (lo >= tile.origin_lon) & (lo <= tile.max_lon) & (la >= tile.origin_lat) & (la <= tile.max_lat)
+            sel = idx[inside]
+            if sel.size:
+                out[sel] = tile.heights_m(flat_lat[sel], flat_lon[sel])
+                done[sel] = True
+        for grid in self._grids:
+            todo = np.flatnonzero(~done)
+            if not todo.size:
+                break
+            covered = grid.covers_many(flat_lat[todo], flat_lon[todo])
+            sel = todo[covered]
+            if sel.size:
+                out[sel] = grid.heights_m(flat_lat[sel], flat_lon[sel])
+                done[sel] = True
+        return out.reshape(lats.shape)
+
+    def post_spacing_m(self, lat: float, lon: float) -> float | None:
+        """Post spacing in metres of the data covering lat/lon (the DTED tile, else the first grid that
+        covers it), or None where there is none."""
+        tile = self._tile_for(lat, lon)
+        if tile is not None:
+            return tile.post_spacing_m
+        for grid in self._grids:
+            if grid.has_coverage(lat, lon):
+                return grid.post_spacing_m(lat, lon)
+        return None
+
+    def fingerprint_items(self) -> list[tuple[str, int, int]]:
+        """(path, size, mtime_ns) of every tile and grid file in use, sorted: what the mask cache key
+        hashes so changed terrain rebuilds every table."""
+        items = []
+        for path in [t.path for t in self.tiles] + [g.path for g in self._grids if getattr(g, "path", None)]:
+            try:
+                st = Path(path).stat()
+                items.append((str(path), st.st_size, st.st_mtime_ns))
+            except OSError:
+                items.append((str(path), -1, -1))
+        return sorted(items)
 
 
 def level_name(tile: DtedTile) -> str:

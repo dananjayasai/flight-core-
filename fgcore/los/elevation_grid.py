@@ -13,6 +13,7 @@ inverting that 2x2 linear system - ordinary numpy, no GDAL/rasterio
 required to use an already-exported grid, only to build one.
 """
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,7 @@ DEFAULT_ELEVATION_GRID_PATH = Path(__file__).resolve().parent / "data" / "delhi_
 
 class ElevationGrid:
     def __init__(self, npz_path: str | Path):
+        self.path = Path(npz_path)
         data = np.load(npz_path)
         self._heights: np.ndarray = data["heights"]
         a, b, c, d, e, f = (float(v) for v in data["transform"])
@@ -69,3 +71,21 @@ class ElevationGrid:
         must call has_coverage() themselves first."""
         row_i, col_i = self._row_col(lat, lon)
         return float(self._heights[row_i, col_i])
+
+    def covers_many(self, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+        """Vectorised has_coverage."""
+        return (lons >= self.min_lon) & (lons <= self.max_lon) & (lats >= self.min_lat) & (lats <= self.max_lat)
+
+    def heights_m(self, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+        """Vectorised height_m: the same affine inverse, nearest pixel (rint) and edge clamp."""
+        lats = np.asarray(lats, dtype=np.float64)
+        lons = np.asarray(lons, dtype=np.float64)
+        col = (self._e * (lons - self._c) - self._b * (lats - self._f)) / self._det
+        row = (self._a * (lats - self._f) - self._d * (lons - self._c)) / self._det
+        row_i = np.clip(np.rint(row), 0, self._heights.shape[0] - 1).astype(np.intp)
+        col_i = np.clip(np.rint(col), 0, self._heights.shape[1] - 1).astype(np.intp)
+        return self._heights[row_i, col_i].astype(np.float64)
+
+    def post_spacing_m(self, lat: float, lon: float) -> float:
+        """The grid's pixel size in metres: the larger of the two axis steps in degrees x 111,320 m."""
+        return max(math.hypot(self._a, self._d), math.hypot(self._b, self._e)) * 111_320.0
