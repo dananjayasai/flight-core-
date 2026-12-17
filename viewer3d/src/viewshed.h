@@ -10,6 +10,10 @@
 // target's elevation angle from the antenna (4/3 Earth) is compared with the table's required
 // elevation for the samples strictly closer than the fragment (binary search in the ranges, linear
 // blend between the two neighbouring bearings). Changing the target altitude is a uniform update only.
+// Unlike Python's required_elevation_deg, the shader omits the sea-level horizon term for targets beyond
+// the table's last sample. That is negligible here: the table already runs out to the radio horizon for a
+// 20 km target, and range_m (the display range) is capped at the table's reach, so no tinted fragment
+// lies beyond the last sample.
 #pragma once
 #include <cstddef>
 #include <vector>

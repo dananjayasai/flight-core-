@@ -54,8 +54,6 @@ add_executable(fc3d WIN32
     src/viewshed.cpp
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})
-# The self-test's viewshed check reads the Python-written fixture tests/data/mask_fixture.fcmask.
-target_compile_definitions(fc3d PRIVATE FC3D_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/../tests/data")
 target_link_libraries(fc3d PRIVATE fc3dcore osgEarth::osgEarth ${OPENSCENEGRAPH_LIBRARIES} opengl32)
 
 add_executable(fc3d_tests

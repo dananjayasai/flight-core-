@@ -263,18 +263,23 @@ void checkOverlays(App& app, Report& report) {
                "overlays", detail);
 }
 
-// The Python-written horizon-table fixture (tests/data/mask_fixture.fcmask: an antenna 25 m above MSL
-// at 12.0 N, 77.0 E with a ridge 5 km east), and where it sits.
-const std::string kFixtureMask = std::string(FC3D_TEST_DATA) + "/mask_fixture.fcmask";
+// The Python-written horizon-table fixture: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight
+// north-south ridge 5 km east of it. The file is tests/data/mask_fixture.fcmask under the data root (a
+// tracked file the installer ships with the app folder), found the same way as the model files.
 constexpr double kFixtureLat = 12.0, kFixtureLon = 77.0;
+std::string fixtureMaskPath(const App& app) {
+    namespace fs = std::filesystem;
+    return (fs::path(app.options().dataRoot) / "tests/data/mask_fixture.fcmask").generic_string();
+}
 
 // A masks message giving `count` emitters ("1", then "vs1", "vs2", ...) the fixture table, all with
 // the viewshed on for a target 100 m above MSL out to 50 km.
-std::string fixtureMasksJson(int count) {
+std::string fixtureMasksJson(const App& app, int count) {
+    const std::string file = fixtureMaskPath(app);
     std::string json = R"({"type":"masks","emitters":[)";
     for (int i = 0; i < count; ++i) {
         json += std::string(i ? "," : "") + R"({"id":")" + (i ? "vs" + std::to_string(i) : std::string("1")) +
-                R"(","file":")" + kFixtureMask +
+                R"(","file":")" + file +
                 R"(","viewshed":{"on":true,"mode":"msl","height_m":100,"range_m":50000}})";
     }
     return json + "]}";
@@ -287,13 +292,48 @@ std::string testSceneWithViewshed(const App& app, bool on) {
     return json.replace(json.find(key), key.size(), std::string(R"("edit":true,"viewshed":)") + (on ? "true}" : "false}"));
 }
 
+// True when at least 75% of the 21 x 21 pixel box around the ground point lat/lon (at its DTED
+// height, projected through the current camera) is green-dominant (wantGreen) or dark red; pct gets
+// the percentage. False also when the point is off screen.
+bool boxMostly(App& app, const osg::Image* image, double lat, double lon, bool wantGreen, double& pct) {
+    double ground = 0.0, x = 0, y = 0;
+    terrainHeight(app.mapNode(), lat, lon, ground);
+    osg::Vec3d world;
+    osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat, ground, osgEarth::ALTMODE_ABSOLUTE)
+        .toWorld(world);
+    pct = 0.0;
+    if (!projectToWindow(app.viewer().getCamera(), world, x, y)) return false;
+    const int w = image->s(), h = image->t(), cx = int(x), cy = int(y);  // image rows are bottom-up, as the window's
+    if (cx < 10 || cy < 10 || cx >= w - 10 || cy >= h - 10) return false;
+    int hits = 0, total = 0;
+    for (int py = cy - 10; py <= cy + 10; ++py) {
+        for (int px = cx - 10; px <= cx + 10; ++px) {
+            const unsigned char* p = image->data() + (size_t(py) * w + px) * 4;
+            bool green = p[1] > p[0] && p[1] > p[2];
+            bool darkRed = p[0] >= 1.5 * p[1] && p[0] >= 1.5 * p[2];
+            hits += wantGreen ? green : darkRed;
+            ++total;
+        }
+    }
+    pct = 100.0 * hits / total;
+    return pct >= 75.0;
+}
+
 // The viewshed check: the fixture table for the test scene's facility, the camera 60 km above the
 // table's antenna looking straight down, one frame with the viewshed off and one with it on. The two
 // must differ in at least 5% of pixels (a shader that failed to compile changes nothing), and at least
 // half the pixels of the 200 x 200 centre square must be tinted: green-dominant (seen) or a dark red
 // (red at least 1.5 x green and blue; untinted brown ground is not).
+// Orientation: the fixture's ridge is a straight north-south line 5 km east of the antenna, so ground
+// 10 km west sees a 100 m target (needs about -0.14 deg, has about +0.4 deg) and ground 10 km east,
+// behind the ridge, does not (needs about 3 deg). Those two ground points (great-circle destinations
+// at bearings 270 and 90, at their DTED height) are projected into the image, and the 21 x 21 pixel
+// boxes around them must be mostly green and mostly dark red respectively. Swapped east/north axes or
+// a mirrored bearing in the shader would put the dark red west or north/south of the antenna instead.
+// (10 km keeps both boxes well clear of the ridge line and of the view's edges: the 60 km view is
+// about 32 km tall and 57 km wide.)
 void checkViewshed(App& app, Report& report, const osg::Image* image) {
-    if (!applyJson(app, fixtureMasksJson(1), report, "viewshed")) return;
+    if (!applyJson(app, fixtureMasksJson(app, 1), report, "viewshed")) return;
     lookAt(app, kFixtureLat, kFixtureLon, 60000.0, -89.0);
     applyJson(app, testSceneWithViewshed(app, false), report, "viewshed");
     renderFor(app, 10.0);
@@ -318,10 +358,18 @@ void checkViewshed(App& app, Report& report, const osg::Image* image) {
         }
     }
     double changedPct = 100.0 * changed / (double(w) * h), tintedPct = 100.0 * tinted / double(centre);
-    char detail[160];
-    std::snprintf(detail, sizeof detail, "layers %zu, %.1f%% of pixels changed, %.1f%% of the centre tinted",
-                  app.viewshed().layerCount(), changedPct, tintedPct);
-    report.add(app.viewshed().layerCount() == 1 && changedPct >= 5.0 && tintedPct >= 50.0, "viewshed", detail);
+    double westLat, westLon, eastLat, eastLon, westPct, eastPct;
+    destination(kFixtureLat, kFixtureLon, 270.0, 10000.0, westLat, westLon);
+    destination(kFixtureLat, kFixtureLon, 90.0, 10000.0, eastLat, eastLon);
+    bool westSeen = boxMostly(app, image, westLat, westLon, true, westPct);
+    bool eastHidden = boxMostly(app, image, eastLat, eastLon, false, eastPct);
+    char detail[224];
+    std::snprintf(detail, sizeof detail,
+                  "layers %zu, %.1f%% of pixels changed, %.1f%% of the centre tinted, 10 km west %.0f%% green, "
+                  "10 km east %.0f%% dark red",
+                  app.viewshed().layerCount(), changedPct, tintedPct, westPct, eastPct);
+    report.add(app.viewshed().layerCount() == 1 && changedPct >= 5.0 && tintedPct >= 50.0 && westSeen && eastHidden,
+               "viewshed", detail);
 }
 
 // Median frame time (ms) of `frames` frames of the current view.
@@ -341,7 +389,7 @@ double medianFrameMs(App& app, int frames) {
 // different ids, all covering the view of checkViewshed, timed with the viewshed off and then on.
 // Clears the masks afterwards, so the later checks draw without them.
 void timeViewshed(App& app, Report& report) {
-    applyJson(app, fixtureMasksJson(16), report, "viewshed_perf");
+    applyJson(app, fixtureMasksJson(app, 16), report, "viewshed_perf");
     applyJson(app, testSceneWithViewshed(app, false), report, "viewshed_perf");
     renderFor(app, 1.0);
     double off = medianFrameMs(app, 300);
