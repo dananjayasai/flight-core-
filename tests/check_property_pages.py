@@ -289,7 +289,7 @@ w = build_emitter_properties_window(
     MapMarker(MarkerKind.EMITTER_STATIC, "K", 13.0, 77.5, id=9), "m.ac", QWidget(), _noop, _noop, _noop)
 w.show()
 tree = w._tree
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 w.select_page(("3D Graphics", "Model"))
@@ -360,6 +360,18 @@ att_win.body_page.clear_button.click()
 assert att_win.body_page.mask() is None
 att_win.attachment_binding.revert()
 assert att_win.body_page.mask().source == "file:t.csv", "Cancel restores the applied mask"
+# Apply, then paint a cell and move the mount, then Cancel: the stored and restored mask is the applied one.
+applied = main._attachment_by_id(radar.id).body_mask
+snapshot = (applied.blocked.copy(), applied.mount_m, applied.source)
+att_win.body_page.mount_x.setValue(3.0)
+att_win.body_page.picture._button = Qt.LeftButton
+
+att_win.body_page.picture._paint_at(QPointF(100, 50))
+stored = main._attachment_by_id(radar.id).body_mask
+assert (stored.blocked == snapshot[0]).all() and stored.mount_m == snapshot[1] and stored.source == snapshot[2]
+att_win.attachment_binding.revert()
+back = att_win.body_page.mask()
+assert (back.blocked == snapshot[0]).all() and back.mount_m == snapshot[1] and back.source == snapshot[2]
 att_win.reject()
 
 data = main._build_scenario_data()

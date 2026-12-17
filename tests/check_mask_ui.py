@@ -43,6 +43,32 @@ def check_body_mask_page():
     assert "line 1" in page.import_text("bad\n", "file:bad.csv")  # returns the error text, mask unchanged
     assert page.mask().source == "file:t.csv"
 
+    # A missing import file shows its error on the page and raises nothing.
+    from unittest import mock
+    with mock.patch("fgcore.gui.widgets.body_mask_page.QFileDialog.getOpenFileName", return_value=("Z:/no/such.csv", "")):
+        page.import_button.click()
+    assert page.error_label.text().startswith("Could not read"), page.error_label.text()
+    page.set_mask(page.mask())
+    assert page.error_label.text() == "", "set_mask clears the error text"
+
+    # A Generate result arriving after set_mask (Cancel) is dropped.
+    import time
+    from PySide6.QtWidgets import QApplication
+    import numpy as np
+    triangle = np.array([[[5, -5, -5], [5, 5, -5], [5, 0, 5]]], dtype=float)
+    with mock.patch.object(bm, "model_triangles_body", lambda model: (time.sleep(0.2), triangle)[1]):
+        gen = BodyMaskPage("aircraft", lambda: {"path": "x"})
+        gen.set_mask(None)
+        seen = []
+        gen.changed.connect(lambda: seen.append(1))
+        gen.generate_button.click()
+        gen.set_mask(None)  # Cancel while the worker runs
+        end = time.monotonic() + 20
+        while gen._job is not None and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.02)
+        assert gen._job is None and gen.mask() is None and not seen and gen.generate_button.isEnabled()
+
 
 def check_viewshed_field():
     """The marker viewshed column round-trips through MarkerStore and scenario validation."""

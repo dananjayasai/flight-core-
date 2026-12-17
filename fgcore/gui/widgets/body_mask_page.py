@@ -141,10 +141,16 @@ class BodyMaskPage(QWidget):
     # -- the working copy --------------------------------------------------
     def mask(self) -> bm.BodyMask | None:
         """The page's mask (None = no body mask); the binding stores it on Apply."""
-        return self._mask
+        m = self._mask
+        # A copy, so the stored attachment never shares an object with the page's painting.
+        return None if m is None else bm.BodyMask(m.source, tuple(m.mount_m), m.blocked.copy())
 
     def set_mask(self, mask: bm.BodyMask | None) -> None:
-        """Shows mask (a copy, so painting never touches the stored attachment) without emitting changed."""
+        """Shows mask (a copy, so painting never touches the stored attachment) without emitting changed.
+        Also abandons a Generate still running (its result is dropped) and clears the error text."""
+        if self._job is not None:
+            self._job["cancelled"] = True
+        self.error_label.setText("")
         self._mask = None if mask is None else bm.BodyMask(mask.source, tuple(mask.mount_m), mask.blocked.copy())
         self._sync_widgets()
 
@@ -205,8 +211,13 @@ class BodyMaskPage(QWidget):
     def _on_import(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import Body Mask", "", "Body masks (*.bmsk *.csv);;All files (*)")
         if path:
-            with open(path, encoding="latin-1") as f:
-                self.import_text(f.read(), f"file:{path.replace(chr(92), '/').rsplit('/', 1)[-1]}")
+            try:
+                with open(path, encoding="latin-1") as f:
+                    text = f.read()
+            except OSError as exc:
+                self.error_label.setText(f"Could not read {path}: {exc}")
+                return
+            self.import_text(text, f"file:{path.replace(chr(92), '/').rsplit('/', 1)[-1]}")
 
     def _on_generate(self) -> None:
         """Starts generation on a worker thread; _poll_generate shows progress and takes the result."""
@@ -214,7 +225,7 @@ class BodyMaskPage(QWidget):
         if model is None or self._job is not None:
             return
         mount = (self.mount_x.value(), self.mount_y.value(), self.mount_z.value())
-        job = {"done": 0, "total": 1, "result": None, "error": ""}
+        job = {"done": 0, "total": 1, "result": None, "error": "", "cancelled": False}
 
         def work():
             try:
@@ -240,6 +251,8 @@ class BodyMaskPage(QWidget):
         self._job = None
         self.progress.setVisible(False)
         self.generate_button.setEnabled(True)
+        if job["cancelled"]:  # set_mask ran meanwhile (Cancel): the late result must not overwrite it
+            return
         if job["error"]:
             self.error_label.setText(f"Could not generate: {job['error']}")
             return
