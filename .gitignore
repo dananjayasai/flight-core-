@@ -48,3 +48,4 @@ installer/local_paths.json
 # E1 viewer build tree and installed program (built by viewer3d/build.sh)
 viewer3d/build/
 viewer3d/bin/
+mask_cache/
