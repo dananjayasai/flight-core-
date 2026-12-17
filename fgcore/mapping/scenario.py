@@ -196,6 +196,15 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
             errors.append(f"{prefix}: '{optional_numeric_field}' must be numeric if present")
         elif optional_numeric_field == "sector_width_deg" and not (0 < value <= 360):
             errors.append(f"{prefix}: 'sector_width_deg' must be > 0 and <= 360 if present")
+    # E3: an optional "viewshed" object {"on": bool, "mode": sut|msl|agl, "height_m": 0..30000}.
+    viewshed = emitter.get("viewshed")
+    if viewshed is not None:
+        height = viewshed.get("height_m") if isinstance(viewshed, dict) else None
+        if not (isinstance(viewshed, dict) and isinstance(viewshed.get("on"), bool)
+                and viewshed.get("mode") in ("sut", "msl", "agl")
+                and isinstance(height, (int, float)) and not isinstance(height, bool)
+                and math.isfinite(height) and 0 <= height <= 30000):
+            errors.append(f"{prefix}: viewshed must be {{on: bool, mode: sut|msl|agl, height_m: 0-30000}} if present")
     # An optional "description" holds the object's free-text notes
     # (sub-project D); absent means none.
     description = emitter.get("description")

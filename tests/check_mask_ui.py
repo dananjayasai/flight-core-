@@ -22,6 +22,74 @@ from fgcore.los.attachment_detection import REASON_PD, REASON_TERRAIN
 from fgcore.settings_store import AppSettingsStore
 
 
+def check_body_mask_page():
+    """BodyMaskPage: presets per kind, mount edits, no-model disables Generate, CSV import and its error."""
+    from fgcore.gui.widgets.body_mask_page import BodyMaskPage
+    from fgcore.los import body_mask as bm
+    page = BodyMaskPage("aircraft", lambda: None)
+    assert [page.preset_combo.itemData(i) for i in range(page.preset_combo.count())] == bm.presets_for_kind("aircraft")
+    changes = []
+    page.changed.connect(lambda: changes.append(1))
+    page.preset_combo.setCurrentIndex(page.preset_combo.findData("top"))
+    assert changes and page.mask().source == "preset:top" and bm.body_blocked(page.mask(), 0.0, -30.0)
+    page.preset_combo.setCurrentIndex(page.preset_combo.findData("none"))
+    assert page.mask() is None
+    page.set_mask(bm.preset_mask("nose"))
+    page.mount_x.setValue(4.0)
+    assert page.mask().mount_m[0] == 4.0
+    assert not page.generate_button.isEnabled()  # get_model returned None: nothing to generate from
+    page.import_text("0,10,0,10\n", "file:t.csv")
+    assert page.mask().source == "file:t.csv" and bm.body_blocked(page.mask(), 5.0, 5.0)
+    assert "line 1" in page.import_text("bad\n", "file:bad.csv")  # returns the error text, mask unchanged
+    assert page.mask().source == "file:t.csv"
+
+
+def check_viewshed_field():
+    """The marker viewshed column round-trips through MarkerStore and scenario validation."""
+    from fgcore.mapping.marker_store import MarkerStore
+    from fgcore.mapping.models import MapMarker, MarkerKind
+    from fgcore.mapping import scenario as sc
+    with tempfile.TemporaryDirectory() as tmp:
+        store = MarkerStore(Path(tmp) / "m.sqlite3")
+        m = store.add(MapMarker(MarkerKind.EMITTER_STATIC, "R", 12.0, 77.0))
+        assert m.viewshed is None
+        store.update_fields(m.id, viewshed={"on": True, "mode": "agl", "height_m": 150.0})
+        reopened = MarkerStore(Path(tmp) / "m.sqlite3")
+        again = [x for x in reopened.load_all() if x.id == m.id][0]
+        store.close()
+        reopened.close()  # Windows cannot delete the temp folder while a connection is open
+        assert again.viewshed == {"on": True, "mode": "agl", "height_m": 150.0}
+
+        emitter = {"kind": "emitter_static", "name": "R", "lat": 12.0, "lon": 77.0, "attachments": [],
+                   "viewshed": {"on": True, "mode": "msl", "height_m": 900.0}}
+        data = sc.build_scenario_dict("t", [emitter], None, None)
+        path = str(Path(tmp) / "s.json")
+        sc.save_scenario_file(path, data)
+        loaded = sc.load_scenario_file(path)
+        assert sc.validate_scenario_dict(loaded) == [], sc.validate_scenario_dict(loaded)
+        assert loaded["emitters"][0]["viewshed"] == emitter["viewshed"]
+        for bad in ({"on": 1, "mode": "msl", "height_m": 5}, {"on": True, "mode": "x", "height_m": 5},
+                    {"on": True, "mode": "agl", "height_m": 40000}, {"on": True, "mode": "agl", "height_m": float("nan")}):
+            emitter["viewshed"] = bad
+            errors = sc.validate_scenario_dict(sc.build_scenario_dict("t", [emitter], None, None))
+            assert any("viewshed" in e for e in errors), (bad, errors)
+
+
+def check_azel_page_status_and_form():
+    """AzElMaskPage shows the builder status, the building message, and the viewshed form."""
+    from fgcore.gui.widgets.object_property_pages import ViewshedForm
+    from fgcore.gui.widgets.terrain_widgets import AzElMaskPage
+    status = ["building"]
+    form = ViewshedForm()
+    page = AzElMaskPage(lambda: None, lambda: status[0], form)
+    page.refresh()
+    assert page.status.text() == "Mask: building" and form.parent() is page
+    form.load({"on": True, "mode": "sut", "height_m": 500.0})
+    assert not form.height_spin.isEnabled() and form.settings()["on"] is True
+    form.mode_combo.setCurrentIndex(form.mode_combo.findData("agl"))
+    assert form.height_spin.isEnabled() and form.settings() == {"on": True, "mode": "agl", "height_m": 500.0}
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     text = ep.reason_text(REASON_TERRAIN, (12.1, 77.0, 812.4), 12.0, 77.0)
@@ -74,6 +142,9 @@ def main():
     assert view._ridge_markers == [(12.1, 77.0)]
     view.set_show_ridges(False)
     assert view._show_ridges is False
+    check_body_mask_page()
+    check_viewshed_field()
+    check_azel_page_status_and_form()
     print("MASK_UI_OK")
 
 

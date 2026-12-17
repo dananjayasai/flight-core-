@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QPushBu
 
 from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType, DETECT_EOIR
 from fgcore.gui.icons import icon
+from fgcore.gui.widgets.body_mask_page import BodyMaskPage
 from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
 )
@@ -49,9 +50,12 @@ class AttachmentBinding(EditBinding):
     """Commits a RadarForm or SensorForm to one attachment. Keeps the last
     applied copy so Cancel can put it back."""
 
-    def __init__(self, form, attachment: Attachment, on_apply: ApplyAttachment, parent=None):
+    def __init__(self, form, attachment: Attachment, on_apply: ApplyAttachment, parent=None, body_page=None):
         super().__init__(parent)
         self._form = form
+        # E3: the window's Body Mask page (or None). It edits a working copy that
+        # apply() stores and revert() restores.
+        self._body_page = body_page
         self._attachment = attachment
         self._on_apply = on_apply
         # Set by MainWindow: returns this attachment's current stored copy
@@ -66,6 +70,8 @@ class AttachmentBinding(EditBinding):
         self._identity_edited = False
         self._load()
         form.changed.connect(lambda: self.set_dirty(True))
+        if body_page is not None:
+            body_page.changed.connect(lambda: self.set_dirty(True))
         form.name_edit.textEdited.connect(self._note_identity_edit)
         form.enabled_checkbox.clicked.connect(self._note_identity_edit)
 
@@ -114,6 +120,8 @@ class AttachmentBinding(EditBinding):
     def _load(self) -> None:
         self._form.set_identity(self._attachment.name, self._attachment.enabled)
         self._form.set_settings(self._settings_of(self._attachment))
+        if self._body_page is not None:
+            self._body_page.set_mask(self._attachment.body_mask)
 
     @staticmethod
     def _settings_of(attachment: Attachment):
@@ -140,6 +148,7 @@ class AttachmentBinding(EditBinding):
         edited = replace(
             self._attachment, name=self._form.name(), enabled=self._form.is_enabled(),
             **{kind_.value: (settings if kind_ is kind else None) for kind_ in AttachmentType},
+            **({"body_mask": self._body_page.mask()} if self._body_page is not None else {}),
         )
         if self._on_apply(edited) is False:
             return
@@ -174,11 +183,12 @@ def _stack(*widgets: QWidget) -> QWidget:
 def build_radar_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, target_label: str, target_rcs_m2: float,
     on_apply: ApplyAttachment, parent=None, *, antenna_targets=None, antenna_choices=None,
-    resolve_antenna_name=None,
+    resolve_antenna_name=None, owner_kind: str = "facility", get_model=lambda: None,
 ) -> PropertiesWindow:
     form = RadarForm(airborne=airborne, antenna_targets=antenna_targets, antenna_choices=antenna_choices,
                      resolve_antenna_name=resolve_antenna_name)
-    binding = AttachmentBinding(form, attachment, on_apply)
+    body_page = BodyMaskPage(owner_kind, get_model)
+    binding = AttachmentBinding(form, attachment, on_apply, body_page=body_page)
     performance = RadarPerformancePanel()
 
     def update_performance() -> None:
@@ -199,11 +209,14 @@ def build_radar_properties_window(
         PropertyPage(("Receiver",), form.group("receiver"), binding),
         PropertyPage(("Performance",), performance,
                      note="Read-only. Computed from this page's current values, before Apply."),
+        PropertyPage(("Body Mask",), body_page, binding,
+                     note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
     window.attachment_binding = binding
+    window.body_page = body_page
     window.performance_panel = performance
     window.performance_target_rcs_m2 = target_rcs_m2
     window.pattern_plots = [form.embedded_plot, form.linked_plot] if form.antenna_form is not None else []
@@ -212,7 +225,7 @@ def build_radar_properties_window(
 
 def build_antenna_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
-    on_apply: ApplyAttachment, parent=None,
+    on_apply: ApplyAttachment, parent=None, *, owner_kind: str = "facility", get_model=lambda: None,
 ) -> PropertiesWindow:
     """An Antenna attachment's Properties (spec 3.2): Basic (name,
     Enabled, frequency), Model (the model and its fields, the legacy
@@ -220,7 +233,8 @@ def build_antenna_properties_window(
     plot and the derived line), one AntennaForm committed by one
     AttachmentBinding. The plot follows the form as it is edited."""
     form = AntennaForm(airborne=airborne, targets=targets, show_identity=True)
-    binding = AttachmentBinding(form, attachment, on_apply)
+    body_page = BodyMaskPage(owner_kind, get_model)
+    binding = AttachmentBinding(form, attachment, on_apply, body_page=body_page)
     plot = PatternPlot()
 
     def update_plot() -> None:
@@ -234,11 +248,14 @@ def build_antenna_properties_window(
         PropertyPage(("Pointing",), form.group("pointing"), binding),
         PropertyPage(("Pattern",), _stack(plot, form.group("derived")), binding,
                      note="The plot follows this window's current values, before Apply."),
+        PropertyPage(("Body Mask",), body_page, binding,
+                     note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
     window.attachment_binding = binding
+    window.body_page = body_page
     window.pattern_plot = plot
     return window
 
@@ -257,6 +274,7 @@ def _hide_pages_for_role(window: PropertiesWindow, form, role: str, paths) -> No
 def build_transmitter_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
     on_apply: ApplyAttachment, parent=None, *, antenna_choices, resolve_antenna_name, receiver_choices,
+    owner_kind: str = "facility", get_model=lambda: None,
 ) -> PropertiesWindow:
     """A Transmitter's Properties (C3 spec 3.2): Basic (name,
     Transmitting, model, frequency, EIRP or power and line loss), Signal
@@ -265,24 +283,29 @@ def build_transmitter_properties_window(
     by one AttachmentBinding. A jammer's Signal and Relay pages are
     hidden, following the Role combo as it is loaded or edited."""
     form = TransmitterForm(airborne, targets, antenna_choices, resolve_antenna_name, receiver_choices)
-    binding = AttachmentBinding(form, attachment, on_apply)
+    body_page = BodyMaskPage(owner_kind, get_model)
+    binding = AttachmentBinding(form, attachment, on_apply, body_page=body_page)
     window = PropertiesWindow(_title(binding, owner_label), [
         PropertyPage(("Basic",), _stack(form.group("identity"), form.group("basic")), binding),
         PropertyPage(("Signal",), form.group("signal"), binding),
         PropertyPage(("Antenna",), form.group("antenna"), binding),
         PropertyPage(("Relay",), form.group("relay"), binding),
+        PropertyPage(("Body Mask",), body_page, binding,
+                     note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
     _hide_pages_for_role(window, form, ROLE_JAMMER, (("Signal",), ("Relay",)))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
     window.attachment_binding = binding
+    window.body_page = body_page
     return window
 
 
 def build_receiver_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
     on_apply: ApplyAttachment, parent=None, *, antenna_choices, resolve_antenna_name, transmitter_choices,
+    owner_kind: str = "facility", get_model=lambda: None,
 ) -> PropertiesWindow:
     """A Receiver's Properties (C3 spec 3.2): Basic (name, Listening,
     model, G/T or the noise settings), Link (Link from, Auto centre,
@@ -293,7 +316,8 @@ def build_receiver_properties_window(
     receiver's Link and Performance pages are hidden, following the Role
     combo as it is loaded or edited."""
     form = ReceiverForm(airborne, targets, antenna_choices, resolve_antenna_name, transmitter_choices)
-    binding = AttachmentBinding(form, attachment, on_apply)
+    body_page = BodyMaskPage(owner_kind, get_model)
+    binding = AttachmentBinding(form, attachment, on_apply, body_page=body_page)
     performance = ReceiverPerformancePanel()
     form.changed.connect(performance.refresh)
     window = PropertiesWindow(_title(binding, owner_label), [
@@ -302,22 +326,27 @@ def build_receiver_properties_window(
         PropertyPage(("Antenna",), form.group("antenna"), binding),
         PropertyPage(("Performance",), performance,
                      note="Read-only. Follows the latest tick; before the first tick, this window's current values."),
+        PropertyPage(("Body Mask",), body_page, binding,
+                     note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
     _hide_pages_for_role(window, form, ROLE_ESM, (("Link",), ("Performance",)))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
     window.attachment_binding = binding
+    window.body_page = body_page
     window.performance_panel = performance
     return window
 
 
 def build_sensor_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, targets: list[tuple[str, str]],
-    target_label: str, target_ir: EoirSignaturePreset, on_apply: ApplyAttachment, parent=None,
+    target_label: str, target_ir: EoirSignaturePreset, on_apply: ApplyAttachment, parent=None, *,
+    owner_kind: str = "facility", get_model=lambda: None,
 ) -> PropertiesWindow:
     form = SensorForm(airborne=airborne, targets=targets)
-    binding = AttachmentBinding(form, attachment, on_apply)
+    body_page = BodyMaskPage(owner_kind, get_model)
+    binding = AttachmentBinding(form, attachment, on_apply, body_page=body_page)
     # EOIR range at Pd 50% per preset, so a range-limit edit doesn't
     # repeat the bisection (about 60 check_eoir_detection calls).
     range_cache: dict[str, float | None] = {}
@@ -349,11 +378,14 @@ def build_sensor_properties_window(
         PropertyPage(("Pointing",), form.group("pointing"), binding),
         PropertyPage(("Constraints",), form.group("constraints"), binding),
         PropertyPage(("Detection",), form.group("detection"), binding),
+        PropertyPage(("Body Mask",), body_page, binding,
+                     note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
     binding.setParent(window)
     form.setParent(window)
     window.attachment_form = form
     window.attachment_binding = binding
+    window.body_page = body_page
     return window
 
 

@@ -250,6 +250,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # in MainWindow._airborne_emitter_state, not this table at all).
     if "facing_deg" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN facing_deg REAL")
+    # viewshed: E3's 3D viewshed settings as one JSON text ({"on", "mode",
+    # "height_m"}); NULL = off, so older databases load unchanged.
+    if "viewshed" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN viewshed TEXT")
     if "sector_width_deg" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN sector_width_deg REAL")
     # transmit_power_dbm/antenna_gain_dbi/frequency_mhz/pulse_width_us/
@@ -512,11 +516,12 @@ def insert_marker(
     mast_height_agl_m: float | None = None,
     facing_deg: float | None = None,
     description: str = "",
+    viewshed: str | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed),
     )
     conn.commit()
     return cur.lastrowid
@@ -549,7 +554,7 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
 # deliberately not here: changing an object's kind would change which
 # FlightGear model/slot it owns, so a different kind means delete + insert.
 EDITABLE_MARKER_COLUMNS = frozenset({
-    "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg", "description",
+    "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg", "description", "viewshed",
 })
 
 
@@ -685,7 +690,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "facing_deg, description FROM map_markers ORDER BY id"
+        "facing_deg, description, viewshed FROM map_markers ORDER BY id"
     ).fetchall()
 
 

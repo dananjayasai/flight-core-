@@ -27,7 +27,10 @@ MarkerStore.update_fields keyword arguments."""
 from dataclasses import replace
 from typing import Callable
 
-from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+)
 
 from fgcore.gui.widgets.emitter_form import EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
@@ -39,17 +42,69 @@ from fgcore.mapping.models import MapMarker, MarkerKind
 ApplyFields = Callable[[int, dict], None]
 
 
+class ViewshedForm(QGroupBox):
+    """The "3D viewshed" box of the AzElMask page: a checkbox, a height mode (SUT altitude, fixed height
+    above sea level, fixed height above ground) and a height in metres (unused for SUT altitude).
+    settings() is the marker's viewshed dict; load() shows a marker's dict (None = off)."""
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__("3D viewshed", parent)
+        self.show_check = QCheckBox("Show viewshed in 3D")
+        self.mode_combo = QComboBox()
+        for mode, text in (("sut", "SUT altitude"), ("msl", "Fixed height above sea level"),
+                           ("agl", "Fixed height above ground")):
+            self.mode_combo.addItem(text, mode)
+        self.height_spin = QDoubleSpinBox()
+        self.height_spin.setRange(0.0, 30000.0)
+        self.height_spin.setDecimals(0)
+        self.height_spin.setSuffix(" m")
+        form = QFormLayout(self)
+        form.addRow(self.show_check)
+        form.addRow("Height:", self.mode_combo)
+        form.addRow("Height value:", self.height_spin)
+        self.mode_combo.currentIndexChanged.connect(self._update_enabled)
+        for signal in (self.show_check.toggled, self.mode_combo.currentIndexChanged, self.height_spin.valueChanged):
+            signal.connect(lambda *_: self.changed.emit())
+        self.load(None)
+
+    def _update_enabled(self, *_args) -> None:
+        self.height_spin.setEnabled(self.mode_combo.currentData() != "sut")
+
+    def load(self, viewshed: dict | None) -> None:
+        """Shows a stored viewshed dict without emitting changed (None = off, SUT altitude, 1000 m)."""
+        v = viewshed or {"on": False, "mode": "sut", "height_m": 1000.0}
+        widgets = (self.show_check, self.mode_combo, self.height_spin)
+        for w in widgets:
+            w.blockSignals(True)
+        self.show_check.setChecked(bool(v["on"]))
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(v["mode"])))
+        self.height_spin.setValue(float(v["height_m"]))
+        for w in widgets:
+            w.blockSignals(False)
+        self._update_enabled()
+
+    def settings(self) -> dict:
+        """The form as a marker viewshed dict."""
+        return {"on": self.show_check.isChecked(), "mode": self.mode_combo.currentData(),
+                "height_m": self.height_spin.value()}
+
+
 class EmitterBinding(EditBinding):
     """Commits an EmitterForm to one marker. Keeps the last applied values
-    so Cancel can put them back."""
+    so Cancel can put them back. viewshed (optional ViewshedForm) is committed with it."""
 
-    def __init__(self, form: EmitterForm, marker: MapMarker, on_apply: ApplyFields, parent=None):
+    def __init__(self, form: EmitterForm, marker: MapMarker, on_apply: ApplyFields, parent=None, viewshed=None):
         super().__init__(parent)
         self._form = form
         self._marker = marker
         self._on_apply = on_apply
+        self._viewshed = viewshed
         form.set_from_marker(marker)
         form.changed.connect(lambda: self.set_dirty(True))
+        if viewshed is not None:
+            viewshed.load(marker.viewshed)
+            viewshed.changed.connect(lambda: self.set_dirty(True))
 
     @property
     def marker(self) -> MapMarker:
@@ -73,12 +128,18 @@ class EmitterBinding(EditBinding):
 
     def apply(self) -> None:
         fields = self._form.marker_fields()
+        if self._viewshed is not None:
+            # Off and never set stays None; once set, off is stored as {"on": False, ...}.
+            settings = self._viewshed.settings()
+            fields["viewshed"] = settings if settings["on"] or self._marker.viewshed is not None else None
         self._on_apply(self._marker.id, fields)
         self._marker = replace(self._marker, **fields)
         self.set_dirty(False)
 
     def revert(self) -> None:
         self._form.set_from_marker(self._marker)
+        if self._viewshed is not None:
+            self._viewshed.load(self._marker.viewshed)
         self._form.show_errors({})
         self.set_dirty(False)
 
@@ -130,14 +191,16 @@ def build_emitter_properties_window(
     marker: MapMarker, model_path: str, attachments_page: QWidget, on_apply: ApplyFields,
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
     get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
+    get_status: Callable[[], str] = lambda: "",
 ) -> PropertiesWindow:
     """get_terrain returns the line-of-sight terrain library (or None)
     for the Position page's height lines; get_mask returns the platform's
     applied AzElMask for the AzElMask page. Both are only used for a
     Facility, Ship or Marine craft (an aircraft has no fixed site)."""
     form = EmitterForm(marker.kind, show_position=True)
-    binding = EmitterBinding(form, marker, on_apply)
     airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
+    viewshed = None if airborne else ViewshedForm()
+    binding = EmitterBinding(form, marker, on_apply, viewshed=viewshed)
     if airborne:
         pages = [PropertyPage(("Basic", "Definition"), form.group("basic"), binding)]
         pages.append(PropertyPage(
@@ -149,7 +212,7 @@ def build_emitter_properties_window(
             note="Route and pattern commands take effect immediately.",
         ))
     else:
-        mask_page = AzElMaskPage(get_mask)
+        mask_page = AzElMaskPage(get_mask, get_status, viewshed)
         # binding.changed fires with dirty False right after Apply (the
         # on_apply callback has already dropped the cached mask), so redraw
         # the chart when the page is on screen. The page and binding both

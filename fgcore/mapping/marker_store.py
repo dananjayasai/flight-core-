@@ -46,6 +46,7 @@ class MarkerStore:
                 mast_height_agl_m=row["mast_height_agl_m"],
                 facing_deg=row["facing_deg"],
                 description=row["description"] or "",
+                viewshed=json.loads(row["viewshed"]) if row["viewshed"] else None,
             )
             for row in rows
         ]
@@ -55,6 +56,7 @@ class MarkerStore:
             self._conn, marker.kind.value, marker.name, marker.lat, marker.lon,
             marker.range_km, marker.mast_height_agl_m,
             marker.facing_deg, marker.description,
+            json.dumps(marker.viewshed) if marker.viewshed is not None else None,
         )
         marker.id = marker_id
         return marker
@@ -72,6 +74,8 @@ class MarkerStore:
         """Changes the given columns of one marker, for example
         update_fields(7, name="SAM North", range_km=60.0). See
         database.update_marker_fields for the editable columns."""
+        if fields.get("viewshed") is not None:  # the column holds JSON text
+            fields = {**fields, "viewshed": json.dumps(fields["viewshed"])}
         database.update_marker_fields(self._conn, marker_id, fields)
 
     def update_positions_batch(self, updates: list[tuple[int, float, float]]) -> None:

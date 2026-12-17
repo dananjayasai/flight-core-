@@ -221,7 +221,7 @@ page.close()
 from PySide6.QtWidgets import QMessageBox, QWidget  # noqa: E402
 
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog  # noqa: E402
-from fgcore.gui.widgets.object_property_pages import build_emitter_properties_window  # noqa: E402
+from fgcore.gui.widgets.object_property_pages import ViewshedForm, build_emitter_properties_window  # noqa: E402
 
 for _name in ("information", "warning", "critical"):
     setattr(QMessageBox, _name, staticmethod(lambda *a, **k: QMessageBox.Ok))
@@ -337,7 +337,30 @@ assert mask_page.plot.profile and mask_page.plot.profile == main._applied_az_el_
 win._pages[0].binding._form.description_edit.setPlainText("Battery notes")
 assert win.apply()
 assert main._marker_by_id(marker_id).description == "Battery notes"
+assert marker_id in main._az_el_masks, "a description edit keeps the built mask"
+# E3: the 3D viewshed box on the AzElMask page. Apply stores it and, because neither the position nor the
+# mast height changed, keeps the built mask.
+viewshed_form = mask_page.findChildren(ViewshedForm)[0]
+viewshed_form.show_check.setChecked(True)
+viewshed_form.mode_combo.setCurrentIndex(viewshed_form.mode_combo.findData("agl"))
+viewshed_form.height_spin.setValue(250.0)
+assert win.apply()
+assert main._marker_by_id(marker_id).viewshed == {"on": True, "mode": "agl", "height_m": 250.0}
+assert marker_id in main._az_el_masks, "a viewshed edit keeps the built mask"
 win.reject()
+
+# E3: every attachment window ends with a Body Mask page; Apply stores the mask, Cancel puts it back.
+main._add_menu_attachment(marker_id, "radar")
+radar = main._attachments_by_owner[marker_id][0]
+att_win = main._build_attachment_properties_window(radar)
+assert att_win.page_paths()[-1] == ("Body Mask",)
+assert att_win.body_page.import_text("0,10,0,10\n", "file:t.csv") == ""  # a facility lists only "None" as a preset
+assert att_win.apply() and main._attachment_by_id(radar.id).body_mask.source == "file:t.csv"
+att_win.body_page.clear_button.click()
+assert att_win.body_page.mask() is None
+att_win.attachment_binding.revert()
+assert att_win.body_page.mask().source == "file:t.csv", "Cancel restores the applied mask"
+att_win.reject()
 
 data = main._build_scenario_data()
 saved = [e for e in data["emitters"] if e["name"] == "SAM 1"][0]
@@ -349,6 +372,7 @@ main._clear_scenario_objects()
 assert main._populate_scenario(data)
 reloaded = [m for m in main._marker_store.load_all() if m.name == "SAM 1"]
 assert len(reloaded) == 1 and reloaded[0].description == "Battery notes", "a description survives save and load"
+assert reloaded[0].viewshed == {"on": True, "mode": "agl", "height_m": 250.0}, "viewshed survives save and load"
 main._set_scenario_modified(False)
 main.close()
 

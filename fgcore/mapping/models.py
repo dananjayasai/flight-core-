@@ -79,6 +79,8 @@ class MapMarker:
     arrival. None means no heading was set. Where a radar or sensor
     points is no longer stored here; each attachment carries its own
     pointing (ruling 16 of the attached-objects plan)."""
+    viewshed: dict | None = None
+    """E3: the 3D viewshed settings, {"on", "mode" ("sut", "msl", "agl"), "height_m"}; None = off."""
     description: str = ""
     """Free-text notes shown on the Properties window's Basic >
     Description page (sub-project D). Saved in scenario files for

@@ -17,7 +17,7 @@ functions so tests can check the text."""
 
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
@@ -131,17 +131,26 @@ class AzElMaskPage(QWidget):
     """The AzElMask page: get_mask() returns the platform's mask as line
     of sight uses it (MainWindow._get_az_el_mask for the applied marker),
     or None when it can't be built. Rebuilt on every show, and by the
-    Emitter window right after Apply so the chart never shows a stale mask."""
+    Emitter window right after Apply so the chart never shows a stale mask.
+    get_status() is the background builder's status text ("building", "ready ...", or ""); while it says
+    "building" the page re-reads every 300 ms. viewshed_form (optional) is shown under the summary."""
 
-    def __init__(self, get_mask: Callable[[], AzElMask | None], parent=None):
+    def __init__(self, get_mask: Callable[[], AzElMask | None], get_status: Callable[[], str] = lambda: "",
+                 viewshed_form: QWidget | None = None, parent=None):
         super().__init__(parent)
         self._get_mask = get_mask
+        self._get_status = get_status
         self.plot = HorizonMaskPlot()
         self.summary = QLabel()
         self.summary.setWordWrap(True)
+        self.status = QLabel()
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.setInterval(300)
+        self._retry.timeout.connect(self.refresh)
         note = QLabel(
             "The terrain horizon line of sight uses for this platform: for each azimuth, the lowest elevation "
-            "angle a target must be above to be seen past terrain within 50 km. It shows the applied position "
+            "angle a target must be above to be seen past terrain, out to the radio horizon of a 20 km-high target (about 600 km). It shows the applied position "
             "and mast height; Apply after changing them."
         )
         note.setWordWrap(True)
@@ -151,11 +160,22 @@ class AzElMaskPage(QWidget):
         layout.addWidget(note)
         layout.addWidget(self.plot, stretch=1)
         layout.addWidget(self.summary)
+        layout.addWidget(self.status)
+        if viewshed_form is not None:
+            layout.addWidget(viewshed_form)
 
     def refresh(self) -> None:
+        """Redraws the chart and texts from the mask and the builder status. While the status is
+        "building" and the page is visible it schedules itself again, so the chart appears when done."""
         mask = self._get_mask()
+        status = self._get_status()
+        self.status.setText(f"Mask: {status}" if status else "")
+        if status == "building" and self.isVisible():
+            self._retry.start()
         if mask is None:
-            self.plot.set_profile([], "No mask: the terrain library is unavailable or the platform was deleted.")
+            building = status == "building"
+            self.plot.set_profile([], "Mask: building in the background..." if building else
+                                  "No mask: the terrain library is unavailable or the platform was deleted.")
             self.summary.setText("")
             return
         self.plot.set_profile(mask.horizon_profile())

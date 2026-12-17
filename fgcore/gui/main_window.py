@@ -3558,6 +3558,7 @@ class MainWindow(QMainWindow):
             self._emitters_panel.open_control_dialog_for_marker, self,
             get_terrain=self._get_elevation_grid,
             get_mask=lambda: self._applied_az_el_mask(marker.id),
+            get_status=lambda: self._mask_status(marker.id),
         )
 
     def _applied_az_el_mask(self, marker_id: int) -> AzElMask | None:
@@ -3583,8 +3584,11 @@ class MainWindow(QMainWindow):
         if old is None:
             return
         self._marker_store.update_fields(marker_id, **fields)
-        self._drop_az_el_mask(marker_id)
         updated = self._marker_by_id(marker_id)
+        # The horizon only depends on where the antenna is and how high; a viewshed, name or
+        # description edit keeps the built mask.
+        if (updated.lat, updated.lon, updated.mast_height_agl_m) != (old.lat, old.lon, old.mast_height_agl_m):
+            self._drop_az_el_mask(marker_id)
         if (updated.lat, updated.lon, updated.facing_deg) != (old.lat, old.lon, old.facing_deg):
             self._push_placed_object(updated)
         self._refresh_markers()
@@ -3935,6 +3939,23 @@ class MainWindow(QMainWindow):
         """Forgets the cached 3D View settings (any signal argument is ignored)."""
         self._view3d_settings_cache = None
 
+    def _model_for_owner(self, owner_id: int | None) -> dict | None:
+        """The resolved 3D model dict ({"path", "offsets"}) the 3D View draws for an owner, or None when
+        it has none: owner_id None is the SUT (its aircraft's model), an airborne emitter uses the
+        app-wide emitter model setting, every other kind its Platform Profile. The Body Mask page's
+        Generate button ray-casts the same model."""
+        fg_root, airborne_model, aircraft_id, custom_dir = self._view3d_settings()
+        if owner_id is None:
+            return sut_model(aircraft_id, fg_root, custom_dir)
+        marker = self._marker_by_id(owner_id)
+        if marker is None:
+            return None
+        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            path = airborne_model
+        else:
+            path = self._platform_profile_store.get(marker.kind).model_path
+        return resolve_model(path, fg_root) if path else None
+
     def view3d_scene(self, layers: dict) -> dict:
         """The 3D View's scene message: the SUT with its aircraft's model,
         every emitter with its model (an airborne emitter's is the
@@ -3942,18 +3963,11 @@ class MainWindow(QMainWindow):
         Profile), the routes the 2D map previews, the map's active tile
         folders, the toolbar toggles and the trail length."""
         fg_root, airborne_model, aircraft_id, custom_dir = self._view3d_settings()
-        profile_paths: dict = {}
         models = {}
         for marker in self._emitter_markers:
             if marker.id is None or marker.kind not in KIND_NAMES:
                 continue
-            if marker.kind is MarkerKind.EMITTER_AIRBORNE:
-                path = airborne_model
-            else:
-                if marker.kind not in profile_paths:
-                    profile_paths[marker.kind] = self._platform_profile_store.get(marker.kind).model_path
-                path = profile_paths[marker.kind]
-            models[marker.id] = resolve_model(path, fg_root) if path else None
+            models[marker.id] = self._model_for_owner(marker.id)
         sut_points, emitter_points = self._map_panel.map_view.pattern_previews()
         routes = []
         if sut_points:
@@ -5585,6 +5599,10 @@ class MainWindow(QMainWindow):
             targets = [(m.name, f"marker:{m.id}") for m in self._emitter_markers]
         else:
             targets = [("SUT", TARGET_SUT)]
+        # E3: what the Body Mask page needs - the owner's preset list and its 3D model.
+        marker = self._marker_by_id(owner) if owner is not None else None
+        mask_args = dict(owner_kind="sut" if marker is None else KIND_NAMES.get(marker.kind, "facility"),
+                         get_model=lambda: self._model_for_owner(owner))
         if attachment.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER):
             on_owner = lambda: self._attachments_by_owner.get(owner, [])
             comm_args = dict(
@@ -5601,17 +5619,17 @@ class MainWindow(QMainWindow):
                     self._apply_attachment, self,
                     receiver_choices=lambda: [a.name for a in on_owner() if a.type is AttachmentType.RECEIVER
                                               and a.receiver.role == ROLE_COMM],
-                    **comm_args,
+                    **comm_args, **mask_args,
                 )
             return build_receiver_properties_window(
                 attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
                 self._apply_attachment, self,
-                transmitter_choices=lambda: self._comm_transmitter_choices(owner), **comm_args,
+                transmitter_choices=lambda: self._comm_transmitter_choices(owner), **comm_args, **mask_args,
             )
         if attachment.type is AttachmentType.ANTENNA:
             return build_antenna_properties_window(
                 attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets,
-                self._apply_attachment, self,
+                self._apply_attachment, self, **mask_args,
             )
         if attachment.type is AttachmentType.RADAR:
             rcs_m2 = rcs_at_aspect(rcs_preset, 0.0)  # head-on
@@ -5624,10 +5642,11 @@ class MainWindow(QMainWindow):
                 resolve_antenna_name=lambda name: next(
                     (a.antenna for a in self._attachments_by_owner.get(owner, [])
                      if a.type is AttachmentType.ANTENNA and a.name == name), None),
+                **mask_args,
             )
         return build_sensor_properties_window(
             attachment, self._owner_label(owner), self._owner_is_airborne(owner), targets, label,
-            ir_preset, self._apply_attachment, self,
+            ir_preset, self._apply_attachment, self, **mask_args,
         )
 
     def _make_attachments_page(self, object_id: int) -> AttachmentsPage:
@@ -8288,6 +8307,8 @@ class MainWindow(QMainWindow):
             # without notes look exactly as before.
             if marker.description:
                 emitters[-1]["description"] = marker.description
+            if marker.viewshed is not None:
+                emitters[-1]["viewshed"] = marker.viewshed
 
         sut = None
         if self._last_aircraft_position is not None:
@@ -8454,6 +8475,8 @@ class MainWindow(QMainWindow):
                     self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
                     if description:
                         self._marker_store.update_fields(marker_id, description=description)
+                    if emitter.get("viewshed") is not None:
+                        self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
                     continue
 
                 # No presets are passed: the entry's attachments are stored
@@ -8466,6 +8489,8 @@ class MainWindow(QMainWindow):
                 self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
                 if description and marker_id is not None:
                     self._marker_store.update_fields(marker_id, description=description)
+                if emitter.get("viewshed") is not None and marker_id is not None:
+                    self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
                     continue
