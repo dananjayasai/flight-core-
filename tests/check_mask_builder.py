@@ -81,6 +81,7 @@ def main():
 
         got.clear()
         builder.request(8, 12.0, 77.0, 31.0, Flat())
+        builder.forget(8)  # an edit calls forget() first, then asks again
         builder.request(8, 12.0, 77.0, 32.0, Flat())  # supersedes the 31 m request
         pump_until(app, lambda: got)
         app.processEvents()
@@ -93,6 +94,60 @@ def main():
         assert failed[0][0] == 9 and "disk gone" in failed[0][1] and builder.status(9).startswith("failed")
         builder.forget(9)
         assert builder.status(9) == ""
+
+        # Fix 1: repeat requests while building never recompute the key (fingerprint_items is the stat()s).
+        class Counting(Flat):
+            calls = 0
+
+            def fingerprint_items(self):
+                Counting.calls += 1
+                return [("counting", 0, 0)]
+
+        got.clear()
+        counting = Counting()
+        builder.request(20, 12.0, 77.0, 40.0, counting)
+        calls = Counting.calls
+        for _ in range(50):
+            builder.request(20, 12.0, 77.0, 40.0, counting)
+        assert Counting.calls == calls, "no fingerprint while building"
+        pump_until(app, lambda: got)
+
+        # Fix 2: a failed build is attempted once for the same key, however often it is requested.
+        class FailCount(Broken):
+            attempts = 0
+
+            def heights_m(self, lats, lons):
+                FailCount.attempts += 1
+                raise OSError("nope")
+
+        failed.clear()
+        bad = FailCount()
+        builder.request(21, 12.0, 77.0, 41.0, bad)
+        pump_until(app, lambda: failed)
+        for _ in range(5):
+            builder.request(21, 12.0, 77.0, 41.0, bad)
+            app.processEvents()
+        time.sleep(0.2)
+        app.processEvents()
+        assert FailCount.attempts == 1 and len(failed) == 1 and builder.status(21).startswith("failed")
+
+        # Fix 3: forget_all returns only once the running build is done, and its result is dropped.
+        class Slow(Flat):
+            done = False
+
+            def heights_m(self, lats, lons):
+                time.sleep(0.3)
+                Slow.done = True
+                return np.zeros(np.shape(lats))
+
+        got.clear()
+        builder.request(22, 12.0, 77.0, 42.0, Slow())
+        time.sleep(0.1)  # let the worker start
+        builder.forget_all()
+        assert Slow.done, "forget_all waited for the running build"
+        time.sleep(0.2)
+        app.processEvents()
+        assert not got and builder.status(22) == "", got
         builder.shutdown()
     print("MASK_BUILDER_OK")
 

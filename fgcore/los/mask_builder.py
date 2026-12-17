@@ -10,7 +10,7 @@ While a marker has no table, MainWindow uses the exact straight-line check for i
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -35,18 +35,22 @@ class MaskBuilder(QObject):
         self._wanted: dict[int, str] = {}
         self._status: dict[int, str] = {}
         self._files: dict[int, Path] = {}
+        self._futures: list = []  # submitted jobs, so forget_all can wait for the running one
         self._finished.connect(self._on_finished)
 
     def request(self, marker_id: int, lat: float, lon: float, height_m: float, terrain) -> None:
         """Asks for marker_id's table at this site and antenna height (metres above MSL) over terrain.
         Does nothing while the same key is already building; a repeat after it finished is served
         from the cache again (cheap) and re-emits mask_ready."""
+        if self._status.get(marker_id) == "building":
+            return  # cheap exit before the key (a stat() of every terrain file); edits call forget()
         key = self._cache.key(lat, lon, height_m, terrain_fingerprint(terrain))
-        if self._wanted.get(marker_id) == key and self._status.get(marker_id) == "building":
-            return
+        if self._wanted.get(marker_id) == key and self._status.get(marker_id, "").startswith("failed"):
+            return  # a failed build is not retried until the key changes or forget() clears it
         self._wanted[marker_id] = key
         self._status[marker_id] = "building"
-        self._pool.submit(self._work, marker_id, key, lat, lon, height_m, terrain)
+        self._futures = [f for f in self._futures if not f.done()]
+        self._futures.append(self._pool.submit(self._work, marker_id, key, lat, lon, height_m, terrain))
 
     def _work(self, marker_id, key, lat, lon, height_m, terrain) -> None:
         """Worker thread: cache hit, else build and store. Always ends by emitting _finished."""
@@ -90,9 +94,16 @@ class MaskBuilder(QObject):
         self._files.pop(marker_id, None)
 
     def forget_all(self) -> None:
-        """forget() for every marker (terrain changed, so every table is stale)."""
+        """forget() for every marker (terrain changed, so every table is stale). Also cancels queued
+        builds and BLOCKS until a running build has finished (its result is dropped), so the caller
+        can close the terrain library safely afterwards: a build still running would re-open the
+        files. Terrain reload is rare, so the short wait is acceptable."""
         for marker_id in list(self._wanted):
             self.forget(marker_id)
+        for f in self._futures:
+            f.cancel()
+        wait(self._futures)
+        self._futures = []
 
     def shutdown(self) -> None:
         """Stops accepting work and cancels queued builds; a running build finishes in the
