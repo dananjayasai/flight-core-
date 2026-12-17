@@ -44,6 +44,29 @@ def main():
         store.set_show_ridges(False)
         assert AppSettingsStore(Path(tmp) / "s.sqlite3").get_show_ridges() is False
 
+    # Formula injection: risky text gets a leading apostrophe, plain numbers and numeric text do not.
+    with tempfile.TemporaryDirectory() as tmp:
+        cells = ["=1+1", "@x", "-cmd", "-12.5", -3.0, "plain"]
+        want = ["'=1+1", "'@x", "'-cmd", "-12.5", "-3.0", "plain"]
+        write_table(Path(tmp) / "i.csv", ["h"], [cells])
+        with open(Path(tmp) / "i.csv", newline="", encoding="utf-8") as f:
+            assert list(csv.reader(f))[1] == want
+        write_table(Path(tmp) / "i.xlsx", ["h"], [cells])
+        got = [c.value for c in list(load_workbook(Path(tmp) / "i.xlsx").active.iter_rows())[1]]
+        assert got == want[:4] + [-3.0, "plain"], got
+        assert all(c.data_type == "s" for c in list(load_workbook(Path(tmp) / "i.xlsx").active.iter_rows())[1][:3])
+
+    # Comm row Reason comes from the link result, for Marginal as well as Down.
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QTreeWidgetItem
+    from fgcore.attachments.model import Attachment, AttachmentType
+    att = Attachment(id=5, type=AttachmentType.RECEIVER, name="rx", receiver=SimpleNamespace(role="comm"))
+    result = SimpleNamespace(status="Marginal", reason="low margin", ebno_db=None)
+    tick = SimpleNamespace(results={5: result}, transmitters={}, esm={})
+    child = QTreeWidgetItem()
+    ep.EmittersPanel._fill_comm_item(child, att, tick)
+    assert child.text(ep._COL_REASON) == "low margin", child.text(ep._COL_REASON)
+
     panel = ep.EmittersPanel()
     assert any(b.text() == "Export Results..." for b in panel.findChildren(type(panel._export_chain_log_btn)))
     view = MapView()

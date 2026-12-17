@@ -1377,7 +1377,7 @@ class EmittersPanel(QWidget):
         Emitter RWR, EOIR %, SUT detects, Gain to target, Painted)."""
         texts = {col: "--" for col in (_COL_DETECTION, _COL_SIGNAL, _COL_SUT_RWR, _COL_EMITTER_RWR, _COL_EOIR,
                                        _COL_SUT_DETECTS, _COL_GAIN, _COL_PAINTED, *_LINK_COLUMNS, *_JAM_COLUMNS)}
-        signal_tip = link_tip = ""
+        signal_tip = link_tip = link_reason = ""
         if link_tick is not None and attachment.type is AttachmentType.TRANSMITTER:
             texts[_COL_LINK] = link_tick.transmitters.get(attachment.id, "--")
         elif link_tick is not None and attachment.receiver.role == ROLE_ESM:
@@ -1388,6 +1388,7 @@ class EmittersPanel(QWidget):
         elif link_tick is not None:
             result = link_tick.results.get(attachment.id)
             texts[_COL_LINK] = status_text(result)
+            link_reason = result.reason if result is not None else ""
             if result is not None and result.ebno_db is not None:
                 texts[_COL_SIGNAL] = f"{result.received_dbm:.1f}"
                 texts[_COL_EBNO] = f"{result.ebno_db:.1f}"
@@ -1398,8 +1399,8 @@ class EmittersPanel(QWidget):
                               else "Received isotropic power, RIP (Simple model)")
         for col, text in texts.items():
             set_tree_cell(child, col, text)
-        # A down link's reason is the part of its Link text after "Down: "; every other state has none.
-        set_tree_cell(child, _COL_REASON, texts[_COL_LINK].partition("Down: ")[2])
+        # The receiver's link result carries the reason for any status (Down or Marginal); else empty.
+        set_tree_cell(child, _COL_REASON, link_reason)
         if child.toolTip(_COL_SIGNAL) != signal_tip:
             child.setToolTip(_COL_SIGNAL, signal_tip)
         if child.toolTip(_COL_LINK) != link_tip:

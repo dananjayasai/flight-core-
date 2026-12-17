@@ -8,10 +8,28 @@ from pathlib import Path
 from openpyxl import Workbook
 
 
+def _safe(value):
+    """Defuses spreadsheet formula injection: a text cell that Excel/LibreOffice would read as a formula
+    (starts with =, +, @, tab or carriage return, or with - unless the whole text is a number such as
+    "-12.5") gets a leading apostrophe so it is shown as text. Numbers pass through unchanged."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in "=+@\t\r":
+        return "'" + value
+    if value[0] == "-":
+        try:
+            float(value)
+        except ValueError:
+            return "'" + value
+    return value
+
+
 def write_table(path, headers: list[str], rows: list[list[str]]) -> None:
     """Writes headers then rows to path; .xlsx by extension, else CSV. Raises OSError on a write failure
     (the caller shows it)."""
     path = Path(path)
+    headers = [_safe(h) for h in headers]
+    rows = [[_safe(c) for c in row] for row in rows]
     if path.suffix.lower() == ".xlsx":
         wb = Workbook()
         ws = wb.active
