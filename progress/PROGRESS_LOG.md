@@ -85,6 +85,8 @@ Branch `feature/view3d-e1` (spec `docs/superpowers/specs/2026-12-16-osgearth-3d-
 - The viewer build plus the DLL-bundling step took about 10 minutes on this PC; the stage step does it on every FlightCore stage run.
 - `graphify update` was not run for this documentation-only task (it is known to be unreliable on this tree).
 
+**Final review fix wave** (commit `833f9a99`): I1, the 3D beams of tracking radars and targeted sensors were drawn at the wrong elevation over high terrain because `_coverage_items` placed ground platforms at their bare mast height; the 3D path now uses terrain plus mast like detection (`terrain_heights=True`; the 2D wedges are unchanged), and a check shows beam and detection elevation both 1.757 degrees on a 900 m plateau (the old value was 4.352). I2, the viewer found DTED only one folder deep, so File > Import DTED tiles (`imported/e077/n12.dt2`) never showed in 3D; it now scans recursively with TerrainLibrary's pick rule. Also: installer self-check decodes output with `errors="replace"`; F11 toggles full screen in the viewer's own standalone window; Follow SUT uses the centre-and-heading tether so the camera sits behind the SUT; the final camera pose is saved after close; the viewer's temp folder is per process and removed at exit; "no map tiles" is logged once; Restart during a dying viewer is no longer lost; a still camera no longer formats a pose every frame; stale comments and missing docstrings fixed. New measurements: `view3d_state()` with 64 emitters, each with a tracking radar, 0.6 to 0.72 ms per call (budget 2 ms); self-test `frame_ms=12.96`. The F11 handler and the tether mode were not checked by hand on screen.
+
 ---
 
 ## 2026-12-16 (session 117) - Offline installers (sub-project E0 of E)
