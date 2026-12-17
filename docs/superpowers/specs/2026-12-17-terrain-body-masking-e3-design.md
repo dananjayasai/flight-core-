@@ -407,3 +407,15 @@ Each target is measured by a check script (min of N runs) and recorded in the PR
 - **The 2D map** shows reasons as ridge × markers plus the table's Reason column. It has no access lines to attach tooltips to.
 - **"Excel export"** is a new Export Results button for the Emitters table. The flight-log export does not carry detection results.
 - **No terrain cut for airborne beams**, and the 2D GPU viewshed is unchanged.
+
+## Amendments (from the implementation plan, `docs/superpowers/plans/2026-12-17-terrain-body-masking-e3.md`)
+
+1. **Earth model module.** `fgcore/los/earth_model.py` holds the Earth constants and `curvature_drop_m` / `elevation_angle_deg`. `engine.py` re-exports them, so old imports still work and there is no import cycle with `terrain_mask.py`.
+2. **Body frame for ground platforms (section 5).** Ground platforms keep `heading_deg=None` and get a new `EndState.facing_deg`. Setting their heading would change the SUT radar's RCS aspect for them. The body frame heading is the heading for airborne ends and the facing for ground ends.
+3. **Viewshed range (sections 7.1, 7.3 and 7.6).** The `masks` entry carries `viewshed.range_m`: the emitter's range ring when it has one, else the table's reach. The tint, the gap colour and the fence stop there, so a 600 km table does not tint 600 km of ground.
+4. **Nearer bearing.** `ridge_point` and `cut_range_m` use the nearer of the two table bearings. Only `required_elevation_deg` blends between them. The viewer does the same.
+5. **CSV body masks (section 4.5).** The format is boxes, `az_min,az_max,el_min,el_max`, with azimuth running clockwise from `az_min` to `az_max`. It replaces the per-azimuth interval rows.
+6. **Old site-without-DTED shortcut removed.** Tables always sample terrain along every bearing. `has_terrain` is used for the summary text only. This is one of the regression report's causes.
+7. **Cache folder (section 3.5, risk 4).** `mask_cache/` lives beside the database (`Path(db_path).parent`) and is git-ignored.
+8. **STK `.bmsk` frame (section 4.5).** Local azimuth runs from LocalX toward LocalY = LocalZ × LocalX. Local elevation is positive toward LocalZ. Vertices are in STK's body frame (z down).
+9. **Marker viewshed storage (section 7.7).** It is one JSON `TEXT` column `viewshed` (`{"on", "mode", "height_m"}`) on `map_markers`, carried in scenario emitter dicts, rather than three columns.
