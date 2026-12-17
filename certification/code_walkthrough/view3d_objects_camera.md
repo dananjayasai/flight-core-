@@ -1,0 +1,71 @@
+# Code Walkthrough: objects and camera (sub-project E1)
+
+**Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
+**Lines of code (at time of writing):** 150 (`viewer3d/src/objects.h`) + 369 (`objects.cpp`) + 41 (`camera.h`) + 84 (`camera.cpp`), counted with `wc -l`.
+**Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
+
+## 1. Purpose and Role
+
+`ObjectSet` (`objects.*`) draws the SUT and every emitter: one chain of OSG nodes per object, built and updated from `scene` messages and moved by `state` messages, plus a name label, a rotate handle in edit mode, and the picking and projection helpers the edit handler and the self-test use. `CameraControl` (`camera.*`) turns `camera` messages into osgEarth viewpoints and produces the `camera_pose` lines FlightCore saves. See [view3d_overview.md](view3d_overview.md) for the frame sequence.
+
+## 2. Walkthrough
+
+### 2.1 Node chain of one object (`objects.h`)
+
+Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame East-North-Up; ground kinds `facility`, `marine`, `ship` use `ALTMODE_RELATIVE` at `mast_height_m` so they sit on the drawn DTED, moving kinds `sut` and `aircraft` use `ALTMODE_ABSOLUTE`); `attitude` (`osg::MatrixTransform`, the body rotation, carries the user value `fc3d_id` that picking reads); `scaler` (a uniform scale chosen every frame); `offsets` (the model's XML `<offsets>` matrix); and the model itself, or a coloured sphere when the model is missing. The rotate handle is a second child of `place`, beside `attitude`, tagged `fc3d_rotate`. The `LabelNode` lives in a separate group. `ObjectNode` holds all of these as `ref_ptr`, the last scene entry (`info`), a `Smoother`, the drawn `pose`, `placed`, `markerOnly`, `scale`, and the handle radii.
+
+**`pose.alt_m` means mast height above the ground for ground kinds and absolute altitude above sea level for moving kinds.** Constants: `kMinPixelsPerMetre = 2`, `kMaxScale = 5000`, `kHandleInner = 22` m, `kHandleWidthRatio = 1.35`.
+
+### 2.2 Free functions (`objects.cpp`)
+
+- **`toOsg(Mat3)`**: our matrices work on column vectors; OSG multiplies row vectors (`v * M`), so the same rotation is the transpose. The function copies `m[col][row]`.
+- **`kindColour(kind)`**: sut yellow (1, .9, .2), facility red, aircraft orange, marine cyan, anything else (ship) blue; alpha 1.
+- **`isMovingKind(kind)`**: true for `sut` and `aircraft`.
+- **`labelStyle()`** (anonymous): white 14 px text with a black halo, centre-bottom aligned, 24 px above the position, decluttering off (never hidden by overlap).
+- **`makeMarker(kind)`** (anonymous): an 8 m radius sphere in the kind's colour in a `Geode`, passed through `osgEarth::Registry::shaderGenerator()` so it is lit like the terrain. Drawn when a model is missing; the scaler keeps it visible at any range.
+- **`makeHandle(id, inner, outer)`** (anonymous): a flat translucent white ring (alpha 0.55) in the East-North plane, 48 segments in one triangle strip between `inner` and `outer` metres, blend on, back-face culling off, depth writes off, in the transparent bin, tagged `fc3d_rotate = id`.
+- **`pickAt(camera, root, x, y)`.** Builds a **world-space** line segment by hand and intersects it with `root`. The window matrix is `view * projection * viewport.computeWindowMatrix()`; its inverse maps the pixel at depth 0 and depth 1 to the near and far points. A `LineSegmentIntersector` created in window coordinates and started at a plain `Group` finds nothing: it is converted to world space only when the visitor meets a `Camera` or `Transform` above the geometry, otherwise it compares window coordinates with world-space bounds. Intersections come back nearest first; for each hit it walks the node path from the leaf up and returns the first node carrying `fc3d_rotate` (handle) or `fc3d_id` (object). `root` is `pickRoot()`, which holds only the objects, so terrain never blocks a pick.
+- **`projectToWindow(camera, world, x, y)`**: false when the point is behind the camera (eye-space z of 0 or more, since OSG looks down -z); otherwise `world * view * projection * window` gives pixel x and y (origin bottom-left).
+
+### 2.3 `ObjectSet`
+
+- **`ObjectSet(mapNode)`**: stores the map node and its geographic SRS; creates the groups `fc3d-objects` and `fc3d-labels` and adds both under the `MapNode`. The `fc3d-` name prefix is what `terrainAt` uses to ignore overlays (see [view3d_edit.md](view3d_edit.md)).
+- **`loadModel(ref, kind, marker)`**: if `ref` has a path, a cached node is returned; otherwise `osgDB::readRefNodeFile` loads it, `shaderGenerator().run` converts the model's fixed-function state (textures, materials) to osgEarth shaders so it draws and is lit like the terrain, and the node is cached by path and logged. A missing or unreadable file logs one warning per path (`warnedModels_`). With no model or a failed load it returns a marker sphere and sets `marker = true`. The cache is never emptied.
+- **`setModel(node, info)`**: clears the `offsets` children, adds the loaded model, sets `markerOnly`. For a real model the offsets matrix is `toOsg(modelOffsets(h, p, r)) * translate(x, y, z)`, which rotates first, then moves; a marker gets the identity. It then clears the handle and, for an editable object, sizes it: inner radius `max(22 m, 1.3 x bounding radius of the offsets node)`, outer 1.35 x inner, and adds `makeHandle`.
+- **`createNode(info)`**: builds the chain (`place` > `attitude` > `scaler` > `offsets`, handle under `place`), sets `fc3d_id` on `attitude`, the handle's node mask from the current `handlesVisible_`, and for ground kinds `place->setTerrain(mapNode->getTerrain())` so relative altitude is measured from the drawn terrain. It calls `setModel`, creates the `LabelNode` with the name, and hides moving kinds (node mask 0) until their first state arrives. Adds `place` to the objects group and the label to the labels group.
+- **`placeGround(node)`**: for a ground object with a position, creates a `GeoPoint` (lon, lat, mast height, `ALTMODE_RELATIVE`), sets the `place`, sets `attitude` to `toOsg(bodyToEnu(facing, 0, 0))`, moves the label and records `pose` and `placed = true`.
+- **`removeNode(node)`**: removes `place` and the label from their groups; the `ref_ptr`s release the rest when the map entry is erased.
+- **`applyScene(scene)`**: for each scene object, a changed kind removes and rebuilds the object; a missing object is created; a changed model (`sameModel`) calls `setModel`. A changed name calls `label->setText`. It stores the new `info` and re-places ground kinds every time, so a position moved in FlightCore snaps the object to it. Objects absent from the scene are removed.
+- **`applyState(state, now_s)`**: for each moving pose whose id is a known moving object, `smoother.push(now_s, pose)`; other ids are ignored.
+- **`update(draw_t, camera)`**, once per frame. First it computes the metres one pixel covers per metre of distance: `2 tan(fovy/2) / viewport height`, and the eye position from the inverse view matrix. For each object: a moving kind takes `smoother.at(draw_t)` (skipped if empty), sets `pose`, `place` (absolute altitude), `attitude` (`bodyToEnu(heading, pitch, roll)`) and the label, and on the first sample un-hides itself. For every placed object: `distance` from the eye to `place`, `scale = clamp(2 x distance x metresPerPixelPerMetre, 1, 5000)`, so a model is never smaller than real size, never below 2 pixels per metre when far (a 19 m jet is at least 38 px long) and never more than 5000 times real size. The `scaler` gets that uniform scale. The handle matrix is the same scale then a translation of `-mast_height_m` in z, so the ring lies on the ground below a mast.
+- **`setLabelsVisible(on)`**: node mask of the labels group. **`setHandlesVisible(on)`**: sets `handlesVisible_` (for objects created later) and every handle's node mask.
+- **`find(id)`**: pointer into the map, or null. **`all()`**, **`pickRoot()`**, **`mapNode()`**: inline getters.
+- **`frame(id, out)`**: the object's `place` matrix (local ENU to world); false for an unknown or unplaced object. Overlays place beams and rings with it.
+- **`worldCenter(id, out)`**: the bounding-sphere centre of `attitude` (in `place`'s frame, since a transform's bound includes its own matrix), taken to world through the `place` matrix. The self-test projects this to a pixel.
+
+### 2.4 `CameraControl` (`camera.cpp`)
+
+- **`roundTo(value, perUnit)`** (anonymous): `round(value x perUnit) / perUnit`. Dividing by an exact integer scale, not multiplying by 1e-5, keeps 13.0 as 13.0.
+- **`CameraControl(manipulator, mapNode)`**: stores both.
+- **`apply(msg, objects)`**: builds an `osgEarth::Viewpoint` per mode. `follow_sut`: the SUT must exist and be placed (else logs and returns); the viewpoint is tethered to the SUT's `attitude` node with range 3000 m and pitch -20 degrees, 1 s flight; panning breaks the tether (EarthManipulator default). `look_at`: the object must be drawn; the focal point is its `place` translation converted with `GeoPoint::fromWorld`, range 5000 m, pitch -30 degrees, 1 s flight. `pose`: focal point (lon, lat, alt absolute), heading, pitch and range as given, an instant jump (duration 0). It logs `camera: <mode>`.
+- **`poseLine()`**: reads `manipulator->getViewpoint()`, transforms the focal point to geographic (a tethered viewpoint may hold it in the map SRS), rounds latitude and longitude to 1e-5 degrees, altitude and range to 1 m, angles to 0.1 degree, and returns `makeCameraPose(...)`.
+- **`poseLineIfMoved(now_s)`**: returns `""` if less than 2 s has passed since the last report, or if the rounded line equals the last one; otherwise remembers it and returns it.
+
+## 3. Known limitations
+
+- The handle ring is centred on the `place` origin, not on the model's offsets, so a model with a large XML x/y offset sits off-centre in its ring.
+- Picks use only the objects group, so an object hidden behind a hill can still be picked through the terrain.
+- The handle is rebuilt only when the model changes. A scene that changes only `editable` leaves the handle as it was.
+- `bearingEnu(0, 0)` and similar degenerate inputs belong to the edit handler; see [view3d_edit.md](view3d_edit.md).
+- A moving object that stops receiving states stays at its last pose; it is not removed until the scene drops it.
+- The model cache is keyed by path and never invalidated: a model file edited while the viewer runs is not reloaded.
+- `follow_sut` and `poseLine` while tethered were not checked live (no check drives a tethered camera).
+- `applyScene` re-places every ground object on each scene message (the scene is resent only when its text changes, or on an edit, so this is cheap).
+
+## 4. Verification
+
+- Self-test `objects`: three objects exist, the facility's model really loaded (`markerOnly` false), the SUT and aircraft are placed, and the aircraft (no model) is a marker.
+- Self-test `pick`: projects the facility's bounding-centre to a pixel (searching a ring up to 12 px for a pixel that hits, since the model is a mast and a dish and its centre can fall in a gap) and requires `pickAt` to return id `"1"` as the object, not the handle. `pick_empty`: a corner pixel returns nothing (a weak probe, since the terrain is not in the pick root anyway).
+- Self-test `edit move`, `edit rotate`, `select` use `pickAt`, `projectToWindow`, `frame`, `worldCenter` and the handle radii.
+- Self-test camera: `lookAt` helpers in the test set viewpoints directly; `CameraControl::apply` and `poseLine` have no C++ check of their own.
+- Unit tests do not cover this unit (it needs OSG and a GL context).

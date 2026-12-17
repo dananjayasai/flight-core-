@@ -1,0 +1,79 @@
+# Code Walkthrough: self-test and unit tests (sub-project E1)
+
+**Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
+**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 698 (`selftest.cpp`) + 43 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 124 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l`.
+**Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
+
+## 1. Purpose and Role
+
+Two kinds of check. The five Catch2 files test the window-free code (`fc3dcore`) directly and run in `ctest` during `build.sh`. The self-test, `fc3d.exe --selftest OUT.png`, proves the whole viewer works on this PC without showing anything: it renders a fixed scene off-screen at 1920 x 1080, drives the real handlers with synthetic events and prints one line per check. It is also what the installer runs to prove the shipped viewer starts (Task 10). See [view3d_overview.md](view3d_overview.md).
+
+## 2. Walkthrough
+
+### 2.1 `runSelftest(app)` (`selftest.cpp`)
+
+Returns 0 when every check passes, 1 otherwise. In order:
+
+1. Allocates a 1920 x 1080 RGBA `osg::Image` and attaches it to the camera's colour buffer (the frame-buffer object `App::init` made). Points `App::setSender` at a list, so every line the viewer would send is captured in `sent`.
+2. `lookAt` (13.2 N, 77.65 E, range 60 km, pitch -35 degrees), then `renderFor(20 s)` so terrain and imagery near the camera finish loading. Then `checkTerrain` and `checkImage`.
+3. **`close` step.** `lookAt` Nandi Hills at range 3 km, pitch -60 degrees, focal point at sea level, which puts the camera about 1 km above the 1,440 m summit; renders frames for 5 s. It passes if at least one frame rendered (it asserts survival only). This view crashed the NVIDIA driver in the terrain draw before `OSGEARTH_REX_NO_POOL=1` was set.
+4. `loadTestScene`, frame the scene from 3 km above the facility using `terrainHeight` for the focal altitude, `flyTestScene` for 5 s, then `checkObjects`, `checkPick`, `checkOverlays`, `checkEdits`.
+5. `timePerformanceScene`, then write the PNG with `osgDB::writeImageFile`.
+6. Prints every line to stdout and to the log (`selftest: ...`), then `SELFTEST_OK frame_ms=<median>` or `SELFTEST_FAILED`, flushes, clears the sender and returns.
+
+### 2.2 Helpers (anonymous namespace)
+
+- **`Report`**: `add(passed, name, detail)` appends `OK    name  detail` or `FAIL  name  detail` and keeps `ok` false after any failure; `info(name, detail)` appends an `INFO` line that never fails the run (used for the frame time).
+- **`renderFor(app, seconds)`**: calls `viewer.frame()` in a loop until the time is up.
+- **`lookAt(app, lat, lon, range, pitch, alt)`**: sets the manipulator's viewpoint instantly (heading 0).
+- **`testSceneJson(app)`**: the fixed scene as a JSON string, exactly as FlightCore would send it: the SUT; facility `1` "Nandi radar" at 13.3702, 77.6835, mast 10 m, facing 45 degrees, range 40,000 m, FlightCore's static ground-radar model, editable; aircraft `2` "Bandit" with no model, range 30,000 m; two routes (the SUT's 3 points and the aircraft's 2); the basemap `<data-root>/fgcore/data/tile_cache`; all layers on, rings `ring`, edit on, trail 300 s.
+- **`testStateJson(t, sutLat)`**: one state: the SUT at `sutLat`, 77.72 E, 2,500 m, heading north, pitch 2, roll 10; aircraft `2` 4 km north of the facility at 3,000 m heading 270; a 60 x 20 degree sector beam on the facility toward north-east; a 10 x 10 degree cone on the aircraft pointing west, 5 degrees down; access lines from both to the SUT with Pd 0.9 (detected) and 0.1 (not).
+- **`applyJson(app, line, report, name)`**: parses with the **real** `parseLine` and applies with `App::apply`; a parse failure fails the named check. So the test scene doubles as a parser check.
+- **`loadTestScene`**: applies the scene, then the first state.
+- **`flyTestScene(app, report, seconds)`**: for the given time, every 100 ms applies a state with the SUT 0.0005 degree further north, and every frame calls `App::updateScene` and `viewer.frame()`. This gives the smoother two samples and grows the SUT trail.
+- **`checkTerrain`**: Nandi Hills must read above 1,000 m and more than 200 m higher than Bengaluru, and the Arabian Sea point must be below 50 m if it has data (the check is lenient when the sea point has no DTED data).
+- **`checkImage`**: asserts the layer `fc3d-basemap` exists with a non-error `Status`, and that the brightness (0.299 R + 0.587 G + 0.114 B) standard deviation over the frame is above 10 of 255. The layer check was added because lit relief alone could colour the frame; this is the offline-imagery evidence in the overview.
+- **`checkObjects`**: three objects; the facility's model loaded (not a marker); SUT and aircraft placed; the aircraft is a marker.
+- **`checkPick`**: projects the facility's bounding centre and searches square rings of radius 0 to 12 px for a pixel where `pickAt` returns id `1` as the object and not the handle (a mast and dish leave gaps at the centre). Fails if the point is off screen. Then `pick_empty`: pixel (10, 10) must find nothing.
+- **`checkOverlays`**: 2 beams, 2 access entries, 2 rings, SUT trail at least 20 points, 2 routes and 5 route vertices.
+- **`perfSceneJson(app, n)`**: the SUT, `n` facilities (default 64, `--emitters`) on an 8-wide grid 0.05 degree apart (about 5.5 km) around Nandi Hills, each with the radar model, a 40 km range shown as a dome and a facing of `(i x 37) % 360`; two aircraft emitters (ids 900, 901, 30 km range); routes for the SUT and aircraft 900; all layers on, rings `dome`.
+- **`perfStateJson(t, n, sutLat)`**: the SUT moving north, the two aircraft flying small circles (about 5 km radius), one 60 x 20 degree sector beam per facility each turning at its own angle (36 degrees per second plus 10 degrees per facility), two cones for the aircraft, and an access line per emitter alternating detected and not.
+- **`timePerformanceScene`**: applies the scene, checks `perf_overlays` (66 domes, 2 routes with 5 vertices, dome alpha within the 0.35 budget), looks at the grid from 60 km at pitch -35, then loops: a state every 6th frame (10 Hz at 60 fps), `updateScene`, `frame`. The first 10 s are warm-up (tiles and models load); the next 600 frames are timed. Checks `perf_trails` (both aircraft trails at least 20 points, 66 beams and access entries, beam alpha within budget), logs `INFO performance  median X ms over 600 frames, 64 emitters, every layer on, 1920x1080` and returns the median. The text "1920x1080" is hard-coded.
+- **`makeEvent(app, type, x, y, key)`**: a `GUIEventAdapter` as the handlers receive it: input range equal to the viewport, y increasing upwards, left button (mask 0 on release), the key code.
+- **`feed(app, events)`**: for each event calls `EditHandler::handle`, marks the event handled if it was used, then calls the `KeyForwarder`, then `updateScene` and one frame, like the viewer's handler order.
+- **`pixelOfLocal(app, id, local, x, y)`**: projects a point given in an object's ENU frame to a window pixel.
+- **`pickPixel(app, id, x, y)`**: the same ring search as `checkPick`, for any id.
+- **`checkEdits`**: see [view3d_edit.md](view3d_edit.md) section 4 for each line (`edit move`, `edit rotate`, `select`, `key`, `edit esc cancel`, `edit sky cancel`, `edit right button`, `edit cancel swallows`). The cancel tests use a camera pitch of -8 degrees so the top of the screen shows sky.
+
+### 2.3 Exit
+
+`main` calls `exitProcess(runSelftest(app))`, so the process ends by `TerminateProcess` after stdout and the log are flushed.
+
+### 2.4 Catch2 tests (`tests/*.cpp`)
+
+| File | Test cases | What each proves |
+|---|---|---|
+| `test_dted_index.cpp` | "findDtedFiles keeps the finest level per cell"; "findDtedFiles on a missing folder is empty"; "buildDtedVrt with no files fails with a reason" | A dt2 file beats a dt1 in the same cell, a `.txt` is ignored, results are sorted; a missing folder gives an empty list; an empty input fails with a message. |
+| `test_geometry.cpp` | "directionEnu points along the compass"; "bodyToEnu turns FlightGear's axes into heading, pitch and roll"; "angle helpers"; "enuOffset gives metres east and north"; "coneMesh is an apex, a ring and a cap"; "sectorMesh surface, sides and full circle"; "modelOffsets matches SimGear: pitch, then roll, then heading, all right-handed"; "meshes are wound outward"; "wrap360 never returns 360"; "zero step counts still give finite meshes" | The compass and attitude conventions, the offset matrix order, mesh vertex and triangle counts, outward winding of every face, `wrap360(-1e-20) == 0`, and that zero step counts do not divide by zero. |
+| `test_messages.cpp` | "scene parses objects, routes and layers"; "state parses moving poses, beams and access with null pd"; "small messages parse"; "bad lines are refused with a reason"; "outgoing lines use the protocol's names" | Every field of scene and state lands in the struct; null `pd` and `attachment_id` become empty; visible, standalone, quit and the camera modes pose and look_at parse; six kinds of bad line are refused with the field in the message; the outgoing lines use the protocol names and the right field sets. |
+| `test_link.cpp` | "Link receives, skips bad lines, sends and notices close"; "Link reassembles a split line and refuses a second connect" | A real local socket pair: good lines delivered, the bad one skipped, `send` writes `line\n`, `drain` reports the close; a line split across two sends arrives whole, a second `connect` is refused. |
+| `test_smoothing.cpp` | "Smoother is empty before the first sample and holds a single one"; "Smoother interpolates and clamps"; "Smoother restarts on a non-increasing time"; "interpolate crosses the date line the short way" | Empty and single-sample behaviour, interpolation and clamping at both ends, history reset, and the date-line and 350-to-10 degree short-way cases. |
+
+## 3. Known limitations
+
+- `terrain` accepts a missing sea height (`!haveSea ||`), so a DTED set with no sea tile does not fail that part.
+- The `move` check asserts only that one edit line arrives with a distance between 10 m and 2 km, not its direction or exact value.
+- `pick_empty` is a weak negative probe: terrain is not in the pick root, so any pixel without an object returns nothing.
+- The `close` check asserts that frames rendered; it cannot see a GL error or a corrupted image.
+- The self-test does not count GL errors. A missing `osgdb_stbdxt` plugin (see [view3d_build.md](view3d_build.md)) would not fail it.
+- `buildDtedVrt`'s success path has no Catch2 test (only the self-test covers it).
+- Several Catch2 gaps: no wrong-type rejection test for the message parser; no test of `shortestDelta` at exactly 180 degrees; no combined heading, pitch and roll case for `bodyToEnu`.
+- Frame time is the render time of one `updateScene` plus `frame()` call; with vsync off it excludes waiting for the display. The interactive viewer runs with vsync on.
+- The "1920x1080" in the performance line is a string, not read from the viewport.
+- The self-test cannot run without a GPU and OpenGL driver.
+
+## 4. Verification
+
+- `ctest` (`fc3d_tests`) runs the Catch2 cases in section 2.4 on every `build.sh`.
+- `fc3d --selftest` is run by hand and by the installer (`installer/build.py` `selftest_viewer`, `installer/selfcheck.py` `check_viewer3d`). Reports: Task 1 printed "OK terrain Nandi 1441 m, Bengaluru 888 m, sea 0 m" and the imagery line; Task 5 reached `SELFTEST_OK frame_ms=12.91` with the performance scene; Task 6 reported 12.86 and 14.08 in two runs; Task 10's installer-side runs reported 13.03 and (a first run in the installer cache) 25.51.
+- The self-test's own checks (the `OK`/`FAIL` lines above) are not themselves tested; they were exercised against deliberately broken inputs in Task 1 (`--data-root` without a tile cache gives `FAIL imagery` and exit code 1).
