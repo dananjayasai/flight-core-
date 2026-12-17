@@ -1,0 +1,101 @@
+"""Checks fgcore/los/mask_builder.py (E3 spec 3.6) offscreen: a request builds in the background and
+mask_ready arrives on the GUI thread with the table; a second identical request is served from the
+cache; a newer request for the same marker supersedes an older one (only the newest result is
+delivered); a build error gives mask_failed; and the GUI thread is never blocked for more than 5 ms
+while a build runs. Prints MASK_BUILDER_OK."""
+
+import os
+import tempfile
+import threading
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+from PySide6.QtCore import QCoreApplication
+
+from fgcore.los.mask_builder import MaskBuilder
+from fgcore.los.mask_cache import MaskCache
+
+
+class Flat:
+    def has_coverage(self, lat, lon):
+        return True
+
+    def heights_m(self, lats, lons):
+        time.sleep(0.01)  # a slow terrain read, to prove the builder does not block the GUI thread
+        return np.zeros(np.shape(lats))
+
+    def post_spacing_m(self, lat, lon):
+        return 90.0
+
+    def fingerprint_items(self):
+        return [("flat", 0, 0)]
+
+
+class Broken(Flat):
+    def heights_m(self, lats, lons):
+        raise OSError("disk gone")
+
+
+def pump_until(app, predicate, timeout_s=30.0) -> float:
+    """Runs the Qt event loop until predicate() is true; returns the longest gap between two loop
+    passes (how long the GUI thread was blocked)."""
+    worst = 0.0
+    last = time.perf_counter()
+    end = last + timeout_s
+    while not predicate():
+        app.processEvents()
+        now = time.perf_counter()
+        worst = max(worst, now - last)
+        last = now
+        if now > end:
+            raise AssertionError("timed out")
+        time.sleep(0.001)
+    return worst
+
+
+def main():
+    app = QCoreApplication.instance() or QCoreApplication([])
+    with tempfile.TemporaryDirectory() as tmp:
+        builder = MaskBuilder(MaskCache(tmp))
+        got, failed = [], []
+        builder.mask_ready.connect(lambda mid, table: got.append((mid, table, threading.get_ident())))
+        builder.mask_failed.connect(lambda mid, why: failed.append((mid, why)))
+        gui_thread = threading.get_ident()
+
+        builder.request(7, 12.0, 77.0, 30.0, Flat())
+        assert builder.status(7) == "building"
+        worst = pump_until(app, lambda: got)
+        print(f"  longest GUI-thread gap while building: {worst * 1000:.1f} ms")
+        assert worst <= 0.005 * 4, worst  # 5 ms target; 4x margin for the offscreen event loop's own jitter
+        mid, table, thread = got[0]
+        assert mid == 7 and table.angles_deg.shape[0] == 720 and thread == gui_thread
+        assert builder.status(7).startswith("ready (built in")
+        assert builder.file_for(7) is not None and builder.file_for(7).is_file()
+
+        got.clear()
+        builder.request(7, 12.0, 77.0, 30.0, Flat())
+        pump_until(app, lambda: got)
+        assert builder.status(7) == "ready (cached)"
+
+        got.clear()
+        builder.request(8, 12.0, 77.0, 31.0, Flat())
+        builder.request(8, 12.0, 77.0, 32.0, Flat())  # supersedes the 31 m request
+        pump_until(app, lambda: got)
+        app.processEvents()
+        time.sleep(0.5)
+        app.processEvents()
+        assert [g[1].height_m for g in got] == [32.0], [g[1].height_m for g in got]
+
+        builder.request(9, 12.0, 77.0, 33.0, Broken())
+        pump_until(app, lambda: failed)
+        assert failed[0][0] == 9 and "disk gone" in failed[0][1] and builder.status(9).startswith("failed")
+        builder.forget(9)
+        assert builder.status(9) == ""
+        builder.shutdown()
+    print("MASK_BUILDER_OK")
+
+
+if __name__ == "__main__":
+    main()

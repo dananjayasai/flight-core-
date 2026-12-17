@@ -318,6 +318,16 @@ import fgcore.gui.main_window as mw  # noqa: E402
 main = mw.MainWindow(db_path=str(Path(temp_dir.name) / "main.sqlite3"))
 main._on_emitter_added(13.2, 77.7, MarkerKind.EMITTER_STATIC, "SAM 1", 50.0, 10.0, None, None, None, None, None)
 marker_id = [m for m in main._marker_store.load_all() if m.kind.is_emitter][0].id
+# The horizon table is built in the background (E3): ask for it and pump the event loop (bounded, 30 s)
+# until it lands, so the AzElMask page below is built from a finished mask.
+import time  # noqa: E402
+
+main._applied_az_el_mask(marker_id)
+_end = time.monotonic() + 30
+while marker_id not in main._az_el_masks and time.monotonic() < _end:
+    app.processEvents()
+    time.sleep(0.01)
+assert marker_id in main._az_el_masks, "the background mask build finished"
 main._on_object_properties_requested(marker_id)
 win = main._properties_windows.window(("marker", marker_id))
 assert win.page_paths() == ground_paths

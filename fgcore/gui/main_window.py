@@ -148,6 +148,8 @@ from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
+from fgcore.los.mask_builder import MaskBuilder
+from fgcore.los.mask_cache import MaskCache
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
@@ -1200,10 +1202,13 @@ class MainWindow(QMainWindow):
         self._elevation_grid: TerrainLibrary | None = None
         self._elevation_grid_load_attempted = False
         # One AzElMask per fixed ground/marine/ship emitter, keyed by
-        # marker_id - built once (see _get_az_el_mask) since those
-        # emitters never move, not recomputed every LOS check the way a
-        # straight-line check against a moving airborne emitter has to be.
+        # marker_id. The horizon tables behind them are built in the
+        # background by self._mask_builder (see _get_az_el_mask), so this
+        # dict holds only the finished ones; until a marker's table lands
+        # here, line of sight uses the exact straight-line check for it.
         self._az_el_masks: dict[int, AzElMask] = {}
+        self._mask_builder = MaskBuilder(MaskCache(self._db_path.parent / "mask_cache"), parent=self)
+        self._mask_builder.mask_ready.connect(self._on_mask_ready)
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
@@ -3558,7 +3563,7 @@ class MainWindow(QMainWindow):
         if old is None:
             return
         self._marker_store.update_fields(marker_id, **fields)
-        self._az_el_masks.pop(marker_id, None)
+        self._drop_az_el_mask(marker_id)
         updated = self._marker_by_id(marker_id)
         if (updated.lat, updated.lon, updated.facing_deg) != (old.lat, old.lon, old.facing_deg):
             self._push_placed_object(updated)
@@ -3695,24 +3700,43 @@ class MainWindow(QMainWindow):
             self._elevation_grid.close()
         self._elevation_grid = None
         self._elevation_grid_load_attempted = False
+        self._mask_builder.forget_all()
         self._az_el_masks.clear()
 
-    def _get_az_el_mask(self, marker: MapMarker, elevation_grid: ElevationGrid) -> AzElMask:
-        """One mask per marker id, built on first use and cached.
-        _apply_marker_fields drops a marker's entry when the Properties
-        window changes it, since its position or mast height may differ;
-        marker ids are never reused (SQLite AUTOINCREMENT), so no other
-        invalidation is needed."""
+    def _get_az_el_mask(self, marker: MapMarker, elevation_grid) -> AzElMask | None:
+        """The marker's finished mask, or None while it is being built. The first call for a marker
+        (and the first after its entry was dropped) asks the background builder for it, at the
+        antenna height line of sight uses (terrain + mast); callers use the straight-line check until
+        _on_mask_ready stores it."""
         mask = self._az_el_masks.get(marker.id)
         if mask is None:
-            has_ground = elevation_grid.has_coverage(marker.lat, marker.lon)
-            ground_height_m = elevation_grid.height_m(marker.lat, marker.lon) if has_ground else 0.0
-            mast_height_m = (
-                marker.mast_height_agl_m if marker.mast_height_agl_m is not None else _LOS_DEFAULT_MAST_HEIGHT_M
-            )
-            mask = AzElMask(marker.lat, marker.lon, ground_height_m + mast_height_m, elevation_grid)
-            self._az_el_masks[marker.id] = mask
+            self._request_mask(marker, elevation_grid)
         return mask
+
+    def _request_mask(self, marker: MapMarker, elevation_grid) -> None:
+        """Asks the builder for marker's table (no-op while the same one is building)."""
+        pos = self._emitter_lat_lon_height_m(marker, elevation_grid)
+        if pos is None:
+            return
+        self._mask_builder.request(marker.id, pos[0], pos[1], pos[2], elevation_grid)
+
+    def _on_mask_ready(self, marker_id: int, table) -> None:
+        """A table arrived: wrap it and keep it, unless the marker has gone meanwhile."""
+        if self._marker_by_id(marker_id) is None:
+            return
+        grid = self._elevation_grid
+        has_terrain = bool(grid is not None and grid.has_coverage(table.lat, table.lon))
+        self._az_el_masks[marker_id] = AzElMask.from_table(table, has_terrain)
+
+    def _drop_az_el_mask(self, marker_id: int) -> None:
+        """Forgets a marker's mask and any build for it (it moved, was edited or deleted); the next
+        LOS tick requests a fresh table."""
+        self._az_el_masks.pop(marker_id, None)
+        self._mask_builder.forget(marker_id)
+
+    def _mask_status(self, marker_id: int) -> str:
+        """The builder's status line for the AzElMask page."""
+        return self._mask_builder.status(marker_id)
 
     def _emitter_lat_lon_height_m(
         self, marker: MapMarker, elevation_grid: ElevationGrid
@@ -4272,7 +4296,13 @@ class MainWindow(QMainWindow):
                     ground_reading = None
                 else:
                     mask = self._get_az_el_mask(marker, elevation_grid)
-                    reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+                    if mask is not None:
+                        reading = check_access_from_mask(mask, sut_lat, sut_lon, sut_height_m)
+                    else:  # table still building: the exact (slower) straight-line check, emitter -> SUT
+                        reading = check_access_straight_line(
+                            platform.lat, platform.lon, platform.height_m, sut_lat, sut_lon, sut_height_m,
+                            elevation_grid,
+                        )
                     ground_reading = reading
                 attachments = self._attachments_by_owner.get(marker.id, [])
                 bearing_sut_to_platform = initial_bearing_deg(sut_lat, sut_lon, platform.lat, platform.lon)
@@ -4537,7 +4567,9 @@ class MainWindow(QMainWindow):
             if marker is not None and marker.kind is not MarkerKind.EMITTER_AIRBORNE:
                 end = owners[other]
                 mask = self._get_az_el_mask(marker, elevation_grid)
-                return check_access_from_mask(mask, end.lat, end.lon, end.height_m).visible
+                if mask is not None:
+                    return check_access_from_mask(mask, end.lat, end.lon, end.height_m).visible
+                break  # still building: the straight-line check below
         a, b = owners[owner_a], owners[owner_b]
         return check_access_straight_line(
             a.lat, a.lon, a.height_m, b.lat, b.lon, b.height_m, elevation_grid,
@@ -4848,7 +4880,7 @@ class MainWindow(QMainWindow):
             if self._airborne_slot_to_marker_id.get(state["slot"]) == marker_id:
                 del self._airborne_slot_to_marker_id[state["slot"]]
         self._release_placed_slot(marker_id)
-        self._az_el_masks.pop(marker_id, None)
+        self._drop_az_el_mask(marker_id)
         for attachment in self._attachments_by_owner.get(marker_id, []):
             self._properties_windows.close(("attachment", attachment.id))
             self._close_link_budget(attachment.id)
@@ -8898,6 +8930,7 @@ class MainWindow(QMainWindow):
         # Quits fc3d.exe (killed by PID after 3 s) and saves the 3D View's
         # frame state, so no viewer outlives FlightCore.
         self._view3d.shutdown()
+        self._mask_builder.shutdown()
         self._save_workspace_state()
         self._disconnect()
         self._logger.stop()
