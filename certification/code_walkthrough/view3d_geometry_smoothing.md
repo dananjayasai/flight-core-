@@ -64,7 +64,7 @@
 - The `Mesh` comment in `geometry.h` still says the overlays draw both faces, so winding does not matter. That was true before the far-shell cull; now winding must be outward (see 2.4). The comment is stale.
 - `enuOffset` uses fixed metres-per-degree; at latitudes near the poles or over long distances it is wrong. Only drags of a few kilometres use it.
 - `roll_deg` interpolation is not re-wrapped after interpolation; values stay within the input range, which FlightCore keeps in -180..180.
-- Tests missing: `shortestDelta` at exactly 180, and combined heading+pitch+roll for `bodyToEnu`.
+- Tests missing: `shortestDelta` at exactly 180, combined heading+pitch+roll for `bodyToEnu`, and `Smoother::at()` for a time before the older sample is covered only by the single `at(-1.0)` call in one test (progress.md lists "at() before older_" as a gap).
 
 ## 4. Verification
 

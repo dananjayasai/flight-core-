@@ -77,7 +77,7 @@ Exit codes as the code sets them: 0 quit received or the user closed the standal
 
 1. `Link::connect(options_.port)`. On failure log and return 3. Install the sender, send `makeReady(token, hwnd, "1")`.
 2. Each pass until `viewer_.done()`: `link.drain(inbox)` (returns whether the link is still open), `now = nowSeconds()`, apply every message. If the link closed, log and break.
-3. If not `visible_`: pump the Windows message queue (`PeekMessageW`, `TranslateMessage`, `DispatchMessageW`) so the window stays responsive, `Sleep(50)`, `continue`. No frame is drawn and no state is smoothed while paused.
+3. If not `visible_`: pump the Windows message queue (`PeekMessageW`, `TranslateMessage`, `DispatchMessageW`) so the window stays responsive, `Sleep(50)`, `continue`. While paused `drain` and `apply` still run, so `Smoother::push` still receives samples; only `updateScene` and drawing stop.
 4. Otherwise `updateScene(start)`, `viewer_.frame()`, record the frame time in milliseconds. `camera_->poseLineIfMoved(start)` sends a `camera_pose` line when due.
 5. Every 60 s it sorts the recorded frame times, logs the median and count, and clears them.
 6. After the loop: if the link is still open, send one last `camera_pose` (`poseLine`), `link.close()`, remove the sender. It returns 0 when the link was open or `viewer_.done()` is true, otherwise 4. A `quit` and the socket closing can arrive in the same `drain`, and the quit wins, so a clean shutdown never reads as "link lost".
@@ -94,6 +94,8 @@ When the user closes the standalone window, OSG's window handling sets the viewe
 - OSG prints INFO lines to stdout and Fontconfig prints "Cannot load default config file" to stderr (label font falls back). Neither is a failure.
 - Esc in full screen: FlightCore handles it. Esc after F11 from a docked view leaves the view popped out (a FlightCore behaviour, documented for the user).
 - `configureOffline` sets `OSGEARTH_REX_NO_POOL` for every GPU, not only the NVIDIA one that crashed. The cost was measured at none in frame time on this PC only.
+
+- The comment on `loadModelCheck` in `app.h` (around line 124) says it logs a node count; the code logs only "model loaded" or "model did not load". Stale header comment.
 
 ## 4. Verification
 
