@@ -66,6 +66,9 @@ class Host(QMainWindow):
     def view3d_state(self):
         return {"type": "state", "t": time.monotonic(), "moving": [], "beams": [], "access": []}
 
+    def view3d_masks(self):
+        return {"type": "masks", "emitters": []}
+
     def view3d_select(self, marker_id):
         pass
 

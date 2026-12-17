@@ -139,7 +139,8 @@ assert scene["type"] == "scene"
 assert set(scene) == {"type", "objects", "routes", "basemap", "labels_dir", "layers", "trail_seconds"}
 ids = [o["id"] for o in scene["objects"]]
 assert ids == ["sut", "5", "6", "7", "8"], ids
-keys = {"id", "kind", "name", "lat", "lon", "alt_m", "mast_height_m", "facing_deg", "range_m", "model", "editable"}
+keys = {"id", "kind", "name", "lat", "lon", "alt_m", "mast_height_m", "facing_deg", "range_m", "model", "editable",
+        "body_masks"}
 assert all(set(o) == keys for o in scene["objects"])
 sut_obj, sam, bandit, boat, frigate = scene["objects"]
 assert sut_obj["kind"] == "sut" and sut_obj["lat"] is None and not sut_obj["editable"]
@@ -195,10 +196,34 @@ readouts = {11: AttachmentReadout(0.87, -80.0, True, True, "detected"),
             14: AttachmentReadout(None, None, None, False, "no line of sight")}
 by_owner = {5: [rotating], 6: [conic], None: [Attachment(AttachmentType.RADAR, "Own", id=99)]}
 assert access_entries(readouts, by_owner) == [
-    {"emitter_id": "5", "attachment_id": 11, "target_id": "sut", "detected": True, "pd": 0.87},
-    {"emitter_id": "6", "attachment_id": 14, "target_id": "sut", "detected": False, "pd": None},
+    {"emitter_id": "5", "attachment_id": 11, "target_id": "sut", "detected": True, "pd": 0.87,
+     "reason": "detected", "ridge": None},
+    {"emitter_id": "6", "attachment_id": 14, "target_id": "sut", "detected": False, "pd": None,
+     "reason": "other", "ridge": None},
 ]
 print("ok access entries")
+
+# -- 5b. E3 fields: layers, reasons, ridge, body masks, the masks message --------
+
+from fgcore.los.attachment_detection import REASON_TERRAIN  # noqa: E402
+from fgcore.view3d.scene_feed import build_masks  # noqa: E402
+
+assert DEFAULT_LAYERS["fence"] is False and DEFAULT_LAYERS["viewshed"] is False
+assert DEFAULT_LAYERS["cut_beams"] is True and DEFAULT_LAYERS["access_reasons"] is True
+ridge_readout = AttachmentReadout(0.0, None, None, False, REASON_TERRAIN, blocked_at=(12.1, 77.0, 812.0))
+entries = access_entries({11: ridge_readout}, {5: [rotating]})
+assert entries[0]["reason"] == "terrain" and entries[0]["ridge"] == {"lat": 12.1, "lon": 77.0, "alt_m": 812.0}
+# A non-finite ridge number drops just that access entry.
+bad_ridge = dict(entries[0], ridge={"lat": float("nan"), "lon": 77.0, "alt_m": 1.0})
+assert len(build_state(StateInputs(t=0.0, sut=None, airborne={}, beams=[], access=[entries[0], bad_ridge]))["access"]) == 1
+masked = build_scene(SceneInputs(**{**inputs.__dict__, "body_masks": {5: [{"attachment_id": 11, "bits": "AA=="}]}}))
+assert [o["body_masks"] for o in masked["objects"]] == [[], [{"attachment_id": 11, "bits": "AA=="}], [], [], []]
+vs_ok = {"on": True, "mode": "agl", "height_m": 100.0, "range_m": 150000.0}
+assert build_masks([{"id": "5", "file": "C:/x/a.fcmask", "viewshed": vs_ok}]) == {
+    "type": "masks", "emitters": [{"id": "5", "file": "C:/x/a.fcmask", "viewshed": vs_ok}]}
+assert build_masks([{"id": "6", "file": "f", "viewshed": dict(vs_ok, mode="up")},
+                    {"id": "7", "file": "f", "viewshed": dict(vs_ok, height_m=float("nan"))}])["emitters"] == []
+print("ok E3 fields")
 
 # -- 6. Edit validation (spec section 5: nothing from the viewer is trusted) --
 

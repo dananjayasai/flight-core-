@@ -206,11 +206,12 @@ from fgcore.network.udp_telemetry import UdpTelemetryReceiver
 from fgcore.settings_store import (
     DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID, DEFAULT_SUT_RCS_PRESET_ID, AppSettingsStore,
 )
+from fgcore.los.body_mask import body_mask_to_dict
 from fgcore.view3d.beams import beam_shapes
 from fgcore.view3d.controller import View3DController
 from fgcore.view3d.models import resolve_model, sut_model
-from fgcore.view3d.scene_feed import (KIND_NAMES, SceneInputs, StateInputs, SutState, access_entries, build_scene,
-                                      build_state, route_points, sut_route_alt_m, validate_edit)
+from fgcore.view3d.scene_feed import (KIND_NAMES, SceneInputs, StateInputs, SutState, access_entries, build_masks,
+                                      build_scene, build_state, route_points, sut_route_alt_m, validate_edit)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -3983,7 +3984,34 @@ class MainWindow(QMainWindow):
             sut_name=aircraft_id or "SUT",
             sut_model=sut_model(aircraft_id, fg_root, custom_dir),
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
-            trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M))
+            trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
+            # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
+            body_masks={("sut" if owner is None else owner):
+                        [{"attachment_id": a.id, "bits": body_mask_to_dict(a.body_mask)["bits"]}
+                         for a in attachments if a.id is not None and a.body_mask is not None]
+                        for owner, attachments in self._attachments_by_owner.items()
+                        if any(a.id is not None and a.body_mask is not None for a in attachments)}))
+
+    def view3d_masks(self) -> dict:
+        """The 3D View's masks message: every ground or sea emitter whose horizon table is ready, with
+        its .fcmask file and its viewshed settings; a missing table is requested (the next tick sends it
+        once built). range_m is the emitter's range ring when set, else the table's own reach."""
+        grid = self._get_elevation_grid()
+        entries = []
+        for marker in self._emitter_markers:
+            if marker.id is None or marker.kind is MarkerKind.EMITTER_AIRBORNE or marker.kind not in KIND_NAMES:
+                continue
+            mask = self._get_az_el_mask(marker, grid) if grid is not None else None
+            path = self._mask_builder.file_for(marker.id)
+            if mask is None or path is None:
+                continue
+            vs = marker.viewshed or {}
+            reach = float(mask.table.ranges_m[-1])
+            entries.append({"id": str(marker.id), "file": path.resolve().as_posix(), "viewshed": {
+                "on": bool(vs.get("on", False)), "mode": vs.get("mode", "sut"),
+                "height_m": float(vs.get("height_m", 1000.0)),
+                "range_m": min(reach, marker.range_km * 1000.0) if marker.range_km else reach}})
+        return build_masks(entries)
 
     def view3d_state(self) -> dict:
         """The 3D View's state message: the SUT's last telemetry pose,

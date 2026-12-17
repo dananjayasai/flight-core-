@@ -11,12 +11,15 @@ MainWindow applies it through the Properties code path. Nothing the
 viewer sends is trusted."""
 
 import json
+import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fgcore.attachments.model import Attachment
-from fgcore.los.attachment_detection import AttachmentReadout
+from fgcore.los.attachment_detection import REASON_KIND, AttachmentReadout
 from fgcore.mapping.models import MapMarker, MarkerKind
+
+logger = logging.getLogger(__name__)
 
 _FT_TO_M = 0.3048
 
@@ -32,7 +35,7 @@ KIND_NAMES = {
 EDITABLE_KINDS = frozenset({"facility", "marine", "ship"})
 # The toolbar's toggles before the user changes any.
 DEFAULT_LAYERS = {"beams": True, "access": True, "rings": "off", "trails": True, "routes": True, "labels": True,
-                  "edit": False}
+                  "edit": False, "fence": False, "viewshed": False, "cut_beams": True, "access_reasons": True}
 # The SUT route is drawn at the SUT's altitude rounded to this (plan ruling 6).
 SUT_ROUTE_ALT_STEP_FT = 500.0
 
@@ -59,7 +62,9 @@ class SceneInputs:
     markers: the emitter markers (MainWindow._emitter_markers);
     models: marker id -> resolved model dict or None;
     routes: (owner id, [(lat, lon, alt_m), ...]) per drawn route;
-    layers: the toolbar toggles (DEFAULT_LAYERS' keys)."""
+    layers: the toolbar toggles (DEFAULT_LAYERS' keys);
+    body_masks: marker id (or "sut") -> [{"attachment_id", "bits"}], the
+    encoded body masks of that platform's attachments."""
     markers: list[MapMarker]
     models: dict[int, dict | None]
     sut_name: str
@@ -70,6 +75,7 @@ class SceneInputs:
     layers: dict
     trail_seconds: float
     default_mast_height_m: float
+    body_masks: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -128,14 +134,19 @@ def _valid_beam(beam: dict) -> bool:
 
 
 def _valid_access(entry: dict) -> bool:
-    """An access entry whose pd is None or a finite number."""
-    return entry.get("pd") is None or _finite_numbers(entry, ("pd",))
+    """An access entry whose pd is None or a finite number and whose ridge
+    (when present) has finite lat, lon and alt_m."""
+    ridge = entry.get("ridge")
+    return ((entry.get("pd") is None or _finite_numbers(entry, ("pd",)))
+            and (ridge is None or _finite_numbers(ridge, ("lat", "lon", "alt_m"))))
 
 
-def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float) -> dict:
+def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float,
+            body_masks: dict | None = None) -> dict:
     """One emitter as a scene object. Aircraft get no position (it comes
     in state messages); ground and sea objects their marker position and
-    mast height (the default when the marker has none)."""
+    mast height (the default when the marker has none). body_masks lists the
+    encoded body masks of its attachments."""
     kind = KIND_NAMES[marker.kind]
     moving = kind == "aircraft"
     mast = marker.mast_height_agl_m if marker.mast_height_agl_m is not None else default_mast_height_m
@@ -146,6 +157,7 @@ def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float)
         "facing_deg": float(marker.facing_deg) if marker.facing_deg is not None else 0.0,
         "range_m": marker.range_km * 1000.0 if marker.range_km else None,
         "model": model, "editable": kind in EDITABLE_KINDS,
+        "body_masks": list((body_masks or {}).get(marker.id, [])),
     }
 
 
@@ -155,10 +167,11 @@ def build_scene(inputs: SceneInputs) -> dict:
     layer toggles and the trail length."""
     objects = [{"id": "sut", "kind": "sut", "name": inputs.sut_name, "lat": None, "lon": None, "alt_m": None,
                 "mast_height_m": 0.0, "facing_deg": 0.0, "range_m": None, "model": inputs.sut_model,
-                "editable": False}]
+                "editable": False, "body_masks": list(inputs.body_masks.get("sut", []))}]
     for marker in inputs.markers:
         if marker.id is not None and marker.kind in KIND_NAMES:
-            objects.append(_object(marker, inputs.models.get(marker.id), inputs.default_mast_height_m))
+            objects.append(_object(marker, inputs.models.get(marker.id), inputs.default_mast_height_m,
+                                    inputs.body_masks))
     routes = [{"owner_id": owner, "points": [{"lat": lat, "lon": lon, "alt_m": alt} for lat, lon, alt in points]}
               for owner, points in inputs.routes if len(points) >= 2]
     return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
@@ -201,8 +214,32 @@ def access_entries(readouts: dict[int, AttachmentReadout],
             if readout is None:
                 continue
             entries.append({"emitter_id": str(owner_id), "attachment_id": attachment.id, "target_id": "sut",
-                            "detected": bool(readout.detected), "pd": readout.pd})
+                            "detected": bool(readout.detected), "pd": readout.pd,
+                            "reason": REASON_KIND.get(readout.reason, "other"),
+                            "ridge": ({"lat": b[0], "lon": b[1], "alt_m": b[2]}
+                                      if (b := readout.blocked_at) else None)})
     return entries
+
+
+_VIEWSHED_MODES = ("sut", "msl", "agl")
+
+
+def build_masks(entries: list[dict]) -> dict:
+    """The masks message (E3 spec 7.1): one entry per ground emitter whose horizon table is ready,
+    {"id", "file" (absolute .fcmask path, forward slashes), "viewshed": {"on", "mode", "height_m",
+    "range_m"}}. An entry with an unknown mode or a non-finite number is dropped (logged), as state
+    entries are, so one bad emitter never stops the message."""
+    good = []
+    for entry in entries:
+        vs = entry.get("viewshed") or {}
+        if (vs.get("mode") in _VIEWSHED_MODES and isinstance(vs.get("on"), bool)
+                and _finite_numbers(vs, ("height_m", "range_m")) and isinstance(entry.get("file"), str)):
+            good.append({"id": str(entry["id"]), "file": entry["file"],
+                         "viewshed": {"on": vs["on"], "mode": vs["mode"], "height_m": float(vs["height_m"]),
+                                      "range_m": float(vs["range_m"])}})
+        else:
+            logger.warning("3D View: dropping masks entry %r", entry)
+    return {"type": "masks", "emitters": good}
 
 
 def _number(message: dict, key: str) -> float:

@@ -148,6 +148,7 @@ class View3DController(QObject):
         self._standalone = False
         self._visible: bool | None = None
         self._last_scene: str | None = None
+        self._last_masks: str | None = None
         # close() asked the viewer to quit and it has not ended yet; open()
         # during that time sets _restart_pending so the exited signal starts
         # a fresh viewer instead of leaving a dead frame.
@@ -340,6 +341,7 @@ class View3DController(QObject):
         self._standalone = False
         self._visible = None
         self._last_scene = None
+        self._last_masks = None
         if self._command is None and not VIEWER_EXE.is_file():
             self.panel.show_message(NOT_BUILT_TEXT, restart=True)
             logger.warning("3D View: %s is missing", VIEWER_EXE)
@@ -357,6 +359,7 @@ class View3DController(QObject):
         else:
             self._go_standalone(f"window {hwnd} is not a window")
         self._send_scene(force=True)
+        self._send_masks(force=True)
         if self._camera is not None:
             self.link.send({"type": "camera", "mode": "pose", **self._camera})
         self._update_visible(force=True)
@@ -446,6 +449,17 @@ class View3DController(QObject):
         self._update_visible()
         if self._visible:
             self._send_scene()
+            self._send_masks()
+
+    def _send_masks(self, force: bool = False) -> None:
+        """Sends the masks message (MainWindow.view3d_masks) when its text changed since the last one
+        sent, or always with force. Checked with every scene tick and once after ready."""
+        if not self.link.is_ready:
+            return
+        masks = self._host.view3d_masks()
+        text = scene_text(masks)
+        if (force or text != self._last_masks) and self.link.send(masks):
+            self._last_masks = text
 
     def _send_scene(self, force: bool = False) -> None:
         """Builds the scene from the host and sends it when its text

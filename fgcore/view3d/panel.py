@@ -40,6 +40,12 @@ _TOGGLES = (
     ("beams", "Beams", "Radar beams and sensor fields of view as translucent volumes"),
     ("access", "Access", "A line from each platform sensor to the SUT: green when it detects, red when not, "
                          "with its Pd"),
+    ("access_reasons", "Reasons", "Colour each access line by why it is blocked: red terrain (with an x at the ridge), "
+                                  "magenta own body, grey range, amber sector or field of view"),
+    ("cut_beams", "Cut beams", "Cut beam volumes where terrain or the platform's own body blocks them"),
+    ("fence", "Fence", "Each ground emitter's terrain horizon as a translucent surface (STK's Az-El mask)"),
+    ("viewshed", "Viewshed", "Tint the ground by how many chosen emitters see a target there "
+                             "(green 1, yellow 2, cyan 3+, dark red none). Choose emitters in their Properties"),
     ("trails", "Trails", "The path the SUT and each aircraft flew in the last 5 minutes"),
     ("routes", "Routes", "The planned routes of the SUT and the airborne emitters"),
     ("labels", "Labels", "Each object's name above it"),
