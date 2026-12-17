@@ -108,7 +108,8 @@ private:
 
     // The masks message: (re)loads each entry's .fcmask (only when its file changed; a failure is
     // logged and the entry skipped), drops tables whose id is gone, and hands the viewshed the
-    // entries with viewshed on, first 16 in message order (logging once when more are chosen).
+    // entries with viewshed on, first 16 in message order (logging once when more are chosen), then
+    // re-hands the overlays both maps so they rebuild the fences when something changed.
     void applyMasks(const MasksMsg& masks);
 
     // standalone: gives the window back its title bar and borders, takes

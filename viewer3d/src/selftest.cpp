@@ -272,15 +272,17 @@ std::string fixtureMaskPath(const App& app) {
     return (fs::path(app.options().dataRoot) / "tests/data/mask_fixture.fcmask").generic_string();
 }
 
-// A masks message giving `count` emitters ("1", then "vs1", "vs2", ...) the fixture table, all with
-// the viewshed on for a target 100 m above MSL out to 50 km.
-std::string fixtureMasksJson(const App& app, int count) {
+// A masks message giving `count` emitters the fixture table, with the viewshed on (viewshedOn) or off for
+// a target 100 m above MSL out to 50 km (the display range the fence also ends at). The ids are "1", then
+// "vs1", "vs2", ... or, when firstId > 0, firstId, firstId + 1, ... (the performance scene's facilities).
+std::string fixtureMasksJson(const App& app, int count, int firstId = 0, bool viewshedOn = true) {
     const std::string file = fixtureMaskPath(app);
     std::string json = R"({"type":"masks","emitters":[)";
     for (int i = 0; i < count; ++i) {
-        json += std::string(i ? "," : "") + R"({"id":")" + (i ? "vs" + std::to_string(i) : std::string("1")) +
-                R"(","file":")" + file +
-                R"(","viewshed":{"on":true,"mode":"msl","height_m":100,"range_m":50000}})";
+        std::string id = firstId > 0 ? std::to_string(firstId + i) : i ? "vs" + std::to_string(i) : std::string("1");
+        json += std::string(i ? "," : "") + R"({"id":")" + id + R"(","file":")" + file +
+                R"(","viewshed":{"on":)" + (viewshedOn ? "true" : "false") +
+                R"(,"mode":"msl","height_m":100,"range_m":50000}})";
     }
     return json + "]}";
 }
@@ -370,6 +372,148 @@ void checkViewshed(App& app, Report& report, const osg::Image* image) {
                   app.viewshed().layerCount(), changedPct, tintedPct, westPct, eastPct);
     report.add(app.viewshed().layerCount() == 1 && changedPct >= 5.0 && tintedPct >= 50.0 && westSeen && eastHidden,
                "viewshed", detail);
+}
+
+// Scene JSON with extra layer fields (e.g. `"fence":true`) added at the end of its "layers" object
+// (which holds no nested object, so its first closing brace ends it).
+std::string withLayers(std::string json, const std::string& extra) {
+    size_t end = json.find('}', json.find(R"("layers":{)"));
+    return json.insert(end, "," + extra);
+}
+
+// The first drawable's geometry under the map node's child group `group` (e.g. "fc3d-fence"), going down
+// first children through transforms to the first geode. Null when there is none.
+osg::Geometry* firstGeometry(App& app, const std::string& group) {
+    osg::Node* node = nullptr;
+    for (unsigned i = 0; i < app.mapNode()->getNumChildren() && !node; ++i) {
+        if (app.mapNode()->getChild(i)->getName() == group) node = app.mapNode()->getChild(i);
+    }
+    while (node && !node->asGeode()) {
+        osg::Group* g = node->asGroup();
+        node = g && g->getNumChildren() ? g->getChild(0) : nullptr;
+    }
+    osg::Geode* geode = node ? node->asGeode() : nullptr;
+    return geode && geode->getNumDrawables() ? geode->getDrawable(0)->asGeometry() : nullptr;
+}
+
+// The farthest vertex of the first beam from its apex (the mesh origin), metres; -1 with no beam.
+double firstBeamReach(App& app) {
+    osg::Geometry* geometry = firstGeometry(app, "fc3d-beams");
+    auto* vertices = geometry ? dynamic_cast<osg::Vec3Array*>(geometry->getVertexArray()) : nullptr;
+    if (!vertices) return -1.0;
+    double reach = 0.0;
+    for (const osg::Vec3& v : *vertices) reach = std::max(reach, double(v.length()));
+    return reach;
+}
+
+// The E3 overlay checks, run with the fixture table loaded for the test scene's facility "1" (display
+// range 50 km), right after checkViewshed:
+//   fence      - none shown with the fence layer off; with it on, one fence, whose sheet has more than 100 vertices
+//                (the fixture's 720 bearings give two per bearing whose ridge lies inside 50 km), and it
+//                visibly tints the ground from above (fence_draws);
+//   ridge      - an access line from "1" with reason "terrain" and a ridge point shows one ridge marker;
+//   cut_beams  - a 2 x 2 degree cone from "1" at bearing 90, el 0, 60 km long points into the fixture's
+//                ridge (5 km east, 3.13 deg high, so every ray of the cone is under it): with cut_beams on
+//                it is cut and no vertex lies more than 7 km from the apex; with it off it reaches 60 km;
+//   cut_body   - the same beam with a body mask blocking every direction for its attachment collapses
+//                to the apex;
+//   reason     - reasonColour("body") is magenta.
+// Leaves the test scene as checkViewshed had it (fence and cut_beams back to their defaults).
+void checkMaskOverlays(App& app, Report& report, const osg::Image* image) {
+    Overlays& o = app.overlays();
+    size_t fencesOff = o.fenceCount();  // checkViewshed's scene leaves the fence layer off
+    applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("fence":true)"), report, "fence");
+    osg::Geometry* fence = firstGeometry(app, "fc3d-fence");
+    size_t fenceVertices = fence && fence->getVertexArray() ? fence->getVertexArray()->getNumElements() : 0;
+    char detail[200];
+    std::snprintf(detail, sizeof detail, "layer off %zu, on %zu fence(s), %zu sheet vertices", fencesOff,
+                  o.fenceCount(), fenceVertices);
+    report.add(fencesOff == 0 && o.fenceCount() == 1 && fenceVertices > 100, "fence", detail);
+
+    // The fence must also show from above (a sheet wound the wrong way would be culled): in this
+    // top-down view, the 21 x 21 pixel box around the sheet's point 24 km east of the antenna (about
+    // 1.4 km up, above the ground there) must turn more orange, i.e. its mean red-minus-blue must rise by
+    // at least 8 of 255, when the fence group is shown. The group's node mask is flipped directly, not
+    // through a scene, so nothing else in the frame changes.
+    {
+        const HorizonTable& t = app.tables().at("1");
+        double lat = 0, lon = 0, x = 0, y = 0;
+        destination(t.lat, t.lon, 90.0, 24000.0, lat, lon);
+        osg::Vec3d world;
+        osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat,
+                           heightAlong(t.height_m, 24000.0, fencePoint(t, nearerBearing(90.0)).angle_deg),
+                           osgEarth::ALTMODE_ABSOLUTE)
+            .toWorld(world);
+        bool onScreen = projectToWindow(app.viewer().getCamera(), world, x, y) && x >= 10 && y >= 10 &&
+                        x < image->s() - 10 && y < image->t() - 10;
+        auto meanRedMinusBlue = [&]() {
+            double sum = 0.0;
+            for (int py = int(y) - 10; py <= int(y) + 10; ++py) {
+                for (int px = int(x) - 10; px <= int(x) + 10; ++px) {
+                    const unsigned char* p = image->data() + (size_t(py) * image->s() + px) * 4;
+                    sum += double(p[0]) - double(p[2]);
+                }
+            }
+            return sum / (21.0 * 21.0);
+        };
+        osg::Node* group = nullptr;
+        for (unsigned i = 0; i < app.mapNode()->getNumChildren(); ++i) {
+            if (app.mapNode()->getChild(i)->getName() == "fc3d-fence") group = app.mapNode()->getChild(i);
+        }
+        double hidden = 0.0, shown = 0.0;
+        if (onScreen && group) {
+            group->setNodeMask(0u);
+            renderFor(app, 1.0);
+            hidden = meanRedMinusBlue();
+            group->setNodeMask(~0u);
+            renderFor(app, 1.0);
+            shown = meanRedMinusBlue();
+        }
+        std::snprintf(detail, sizeof detail, "24 km east, red-blue %.1f hidden, %.1f shown%s", hidden, shown,
+                      onScreen ? "" : " (OFF SCREEN)");
+        report.add(onScreen && shown - hidden >= 8.0, "fence_draws", detail);
+    }
+
+    const std::string state =
+        R"({"type":"state","t":100,"moving":[],"beams":[{"owner_id":"1","attachment_id":11,"shape":"cone",)"
+        R"("faint":false,"az_deg":90,"half_az_deg":2,"el_deg":0,"half_el_deg":2,"range_m":60000,)"
+        R"("colour":[0.9,0.3,0.3]}],"access":[{"emitter_id":"1","attachment_id":11,"target_id":"sut",)"
+        R"("detected":false,"pd":0.1,"reason":"terrain","ridge":{"lat":13.40,"lon":77.70,"alt_m":1200}}]})";
+    applyJson(app, state, report, "ridge");
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    report.add(o.ridgeMarkerCount() == 1, "ridge", std::to_string(o.ridgeMarkerCount()) + " ridge marker(s)");
+    size_t cutOn = o.cutBeamCount();
+    double reachOn = firstBeamReach(app);
+    applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("cut_beams":false)"), report, "cut_beams");
+    applyJson(app, state, report, "cut_beams");
+    size_t cutOff = o.cutBeamCount();
+    double reachOff = firstBeamReach(app);
+    std::snprintf(detail, sizeof detail, "on: %zu cut, reach %.0f m (limit 7000); off: %zu cut, reach %.0f m", cutOn,
+                  reachOn, cutOff, reachOff);
+    report.add(cutOn == 1 && reachOn >= 0.0 && reachOn <= 7000.0 && cutOff == 0 && reachOff >= 59900.0,
+               "cut_beams", detail);
+
+    // The body cut: the facility's attachment 11 given a body mask that blocks every direction, so
+    // its beam collapses to the apex (limit 0 everywhere) whatever the terrain table says.
+    {
+        std::string json = testSceneWithViewshed(app, false);
+        const std::string facilityEnd = R"("roll_deg":0},"editable":true})";
+        const std::string bits = base64Encode(std::vector<uint8_t>((181 * 360 + 7) / 8, 0xFF));
+        json.insert(json.find(facilityEnd) + facilityEnd.size() - 1,
+                    R"(,"body_masks":[{"attachment_id":11,"bits":")" + bits + R"("}])");
+        applyJson(app, json, report, "cut_body");
+        applyJson(app, state, report, "cut_body");
+        size_t cutBody = o.cutBeamCount();
+        double reachBody = firstBeamReach(app);
+        std::snprintf(detail, sizeof detail, "all-blocking body mask: %zu cut, reach %.1f m", cutBody, reachBody);
+        report.add(cutBody == 1 && reachBody >= 0.0 && reachBody < 1.0, "cut_body", detail);
+    }
+
+    osg::Vec4 body = reasonColour("body");
+    std::snprintf(detail, sizeof detail, "body (%.2f, %.2f, %.2f)", body.r(), body.g(), body.b());
+    report.add(body.r() > 0.8f && body.b() > 0.8f && body.g() < 0.3f, "reason_colour", detail);
+    applyJson(app, testSceneWithViewshed(app, false), report, "fence");
 }
 
 // Median frame time (ms) of `frames` frames of the current view.
@@ -490,6 +634,75 @@ std::string perfStateJson(double t, int n, double sutLat) {
         json += item;
     }
     return json + "]}";
+}
+
+// Median and mean frame time (ms) of `frames` frames of the performance scene with n facilities, a state
+// every 6th frame as in timePerformanceScene (its parsing, applying and any beam cutting counted in that
+// frame's time).
+void timePerfFrames(App& app, Report& report, int n, int frames, double& median, double& mean) {
+    std::vector<double> ms;
+    double start = nowSeconds(), sutLat = 13.10;
+    for (int frame = 0; frame < frames; ++frame) {
+        double now = nowSeconds();
+        if (frame % 6 == 0) {
+            sutLat += 0.0003;
+            applyJson(app, perfStateJson(now - start, n, sutLat), report, "mask_perf");
+        }
+        app.updateScene(now);
+        app.viewer().frame();
+        ms.push_back((nowSeconds() - now) * 1000.0);
+    }
+    mean = 0.0;
+    for (double m : ms) mean += m / ms.size();
+    std::sort(ms.begin(), ms.end());
+    median = ms[ms.size() / 2];
+}
+
+// The cost of the fence and the cut beams (spec section 8: at most +1 ms): the performance scene with the
+// fixture table fed under every facility's id ("100", "101", ...; viewshed off), timed with the fence and
+// cut_beams layers off and then on, in two views:
+//   - the performance view (timePerformanceScene's): the checked figure. Every facility's beam is cut
+//     (rebuilt and cut at each state) and all 64 fences are built and culled, but they stand around the
+//     fixture's antenna at 12.0 N, 77.0 E, 150 km behind this camera, so they cost no pixels;
+//   - a view framing those 64 fences (all identical, stacked on one spot) as well as the facilities,
+//     reported only: there the 64 stacked translucent sheets cost fill rate on top.
+// Clears the masks afterwards.
+void timeMaskOverlays(App& app, Report& report) {
+    const int n = app.options().selftestEmitters;
+    applyJson(app, fixtureMasksJson(app, n, 100, false), report, "mask_perf");
+    const std::string scene = perfSceneJson(app, n);
+    const std::string off = withLayers(scene, R"("fence":false,"cut_beams":false)");
+    const std::string on = withLayers(scene, R"("fence":true,"cut_beams":true)");
+    double median[2][2] = {}, mean[2][2] = {};  // [view][off, on]
+    size_t fences = 0, cut = 0;
+    for (int view = 0; view < 2; ++view) {
+        if (view == 0) {
+            lookAt(app, 13.37, 77.67, 60000.0, -35.0);
+        } else {
+            lookAt(app, 12.65, 77.3, 320000.0, -60.0);
+        }
+        for (int layer = 0; layer < 2; ++layer) {
+            applyJson(app, layer ? on : off, report, "mask_perf");
+            renderFor(app, 2.0);
+            timePerfFrames(app, report, n, 600, median[view][layer], mean[view][layer]);
+            if (view == 0 && layer == 1) {
+                fences = app.overlays().fenceCount();
+                cut = app.overlays().cutBeamCount();
+            }
+        }
+    }
+    applyJson(app, off, report, "mask_perf");
+    applyJson(app, R"({"type":"masks","emitters":[]})", report, "mask_perf");
+    char detail[224];
+    std::snprintf(detail, sizeof detail,
+                  "%d emitters: median %.2f ms on, %.2f ms off (+%.2f ms, limit +1); mean %.2f on, %.2f off; "
+                  "fences %zu, beams cut %zu",
+                  n, median[0][1], median[0][0], median[0][1] - median[0][0], mean[0][1], mean[0][0], fences, cut);
+    report.add(fences == size_t(n) && cut == size_t(n) && median[0][1] - median[0][0] <= 1.0, "mask_perf", detail);
+    std::snprintf(detail, sizeof detail,
+                  "%d stacked fences in view: median %.2f ms on, %.2f ms off (+%.2f ms); mean %.2f on, %.2f off", n,
+                  median[1][1], median[1][0], median[1][1] - median[1][0], mean[1][1], mean[1][0]);
+    report.info("mask_perf_in_view", detail);
 }
 
 // Loads the performance scene, warms it up for 10 s (tiles and models
@@ -820,10 +1033,13 @@ int runSelftest(App& app) {
 
     // E3: the terrain viewshed draws, and what it costs with 16 emitters.
     checkViewshed(app, report, image.get());
+    checkMaskOverlays(app, report, image.get());
     timeViewshed(app, report);
 
     // Frame time with the performance scene (n emitters, every layer on).
     double median = timePerformanceScene(app, report);
+    // E3: what the fence and the cut beams add to that scene.
+    timeMaskOverlays(app, report);
 
     osgDB::writeImageFile(*image, app.options().selftestPng);
     for (const auto& line : report.lines) {

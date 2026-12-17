@@ -198,7 +198,7 @@ bool App::init(std::string& error) {
 
     objects_ = std::make_unique<ObjectSet>(mapNode_.get());
     overlays_ = std::make_unique<Overlays>(mapNode_.get(), *objects_);
-    overlays_->setTables(&tables_);
+    overlays_->setTables(&tables_, &maskEntries_);
     viewshed_ = std::make_unique<Viewshed>(mapNode_.get());
     camera->setPreDrawCallback(new ViewshedUpdater(*viewshed_, sutAltM_));
     camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
@@ -310,6 +310,7 @@ void App::applyMasks(const MasksMsg& masks) {
     // the viewshed compares to decide on a re-upload: clearing first forces it.
     if (tablesChanged) viewshed_->setEmitters({});
     viewshed_->setEmitters(chosen);
+    overlays_->setTables(&tables_, &maskEntries_);  // rebuilds the fences if a table or range changed
     spdlog::info("masks: {} table(s) loaded, viewshed on for {}", tables_.size(), chosen.size());
 }
 

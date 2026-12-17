@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <optional>
 #include <set>
 
 #include <osg/CullFace>
@@ -73,10 +75,57 @@ osgEarth::Style accessLabelStyle() {
     text->halo().mutable_value().color() = osgEarth::Color::Black;
     text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_CENTER;
     text->declutter() = false;
+    text->encoding() = osgEarth::TextSymbol::ENCODING_UTF8;  // the "·" in "Pd 0.20 · terrain"
     return style;
 }
 
+// The ridge marker look: the access label style with a red fill, 16 px.
+osgEarth::Style ridgeLabelStyle() {
+    osgEarth::Style style = accessLabelStyle();
+    osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
+    text->fill().mutable_value().color() = osgEarth::Color(0.95f, 0.15f, 0.1f, 1.0f);
+    text->size() = 16.0f;
+    return style;
+}
+
+// A beam's shape rounded for the mesh cache: its mesh drawn pointing north and level from the apex at
+// the origin, rotation (ENU, column vectors) turning it to the beam's azimuth and elevation, and key,
+// the cache key naming shape and size (the caller appends the colour). Sectors carry their elevation
+// span in the mesh and turn only in azimuth; cones are raised to the elevation, then turned.
+Mesh buildBeamMesh(const Beam& beam, Mat3& rotation, std::string& key) {
+    double range = std::max(100.0, roundTo(beam.range_m, 100.0));
+    char text[120];
+    if (beam.shape == "sector") {
+        double halfAz = std::clamp(roundTo(beam.half_az_deg, 0.1), 0.5, 180.0);
+        double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.5, 90.0);
+        double elMin = std::max(-90.0, roundTo(beam.el_deg, 0.1) - halfEl);
+        double elMax = std::min(90.0, roundTo(beam.el_deg, 0.1) + halfEl);
+        std::snprintf(text, sizeof text, "S %.1f %.1f %.1f %.0f", halfAz, elMin, elMax, range);
+        key = text;
+        rotation = rotZ(-beam.az_deg);
+        int azSteps = std::clamp(static_cast<int>(std::ceil(2.0 * halfAz / 5.0)), 4, 72);
+        int elSteps = std::clamp(static_cast<int>(std::ceil((elMax - elMin) / 5.0)), 2, 36);
+        return sectorMesh(halfAz, elMin, elMax, range, azSteps, elSteps);
+    }
+    // A cone wider than 89.9 degrees isn't a cone (FlightCore never sends one).
+    double halfAz = std::clamp(roundTo(beam.half_az_deg, 0.1), 0.2, 89.9);
+    double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.2, 89.9);
+    std::snprintf(text, sizeof text, "C %.1f %.1f %.0f", halfAz, halfEl, range);
+    key = text;
+    rotation = rotZ(-beam.az_deg) * rotX(beam.el_deg);
+    return coneMesh(halfAz, halfEl, range, 24);
+}
+
 }  // namespace
+
+osg::Vec4 reasonColour(const std::string& reason) {
+    if (reason == "detected") return {0.2f, 0.9f, 0.3f, 1.0f};
+    if (reason == "terrain") return {0.95f, 0.25f, 0.2f, 1.0f};
+    if (reason == "body") return {0.9f, 0.2f, 0.85f, 1.0f};
+    if (reason == "range") return {0.6f, 0.6f, 0.6f, 1.0f};
+    if (reason == "sector") return {1.0f, 0.7f, 0.1f, 1.0f};
+    return {1.0f, 0.45f, 0.2f, 1.0f};
+}
 
 osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly) {
     osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array();
@@ -117,6 +166,8 @@ Overlays::Overlays(osgEarth::MapNode* mapNode, const ObjectSet& objects)
     ringsRoot_ = makeGroup("fc3d-rings");
     trailsRoot_ = makeGroup("fc3d-trails");
     routesRoot_ = makeGroup("fc3d-routes");
+    fenceRoot_ = makeGroup("fc3d-fence");
+    fenceRoot_->setNodeMask(0u);  // the fence layer is off until a scene turns it on
 
     accessAnchor_ = new osg::MatrixTransform();
     accessLines_ = makeLines(GL_LINES, true, osg::Vec4());
@@ -128,39 +179,22 @@ Overlays::Overlays(osgEarth::MapNode* mapNode, const ObjectSet& objects)
     accessRoot_->addChild(accessAnchor_.get());
 }
 
-osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotation) {
+osg::Vec4 Overlays::beamColour(const Beam& beam) const {
     float alpha = stackedAlpha(beam.faint ? kFaintBeamAlphaMax : kBeamAlphaMax, beamCount_);
-    osg::Vec4 colour(beam.colour[0], beam.colour[1], beam.colour[2], alpha);
-    double range = std::max(100.0, roundTo(beam.range_m, 100.0));
-    char key[200];
-    Mesh mesh;
-    if (beam.shape == "sector") {
-        // The elevation span is built into the sector mesh; only the
-        // azimuth is a rotation.
-        double halfAz = std::clamp(roundTo(beam.half_az_deg, 0.1), 0.5, 180.0);
-        double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.5, 90.0);
-        double elMin = std::max(-90.0, roundTo(beam.el_deg, 0.1) - halfEl);
-        double elMax = std::min(90.0, roundTo(beam.el_deg, 0.1) + halfEl);
-        std::snprintf(key, sizeof key, "S %.1f %.1f %.1f %.0f %.3f %.3f %.3f %.5f", halfAz, elMin, elMax, range,
-                      colour.r(), colour.g(), colour.b(), alpha);
-        rotation = toOsg(rotZ(-beam.az_deg));
-        auto found = meshCache_.find(key);
-        if (found != meshCache_.end()) return found->second;
-        int azSteps = std::clamp(static_cast<int>(std::ceil(2.0 * halfAz / 5.0)), 4, 72);
-        int elSteps = std::clamp(static_cast<int>(std::ceil((elMax - elMin) / 5.0)), 2, 36);
-        mesh = sectorMesh(halfAz, elMin, elMax, range, azSteps, elSteps);
-    } else {
-        // A cone wider than 89.9 degrees isn't a cone (FlightCore never sends one).
-        double halfAz = std::clamp(roundTo(beam.half_az_deg, 0.1), 0.2, 89.9);
-        double halfEl = std::clamp(roundTo(beam.half_el_deg, 0.1), 0.2, 89.9);
-        std::snprintf(key, sizeof key, "C %.1f %.1f %.0f %.3f %.3f %.3f %.5f", halfAz, halfEl, range, colour.r(),
-                      colour.g(), colour.b(), alpha);
-        // Mat3 product: first raise to the elevation, then turn to the azimuth.
-        rotation = toOsg(rotZ(-beam.az_deg) * rotX(beam.el_deg));
-        auto found = meshCache_.find(key);
-        if (found != meshCache_.end()) return found->second;
-        mesh = coneMesh(halfAz, halfEl, range, 24);
-    }
+    return osg::Vec4(beam.colour[0], beam.colour[1], beam.colour[2], alpha);
+}
+
+osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotation) {
+    osg::Vec4 colour = beamColour(beam);
+    Mat3 turn;
+    std::string key;
+    Mesh mesh = buildBeamMesh(beam, turn, key);
+    rotation = toOsg(turn);
+    char part[80];
+    std::snprintf(part, sizeof part, " %.3f %.3f %.3f %.5f", colour.r(), colour.g(), colour.b(), colour.a());
+    key += part;
+    auto found = meshCache_.find(key);
+    if (found != meshCache_.end()) return found->second;
     // ponytail: the cache is simply emptied past 512 shapes; an LRU would
     // keep hot shapes, needed only if attachments change size constantly.
     if (meshCache_.size() >= 512) meshCache_.clear();
@@ -170,12 +204,62 @@ osg::ref_ptr<osg::Geode> Overlays::meshFor(const Beam& beam, osg::Matrixd& rotat
     return geode;
 }
 
+// The beam's mesh (buildBeamMesh) with every non-apex vertex pulled in by cutMesh to the limit of its
+// ENU direction (az, el from the owner's position): 0 when the owner's body mask for this attachment
+// blocks that direction at the owner's drawn heading/pitch/roll (ground kinds: facing, 0, 0), else the
+// table's cut range. cutRange is a horizontal range and the vertices are at slant distances, so it is
+// divided by cos(el) (el clamped to +-89 deg); +infinity (no table, or the ray clears all terrain)
+// leaves the vertex alone. Drawn far shell only with the current beam alpha, like a cached beam.
+osg::ref_ptr<osg::Geode> Overlays::cutBeamNode(const Beam& beam, const HorizonTable* table,
+                                               const std::vector<uint8_t>* body, osg::Matrixd& rotation) {
+    Mat3 turn;
+    std::string key;
+    Mesh mesh = buildBeamMesh(beam, turn, key);
+    rotation = toOsg(turn);
+    const ObjectNode* owner = objects_.find(beam.owner_id);
+    const Pose pose = owner ? owner->pose : Pose{};
+    cutMesh(mesh, turn, [&](double az, double el) {
+        if (body) {
+            double azBody = 0, elBody = 0;
+            bodyDirection(pose.heading_deg, pose.pitch_deg, pose.roll_deg, az, el, azBody, elBody);
+            if (bodyBlocked(*body, azBody, elBody)) return 0.0;
+        }
+        if (!table) return std::numeric_limits<double>::infinity();
+        return cutRange(*table, az, el) / std::cos(std::clamp(el, -89.0, 89.0) * kPi / 180.0);
+    });
+    osg::ref_ptr<osg::Geode> geode = meshGeode(mesh, beamColour(beam), true);
+    // Every cut beam shares one state set (its colour is per geometry), so they cost one shader program
+    // and state change, like the cached beams that share a node, not one each.
+    if (cutBeamState_) {
+        geode->setStateSet(cutBeamState_.get());
+    } else {
+        cutBeamState_ = geode->getStateSet();
+    }
+    return geode;
+}
+
 void Overlays::applyScene(const SceneMsg& scene) {
     beamsRoot_->setNodeMask(scene.layers.beams ? ~0u : 0u);
     accessRoot_->setNodeMask(scene.layers.access ? ~0u : 0u);
     ringsRoot_->setNodeMask(scene.layers.rings != "off" ? ~0u : 0u);
     trailsRoot_->setNodeMask(scene.layers.trails ? ~0u : 0u);
     routesRoot_->setNodeMask(scene.layers.routes ? ~0u : 0u);
+    fenceRoot_->setNodeMask(scene.layers.fence ? ~0u : 0u);
+    cutBeamsOn_ = scene.layers.cut_beams;
+    accessReasonsOn_ = scene.layers.access_reasons;
+    // The body masks, decoded once per scene; a mask that fails to decode is logged and not applied.
+    bodyMasks_.clear();
+    for (const SceneObject& o : scene.objects) {
+        for (const auto& [attachment, bits] : o.body_masks) {
+            std::string error;
+            std::optional<std::vector<uint8_t>> grid = decodeBodyMask(bits, error);
+            if (grid) {
+                bodyMasks_[{o.id, attachment}] = std::move(*grid);
+            } else {
+                spdlog::warn("scene: body mask of {} attachment {} ignored: {}", o.id, attachment, error);
+            }
+        }
+    }
     trailSeconds_ = std::max(1.0, scene.trail_seconds);
     rebuildRings(scene);
     rebuildRoutes(scene);
@@ -202,15 +286,133 @@ void Overlays::applyState(const StateMsg& state) {
         if (beam.range_m > 0.0) ++beamCount_;
     }
     beamAlpha_ = beamCount_ ? stackedAlpha(kBeamAlphaMax, beamCount_) : 0.0f;
+    cutBeams_ = 0;
     for (const Beam& beam : state.beams) {
         if (beam.range_m <= 0.0) continue;
         BeamDraw draw{beam.owner_id, osg::Matrixd(), new osg::MatrixTransform()};
-        draw.transform->addChild(meshFor(beam, draw.rotation).get());
+        // With cut_beams on, a beam whose owner has a horizon table (a ground emitter) or a body mask
+        // for this attachment is cut and built fresh; every other beam uses the mesh cache.
+        const HorizonTable* table = nullptr;
+        const std::vector<uint8_t>* body = nullptr;
+        if (cutBeamsOn_) {
+            if (tables_) {
+                auto found = tables_->find(beam.owner_id);
+                if (found != tables_->end()) table = &found->second;
+            }
+            auto mask = bodyMasks_.find({beam.owner_id, beam.attachment_id});
+            if (mask != bodyMasks_.end()) body = &mask->second;
+        }
+        if (table || body) {
+            draw.transform->addChild(cutBeamNode(beam, table, body, draw.rotation).get());
+            ++cutBeams_;
+        } else {
+            draw.transform->addChild(meshFor(beam, draw.rotation).get());
+        }
         draw.transform->setNodeMask(0u);  // shown by update() once its owner is placed
         beamsRoot_->addChild(draw.transform.get());
         beams_.push_back(draw);
     }
     access_ = state.access;
+}
+
+void Overlays::setTables(const std::map<std::string, HorizonTable>* tables,
+                         const std::map<std::string, MaskEntry>* entries) {
+    tables_ = tables;
+    maskEntries_ = entries;
+    rebuildFences();
+}
+
+void Overlays::rebuildFences() {
+    // The key: every table's id with the file it came from (the App reloads a table only when its file
+    // changes) and its display range. Equal key, same fences.
+    std::string key;
+    char part[64];
+    if (tables_ && maskEntries_) {
+        for (const auto& [id, table] : *tables_) {
+            auto entry = maskEntries_->find(id);
+            if (entry == maskEntries_->end()) continue;
+            std::snprintf(part, sizeof part, " %.1f", entry->second.range_m);
+            key += "|" + id + " " + entry->second.file + part;
+        }
+    }
+    if (key == fenceKey_) return;
+    fenceKey_ = key;
+    fenceRoot_->removeChildren(0, fenceRoot_->getNumChildren());
+    if (!tables_ || !maskEntries_) return;
+    // Every fence gets the same alpha, from how many are built (see kStackBudget).
+    size_t fences = 0;
+    for (const auto& [id, table] : *tables_) {
+        auto entry = maskEntries_->find(id);
+        if (entry != maskEntries_->end() && entry->second.range_m > 0.0) ++fences;
+    }
+    osg::ref_ptr<osg::StateSet> sheetState, outlineState;  // set by the first fence, shared by the rest
+    for (const auto& [id, t] : *tables_) {
+        auto entry = maskEntries_->find(id);
+        if (entry == maskEntries_->end() || entry->second.range_m <= 0.0) continue;
+        const double range = entry->second.range_m;
+        // One emitter's fence (spec 7.3): for each bearing i, the horizon ray from the ridge point out to the
+        // display range at that bearing's final horizon angle; neighbouring bearings joined into quads; the
+        // ridge points joined into a solid outline. Positions in world space relative to the emitter's ECEF
+        // point (an anchor transform), so float vertices keep centimetre precision.
+        const osg::Vec3d anchor = worldOf(geoSrs_, t.lat, t.lon, t.height_m);
+        auto pointAt = [&](int i, double r, double angle) {
+            double lat = 0, lon = 0;
+            destination(t.lat, t.lon, i * kAzStepDeg, r, lat, lon);
+            return worldOf(geoSrs_, lat, lon, heightAlong(t.height_m, r, angle)) - anchor;
+        };
+        // inner[i] / outer[i]: the mesh vertex indices of bearing i's two points, -1 when skipped (its
+        // ridge is at or beyond the display range).
+        Mesh mesh;
+        std::vector<int> inner(t.nAz, -1), outer(t.nAz, -1);
+        osg::ref_ptr<osg::Geometry> outline =
+            makeLines(GL_LINE_LOOP, false, osg::Vec4(0.95f, 0.55f, 0.15f, 0.8f));
+        auto* outlineVertices = static_cast<osg::Vec3Array*>(outline->getVertexArray());
+        for (int i = 0; i < t.nAz; ++i) {
+            FencePoint fp = fencePoint(t, i);
+            if (fp.range_m >= range) continue;
+            osg::Vec3d in = pointAt(i, fp.range_m, fp.angle_deg), out = pointAt(i, range, fp.angle_deg);
+            inner[i] = static_cast<int>(mesh.vertices.size());
+            mesh.vertices.push_back({in.x(), in.y(), in.z()});
+            outer[i] = static_cast<int>(mesh.vertices.size());
+            mesh.vertices.push_back({out.x(), out.y(), out.z()});
+            outlineVertices->push_back(in);
+        }
+        // Two triangles per quad between bearing i and i + 1 (clockwise from above), both present. The
+        // winding (inner i, outer i, inner i+1) makes each front face point down and away from the
+        // emitter, so with front faces culled (meshGeode farShellOnly, as the domes and beams) the sheet
+        // shows from above, the usual view, as one layer per pixel.
+        for (int i = 0; i < t.nAz; ++i) {
+            int j = (i + 1) % t.nAz;
+            if (inner[i] < 0 || inner[j] < 0) continue;
+            unsigned quad[6] = {unsigned(inner[i]), unsigned(outer[i]), unsigned(inner[j]),
+                                unsigned(inner[j]), unsigned(outer[i]), unsigned(outer[j])};
+            mesh.triangles.insert(mesh.triangles.end(), quad, quad + 6);
+        }
+        osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(osg::Matrixd::translate(anchor));
+        osg::ref_ptr<osg::Geode> sheet =
+            meshGeode(mesh, osg::Vec4(0.95f, 0.55f, 0.15f, stackedAlpha(kFenceAlphaMax, fences)), true);
+        // Every fence shares the first one's state sets (sheet and outline), so drawing them all costs one
+        // shader program and state change, not one per fence.
+        if (sheetState) {
+            sheet->setStateSet(sheetState.get());
+        } else {
+            sheetState = sheet->getStateSet();
+        }
+        transform->addChild(sheet.get());
+        static_cast<osg::DrawArrays*>(outline->getPrimitiveSet(0))->setCount(outlineVertices->size());
+        osg::ref_ptr<osg::Geode> outlineGeode = new osg::Geode();
+        outlineGeode->addDrawable(outline.get());
+        if (outlineState) {
+            outlineGeode->setStateSet(outlineState.get());
+        } else {
+            lineState(outlineGeode->getOrCreateStateSet());
+            outlineGeode->getStateSet()->setMode(GL_BLEND, osg::StateAttribute::ON);  // the outline is translucent
+            osgEarth::Registry::shaderGenerator().run(outlineGeode.get());
+            outlineState = outlineGeode->getStateSet();
+        }
+        transform->addChild(outlineGeode.get());
+        fenceRoot_->addChild(transform.get());
+    }
 }
 
 void Overlays::rebuildRings(const SceneMsg& scene) {
@@ -350,6 +552,7 @@ void Overlays::updateAccess() {
     bool haveAnchor = false;
     osg::Vec3d anchor;
     size_t labelsUsed = 0;
+    ridgeMarkers_ = 0;
     for (const Access& a : access_) {
         osg::Matrixd from, to;
         if (!objects_.frame(a.emitter_id, from) || !objects_.frame(a.target_id, to)) continue;
@@ -361,9 +564,28 @@ void Overlays::updateAccess() {
         }
         vertices->push_back(p0 - anchor);
         vertices->push_back(p1 - anchor);
-        osg::Vec4 colour = a.detected ? osg::Vec4(0.2f, 0.9f, 0.3f, 1.0f) : osg::Vec4(0.95f, 0.25f, 0.2f, 1.0f);
+        // E1's green/red, or with access_reasons on the reason's colour.
+        osg::Vec4 colour = accessReasonsOn_ ? reasonColour(a.reason)
+                           : a.detected     ? osg::Vec4(0.2f, 0.9f, 0.3f, 1.0f)
+                                            : osg::Vec4(0.95f, 0.25f, 0.2f, 1.0f);
         colours->push_back(colour);
         colours->push_back(colour);
+        // A pooled red cross at the ridge point that blocked a terrain-masked line. The cross is "×"
+        // (U+00D7): the labels' font (Arial) has no "✕" (U+2715) glyph and would draw an empty box.
+        if (a.ridge && a.reason == "terrain") {
+            if (ridgeMarkers_ == ridgeLabels_.size()) {
+                osg::ref_ptr<osgEarth::LabelNode> label = new osgEarth::LabelNode("\u00d7", ridgeLabelStyle());
+                label->setDynamic(true);  // its position changes after creation
+                label->setMapNode(mapNode_);
+                accessRoot_->addChild(label.get());
+                ridgeLabels_.push_back(label);
+            }
+            const auto& ridge = *a.ridge;  // lat, lon, alt_m
+            ridgeLabels_[ridgeMarkers_]->setPosition(
+                osgEarth::GeoPoint(geoSrs_, ridge[1], ridge[0], ridge[2], osgEarth::ALTMODE_ABSOLUTE));
+            ridgeLabels_[ridgeMarkers_]->setNodeMask(~0u);
+            ++ridgeMarkers_;
+        }
         if (!a.pd) continue;
         // A pooled label at the line's midpoint; text set only when it changes.
         if (labelsUsed == accessLabels_.size()) {
@@ -374,8 +596,13 @@ void Overlays::updateAccess() {
             accessLabels_.push_back(label);
             accessLabelText_.push_back("");
         }
-        char text[32];
-        std::snprintf(text, sizeof text, "Pd %.2f", *a.pd);
+        // A missed line says why: "Pd 0.20 · terrain" (UTF-8 middle dot).
+        char text[48];
+        if (a.detected) {
+            std::snprintf(text, sizeof text, "Pd %.2f", *a.pd);
+        } else {
+            std::snprintf(text, sizeof text, "Pd %.2f \u00b7 %s", *a.pd, a.reason.c_str());
+        }
         if (accessLabelText_[labelsUsed] != text) {
             accessLabels_[labelsUsed]->setText(text);
             accessLabelText_[labelsUsed] = text;
@@ -387,6 +614,7 @@ void Overlays::updateAccess() {
         ++labelsUsed;
     }
     for (size_t i = labelsUsed; i < accessLabels_.size(); ++i) accessLabels_[i]->setNodeMask(0u);
+    for (size_t i = ridgeMarkers_; i < ridgeLabels_.size(); ++i) ridgeLabels_[i]->setNodeMask(0u);
     static_cast<osg::DrawArrays*>(accessLines_->getPrimitiveSet(0))->setCount(vertices->size());
     vertices->dirty();
     colours->dirty();
