@@ -7,6 +7,91 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-18 (session 119) - Terrain and body masking (sub-project E3 of E)
+
+Branch `feature/masks-e3` (base `55eb4923`; spec `docs/superpowers/specs/2026-12-17-terrain-body-masking-e3-design.md` with its Amendments, plan `docs/superpowers/plans/2026-12-17-terrain-body-masking-e3.md`), built task by task with a review after each, 13 tasks. **The live checklist has not been done and the branch is not merged or pushed** (merging and pushing need the user's OK). Everything below was proven on the build PC with the offscreen checks, the fake viewer and the viewer's own self-test.
+
+**What was built:**
+- **Terrain horizon tables.** `AzElMask` is now a wrapper over a 720-bearing (0.5 degree) table running out to the radio horizon of a 20 km target (about 600 km), sampled at DTED resolution near the site: the old 50 km limit and the sea-level shortcut are gone. A table is built on a background thread (`MaskBuilder`), cached as a `.fcmask` file in `mask_cache/` beside the database (400 files, about 1 GB), and used by Python and by the 3D viewer. While a table builds, line of sight uses the exact straight-line check.
+- **Real ridge points.** A blocked result now names the blocking ridge (lat, lon, height). The Emitters table has a **Reason** column (with the ridge distance and height for terrain), **Export Results** to Excel/CSV (formula-safe), and the 2D map shows red x ridge markers (View > Show Blocking Ridges).
+- **Body masks.** Every attachment has an optional 1-degree Az-El mask in the platform's body frame: presets per kind, STK `.bmsk` and CSV-box import, Generate from 3D model (a vectorised Moller-Trumbore ray cast of the `.ac` model), painting. Radar, sensor, RWR, comm hops and ESM honour it ("blocked by own body"); a mask turns with an aircraft's heading, pitch and roll or a ground platform's facing.
+- **3D View.** A `masks` message (the `.fcmask` file per ground emitter and its viewshed settings), four new toggles: **Reasons** (reason-coloured access lines with a x ridge marker), **Cut beams** (beams shortened where terrain or the body blocks them), **Fence** (the terrain horizon as a translucent sheet), **Viewshed** (a terrain-draped shader counting how many chosen emitters, up to 16, see a target there). The self-test grew steps for each, and finds its fixture under the data root so the installed self-check passes on another PC.
+- Documentation: nine new walkthrough records, 15 updated, INDEX total recomputed from its rows (19,179 lines across 51 records), HOW_TO_USE "Terrain and Body Masking", INSTALL note, this entry.
+
+**Commits per task** (base..head):
+- T1 `55eb4923..1b4eff95`: horizon tables, `earth_model.py`, vectorised terrain reads, real ridge points.
+- T2 `1b4eff95..b30bfd93`: `.fcmask` files and the mask cache; the fixture `tests/data/mask_fixture.*`.
+- T3 `b30bfd93..243207ef`: background `MaskBuilder`, straight-line fallback (review fix: no per-tick fingerprint before the building exit, no retry of failed builds, `forget_all` waits for the running build).
+- T4 `243207ef..48637d95`: body masks, presets, `.bmsk` and CSV import, storage (`attachments.body_mask`).
+- T5 `48637d95..998f7407`: Generate from the 3D model (vectorised, 0.70 s for 50,000 triangles).
+- T6 `998f7407..d9df8d1a`: body-mask gates for radar, sensor, RWR and comm links, `blocked_at`; fix: ESM honours body masks.
+- T7 `d9df8d1a..37e166a6`: Reason column, Export Results, ridge markers; fix: formula-safe exports, comm Reason from the link result.
+- T8 `37e166a6..f88ccde8`: Body Mask page, AzElMask status, viewshed settings (`map_markers.viewshed`); fix: page copies at the boundary, late Generate dropped, unreadable import handled.
+- T9 `f88ccde8..2d5774fc`: the `masks` message, body masks in the scene, access reasons and ridge, four toggles.
+- T10 `2d5774fc..0442390f`: viewer `masks.*`, the viewshed shader, selftest; fix: fixture under the data root, orientation check.
+- T11 `0442390f..c52a5bbb`: fence, reason colours, ridge markers, cut beams; fix: outline gaps, `access_reasons` gates labels and markers, cached cut beams.
+- T12 `c52a5bbb..2c63340e`: regression report and whole-system timing; fix: cause attribution by ridge position, per-part timing limits.
+- T13 this commit: walkthrough records, INDEX, HOW_TO_USE, INSTALL, this entry.
+
+**Rulings** (spec Amendments 1-9, where they differ from the spec text the ruling wins):
+1. `earth_model.py` holds the Earth constants and curvature functions; `engine.py` re-exports them.
+2. `EndState` gets `facing_deg`, `pitch_deg`, `roll_deg`; ground platforms keep `heading_deg=None`.
+3. The viewshed and the fence draw to a display range (`range_km x 1000`, capped at the table's reach), not the 600 km table.
+4. Ridge and cut use the nearer table bearing; only the required elevation blends.
+5. CSV body mask = boxes `az_min,az_max,el_min,el_max`, clockwise, `#` comments.
+6. The old `has_terrain=False` sea-level shortcut is removed; a table always samples terrain.
+7. `mask_cache/` is `Path(db_path).parent / "mask_cache"` and is git-ignored.
+8. STK `.bmsk` frame: z down in the file, blocks apply in file order (Exclusion sets, Inclusion clears).
+9. Marker viewshed settings are one JSON `viewshed` column on `map_markers`; body masks one JSON `body_mask` column on `attachments`.
+
+**Rulings made during execution** (from the ledger):
+- Planning: P1 line numbers in the plan are hints only; P2 the plan's `check_comm_hop_body` "..." is filled from the existing comms test helper; P3 if the VirtualProgram texture-array hook failed a plain program was acceptable (the spike showed it works, so it was not needed); P4 the worktree has no `terrain_data`, so checks that need DTED junction the main checkout's folder read-only and remove it before committing; P5 commits from haiku/sonnet carry their own model's trailer.
+- T3: `MaskBuilder.request()` re-emits `mask_ready` from the cache for a repeat of a finished key (the plan skipped it, contradicting its own test); `forget_all` blocks until the running build finishes (at most about 1.5 s on a terrain reload) so a build cannot re-open a file being replaced.
+- T5: the vectorised `generate_from_triangles` replaces the plan's per-triangle loop (18.3 s against the spec's 5 s for 50,000 triangles).
+- T6: `effective_body_mask` follows an Antenna link for radars only (spec 4.3 names radars); ESM honours body masks at both ends.
+- T7: the ridge toggle is only in View > Show Blocking Ridges (saved like Show Comm Links), not in Scenario Properties; spreadsheet cells that look like formulas get a leading apostrophe; the comm row's Reason comes from the link result, so Marginal reasons are no longer empty.
+- T9: `viewshed.range_m = min(table reach, range_km x 1000)`.
+- T10: the self-test reads `<dataRoot>/tests/data/mask_fixture.fcmask` (shipped by the installer's `git archive`) and `FC3D_TEST_DATA` is for `fc3d_tests` only; an east-west orientation assertion catches a mirrored shader.
+- T11: the fence outline is `GL_LINES` between present neighbours (the plan's `LINE_LOOP` drew chords across gaps); `access_reasons` off is exactly the E1 look (no suffix, no ridge markers); cut beams are cached; the ridge glyph is "×" (Arial has no U+2715); the +2.7 to +3.1 ms of 64 stacked fences is judged on the E1 performance view (+0.2 ms, met) and the stacked case is left open (below).
+- T12: per-component timing bounds, `view3d_masks` counted in the total, and a machine-specific note on the E1 baselines.
+
+**Test results.** Re-run on the final tree for this entry, each printing its OK line: `check_terrain_mask` (`TERRAIN_MASK_OK`), `check_mask_cache` (`MASK_CACHE_OK`), `check_mask_builder` (`MASK_BUILDER_OK`), `check_body_mask` (`BODY_MASK_OK`), `check_body_mask_model` (`BODY_MASK_MODEL_OK`), `check_mask_detection` (`MASK_DETECTION_OK`), `check_mask_ui` (`MASK_UI_OK`), `check_view3d_feed` (`VIEW3D_FEED_OK`). Recorded in the task reports and not re-run for this docs-only task: `check_e3_timing` (`E3_TIMING_OK`), `tests/e3_regression_report.py` (`E3_REGRESSION_REPORT_OK 410 (56 over 1 deg under 50 km, 0 unexplained)`), the existing `check_view3d_*`, `check_property_pages` and LOS, detection and comms checks, and on the viewer `viewer3d/build.sh`, the Catch2 tests (`test_masks.cpp`, `test_messages.cpp`) and `fc3d.exe --selftest` (`SELFTEST_OK`, every E1 and E3 line OK). The terrain check here ran without DTED (its vectorised-read comparison is skipped when `terrain_data/dted` is absent); the task reports ran it against the real tiles.
+
+**Regression report** (`certification/e3_regression_report.md`, 8 fixed sites, 1,008 points each, pre-E3 engine kept as `tests/legacy_azel_mask.py`): 410 points changed, **all from visible to blocked, none the other way**. By cause: beyond the old 50 km cap 5, emitter site has no DTED 201 (the old engine used a smooth earth on every bearing), finer sampling (0.5 degree bearings and DTED posts instead of 2 degrees and 0.5 km) 204. Of the 94 flips with the ridge within 50 km, DTED at the site and a required-elevation difference over 1 degree, each was checked against direct DTED reads at the old engine's own sample points: all 94 confirmed (the old grid never saw the rise), 0 unexplained. `scenarios/` is git-ignored and has no emitters in the worktree, so the report also uses fixed fixture sites; re-run it over real scenarios with `python tests/e3_regression_report.py <scenarios folder>`.
+
+**Measured performance against the targets:**
+
+| What | Target | Measured |
+|---|---|---|
+| Horizon table build (600 km, level-1 DTED) | 1.5 s | 83 ms (45 ms on a re-run flat table) |
+| `required_elevation_deg` lookup | 20 microseconds | 1.2 microseconds (1.5 on the re-run) |
+| Cache load of one table | 50 ms | 9.1 ms (9.8 on the re-run) |
+| GUI-thread tick stall while a build runs | 5 ms | 3 ms or less (2.3 ms on the re-run) |
+| Body-mask generation, 50,000 triangles | 5 s on a worker thread | 0.70 s (0.75 s on the re-run) |
+| Tick at 64 emitters with tables and body masks, against E1 (LOS + state + scene + masks) | within 10% (1.10x) | 1.003x to 1.010x (LOS 0.976x to 0.988x; scene 0.7 ms, masks message 0.2 ms) |
+| Viewshed with 16 emitters at 1080p (viewer) | +3 ms | +1.2 to +1.7 ms |
+| Fence and cut beams, 64 emitters, E1 performance view (viewer) | +1 ms | median +0.3 ms (runs +0.20, +0.12, -0.22, +0.08, +0.19) |
+
+The timing check found two real hot spots before the targets were met: a full marker-table database read per emitter in every scene build, and `Path.resolve()` per emitter per masks message (both fixed; body-mask encoding is cached per mask). The E1 baselines are absolute times on this PC, so `check_e3_timing` is machine-specific.
+
+**Open decision for the user:** 64 identical fences stacked on one on-screen spot cost about +2.7 to +3.1 ms from fill rate (`mask_perf_in_view`, INFO only); the fence layer is off by default. A stencil-based single-layer fence would remove the stacking cost but changes the look (overlapping fences would no longer deepen). Left for the user to choose.
+
+**Findings noted while documenting** (not changed, docs only):
+- `MainWindow._reload_terrain` closes the terrain library on the line before `MaskBuilder.forget_all()` waits for a running build, the reverse of the intent written in `forget_all`'s docstring; a build running at that moment could re-open a tile that Import DTED is replacing.
+- Test gaps already recorded in the review ledger: no test of a pre-E3 database migration, of `view3d_masks` send-on-change, or of the Generate worker; `check_mask_builder`'s deliberate-failure case prints a logged traceback.
+
+**Live checklist still to run** (build PC with FlightGear and the viewer):
+1. Open the 3D View on a hilly site (a facility near the Western Ghats or Nandi Hills), turn on **Fence** and **Viewshed**; the fence should hang from the ridge line and the tint should show dark red behind ridges, green in front.
+2. Switch the viewshed height mode (SUT altitude, fixed above sea level, fixed above ground) on the emitter's AzElMask page and Apply; the tint should change without a stutter. Choose 17 emitters and confirm only 16 draw.
+3. Place a radar with a body mask (Top mount preset, then Generate from 3D model on a platform that has a model); with the SUT in a blocked direction the Reason column must say `blocked by own body` and the 3D access line must turn magenta; Cancel after painting must restore the mask.
+4. Fly the SUT behind a ridge: Reason says terrain with the ridge distance and height, the red x appears on the 2D map and the × in 3D at the ridge, and **Cut beams** stops the beam at the ridge.
+5. **Reason column width** with a long terrain reason (the text with a ridge distance and height): check it is readable or widen the column.
+6. Export Results to .xlsx and .csv and open them in Excel; an emitter named `=1+1` must show as text.
+7. Move an emitter and watch the AzElMask page status (`building` then `ready`); delete `mask_cache` and confirm the tables rebuild; the installed app's "Check FlightCore installation" prints the viewer self-test OK with no network.
+8. With a heading and bank change in flight (SUT with a Top mount radar), confirm the blocked cone turns with the aircraft.
+
+---
+
 ## 2026-12-17 (session 118) - FlightCore 3D View (sub-project E1 of E)
 
 Branch `feature/view3d-e1` (spec `docs/superpowers/specs/2026-12-16-osgearth-3d-view-e1-design.md`, plan `docs/superpowers/plans/2026-12-16-osgearth-3d-view-e1.md`), built task by task with a review after each. **The user's live checklist (spec section 10) has not been done, and the full installer build has not been run from the main checkout.** Everything below was proven on the build PC only, mostly with the fake viewer or the viewer's own off-screen self-test.

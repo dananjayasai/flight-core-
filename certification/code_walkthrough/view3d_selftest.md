@@ -1,7 +1,7 @@
 # Code Walkthrough: self-test and unit tests (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 698 (`selftest.cpp`) + 60 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 124 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 1,187 (`selftest.cpp`) + 60 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 220 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l` (698 and 124 when first written; E3 added 489 and 96; `test_masks.cpp` is counted in `view3d_masks_cpp.md`).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -77,3 +77,25 @@ Returns 0 when every check passes, 1 otherwise. In order:
 - `ctest` (`fc3d_tests`) runs the Catch2 cases in section 2.4 on every `build.sh`, including the final review's "findDtedFiles finds imported tiles one folder deeper". Final fix-wave run: `BUILD_FC3D_OK`, self-test `SELFTEST_OK frame_ms=12.96`.
 - `fc3d --selftest` is run by hand and by the installer (`installer/build.py` `selftest_viewer`, `installer/selfcheck.py` `check_viewer3d`). Reports: Task 1 printed "OK terrain Nandi 1441 m, Bengaluru 888 m, sea 0 m" and the imagery line; Task 5 reached `SELFTEST_OK frame_ms=12.91` with the performance scene; Task 6 reported 12.86 and 14.08 in two runs; Task 10's installer-side runs reported 13.03 and (a first run in the installer cache) 25.51.
 - The self-test's own checks (the `OK`/`FAIL` lines above) are not themselves tested; they were exercised against deliberately broken inputs in Task 1 (`--data-root` without a tile cache gives `FAIL imagery` and exit code 1).
+
+## 5. E3 update (terrain and body masking)
+
+New self-test steps (`selftest.cpp`), all using the Python-written fixture (`tests/data/mask_fixture.fcmask`: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight north-south ridge 5 km east) found at **`<dataRoot>/tests/data/mask_fixture.fcmask`** (`fixtureMaskPath`, line 270). This path is under the data root, not compiled in from the dev tree: the installer exports every tracked file (`git archive`), so the fixture ships with the app and the installed self-check passes on a second PC (a Task 10 review fix: the first design compiled `FC3D_TEST_DATA` into the viewer and failed on every installed PC). `FC3D_TEST_DATA` is now defined for `fc3d_tests` only (`CMakeLists.txt` line 69).
+
+Run order in `runSelftest` (lines 1157-1168): `checkOverlays`, `checkEdits`, **`checkViewshed`** (line 337), **`checkMaskOverlays`** (428), **`timeViewshed`** (661), then `timePerformanceScene`, then **`timeMaskOverlays`** (796), so the E1 `performance` INFO line is unchanged.
+
+| Check | What it proves |
+|---|---|
+| `viewshed` | Camera 60 km above the table's antenna looking down; frames with the viewshed off and on differ in at least 5% of pixels (a shader that failed to compile changes nothing) and at least half the centre 200 x 200 pixels are tinted. **Orientation:** the 21 x 21 pixel box around ground 10 km west must be mostly green and the box 10 km east (behind the ridge) mostly dark red; a swapped east/north axis or mirrored bearing would fail. |
+| `fence` | None shown with the layer off; with it on one fence with more than 100 sheet vertices; the ground below visibly tints from above. |
+| `fence_outline` | Every outline segment joins neighbouring bearings' ridge points although the fixture has bearings whose ridge is past 50 km (no chord across the gaps; widest 0.6 degree). |
+| `ridge` | An access line with reason `terrain` and a ridge shows one marker, placed within centimetres of the ridge point. |
+| `access_reasons` / `access_e1` | With the layer on, lines are reason-coloured and a missed label carries " · <reason>"; with it off, E1's red, no suffix and no marker. |
+| `cut_cache` / `cut_beams` / `cut_body` | The same state again rebuilds no cut beam, a beam turned one degree is rebuilt; a 2 x 2 degree cone at bearing 90 and 60 km long is cut to within 7 km on the fixture's 3.13 degree ridge (reaches 60 km with `cut_beams` off); a body mask blocking everything collapses the beam to its apex. |
+| `reason` | `reasonColour("body")` is magenta. |
+| `viewshed_perf` | 16 emitters (the fixture fed under 16 ids): median +1.2 to +1.7 ms with the viewshed on, limit +3 ms. |
+| `mask_perf` | The 64-facility performance scene with fences and cut beams on against off: median about +0.3 ms (limit +1 ms), 64 fences, 64 cut beams. |
+| `mask_perf_in_view` (INFO, not judged) | The 64 identical fences stacked in view: about +2.7 to +3.1 ms; the open decision recorded in `view3d_overlays.md` section 6. |
+
+Catch2: `test_masks.cpp` (5 cases, `view3d_masks_cpp.md` section 4) and three new cases in `test_messages.cpp`.
+**Note:** launched from Git Bash the self-test's perf checks fail (a different GL environment); run it from PowerShell or a clean `PATH`, as the installer does. Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, a ridge marker on reason body, wrong body colour, a 2 ms busy-wait while the fence is shown) each failed the intended check.

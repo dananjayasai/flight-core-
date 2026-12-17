@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/attachment_detection.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 784 (455 at the C1 pass; the antenna-patterns sub-project C2 added the antenna paths described in §2.18 to §2.20)
+**Lines of code (at time of writing):** 1,026 (455 at the C1 pass; 784 after the antenna-patterns sub-project C2, §2.18 to §2.20; E3 added 87 lines, see the last section)
 **Requirements traced (if any):** None currently tagged — this file (and the whole `fgcore/los/` directory) post-dates `PSAC.md` §1.1's current in-scope table and has no `BASELINE_REQUIREMENTS.md` REQ-* entries at all. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -193,3 +193,18 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **Per-sweep detection is evaluated with the beam on the target:** the held Detection % is the best the beam gives that target on a pass, so it steps once per sweep and does not ramp.
 - **Unevaluable antenna (open item):** a linked physical-size antenna with no frequency on a radar with no real RF values raises `ValueError` inside `radar_result` and `rwr_result` (caught per radar by the tick) and returns no wedge from `fov_wedge`; pending final review.
 - **csc² and the dipole ignore `el_deg`** (plan ruling 5); a Track antenna with an unknown target reports "target not found".
+
+## E3 update (terrain and body masking)
+
+New and changed code, by current line number in `attachment_detection.py`:
+
+- **Imports and constants.** `BodyMask`, `body_blocked`, `body_direction` come from `body_mask.py` (line 53). `REASON_BODY = "blocked by own body"` (line 73). **`REASON_KIND`** (line 485) maps every reason string to one of `detected`, `terrain`, `body`, `range`, `sector`, `other`; the 3D access lines are coloured by that word (`scene_feed.access_entries`), and `check_mask_detection.py` asserts it covers every reason constant.
+- **`EndState`** (line 92) gains `facing_deg` (a ground or sea platform's facing, `None` otherwise) and `pitch_deg`, `roll_deg` (an aircraft's attitude, nose up and right wing down positive; 0 for others).
+- **`AttachmentResult.blocked_at` and `AttachmentReadout.blocked_at`** (lines 134, 159): `(lat, lon, height_m)` of the ridge that blocked a terrain-blocked result, else `None`. `_ridge(reading)` (line 193) builds it from an `AccessReading`'s `blocking_point` and `blocking_height_m`.
+- **`_body_view(observer)`** (line 200): `(heading, pitch, roll)` of the observer's body frame: an airborne end's heading (0 if unknown), else its facing (0 if none), with its pitch and roll.
+- **`blocked_toward(mask, observer, target)`** (line 210): `False` without a mask; else `target_az_el_range` gives the world azimuth and elevation to the target, `body_direction` turns them into the body frame and `body_blocked` looks the cell up.
+- **`effective_body_mask(attachment, owner_attachments)`** (line 219): the mask that applies. A **radar with no embedded antenna that links to an Antenna attachment** (matched by name, as `resolve_antenna` does) uses that Antenna's mask when it has one, else its own. **Ruling:** the link is followed for radars only (spec 4.3 names radars), so a transmitter linked to a masked Antenna ignores that mask.
+- **`radar_detects(..., body_mask=None)`** (line 346): after the terrain gate, a blocked direction returns `AttachmentResult(False, 0.0, None, REASON_BODY)`; the terrain result now carries `blocked_at=_ridge(reading)`.
+- **`rwr_hears(..., body_mask=None)`** (line 437): a radar whose mask blocks the direction to the receiver is not heard (`False`). `radar_result` (line 631) and `rwr_result` (line 678) pass `body_mask` through every branch (held sweep, beam, track).
+- **`sensor_detects`** (line 803): a blocked direction gives `AttachmentResult(False, blocked_pd, None, REASON_BODY)`; its terrain result carries `blocked_at`.
+- **Findings:** the order (terrain first, then body) is deliberate: the terrain reason wins when both apply. Test gaps recorded in the review ledger: the `effective_body_mask` Antenna-link branch, pitch and roll effects, `rwr_hears` positive with no mask, and `_platform_end_state` with heading `None` and facing set are not directly asserted.

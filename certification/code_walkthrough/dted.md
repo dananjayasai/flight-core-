@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/dted.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (same convention as the rest of this folder).
-**Lines of code (at time of writing):** 215
+**Lines of code (at time of writing):** 292 (215 when first written; E3 added 77, see section 4)
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note, which applies to this file as to the rest of `fgcore/los/`.
 
 ## 1. Purpose and Role
@@ -51,3 +51,14 @@ Since session 111 this module is the terrain source for every line-of-sight calc
 1. No record checksum verification (§2.4).
 2. Void posts read as sea level, not "no data" (§2.5).
 3. No requirement IDs, as for all of `fgcore/los/` (INDEX scope gap).
+
+## 4. E3 update (terrain and body masking): vectorised reads for the horizon tables
+
+A horizon table needs 720 bearings x several hundred ranges of heights, so E3 added vectorised access (all new code is in `dted.py` lines 109-251):
+
+- **`DtedTile.heights_m(lats, lons)`** (line 109): the same nearest post as `height_m` (numpy `rint` rounds halves to even like Python's `round`), the same edge clamp and sign/void decoding (`-(raw & 0x7FFF)` when the top bit is set, void to 0.0), read from the memory map with fancy indexing, for points already known to be inside this tile.
+- **`DtedTile.post_spacing_m`** (line 120): `spacing_deg x 111,320` m, the step a horizon table uses near an emitter on this tile.
+- **`TerrainLibrary.heights_m(lats, lons)`** (line 191): the same rule per point as `height_m` (finest tile by whole-degree cell, then the fallback grids, then 0 m). Points are grouped by cell with one stable `argsort` of the key `(floor lat + 90) * 400 + floor lon + 180`, so each tile's map is read once per call; a point must also lie inside the tile's own bounds; points no tile serves go to each grid in turn (`covers_many`, `heights_m`). Returns an array of the input's shape.
+- **`TerrainLibrary.post_spacing_m(lat, lon)`** (line 229): the covering tile's spacing, else the first grid's, else `None` (the table builder then uses 90 m).
+- **`TerrainLibrary.fingerprint_items()`** (line 240): `(path, size, mtime_ns)` of every tile and grid file, sorted (a file that cannot be read gives `(path, -1, -1)`); what `mask_cache.terrain_fingerprint` hashes so imported or replaced terrain rebuilds every table.
+- **Observations:** the vectorised result is held equal to the scalar `height_m` by `tests/check_terrain_mask.py` (`check_vectorised_heights_match_scalar`). The earlier findings (no record checksum check, voids read as sea level) are unchanged and now also apply to the tables.

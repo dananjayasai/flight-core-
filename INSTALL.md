@@ -11,6 +11,8 @@ FlightCore and its tools install on a Windows PC with **no internet**. Three set
 ## System requirements
 Windows 10 or 11, 64-bit. Free disk space after installing: FlightCore about 10 GB with FlightGear (about 5 GB without), C++ DevKit about 8 GB (the MSYS2 tree is 7.1 GB), Build Tools about 10 GB (an estimate: the Build Tools setup was built and checked on the build PC but not installed there). Keep the same amount free again while a setup runs.
 
+**Terrain mask cache:** FlightCore creates a `mask_cache` folder beside its database (`flightgear_logs.sqlite3`) the first time it builds a terrain horizon table for a ground or sea emitter. It holds one small file per table (a few MB each), keeps at most 400 (about 1 GB), and removes the oldest first. It is only a cache: deleting the folder is safe, and the tables rebuild in the background. The installed 3D viewer self-check reads one test table from `tests\data\mask_fixture.fcmask` in the install folder, so do not delete that file.
+
 Installing takes time: FlightCore 20 to 50 minutes (it copies about 330,000 files), C++ DevKit about 6 minutes.
 
 ## Installing FlightCore

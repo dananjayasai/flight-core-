@@ -1,7 +1,7 @@
 # Code Walkthrough: the STK-style Properties pages (sub-project D)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 166 (`fgcore/gui/widgets/terrain_widgets.py`) + 412 (`properties_window.py`) + 306 (`scenario_property_pages.py`) + 228 (`object_property_pages.py`), plus the sub-project D additions to `fgcore/los/engine.py`, `fgcore/gui/widgets/emitter_form.py`, `scenario_forms.py`, `map_panel.py`, `add_emitter_dialog.py`, the marker description in `fgcore/mapping/models.py`, `marker_store.py`, `scenario.py`, `fgcore/flightlog/database.py` and `fgcore/gui/main_window.py`.
+**Lines of code (at time of writing, sub-project D):** 166 (`fgcore/gui/widgets/terrain_widgets.py`) + 412 (`properties_window.py`) + 306 (`scenario_property_pages.py`) + 228 (`object_property_pages.py`), plus the sub-project D additions to `fgcore/los/engine.py`, `fgcore/gui/widgets/emitter_form.py`, `scenario_forms.py`, `map_panel.py`, `add_emitter_dialog.py`, the marker description in `fgcore/mapping/models.py`, `marker_store.py`, `scenario.py`, `fgcore/flightlog/database.py` and `fgcore/gui/main_window.py`.
 **Requirements traced (if any):** None currently tagged — these GUI files have no `BASELINE_REQUIREMENTS.md` REQ-* entries. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -60,3 +60,12 @@ The SUT tree is a rename only: Basic > Start Position and Basic > Route. `MainWi
 ## 4. Verification
 
 `tests/check_property_pages.py` (offscreen Qt, temporary databases) checks the header tree, first-child selection and Up past a header, the chart refreshing after Apply, error-page routing, every window's page paths per kind, the Position lines with and without terrain, the flat-earth horizon and a ridge mask, the AzElMask page refreshing on show, Global Attributes mirroring both ways and surviving the page's deletion, the Terrain table, buttons and refill, the description through MarkerStore, an old database's migration, the scenario validator and a real `MainWindow` save and reload. The scratch verify scripts from earlier sub-projects that open pages by their old paths were updated test-side.
+
+## E3 update (terrain and body masking): what changed in the pages and their storage
+
+Counted as E3 additions in the `INDEX.md` row: `terrain_widgets.py` +25, `object_property_pages.py` +68, `models.py` +2, `database.py` +31, `marker_store.py` +15, `scenario.py` +9.
+
+- **AzElMask page (`terrain_widgets.py` line 130, `refresh` line 167)** shows the background builder's status line and a "building" placeholder; the chart note now says the mask runs to the radio horizon of a 20 km target (about 600 km) instead of 50 km. `horizon_profile()` is now 720 points. Detail in `gui_body_mask_page.md` 2.6.
+- **3D viewshed box (`object_property_pages.py`, `ViewshedForm` line 45)** on ground and sea emitters, committed by `EmitterBinding` (line 93); `AzElMaskPage` is built with the form (line 215). Detail in `gui_body_mask_page.md` 2.7.
+- **Storage.** `MapMarker.viewshed` (`models.py` line 82); `map_markers.viewshed TEXT` (`database.py` line 255, JSON text, NULL = off) read and written by `marker_store.py` (lines 49, 59, 77) and validated in scenario files (`scenario.py` line 199: `on` bool, `mode` sut/msl/agl, `height_m` 0 to 30000). `attachments.body_mask TEXT` is described in `los_body_mask.md` 2.11.
+- **Findings:** the viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (deferred note); there is no test that opens a pre-E3 database.

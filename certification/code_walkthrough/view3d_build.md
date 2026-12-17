@@ -1,7 +1,7 @@
 # Code Walkthrough: the viewer's build files (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 67 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`), counted with `wc -l`.
+**Lines of code (at time of writing):** 74 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`), counted with `wc -l` (67 CMake lines when first written).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -61,3 +61,7 @@ Takes the target folder as `$1`. It finds the OSG plugin folder name (`osgPlugin
 - `BUILD_FC3D_OK` on the last line is the success marker the installer code reads.
 - `fc3d.exe --selftest` run with a clean `PATH` (system folders only) proves the bundle is complete: a missing DLL or plugin stops the program or the image/terrain checks. The installer's `selfcheck.check_viewer3d` does this (Task 10).
 - No test checks `bundle.sh`'s plugin list directly.
+
+## E3 update (terrain and body masking)
+
+`CMakeLists.txt` changes only: `src/masks.cpp` joins the window-free `fc3dcore` library, `src/viewshed.cpp` joins the `fc3d` executable, `tests/test_masks.cpp` joins `fc3d_tests`, and `fc3d_tests` gets `FC3D_TEST_DATA` (line 69), the folder of shared fixtures (`tests/data`). The `fc3d` target has no such definition: the self-test finds its fixture under the data root. `build.sh` and `bundle.sh` are unchanged; `build.sh` still runs the unit tests, so a failing `test_masks` stops the build.

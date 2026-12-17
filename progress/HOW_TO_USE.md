@@ -264,9 +264,11 @@ Graphics**, **3D Graphics**). Clicking a group name shows its first page.
   follow your edits before you Apply.
 - **AzElMask** charts the terrain horizon around the antenna: for each
   azimuth, the lowest elevation angle a target must be above to be seen past
-  the terrain within 50 km. It is the mask line of sight uses, so it shows
-  the applied position: Apply first after moving the platform. Under the
-  chart: the highest and lowest angles and their azimuths.
+  the terrain, out to the radio horizon of a 20 km-high target (about 600 km
+  for a 10 m mast). It is the mask line of sight uses, so it shows the applied
+  position: Apply first after moving the platform. Under the chart: the highest
+  and lowest angles and their azimuths, the mask's build status, and the
+  **3D viewshed** box (see "Terrain and Body Masking" below).
 - **Description** holds free-text notes. Notes are saved in the scenario file.
 - **Range** holds the detection range ring: it moved from Basic to
   **2D Graphics > Range** on the emitter Properties window. The Add
@@ -2363,6 +2365,157 @@ once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
   actually changed. **Clear All Clouds** resets every layer to clear in
   one click.
 
+## Terrain and Body Masking
+
+FlightCore now works out two things that can hide a target from an emitter
+(or an emitter from a target): the **terrain** around a fixed ground or sea
+antenna, and the **platform's own body** (a wing, the fuselage, a mast) in the
+way of an attached radar, sensor, antenna, transmitter or receiver.
+
+### Horizon tables (terrain)
+
+- Every ground or sea emitter (Facility, Ship, Marine craft) gets a **horizon
+  table**: for each half degree of azimuth, the highest terrain angle seen from
+  the antenna out to the radio horizon of a 20 km-high target. A target is seen
+  when it is above the terrain in front of it. The old mask looked only 50 km
+  out; the table has no 50 km limit, so a distant ridge now blocks too.
+- A table is built in the background (about 0.1 s) the first time the emitter
+  is checked, and again after you move the emitter, change its mast height or
+  Import DTED. It is saved in a `mask_cache` folder beside the database, so
+  the next start loads it in a few milliseconds.
+- **While a table is building, results use the exact straight-line check**, so
+  nothing waits and no result is missing. It can differ slightly from the
+  table for a few seconds.
+- The **AzElMask** page (emitter Properties) shows the status under the
+  chart: `Mask: building`, `Mask: ready (cached)`, `Mask: ready (built in 0.1 s)`
+  or `Mask: failed: ...`. While it says building the page refreshes itself and
+  the chart appears when it is done. A failed build is not retried until you
+  move or edit the emitter.
+
+### The Reason column and Export Results
+
+- The Emitters panel's results table has a **Reason** column: why each
+  attachment does or does not detect. A terrain block says where, for example
+  `below horizon / terrain (ridge 47.2 km, 812 m)`: the blocking ridge's
+  distance from the emitter and its height above sea level. A communication
+  row shows its link's reason (for example `blocked by own body`), for a
+  Marginal link as well as a Down one.
+- **Export Results...** (beside the coverage buttons) saves the table as it is
+  on screen, every row and column, Reason included, to an Excel (`.xlsx`) or
+  CSV file. Text that a spreadsheet would read as a formula (starting with
+  `=`, `+`, `-`, `@`) is saved with a leading apostrophe so it is shown as
+  text.
+
+### Show Blocking Ridges
+
+**View > Show Blocking Ridges** (on by default, remembered) puts a red **x** on
+the 2D map at each terrain point that currently blocks an emitter's view of
+the SUT. They update every line-of-sight tick.
+
+### The Body Mask page
+
+Every radar, sensor, antenna, transmitter and receiver has a **Body Mask**
+page in its Properties window. It lists the directions the platform's own body
+blocks for that attachment. The picture shows azimuth across (0 to 360, from
+the nose, clockwise) and elevation up (-90 at the bottom, +90 at the top);
+shaded cells are blocked. Nothing is blocked by default.
+
+- **Preset:** a list for the platform's kind. Aircraft and the SUT:
+  None, Top mount (the fuselage blocks below -5 degrees), Belly mount (blocks
+  above +5), Nose mount (blocks the rear 60 degrees), Tail mount (blocks the
+  front 60 degrees). Ship: None, Mast (the aft superstructure blocks low rear
+  angles). Facility and Marine craft: None only.
+- **Mount point (m):** where the antenna sits on the platform, x forward, y
+  right, z up from the platform's origin. It matters for Generate from 3D model.
+- **Import...** reads an STK body mask (`.bmsk`) or a CSV list of boxes. For
+  CSV each line is `az_min, az_max, el_min, el_max` in degrees; azimuth runs
+  clockwise from `az_min` to `az_max`, so `350,10,...` passes through the nose.
+  Blank lines and anything after `#` are ignored. Example, a rear box and a
+  nose-down box:
+
+  ```
+  # az_min, az_max, el_min, el_max
+  150, 210, -90, 10
+  350, 10, -90, -20
+  ```
+
+  A bad line stops the import with a message naming the line, and your mask is
+  left unchanged.
+- **Generate from 3D model** shoots a ray from the mount point through every
+  1-degree direction at the platform's own 3D model and blocks the directions
+  that hit it. A progress bar shows it working (about a second for a large
+  model). It is off when the platform has no 3D model. Triangles within half a
+  metre of the mount point are ignored (the antenna's own housing).
+- **Painting:** drag on the picture with the **left** button to block and the
+  **right** button to clear (5-degree brush). Painted masks show as "custom".
+- **Clear** removes the mask.
+- Nothing is saved until you Apply; **Cancel** puts the stored mask back, also
+  after painting.
+
+**What "blocked by own body" means:** the attachment's own platform is in the
+way of that direction. A radar's detection gets Pd 0.0 with the reason
+`blocked by own body`; a sensor likewise; the radar warning receiver does not
+hear a radar whose mask hides the receiver; a communication link through a
+blocked direction is Down; and an ESM receiver does not hear an emitter whose
+mask (or its own) hides the other end. Terrain is checked first: when both
+apply, the Reason says terrain. A radar that uses a linked Antenna object
+takes that Antenna's mask when it has one. A ground platform's mask turns
+with its Facing; an aircraft's turns with heading, pitch and roll (the SUT's
+from FlightGear telemetry).
+
+### 3D viewshed settings
+
+On a ground or sea emitter's **AzElMask** page, the **3D viewshed** box:
+
+- **Show viewshed in 3D** includes this emitter in the 3D View's viewshed.
+- **Height** chooses the target the viewshed asks about: **SUT altitude**
+  (the SUT's current altitude), **Fixed height above sea level**, or **Fixed
+  height above ground**; the **Height value** box (0 to 30,000 m) is used for
+  the two fixed choices.
+- The viewshed covers the emitter's range ring (or the table's reach when it
+  has no range). Airborne emitters have no viewshed.
+- At most **16 emitters** are drawn at once: if more are switched on, the first
+  16 in the list are drawn and the viewer notes the rest in its log.
+
+### The four 3D toggles
+
+All four are on the 3D View toolbar and are remembered with the others.
+
+- **Reasons** (on): colours each access line by why it is or is not detected:
+  green detected, red terrain, magenta own body, grey range, amber sector or
+  field of view, orange anything else. A missed line's label adds the reason
+  ("Pd 0.20 · terrain"), and a terrain block puts a red **×** on the
+  blocking ridge. Off gives the plain green and red lines, with no marker or
+  reason word.
+- **Cut beams** (on): shortens each beam volume where the terrain or the
+  platform's own body blocks it, so a beam stops at the ridge instead of
+  passing through it.
+- **Fence** (off): for each ground emitter, a translucent orange surface
+  hanging from the ridge outline that hides the most, out to the emitter's
+  range: the 3D form of the AzElMask. A ridge line follows the outline.
+- **Viewshed** (off): tints the ground inside each chosen emitter's range:
+  **dark red** where no chosen emitter sees the target height, **green** for
+  one, **yellow** for two, **cyan** for three or more.
+
+With 64 emitters on top of each other the Fence layer can cost about 3 ms per
+frame; it is off by default for that reason.
+
+### Where `mask_cache` lives
+
+`mask_cache` is created beside the database (`flightgear_logs.sqlite3`). It
+keeps up to 400 tables, about 1 GB at most; the oldest are removed first.
+**Deleting the folder is safe**: the tables rebuild in the background.
+
+### Limits
+
+- The straight-line check is used for an emitter whose table is still building.
+- Terrain comes from DTED posts, read nearest-post; voids read as sea level.
+- Body masks are on a 1-degree grid in the platform's body frame; Generate
+  from 3D model is only as exact as the 3D model.
+- Viewshed: 16 emitters, terrain surface only.
+- Not yet confirmed by hand: the live checklist for this feature (see the
+  progress log, session 119).
+
 ## 3D View
 
 A 3D globe of your scenario that works with no internet: the terrain, the
@@ -2402,6 +2555,9 @@ Left to right:
 - **Access** - a line from each platform sensor to the SUT: green when it
   detects, red when not, with the Pd. Only platform sensors to the SUT; the SUT's
   own sensors are on the 2D map.
+- **Reasons**, **Cut beams**, **Fence**, **Viewshed** - the four terrain and
+  body masking layers, described in "Terrain and Body Masking" below. Reasons
+  and Cut beams start on, Fence and Viewshed start off.
 - **Rings: Off / Ring / Dome** - nothing, a ring on the ground (or a level loop
   for an aircraft) at each emitter's range, or a translucent dome of that range.
 - **Trails** - the last 5 minutes of the SUT's and each aircraft's path.
@@ -2497,9 +2653,11 @@ around it.
 
 ### Limits
 
-- The 3D View shows what FlightCore computes; it calculates nothing new. In
-  particular there is **no terrain masking** of beams or access lines in 3D
-  yet (that is a later sub-project, E3), and no terrain editing (E2).
+- The 3D View shows what FlightCore computes; it calculates nothing new
+  except the viewshed's per-fragment test, which uses the same horizon tables.
+  Terrain and body masking of beams, access lines and the viewshed are
+  described in "Terrain and Body Masking" below. There is no terrain editing
+  yet (E2).
 - Access lines are drawn only for platform sensors to the SUT, and only while
   FlightGear is connected.
 - Aircraft models are drawn as their static model; animated parts and

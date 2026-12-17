@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/engine.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 230
+**Lines of code (at time of writing):** 190 after E3 (230 when first written; E3 removed the old mask builder, see §5)
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -73,3 +73,14 @@ As with `detection.py`, `CODING_STANDARD.md`'s stated scope is the three origina
 - **Approximate blocking-point location** for mask-based checks (`check_access_from_mask`) is a disclosed, reasonable trade-off, not a defect.
 - **Positive finding:** `check_access_straight_line`'s sea-level fallback is a well-documented example of a real, previously-shipped defect (unbounded LOS range outside the terrain patch) being named, explained, and fixed in a way that is fully auditable from the comment alone.
 - No arithmetic or geometric defects were found in the curvature/refraction correction or the flattened-profile technique; both were independently re-derived during this walkthrough.
+
+## 5. E3 update (terrain and body masking): what changed in `engine.py`
+
+Sections 2.1 and 2.4 above describe the file as it was before E3 and are kept as the record of that design; this section is what the file is now (`wc -l` 190).
+
+- **Earth model moved out.** `_EARTH_RADIUS_M`, `_EFFECTIVE_EARTH_RADIUS_M`, `curvature_drop_m` and `elevation_angle_deg` now live in `fgcore/los/earth_model.py` (see `los_earth_model.md`) and are imported back (lines 15-25), so old callers and the private names still work. `AZIMUTH_STEP_DEG` and `MAX_MASK_RANGE_KM` are **gone**; only `RANGE_STEP_KM = 0.5` (line 27, the straight-line check's step) remains.
+- **`AccessReading`** (line 31) gains `blocking_height_m` (height above MSL of the blocking terrain, `None` when unknown), next to `blocking_point`.
+- **`AzElMask`** (line 67) is now a thin wrapper over a `terrain_mask.HorizonTable` (720 bearings at 0.5 degrees, out to the radio horizon of a 20 km target; `los_terrain_mask.md`). `__init__(lat, lon, height_m, elevation_grid=None, table=None)` builds a table when none is given; `from_table(table, has_terrain)` (line 81) wraps one built elsewhere (the background builder or the cache); `has_terrain` is whether elevation data covers the antenna's own site. `horizon_profile()` (line 89) is the last entry of each of the 720 rows; `required_elevation_deg(az, range_km)` (line 96) calls `terrain_mask.required_elevation_deg`. The public methods are unchanged, so no caller changed.
+- **The disclosed no-terrain limitation (old section 4) is resolved.** The sea-level-beyond-50-km shortcut is gone: a table is built from the DTED posts to the radio horizon, so ridges farther than 50 km now block, and a site with no DTED builds a smooth-earth table (the pre-E3 engine gave every bearing the same sea-level profile). The regression report shows the consequence: of 410 changed points over 8 sites, every one went visible to blocked, none the other way.
+- **`check_access_from_mask`** (line 102): a blocked reading now carries the real ridge. `terrain_mask.ridge_point(table, az, range)` gives `(lat, lon, height_m)` of the sample that set the required elevation, copied into `blocking_point` and `blocking_height_m`; when no sample is closer (blocked only by the smooth-earth horizon past the table) the stand-in is the target itself, as before. The old "approximate blocking point" finding no longer applies to ridge-blocked readings. (A deferred review note: that fallback branch is rarely reachable and its comment calls the past-table block a ridge.)
+- **`check_access_straight_line`** (line 131) also fills `blocking_height_m` with the terrain height at the blocking sample.

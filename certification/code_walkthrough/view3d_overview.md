@@ -223,3 +223,9 @@ Measured on this PC:
 | `fgcore/view3d/models.py` | `resolve_model`, `sut_model` (XML wrapper offsets) | Python record (Task 12) |
 | `fgcore/gui/main_window.py` (`view3d_*`, `_open_view3d`) | Host methods the controller calls | Python record (Task 12) |
 | `installer/build.py`, `installer/selfcheck.py` | Build, ship and self-check the viewer | Python record (Task 12) |
+| `viewer3d/src/masks.*` (E3) | `.fcmask` tables, body masks, beam cuts | [view3d_masks_cpp.md](view3d_masks_cpp.md) |
+| `viewer3d/src/viewshed.*` (E3) | The terrain-draped combined viewshed shader | [view3d_viewshed_cpp.md](view3d_viewshed_cpp.md) |
+
+## 9. E3 (terrain and body masking) additions
+
+E1's 3D View drew no terrain or body masking. E3 adds it: FlightCore now builds a horizon table per ground emitter (`los_terrain_mask.md`), caches it as an `.fcmask` file (`los_mask_cache.md`) and tells the viewer which files to load in a new **`masks`** message (`scene_feed.build_masks`; `MainWindow.view3d_masks`; sent by `controller._send_masks` when it changes). The `scene` message gains four layer flags and each object's encoded `body_masks`; each `state.access` entry gains `reason` and `ridge`. The viewer draws three things from these: the terrain **fence** and **cut beams** (`view3d_overlays.md` section 5), the reason-coloured access lines with ridge markers, and the **viewshed** shader (`view3d_viewshed_cpp.md`). It still calculates no line-of-sight result itself except the viewshed's per-fragment visibility test, which uses the same table and the same rules as Python. Thread note: `.fcmask` files are read on the viewer's main thread when a masks message names a changed file.

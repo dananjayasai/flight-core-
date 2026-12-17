@@ -1,7 +1,7 @@
 # Code Walkthrough: viewer entry point and App (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 79 (`viewer3d/src/main.cpp`) + 127 (`app.h`) + 316 (`app.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 79 (`viewer3d/src/main.cpp`) + 144 (`app.h`) + 389 (`app.cpp`), counted with `wc -l` (127 and 316 when first written; E3 added 17 and 73).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -104,3 +104,12 @@ When the user closes the standalone window, OSG's window handling sets the viewe
 - `fc3d --selftest` runs `App::init` at 1920 x 1080, then loads the test scene through `App::apply`; the lines `terrain`, `imagery`, `close`, `scene` and the `perf_*` lines depend on it (see [view3d_selftest.md](view3d_selftest.md)). The `close` step is the regression check for `OSGEARTH_REX_NO_POOL`.
 - `fc3d --load-model FILE` checks `loadModelCheck` (Task 1 report: the c172p model and the static ground radar model both returned 0; `--bogus 1` returned 2).
 - `run()` is exercised by `tests/check_view3d_embed.py` (the real viewer embedded in a Qt frame, Task 9). `tests/check_view3d_link.py` drives the FlightCore side of the link with `tests/fake_fc3d.py`, not this code. No C++ unit test covers `run()` or `apply()` on their own.
+
+## 5. E3 update (terrain and body masking)
+
+- **Members** (`app.h` lines 130-135): `viewshed_` (a `Viewshed`), `tables_` (id to `HorizonTable`, reloaded only when the file changes), `maskEntries_` (id to the last masks entry with a loaded table), `sutAltM_`, `warnedTooManyViewsheds_`. Accessors `viewshed()` and `tables()` (lines 98, 100).
+- **Set-up** (`app.cpp` lines 202-203): after the overlays, `viewshed_ = std::make_unique<Viewshed>(mapNode_.get())` and a `ViewshedUpdater` pre-draw callback on the camera (line 93; see `view3d_viewshed_cpp.md` 2.9); `overlays_->setTables(&tables_, &maskEntries_)` gives the overlays their read access.
+- **`applyMasks(masks)`** (line 268) is called from the message dispatch for a `MasksMsg` (line 251). It reloads a table only when its entry's file changed (a load failure is logged and the entry skipped, never fatal), erases tables whose id left the message, passes the viewshed the entries with `on` true in message order up to 16 (a one-time warning when more), clears the viewshed first when any table changed (a reloaded table can keep its address, which the viewshed compares), then re-hands the overlays the maps so the fences rebuild.
+- **Scene** (`app.cpp` line 249): the viewshed's enabled state follows the scene's `viewshed` layer.
+- **State** (line 321): `sutAltM_` is the SUT's drawn altitude (0 with no SUT) for the SUT-altitude viewshed mode.
+- **Known limitation:** `loadFcmask` runs on the main thread, so a changed table is a one-off frame stall (deferred).

@@ -1,7 +1,7 @@
 # Code Walkthrough: the scene and state messages and edit validation (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 242 (`fgcore/view3d/scene_feed.py`), counted with `wc -l`.
+**Lines of code (at time of writing):** 279 (`fgcore/view3d/scene_feed.py`), counted with `wc -l` (242 when first written; E3 added 48 and removed 11).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -102,3 +102,11 @@ The scene as compact JSON with sorted keys. Equal scenes give equal text, which 
 - Section 5: `access_entries` gives one line for owner 5 (detected, Pd 0.87) and one for owner 6 (not detected, Pd None), none for the SUT's own attachment.
 - Section 6: a facility position, a ship facing of 370 wrapped to 10, and nine refused edits (unknown id, aircraft, the SUT, latitude 91, longitude 181, a bool latitude, NaN facing, no change, an integer id).
 - Section 7, the 2 ms budget: 64 rotating radars' beams, a state with the SUT, 64 aircraft, 128 beams and 64 access entries, built and turned into JSON, timed as 5 batches of 200 ticks and judged on the fastest batch. Measured on this PC: minimum 1.20 ms in the final run (Task 8 report), 1.06 to 1.13 ms before the validation helpers were added, 1.45 ms once with them first added, and one 2.626 ms reading on a busy PC that made the check flaky and led to the best-of-5 rule. The overview's trace uses the 1.14 ms median from the Task 9 run of the same check.
+
+## 5. E3 update (terrain and body masking)
+
+- **Layers.** `DEFAULT_LAYERS` (line 37) gains `fence` (off), `viewshed` (off), `cut_beams` (on) and `access_reasons` (on).
+- **Body masks in `scene`.** `SceneInputs.body_masks` (line 78) maps a marker id, or `"sut"`, to `[{"attachment_id", "bits"}]`, the base64 bit strings `MainWindow` encodes (`_body_mask_bits`). `_object(marker, model, default_mast_height_m, body_masks)` (line 144) adds `"body_masks": [...]` to each object (line 160); the SUT object gets the `"sut"` entry (line 170). Owners without a mask send an empty list.
+- **Access reasons.** `_valid_access` (line 136) now also requires a `ridge` (when present) to have finite `lat`, `lon`, `alt_m`; a bad entry is dropped on its own as before. `access_entries` (line 202 on) adds `"reason": REASON_KIND.get(readout.reason, "other")` (line 218) and `"ridge": {"lat", "lon", "alt_m"}` from the readout's `blocked_at` or `null` (line 219).
+- **`build_masks(entries)`** (line 227, with `_VIEWSHED_MODES` at 224): the new `masks` message `{"type": "masks", "emitters": [{"id", "file", "viewshed": {"on", "mode", "height_m", "range_m"}}]}`. An entry whose mode is not sut/msl/agl, whose `on` is not a bool, whose height or range is not finite, or whose file is not text is dropped with a logged warning, so one bad emitter never stops the message (the same policy as `build_state`).
+- **Tests:** `tests/check_view3d_feed.py` (extended): the layers, body masks per object, reason and ridge on access entries (and a non-finite ridge dropped), `build_masks` including the dropped cases.

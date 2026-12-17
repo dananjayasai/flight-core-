@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/elevation_grid.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 71
+**Lines of code (at time of writing):** 91 (71 when first written; E3 added 20, see the end of this record)
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -65,3 +65,12 @@
 - **API sharp edge (disclosed in comments, not structurally enforced):** `height_m()` silently returns a clamped, potentially misleading value for any point outside real coverage, with no way for a caller to detect this from the return value alone — correctness depends entirely on the caller remembering to call `has_coverage()` first, which every current caller in this codebase does correctly, but which the API itself does not enforce (e.g., via an optional strict mode that raises, or a return type that distinguishes real-vs-clamped).
 - **Minor latent simplification:** `has_coverage()`'s rectangular bounding-box check is only exactly correct for an axis-aligned (non-rotated) grid; the current Delhi patch is presumably axis-aligned, so this is not a practical issue today, but would need re-examination if a rotated/sheared grid were ever introduced.
 - No arithmetic defects were found in the affine-transform inversion; the 2×2 linear-system solution and the four-corner bounding-box computation were both independently checked and found correct.
+
+## E3 update (terrain and body masking)
+
+`ElevationGrid` gained what `TerrainLibrary.heights_m` and the horizon-table builder need (`elevation_grid.py` lines 30-91):
+
+- `self.path` (line 30): the `.npz` path, used by `fingerprint_items`.
+- **`covers_many(lats, lons)`** (line 75): vectorised `has_coverage`, a bounds test on the four edges.
+- **`heights_m(lats, lons)`** (line 79): vectorised `height_m`: the same affine inverse (`col = (e (lon - c) - b (lat - f)) / det`, `row = (a (lat - f) - d (lon - c)) / det`), nearest pixel by `rint`, clipped to the grid, so out-of-coverage points still clamp (callers use `covers_many` first, as with the scalar function).
+- **`post_spacing_m(lat, lon)`** (line 89): the larger of the two axis step lengths (`hypot(a, d)`, `hypot(b, e)`) times 111,320 m.

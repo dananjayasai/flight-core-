@@ -1,0 +1,58 @@
+# Code Walkthrough: `fgcore/los/mask_builder.py` and the MainWindow mask wiring (sub-project E3)
+
+**Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (same convention as the rest of this folder).
+**Lines of code (at time of writing):** 113 (`mask_builder.py`, `wc -l`); the MainWindow parts in 2.6 are counted in `view3d_panel_controller.md`.
+**Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
+
+## 1. Purpose and Role
+
+E3 spec 3.6. `MainWindow` used to build an `AzElMask` on the GUI thread the first time a ground emitter was checked. A full table is about 83 ms, 64 of them would freeze the window, so `MaskBuilder` does the cache load or build on one worker thread and hands the table back through a Qt signal. **While a marker has no table, line of sight uses the exact straight-line check for it**, so results never wait.
+
+## 2. Walkthrough
+
+### 2.1 `MaskBuilder` (line 24)
+
+A `QObject` with signals `mask_ready(int marker_id, object table)`, `mask_failed(int, str)` and a private `_finished(...)` that carries a job from the worker thread to the GUI thread (Qt queues it). State: `_pool` (a `ThreadPoolExecutor(max_workers=1)`), `_wanted` (marker id to the key it wants), `_status` (id to text), `_files` (id to the resolved `.fcmask` path), `_futures` (submitted jobs, so `forget_all` can wait).
+
+### 2.2 `request(marker_id, lat, lon, height_m, terrain)` (line 41)
+
+- Returns at once when the marker's status is `"building"` (a cheap exit before computing the key, which stats every terrain file; edits call `forget()` first).
+- Computes the key with `terrain_fingerprint`. A marker whose wanted key equals this key and whose status starts with `"failed"` is **not retried** until the key changes or `forget()` clears it (a failed build is not retried every tick).
+- Otherwise records the key, sets status `"building"`, drops finished futures and submits `_work`.
+- **Ruling:** a repeat request after a finish is served from the cache and **re-emits `mask_ready`** (cheap); the plan's code would have skipped it, which contradicted its own test.
+
+### 2.3 `_work(...)` (worker thread, line 55)
+
+Loads from the cache; on a miss calls `build_horizon_table(..., pause=lambda: time.sleep(0))` and `store`s it. Always ends by emitting `_finished` (with the error text when anything raised; the exception is logged with a traceback).
+
+### 2.4 `_on_finished(...)` (GUI thread, line 69)
+
+Drops a result whose key is no longer the marker's wanted key (a stale table never wins). On error sets `"failed: ..."` and emits `mask_failed`. On success sets `"ready (cached)"` or `"ready (built in X.X s)"`, stores the **resolved** path once (resolving costs about 0.2 ms and the masks message asks every tick) and emits `mask_ready`.
+
+### 2.5 `status`, `file_for`, `forget`, `forget_all`, `shutdown` (lines 82-109)
+
+- `status(id)` is the line the AzElMask page shows; `file_for(id)` is what the 3D View is told to load.
+- `forget(id)` drops all state for one marker; a running build's result is then ignored.
+- `forget_all()` (terrain changed) forgets every marker, cancels queued futures and **blocks until a running build finishes** (its result is dropped), so the caller can close the terrain library without the build re-opening files. Terrain reload is rare; the wait is at most about 1.5 s.
+- `shutdown()` clears the wanted keys and shuts the pool down without waiting.
+
+### 2.6 MainWindow wiring (`fgcore/gui/main_window.py`)
+
+- `__init__` (line 1213) builds `MaskBuilder(MaskCache(self._db_path.parent / "mask_cache"), parent=self)` and connects `mask_ready` to `_on_mask_ready`; the window's `closeEvent` path calls `shutdown()` (line 9037).
+- `_get_az_el_mask(marker, grid)` (3732) returns the finished `AzElMask` or `None`, and on the first call for a marker asks `_request_mask` (3742), which gets position and antenna height from `_emitter_lat_lon_height_m` and calls `request`.
+- `_on_mask_ready` (3749) ignores a marker deleted meanwhile, then stores `AzElMask.from_table(table, has_terrain)`.
+- `_drop_az_el_mask` (3757) pops the mask and calls `forget`. `_apply_marker_fields` (3577) calls it only when lat, lon or mast height changed (a viewshed, name or description edit keeps the table); `_mask_status` (3763) feeds the page's status line.
+- `_reload_terrain` (3720) calls `forget_all()` (3729) and then clears the mask dict. **Finding:** the library's `close()` runs on the line before `forget_all()`, not after it, so a build still running at that moment could re-open a tile file that Import DTED is about to replace; the intent in `forget_all`'s docstring (wait first, close after) is not what the call order does. Reported to the controller, not changed here (docs only).
+- Every user of a mask handles `None`: the LOS tick and the comm-hop visibility check fall back to `check_access_straight_line` (emitter to SUT, or end to end).
+- `view3d_masks()` (4017) builds the 3D View's `masks` message from `file_for`; see `view3d_panel_controller.md`.
+
+## 3. Known limitations
+
+- `request()` after `shutdown()` raises `RuntimeError` from `submit` (no `_closed` guard); deferred.
+- The worker emits on a `QObject` that could be destroyed if the window dies mid-build; deferred.
+- `request()` ignores a changed key while building unless `forget()` is called first. Every MainWindow move or edit path calls `forget` (via `_drop_az_el_mask`).
+- The first ground observer without a mask makes `_owners_visible` use the straight-line check for the pair, instead of trying the next observer; deferred.
+
+## 4. Verification
+
+`tests/check_mask_builder.py` (prints `MASK_BUILDER_OK`), offscreen: a request builds in the background and `mask_ready` arrives on the GUI thread; a second identical request is served from the cache; a newer request for the same marker supersedes an older one (only the newest is delivered); a build error gives `mask_failed` and is not retried; `forget_all` waits for the running build; and the GUI thread's longest gap while a build runs is under 5 ms (measured about 2.3 to 3 ms). The deliberate-failure case prints a logged traceback (known noise).

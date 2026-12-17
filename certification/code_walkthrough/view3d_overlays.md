@@ -1,7 +1,7 @@
 # Code Walkthrough: overlays (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 153 (`viewer3d/src/overlays.h`) + 487 (`overlays.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 227 (`viewer3d/src/overlays.h`) + 781 (`overlays.cpp`), counted with `wc -l` (153 and 487 when first written; E3 added 78 and 332).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -107,3 +107,43 @@ Per frame, after `ObjectSet::update`. For each beam: if its owner has a placed f
 - Self-test `perf_trails`: the SUT and both aircraft have at least 20 trail points, 66 beams, 66 access entries, and `0 < beamAlpha() <= 0.35 / 66`.
 - The Task 5 report's confirmation runs (beams hidden: clean terrain; domes hidden: wash still there; both hidden: clean) are how the wash was traced to the beams, then fixed.
 - Visual correctness (colours, shells) was checked from the self-test's PNG output; there is no automatic image comparison.
+
+## 5. E3 update (terrain and body masking)
+
+Overlays now has six groups (`fc3d-fence` is the sixth) and three new behaviours. Current lines in `overlays.cpp` unless stated.
+
+### 5.1 `reasonColour(reason)` (line 135, declared `overlays.h` line 76)
+
+Opaque access-line colour per reason word: detected green (0.2, 0.9, 0.3), terrain red (0.95, 0.25, 0.2), body magenta (0.9, 0.2, 0.85), range grey (0.6), sector amber (1.0, 0.7, 0.1), anything else orange (1.0, 0.45, 0.2).
+
+### 5.2 `meshGeode(mesh, colour, farShellOnly, shared)` (line 144)
+
+New fourth argument: an earlier geode's finished state set built with the same `farShellOnly`. A geode given one takes it and skips building its own and running osgEarth's `ShaderGenerator`, so many geodes of one look cost one state change when drawn (measured: 64 unshared fences cost +1.24 ms, shared +0.46 ms).
+
+### 5.3 `Overlays::beamColour`, `meshFor`, `cutBeamNode` (lines 201, 206, 237)
+
+`meshFor` (the E1 cached beam) was split so `beamColour` (stacked alpha of the current beam list) is shared. **`cutBeamNode(beam, table, body, rotation)`** builds a beam whose owner has a horizon table or a body mask: the E1 mesh, then `cutMesh` (see `view3d_masks_cpp.md` 2.10) with a limit function that returns 0 when the owner's body mask for that attachment blocks the vertex's direction (the direction is turned into the body frame by `bodyDirection` at the owner's drawn heading, pitch and roll; ground kinds use facing, 0, 0), else `cutRange(table, az, el) / cos(el)` (el clamped to +/-89 degrees; `cutRange` is horizontal, vertices are slant), infinity leaving the vertex alone. **Cache:** `cutCache_` is keyed by (owner, attachment, faint); each entry holds a string key of everything the cut depends on (shape, colour and alpha, exact az/el, the table's identity and file, and for a body mask its bits' hash and the pose to 0.1 degree) so an unmoved beam reuses its node. All cut beams share one state set. `applyState` (line 324) routes a beam through it when `cut_beams` is on and a table or mask exists, counts `cutBeams_` and `cutRebuilt_`, and drops cache entries not seen in this state.
+
+### 5.4 `applyScene` additions (line 285)
+
+Reads the layers: `fenceRoot_` visible with `fence`; `cutBeamsOn_`, `accessReasonsOn_`; decodes every object's `body_masks` once per scene into `bodyMasks_` keyed (object id, attachment id) with a hash of the base64 (the cut-cache key); a mask that fails to decode is logged and not applied.
+
+### 5.5 `setTables(tables, entries)` and `rebuildFences()` (lines 368, 375)
+
+`setTables` stores the App's two maps and calls `rebuildFences`, which builds a key from every table's id, file and display range and **does nothing when the key is unchanged**. Otherwise, for each table with a display range `range`:
+1. For each bearing `i`, `fencePoint(table, i)` gives the ridge that hides the most (its range and angle). A bearing whose ridge is at or beyond `range` is skipped.
+2. The inner vertex is the ridge point, the outer vertex is the point at `range` on the same bearing at the **same angle** (the horizon ray, `heightAlong`), both as world points relative to the emitter's ECEF anchor (so float vertices keep centimetre precision).
+3. Two triangles per quad between bearing `i` and `i + 1` when both are present, wound so the sheet shows from above with front faces culled (one layer per pixel).
+4. The ridge outline is `GL_LINES`: one segment between the inner vertices of each pair of neighbouring bearings that are both present, so a skipped bearing leaves a gap instead of a false straight line (a review fix; the plan's `GL_LINE_LOOP` drew chords across gaps).
+5. Alpha of every sheet is `stackedAlpha(kFenceAlphaMax = 0.18, fences)`; the first fence's sheet and outline state sets are shared by the rest.
+
+### 5.6 `updateAccess` additions (line 598)
+
+With `access_reasons` on the line colour is `reasonColour(a.reason)`; a terrain-reason entry with a ridge also gets a pooled `LabelNode` showing "×" (U+00D7) at the ridge point (the label font, Arial, has no U+2715 glyph and drew an empty box); a missed line's Pd label adds " · <reason>" ("Pd 0.20 · terrain"). With it off the look is exactly E1's (green or red, no suffix, no marker). `ridgeMarkerCount`, `ridgeMarkerPosition` (line 747), `shownAccessLabels` (739), `fenceCount`, `cutBeamCount`, `cutBeamsRebuilt` are counters for the self-test.
+
+## 6. Known limitations added by E3
+
+- 64 fences stacked on one on-screen spot cost about +2.7 to +3.1 ms from fill rate (`mask_perf_in_view`); the checked figure (E1's performance view) is +0.2 ms because the fixture's fences stand behind that camera. A stencil-based single-layer fence would fix the stacking but changes the look; left for the user.
+- The fence outline is blended but not in the transparent bin with depth writes off, so its sorting against other transparent objects is not controlled.
+- The cut-beam body pose is keyed at 0.1 degree, so a beam can lag the pose by up to 0.05 degree; before an owner is placed the default pose is used once.
+- A cut beam is cut vertex by vertex: the chord between a cut and an uncut vertex is straight.

@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/comms/jamming.py`, `fgcore/comms/esm.py` and the C3b jamming paths
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 158 (`jamming.py`) + 124 (`esm.py`), plus the C3b additions to `fgcore/comms/links.py`, `fgcore/los/attachment_detection.py` and `fgcore/gui/main_window.py` walked through in §2.5 to §2.9.
+**Lines of code (at time of writing):** 158 (`jamming.py`) + 124 (`esm.py`; 136 after E3), plus the C3b additions to `fgcore/comms/links.py`, `fgcore/los/attachment_detection.py` and `fgcore/gui/main_window.py` walked through in §2.5 to §2.9.
 **Requirements traced (if any):** None currently tagged — the `fgcore/comms/` directory post-dates `PSAC.md` §1.1's current in-scope table and has no `BASELINE_REQUIREMENTS.md` REQ-* entries at all. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -84,3 +84,7 @@ Callers: `MainWindow._update_los_readings` (jammer sources per victim owner, rad
 - `system_losses_db` is not applied to J.
 - Radar pulses are not interference to comm receivers.
 - An ESM receiver's sensitivity is a single threshold; there is no pulse detection, direction finding accuracy or dwell model.
+
+## E3 update (terrain and body masking): body masks in `esm.py`
+
+`evaluate_esm` (`esm.py` lines 113-114) now skips a hit when the ESM's own body mask hides the emitter's direction or the emitter's own mask hides the ESM: `blocked_toward(effective_body_mask(esm, attachments), esm_state, state) or blocked_toward(effective_body_mask(emitter, emitters), state, esm_state)`. This was a **gap found in the Task 6 review**: the spec says an attachment's mask applies to every direction it transmits or receives in, and the ESM path had no gate. It is covered by `check_mask_detection.py` `check_esm_body`. The radar-under-jamming and comm-jamming paths (sections 2.5 to 2.7) are unchanged except that they run after the new body gates.

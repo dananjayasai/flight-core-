@@ -1,7 +1,7 @@
 # Code Walkthrough: messages and the TCP link (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 112 (`viewer3d/src/messages.h`) + 287 (`messages.cpp`) + 55 (`link.h`) + 126 (`link.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 131 (`viewer3d/src/messages.h`) + 344 (`messages.cpp`) + 55 (`link.h`) + 126 (`link.cpp`), counted with `wc -l` (112 and 287 when first written; E3 added 21 and 57).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -79,3 +79,12 @@ True when both are empty, or both hold the same path and all six offsets (exact 
 - `tests/test_messages.cpp`: "scene parses objects, routes and layers", "state parses moving poses, beams and access with null pd", "small messages parse" (visible, standalone, quit, and the camera modes pose and look_at), "bad lines are refused with a reason" (bad JSON, unknown type, missing type, missing `kind`, `lat` 95 out of range, unknown camera mode, each checked for the field name in the error), "outgoing lines use the protocol's names".
 - `tests/test_link.cpp`: "Link receives, skips bad lines, sends and notices close" (a real listening socket on `127.0.0.1`: a good line, a bad line and a quit arrive, only two messages come out; `send` delivers `{"type":"key","key":"F11"}\n`; closing the peer makes `drain` return false) and "Link reassembles a split line and refuses a second connect" (a line split across two `send` calls with a 100 ms gap arrives as one message; the second `connect` fails with "already connected").
 - `tests/check_view3d_feed.py` (Task 8) checks the Python side that produces these fields. No check feeds real `build_scene`/`build_state` output to the C++ parser; the self-test's JSON text is hand-written to the same field names.
+
+## 5. E3 update (terrain and body masking)
+
+- **`optBoolean(j, key, where, fallback)`** (`messages.cpp` line 68): a boolean at `key`, or `fallback` when the key is missing, so an E1-style `scene` without the new layer keys still parses.
+- **Scene layers** (lines 162-165): `fence` false, `viewshed` false, `cut_beams` true, `access_reasons` true by default (`messages.h` `Layers`, line 48).
+- **Body masks per object** (lines 125-130): `body_masks` is an optional array of `{attachment_id, bits}`; `SceneObject.body_masks` (`messages.h` line 35) holds `(id, base64)` pairs. The base64 is decoded later by `decodeBodyMask`, so a bad mask is logged and ignored there rather than refusing the whole scene.
+- **Access reasons** (lines 222-234): `reason` is optional (default `detected` when detected, else `other`) and must be one of detected, terrain, body, range, sector, other, or the entry is refused with a `FieldError` naming `access[i].reason`; `ridge` is optional (`null` allowed), an object with finite `lat`, `lon`, `alt_m` checked by `checkLatLon`.
+- **`parseMasks`** (line 242) and the dispatch `type == "masks"` (line 302): `MasksMsg { std::vector<MaskEntry> emitters }`; each entry needs `id`, `file`, and a `viewshed` object with `on` (bool), `mode` (sut, msl or agl, else refused), `height_m`, `range_m`. `Incoming` (`messages.h` line 113) gains `MasksMsg`.
+- **Tests:** `viewer3d/tests/test_messages.cpp` (now 220 lines): "E3 layer keys default when missing and body masks parse", "masks lines parse and a bad mode is refused", "access reasons and ridges parse; an unknown reason is refused".

@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/comms/link_budget.py`, `fgcore/comms/links.py`, `fgcore/comms/report.py`
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 95 (`link_budget.py`) + 443 (`links.py`) + 91 (`report.py`) = 629
+**Lines of code (at time of writing):** 95 (`link_budget.py`) + 443 (`links.py`) + 91 (`report.py`) = 629 when first written, plus the 19 lines E3 added to `links.py` (see the last section)
 **Requirements traced (if any):** None currently tagged — the `fgcore/comms/` directory post-dates `PSAC.md` §1.1's current in-scope table and has no `BASELINE_REQUIREMENTS.md` REQ-* entries at all. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -132,3 +132,13 @@ Callers: `MainWindow` (the 1 Hz line-of-sight tick; map lines through `CommLinkL
 - **Error isolation:** one receiver's invalid values blank only that receiver, and the failing receiver (not the one relaying from it) is the one marked "invalid values" and logged, independent of evaluation order.
 - **Relay chains:** bent pipe adds inverse C/N0, regenerative folds BERs; a loop or a chain over 8 hops is "relay loop"; a Down relay input is "relay input down".
 - **Test gap:** `links.py` is checked in the repository by `tests/check_comms_links.py`; `report.py` is covered only by throwaway scratchpad scripts.
+
+## E3 update (terrain and body masking): body masks on a hop (`links.py`)
+
+- **`REASON_BODY = "blocked by own body"`** (line 54), a new reason beside the terrain one.
+- **`HopResult.body_blocked`** (line 114, default `False`): the transmitter's or the receiver's body mask blocks the direction to the other end.
+- **`_Evaluator.hop`** (line 304; the new code is at lines 320-328): `body = blocked_toward(effective_body_mask(transmitter, <tx owner's attachments>), tx_state, rx_state) or blocked_toward(effective_body_mask(receiver, <rx owner's attachments>), rx_state, tx_state)`, stored as `body_blocked` on the hop.
+- **`_Evaluator._compute`** (line 530; new branch at lines 645-646): after the terrain branch, `any(hop.body_blocked ...)` makes the result `STATUS_DOWN` with reason `REASON_BODY`, so the Reason column (and the 3D reason colour, via `REASON_KIND`) shows it.
+- **Map lines** (`evaluate_links`, line 668; the `LinkLine` at line 723): the last hop's line is flagged (dashed) when it is terrain- or body-blocked.
+- **Observation:** body masks use the same `EndState` pitch and roll as the radar gates; an airborne SUT supplies live telemetry attitude, ground platforms use their facing and zero attitude.
+- Verified by `tests/check_mask_detection.py` `check_comm_hop_body` (a hop through a blocked mask is Down with the body reason).
