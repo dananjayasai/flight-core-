@@ -7,6 +7,86 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-17 (session 118) - FlightCore 3D View (sub-project E1 of E)
+
+Branch `feature/view3d-e1` (spec `docs/superpowers/specs/2026-12-16-osgearth-3d-view-e1-design.md`, plan `docs/superpowers/plans/2026-12-16-osgearth-3d-view-e1.md`), built task by task with a review after each. **The user's live checklist (spec section 10) has not been done, and the full installer build has not been run from the main checkout.** Everything below was proven on the build PC only, mostly with the fake viewer or the viewer's own off-screen self-test.
+
+**What was built:** an offline 3D view of the scenario. A separate C++ program, `fc3d.exe` (OpenSceneGraph and osgEarth, built with the C++ DevKit), draws the DTED terrain, the 2D map's tile imagery, the SUT and every emitter with its FlightGear model, beams, access lines, range rings and domes, trails and routes. FlightCore starts it, embeds its window in a dock (or a popped-out window), and feeds it a `scene` every 0.5 s (only when changed) and a `state` every 100 ms over a loopback TCP connection with a one-time token. Ground and sea emitters can be dragged and turned in 3D; the change is applied like a Properties Apply.
+
+**Commits per task** (base..head):
+- T1 `e27f4e49..fc3e66d2`: viewer skeleton, DTED terrain and imagery, hidden window and GL context, `--selftest`, `build.sh`/`bundle.sh`.
+- T2 `fc3e66d2..5594ef6a`: message parser and builders, the viewer's TCP link.
+- T3 `5594ef6a..bb53c0f5`: geometry (rotations, cone, sector, dome meshes) and the two-sample smoother.
+- T4 `bb53c0f5..79976c01`: object node chains, labels, picking, camera modes, the interactive viewer loop.
+- T5 `79976c01..225a989a`: beams, access lines, rings, domes, trails, routes.
+- T6 `225a989a..30ab8610`: drag to move, drag the ring to turn, click to select, the ghost arrow.
+- T7 `30ab8610..416d4cc4`: `ViewerLink` (`fgcore/view3d/link.py`) and the fake viewer.
+- T8 `416d4cc4..cb90a813`: `models.py`, `beams.py`, `scene_feed.py`.
+- T9 `cb90a813..1fac4574`: `panel.py`, `controller.py`, the `MainWindow` host methods, View > 3D View.
+- T10 `1fac4574..a77c1813`: the installer builds, ships and self-checks the viewer.
+- T11 `a77c1813..1b695f64`: C++ walkthrough records and `view3d_overview.md`.
+- T12 this commit: the FlightCore-side walkthrough records, INDEX rows, HOW_TO_USE "3D View" section, INSTALL notes, this entry.
+
+**Rulings** (the spec's Amendments, written with the plan; where they differ from the spec's sections, the ruling wins):
+1. Beams are computed by FlightCore every tick and sent in `state.beams`; `scene` carries no attachment list, and every beam starts at its owner's origin.
+2. `scene` is rebuilt every 0.5 s and sent only when its JSON text changed, plus at once after `ready`, a toolbar change and a 3D edit. Moving objects carry no position in `scene`.
+3. `state` is sent by a 10 Hz timer while the view is visible, not from `_on_sample`, so airborne emitters move with FlightGear off.
+4. An exit with code 0 that FlightCore did not ask for means the user closed the viewer's own window; the 3D View then closes. Any other exit is "3D View stopped".
+5. The SUT can't be selected from 3D; `selected "sut"` is ignored.
+6. Route altitudes: the SUT route at its altitude rounded to 500 ft (0 m before telemetry); an airborne emitter's at its `target_altitude_ft`, and only once it has a live state.
+7. Extra files: `beams.py`, `models.py`, `controller.py`, `viewer3d/src/app.*` and `window.*`, `viewer3d/build.sh` and `bundle.sh`.
+8. The C++ DevKit is installed on the build PC at `C:\msys64`; the setup's stage step builds the viewer with it (`devkit_dir` in `installer/local_paths.json`).
+9. The edit ghost is a translucent arrow with a heading label, not a copy of the model.
+10. Range rings: a ground or sea object's ring is a `CircleNode` draped on the terrain; an aircraft's is a level loop at its altitude; a dome is a hemisphere mesh.
+11. Performance is reported by `--selftest` as INFO, not pass/fail, because frame time depends on the PC.
+12. Labels are osgEarth `LabelNode`s, white with a black halo, 14 px, not decluttered.
+13. Access lines only for platform attachments' detection results against the SUT; they stop when FlightCore disconnects.
+14. Models are scaled up so they never draw smaller than 2 px per metre, capped at 5000x.
+15. `ViewerLink` signals: `ready(hwnd)`, `message(dict)`, `failed(reason)` (never ready, including the 15 s time-out), `stopped(closed_by_user)` (an exit nobody asked for, after ready). A fifth, `exited()`, was added in a review fix (below).
+16. The dock is not one of MainWindow's managed docks (Layout presets never move it); View > 3D View always opens, never toggles.
+17. F11 and Esc are panel shortcuts in FlightCore and `key` messages from the viewer.
+18. Embedding is checked 1 s after `ready` and after each pop in or out with `GetAncestor(hwnd, GA_ROOT)`; a failure sends `standalone`.
+19. The embedding risk is proven in Task 9 (`tests/check_view3d_embed.py`), not Task 1; the standalone fallback from Task 4 kept a failure from blocking E1.
+20. A C++ header and its `.cpp` share one walkthrough record, and small related units share one.
+
+**Rulings made in the reviews** (from the ledger):
+- T1: add a basemap layer-status assert, because the plan's imagery check could not detect missing tiles.
+- T2: fix the `socket_` data race (reader keeps a local handle, `close` under the send mutex).
+- T3: model offsets use rotZ(heading) x rotX(roll) x rotY(pitch) to match SimGear's `makeOffsetsMatrix`, not the plan's order; sector mesh winding flipped outward to match the cone.
+- T4: replace the plan's DTED cap (`setMaxDataLevel(9)`, used to dodge an NVIDIA driver crash) with `OSGEARTH_REX_NO_POOL=1` plus a close-to-ground self-test step, which keeps full 90 m DTED detail; fix the plan's quit/close race so a normal shutdown exits 0.
+- T5: domes cull front faces (a far shell only, so a dome stays visible with the camera inside it); dome fill alpha scales with the dome count, `min(0.05, 0.35/N)`, outlines stay at 0.6; beams get the same treatment, `min(0.28, 0.35/N)`, after a confirm run proved the colour wash came from the beams.
+- T8: `link.send` uses `allow_nan=False`, logs once per type and returns False, and `build_state` drops each non-finite entry on its own, so one bad value never freezes the frame; a flaky 2 ms assert (2.626 ms once under load) is treated as a defect and replaced by best-of-5 timing.
+- T9: production `VIEWER_EXE` stays `<repo>/viewer3d/bin/fc3d.exe`; only the embed check honours `FC3D_EXE`. After a 3D edit an open Properties window is updated in place (`EmitterForm.set_position`), keeping unapplied edits to other fields. The four settings are read once and cached (invalidated on View > 3D View and on settings changes), and the scene is not built while hidden.
+- T10: `build_viewer` takes an optional `bin_dir` (passed to `build.sh` as `FC3D_BIN_DIR`); the worktree's Step 6 ran only `build_viewer` and `selftest_viewer`, with the full installer build left for the main checkout after the merge.
+- T11: the beam and dome cost attribution was corrected (domes about 4.3 ms of frame time, beams about 1.2 ms; the visible wash came from the beams) and the task-5 report's inverted sentence is noted.
+
+**Review fixes worth knowing:** reopening View > 3D View within the 3 s quit grace used to leave a dead, blank frame (fixed by `ViewerLink.exited` and a restart-when-finished flag); a 3D edit used to be silently reverted by the next Apply in an open Properties window; F11 while the viewer was standalone full-screened FlightCore's placeholder frame (now ignored); a scene tick used to open a database connection about 12 ms every 0.5 s even when minimised (scene build 5.9 ms down to 0.02 ms with the settings cache); stop before ready now kills the viewer at once and emits nothing; a 4 MiB line cap and a refused-token hint on the time-out message.
+
+**What each check proves** (all run from the repository root, plain `python`):
+- `tests/check_view3d_link.py` (`VIEW3D_LINK_OK`, 12 checks): start, send, quit, time-out, wrong token, crash, user close, a viewer that ignores quit, bad lines, `stop_blocking`, impostor sockets, a missing program, stop before ready, `exited()`; against `tests/fake_fc3d.py`.
+- `tests/check_view3d_feed.py` (`VIEW3D_FEED_OK`): model resolving, beam volumes, the `scene` and `state` messages field by field, access entries, edit validation and the 2 ms state budget (about 1.2 ms measured).
+- `tests/check_view3d_panel.py` (`VIEW3D_PANEL_OK`, 13 checks): saved settings, the `MapView` getters, the toolbar, the controller against the fake viewer (start, feed, pop out, full screen, minimise, close and reopen, standalone, crash and Restart, missing viewer, reopen during the quit grace, bad saved settings) and the `MainWindow` wiring on a temporary database.
+- `tests/check_view3d_embed.py` (`VIEW3D_EMBED_OK`): the real `fc3d.exe` embedded in a real frame; its window sits inside the main window, inside the popped-out window with the same process after Pop out, and back after Dock. It reads window handles only; no mouse or keyboard input.
+- `tests/check_installer_selfcheck.py` (`INSTALLER_SELFCHECK_OK`): the new "3D viewer" check fails for a missing or non-program file; its real-viewer branch was skipped by the test in this worktree and run by hand (`SELFTEST_OK frame_ms=13.03`).
+- The viewer's Catch2 tests (`fc3d_tests`, run by `ctest` in every `build.sh`: messages, smoothing, geometry, link, DTED index; 310 assertions in 24 cases at Task 3, more cases added later, not recounted) and `fc3d --selftest` (renders a fixed scene off screen: terrain, imagery, models, beams, domes, rings, trails, routes, picking, edit gestures, the close-to-ground case; lists in `view3d_selftest.md`).
+- **Measured:** 64-emitter median frame time 15.5 ms before the dome and beam fix, about 12.9 to 13.2 ms after (1920 x 1080, every layer on, vsync off; goal 16.7 ms). The 10 Hz state build is about 1.2 ms against the 2 ms budget. Scene build 5.9 ms down to 0.02 ms after the settings cache. The clean-`PATH` stage self-test passed (`STAGE_VIEWER_OK`).
+
+**Not proven yet:**
+- The user's live checklist (spec section 10): fly FlightGear with emitters and compare beams and access lines with the 2D map; drag and turn a facility; dock and undock, F11, minimise, close and reopen; confirm no `fc3d.exe` is left running after FlightCore quits. Real mouse and keyboard input into the embedded window has never been exercised by a check.
+- The full `python installer\build.py --only flightcore` from the main checkout (it runs after the merge), and an install of the built setup on a second PC.
+- No firewall-blocked offline test was run. The viewer uses only a loopback connection and local files, by reading the code.
+- End-to-end latency from a telemetry sample to a drawn frame is estimated at about 170 ms (arithmetic over per-hop figures, 100 ms of it by design), not measured.
+- Documentation: `certification/code_walkthrough/` has 16 new E1 records (the overview, ten C++ records, five FlightCore records) and INDEX rows; `progress/HOW_TO_USE.md` has a "3D View" section; `INSTALL.md` has the self-check line, a troubleshooting entry and the DevKit requirement for rebuilding. No requirement IDs trace to the 3D View (PSAC scope gap, as noted in the INDEX).
+
+**Environment notes:**
+- Two hung `fc3d.exe` processes (PIDs 35816 and 37520, from Task 1) lock this worktree's `viewer3d/bin` until a reboot, so development builds went to `C:\fc3d-bin2`. `C:\fc3d-bin` is a stale, partly undeletable folder (9 entries left) for you to remove.
+- A normal `fc3d.exe` exit hangs on this PC for an undiagnosed reason, so the viewer ends through `TerminateProcess`; FlightCore kills a viewer that ignores `quit` by PID after 3 s.
+- An NVIDIA rex-pool crash (osgEarth's geometry pool, at close range over DTED) is avoided with `OSGEARTH_REX_NO_POOL=1`; another GPU may behave differently, and the self-test's close-to-ground step is the check.
+- The viewer build plus the DLL-bundling step took about 10 minutes on this PC; the stage step does it on every FlightCore stage run.
+- `graphify update` was not run for this documentation-only task (it is known to be unreliable on this tree).
+
+---
+
 ## 2026-12-16 (session 117) - Offline installers (sub-project E0 of E)
 
 Branch `feature/offline-installers-e0` (spec `docs/superpowers/specs/2026-12-15-offline-installers-e0-design.md`), built task by task with a review after each. **The first install on a second, offline PC (the INSTALL.md checklist) has not been done.** Everything below was proven on the build PC only.

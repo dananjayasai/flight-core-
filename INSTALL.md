@@ -16,7 +16,7 @@ Installing takes time: FlightCore 20 to 50 minutes (it copies about 330,000 file
 ## Installing FlightCore
 1. Run FlightCore-Setup.exe from its folder.
 2. Choose the folder (default C:\Users\<you>\FlightCore) and the type: "FlightCore with FlightGear" or "FlightCore only".
-3. When it finishes, open Start > FlightCore > "Check FlightCore installation". Every line should say OK and the last line SELFCHECK_OK.
+3. When it finishes, open Start > FlightCore > "Check FlightCore installation". Every line should say OK and the last line SELFCHECK_OK. The check also runs the 3D viewer's own self-test; the line `OK  3D viewer  SELFTEST_OK frame_ms=...` means the 3D View works on this PC. It takes up to 3 minutes (a few seconds on most PCs).
 4. Start FlightCore from Start > FlightCore > FlightCore. With the FlightGear component installed, the FlightGear launcher's paths are already filled in, and offline scenery is on.
 
 Your other Python work can use FlightCore's Python: `<FlightCore>\python\python.exe` has OpenCV (`import cv2`) and VLC (`import vlc`).
@@ -54,6 +54,7 @@ The first MSYS2 start creates the package keyring from the bundled msys2-keyring
 - **`import vlc` fails in your own script:** sign out and back in once after installing (Windows passes the new PYTHON_VLC_LIB_PATH / PYTHON_VLC_MODULE_PATH variables only to programs started afterwards), or run the script with FlightCore's Python.
 - **FlightGear paths are empty in FlightCore:** the FlightGear component was not installed; install it (run the setup again, choose it) or set the paths in the launcher to an existing FlightGear.
 - **pacman in the C++ DevKit says the keyring is missing:** run `pacman-key --init && pacman-key --populate msys2` in the UCRT64 shell. Installing new packages needs their .pkg.tar.zst files (no internet): copy them in and use `pacman -U <files>`.
+- **3D viewer FAIL in the check:** the line shows the viewer's exit code and its last message. Common causes are a graphics driver without OpenGL 3.3 (update the driver) and a missing `viewer3d\bin` folder (run the FlightCore setup again). The 3D View's own log is `fc3d.log` in the FlightCore folder, next to `flightgear_logs.sqlite3`.
 - **Microsoft Build Tools setup fails:** it needs admin rights and about 10 GB (estimate) free on C:.
 
 ## Uninstalling
@@ -63,7 +64,7 @@ Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (fligh
 1. Copy installer\local_paths.example.json to installer\local_paths.json and set the four folders (DTED, installed FlightGear, FlightGear data, TerraSync). Two more keys are optional and only matter for the Build Tools setup:
    - `vs_layout_dir`: where Microsoft's offline layout is downloaded. Microsoft's bootstrapper rejects layout paths of 80 or more characters, so use a short folder (here `D:/fc-vs-layout`).
    - `vcpkg_dir`: where vcpkg is checked out and built. vcpkg's OpenCV build fails under paths with spaces, so use a short folder without spaces (here `D:/fc-vcpkg`).
-2. From the repo root, in PowerShell: `.\installer\build_installers.ps1` (add `-WithMsvc` for the Build Tools setup; `-Only flightcore` or `-Only cppdevkit` for one setup; `-Stage gather|stage|compile` for one stage), or `python installer\build.py --with-msvc`. A full build takes hours: the FlightCore compile alone is about an hour.
+2. From the repo root, in PowerShell: `.\installer\build_installers.ps1` (add `-WithMsvc` for the Build Tools setup; `-Only flightcore` or `-Only cppdevkit` for one setup; `-Stage gather|stage|compile` for one stage), or `python installer\build.py --with-msvc`. A full build takes hours: the FlightCore compile alone is about an hour. The FlightCore stage step now also builds the 3D viewer (`viewer3d\build.sh`), so the C++ DevKit must be installed on the build PC (`devkit_dir` in `local_paths.json`, default `C:/msys64`). The viewer build and bundle step took about 10 minutes on this PC, most of it the DLL-bundling loop, and it runs on every FlightCore stage.
 3. The gather stage is the only step that uses the internet; it fetches only what is missing and records every file's SHA-256 in installer\sources.json. The stage step refuses any file whose hash changed.
 4. The setups appear in installer\dist\.
 

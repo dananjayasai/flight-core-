@@ -2363,6 +2363,151 @@ once it actually runs (e.g. "Wind applied: 15 kt from 270 deg").
   actually changed. **Clear All Clouds** resets every layer to clear in
   one click.
 
+## 3D View
+
+A 3D globe of your scenario that works with no internet: the terrain, the
+2D map's imagery, the SUT, every emitter, and their coverage. It only shows
+what FlightCore already works out for the 2D map, so nothing here changes a
+detection result.
+
+### Opening it
+
+View > 3D View. It always opens (it never toggles). "Starting 3D View..." shows
+until the viewer program (`viewer3d\bin\fc3d.exe`) answers, usually in 2 to 3
+seconds. It reads the Karnataka DTED folder for terrain and the 2D map's own
+tile folders for imagery, so the picture matches the map you have set (the
+place-names overlay appears only when the map is on the satellite layer).
+
+### What you see
+
+- Terrain from the DTED files, with the 2D map's active imagery draped on it.
+- The SUT and every emitter, each with its 3D model, its heading, pitch and
+  roll, and its name above it. An object whose model file can't be found is
+  drawn as a coloured ball.
+- Moving objects (the SUT and airborne emitters) are drawn about 0.1 s behind
+  live and smoothed between updates, so they glide instead of jumping.
+- The first view is a wide look at Karnataka from 600 km up. Press
+  **Follow SUT** once FlightGear is connected.
+
+### The toolbar
+
+Left to right:
+
+- **Beams** - each radar's and sensor's coverage as a translucent cone or
+  sector (red for radars, green for sensors). A sector antenna is a sector
+  from the horizon to straight up; a pattern antenna is a cone where the beam
+  points now, and a scanning radar also shows a faint sector for its whole
+  scan. With many emitters each beam is faint on its own and shows mainly
+  where several overlap.
+- **Access** - a line from each platform sensor to the SUT: green when it
+  detects, red when not, with the Pd. Only platform sensors to the SUT; the SUT's
+  own sensors are on the 2D map.
+- **Rings: Off / Ring / Dome** - nothing, a ring on the ground (or a level loop
+  for an aircraft) at each emitter's range, or a translucent dome of that range.
+- **Trails** - the last 5 minutes of the SUT's and each aircraft's path.
+- **Routes** - the planned routes the 2D map previews (the SUT's, and each
+  airborne emitter's pattern).
+- **Labels** - each object's name.
+- **Edit** - lets you move and turn ground and sea emitters (see below).
+- **Follow SUT** - puts the camera behind the SUT and keeps it there.
+- **Look at selected** - turns the camera to the object selected on the map or
+  in the Object Browser. With nothing selected the toolbar tells you to select one.
+- **Pop out / Dock** - moves the 3D View to its own window, or back.
+- **Full screen** - the same as F11.
+
+Your toggles and the camera are saved when you close the 3D View and come back
+when you open it again.
+
+### Moving the camera
+
+FlightCore sets no mouse controls of its own; the viewer uses osgEarth's
+standard earth camera, whose defaults are:
+
+- left-drag pans;
+- right-drag or the mouse wheel zooms;
+- middle-drag rotates and tilts;
+- double-click zooms in on that point.
+
+(These are osgEarth's documented defaults; they were not each tried with a
+real mouse while writing this.) When Edit is on and you press on an editable
+object, that drag edits the object and does not move the camera.
+
+### Editing in 3D
+
+Turn on **Edit**. Each facility, marine craft and ship then shows a flat ring
+around it.
+
+- **Move:** drag the object itself. A translucent arrow shows where it will go
+  and its centre follows the pointer over the terrain. Release to place it.
+- **Turn:** drag the ring. The arrow and a degree label show the heading it
+  will face (pointing from the object to the pointer). Release to apply.
+- **Cancel:** press Esc during the drag, or release the mouse over the sky.
+  Nothing changes.
+- The change is saved exactly like pressing Apply in that object's Properties
+  window, and the 2D map, the Object Browser and detection follow at once. If
+  that object's Properties window is open, its latitude, longitude and heading
+  are updated to match, so pressing Apply there later does not undo your
+  move; other fields you had edited but not applied are kept.
+- **Aircraft and the SUT can't be edited** here: they follow their routes and
+  FlightGear.
+- A click without dragging **selects** the object on the map and in the Object
+  Browser (the same as clicking it on the map). This works with Edit off too;
+  the SUT can't be selected this way.
+- If FlightCore refuses a change, the toolbar's right end shows "Not applied:"
+  and the reason, and the object goes back where it was.
+
+### Window controls
+
+- It opens **docked** on the right of the main window by default.
+- **Pop out** makes a normal window (minimise, maximise, resize, close, its own
+  taskbar button). **Dock** puts it back. The viewer keeps running while you
+  switch.
+- **F11** toggles full screen. From the docked view F11 pops it out first and
+  then goes full screen. **Esc** leaves full screen but the view stays popped
+  out; press **Dock** to put it back.
+- **Minimising** the main window (docked) or the 3D View window (popped out)
+  pauses rendering.
+- **Closing** the dock or the window closes the 3D View and stops the viewer.
+- View > 3D View opens it again as you left it: docked or window, size, full
+  screen, toggles and camera.
+
+### When something goes wrong
+
+- **"3D View did not start: ... (see ...fc3d.log)"** with a **Restart** button:
+  the viewer never answered within 15 s, could not start, or ended at once. The
+  log named in the message (`fc3d.log`, next to `flightgear_logs.sqlite3`)
+  says why.
+- **"3D View stopped (see ...fc3d.log)"** with **Restart:** the viewer crashed
+  or lost its connection while open.
+- **"The 3D viewer (viewer3d/bin/fc3d.exe) isn't built yet"**: only in a
+  development checkout where nobody built it. Build it with `viewer3d/build.sh`
+  from the C++ DevKit, or use a FlightCore installed from its setup, which
+  includes it. Then press Restart.
+- **"3D View is open in its own window."** FlightCore could not embed the
+  viewer's window, so the viewer shows its own window instead. It works the same;
+  closing that window closes the 3D View.
+- **"Not applied: ..."** - a refused edit (see above).
+- A model file you fix while FlightCore is running is picked up only after you
+  restart FlightCore (FlightCore remembers each model's lookup for the session).
+- The setup's "Check FlightCore installation" runs the viewer's self-test and
+  prints one "3D viewer" line.
+
+### Limits
+
+- The 3D View shows what FlightCore computes; it calculates nothing new. In
+  particular there is **no terrain masking** of beams or access lines in 3D
+  yet (that is a later sub-project, E3), and no terrain editing (E2).
+- Access lines are drawn only for platform sensors to the SUT, and only while
+  FlightGear is connected.
+- Aircraft models are drawn as their static model; animated parts and
+  sub-models are ignored.
+- Measured on the build PC: with 64 emitters, 2 aircraft and every layer on at
+  1920 x 1080, a frame takes 12.9 to 14 ms (the 60 frames per second goal is
+  16.7 ms). Another graphics card may differ.
+- Not yet confirmed by hand on a real flight: docking and undocking, F11,
+  minimise, close and reopen, dragging and turning an emitter, and flying with
+  FlightGear while the 3D View is open.
+
 ## Property Tree, Data Logging, Console
 
 These are docks: Property Tree and Console are under **Tools** (and **View**),
@@ -2489,3 +2634,6 @@ on screen as a PNG.
   after relaunching FlightCore if you want one moving again.
 - No Excel export yet for markers/emitters/routes - only logged telemetry
   sessions export.
+- The 3D View has no terrain masking, no terrain editing and no edits for aircraft or
+  the SUT yet, and its hand-run checks (dock, F11, drag and turn, flying with
+  FlightGear) are still open; see the "3D View" section above.
