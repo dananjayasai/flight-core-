@@ -6,15 +6,19 @@
 //             only their matrices change per frame.
 //   access  - a line from each emitter to its target, green when
 //             detected, red when not, labelled "Pd 0.87". With the E3
-//             access_reasons layer the colour says why (reasonColour), a
-//             missed one's label adds the reason word, and a terrain block
-//             puts a red cross label on the blocking ridge point.
+//             access_reasons layer on, the colour says why (reasonColour),
+//             a missed one's label adds the reason word, and a terrain
+//             block puts a red cross label on the blocking ridge point;
+//             with it off, exactly the E1 look (none of the three).
 //   fence   - (E3) each ground emitter's terrain horizon: from the ridge
 //             that hides the most at every 0.5 deg bearing, the sheet of
-//             grazing rays out to the display range, plus the ridge outline.
+//             grazing rays out to the display range, plus the ridge outline
+//             (segments only between neighbouring bearings that both have a
+//             ridge inside the display range).
 //   cut beams (E3) - a beam whose owner has a horizon table or a body mask
 //             is shortened, vertex by vertex, where terrain or the body
-//             blocks it (built fresh each state, not cached).
+//             blocks it; cached per owner and attachment, rebuilt only when
+//             what the cut depends on changes.
 //   rings   - "ring": a circle of range_m draped on the terrain around a
 //             ground object, or a level circle at an aircraft's altitude;
 //             "dome": a translucent hemisphere of range_m.
@@ -29,6 +33,7 @@
 #include <deque>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <osg/Geode>
@@ -77,7 +82,11 @@ osg::Vec4 reasonColour(const std::string& reason);
 // must be wound outward: only the far shell is drawn, so a closed dome blends
 // one layer per pixel, seen from outside or from inside, rather than two.
 // The domes and beams use farShellOnly; the edit arrow doesn't.
-osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly = false);
+// With shared (an earlier meshGeode's finished state set, built with the same farShellOnly), the geode
+// takes that state set and skips building its own and running the ShaderGenerator; many geodes of one
+// look then cost one state change when drawn.
+osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly = false,
+                                   osg::StateSet* shared = nullptr);
 
 class Overlays {
 public:
@@ -120,6 +129,12 @@ public:
     size_t fenceCount() const { return fenceRoot_->getNodeMask() ? fenceRoot_->getNumChildren() : 0; }
     size_t ridgeMarkerCount() const { return ridgeMarkers_; }
     size_t cutBeamCount() const { return cutBeams_; }
+    // How many of those cut beams the last applyState had to build (the rest came from the cut cache).
+    size_t cutBeamsRebuilt() const { return cutRebuilt_; }
+    // The texts of the access labels shown now (self-test).
+    std::vector<std::string> shownAccessLabels() const;
+    // Where ridge marker i (of ridgeMarkerCount()) is placed; false past the end.
+    bool ridgeMarkerPosition(size_t i, osgEarth::GeoPoint& out) const;
 
 private:
     // One drawn beam: its owner, its rotation in the owner's East-North-Up
@@ -129,6 +144,18 @@ private:
         osg::Matrixd rotation;
         osg::ref_ptr<osg::MatrixTransform> transform;
     };
+    // A decoded body mask and the hash of its base64 bits (part of the cut-beam cache key).
+    struct BodyMask {
+        std::vector<uint8_t> grid;
+        size_t hash = 0;
+    };
+    // One cached cut beam: the key it was cut for, its rotation and its node (see cutBeamNode).
+    struct CutBeam {
+        std::string key;
+        osg::Matrixd rotation;
+        osg::ref_ptr<osg::Geode> geode;
+    };
+    using CutKey = std::tuple<std::string, int, bool>;  // owner id, attachment id, faint
     // A shape that moves with its owner (aircraft ring, any dome).
     struct Follower {
         std::string owner;
@@ -153,8 +180,8 @@ private:
     // A beam's colour with the stacked alpha of the current beam list.
     osg::Vec4 beamColour(const Beam& beam) const;
     // A fresh node for a beam cut at terrain and/or its owner's body (see applyState).
-    osg::ref_ptr<osg::Geode> cutBeamNode(const Beam& beam, const HorizonTable* table,
-                                         const std::vector<uint8_t>* body, osg::Matrixd& rotation);
+    osg::ref_ptr<osg::Geode> cutBeamNode(const Beam& beam, const HorizonTable* table, const BodyMask* body,
+                                         osg::Matrixd& rotation);
     // Rebuilds every fence (one anchored sheet and ridge outline per table with a display range) when
     // the tables, their files or their display ranges changed since the last build; else does nothing.
     void rebuildFences();
@@ -188,9 +215,11 @@ private:
     const std::map<std::string, MaskEntry>* maskEntries_ = nullptr;  // App's masks entries (setTables)
     std::string fenceKey_;    // what the fences were built from (id, file, range per table)
     // The decoded body masks of the current scene by (object id, attachment id).
-    std::map<std::pair<std::string, int>, std::vector<uint8_t>> bodyMasks_;
+    std::map<std::pair<std::string, int>, BodyMask> bodyMasks_;
+    std::map<CutKey, CutBeam> cutCache_;  // the cut beams of the last state, reused while unchanged
     bool cutBeamsOn_ = true, accessReasonsOn_ = true;  // the scene's cut_beams / access_reasons layers
     size_t cutBeams_ = 0;      // beams cut by the last applyState
+    size_t cutRebuilt_ = 0;    // of those, how many were built rather than taken from cutCache_
     osg::ref_ptr<osg::StateSet> cutBeamState_;  // shared by every cut beam's node (cutBeamNode)
     size_t ridgeMarkers_ = 0;  // ridge markers shown by the last updateAccess
 };

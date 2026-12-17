@@ -411,7 +411,13 @@ double firstBeamReach(App& app) {
 //   fence      - none shown with the fence layer off; with it on, one fence, whose sheet has more than 100 vertices
 //                (the fixture's 720 bearings give two per bearing whose ridge lies inside 50 km), and it
 //                visibly tints the ground from above (fence_draws);
-//   ridge      - an access line from "1" with reason "terrain" and a ridge point shows one ridge marker;
+//   fence_outline - every outline segment joins the ridge points of neighbouring bearings, although the
+//                fixture has bearings whose ridge lies beyond 50 km (so no chord crosses those gaps);
+//   ridge      - an access line from "1" with reason "terrain" and a ridge point shows one ridge marker,
+//                placed at that ridge point;
+//   access_reasons / access_e1 - with access_reasons on, the lines are reason-coloured and a missed
+//                line's label carries "· <reason>"; with it off, E1's red, no suffix and no ridge marker;
+//   cut_cache  - the same state again rebuilds no cut beam; a beam turned by a degree is rebuilt;
 //   cut_beams  - a 2 x 2 degree cone from "1" at bearing 90, el 0, 60 km long points into the fixture's
 //                ridge (5 km east, 3.13 deg high, so every ray of the cone is under it): with cut_beams on
 //                it is cut and no vertex lies more than 7 km from the apex; with it off it reaches 60 km;
@@ -429,6 +435,56 @@ void checkMaskOverlays(App& app, Report& report, const osg::Image* image) {
     std::snprintf(detail, sizeof detail, "layer off %zu, on %zu fence(s), %zu sheet vertices", fencesOff,
                   o.fenceCount(), fenceVertices);
     report.add(fencesOff == 0 && o.fenceCount() == 1 && fenceVertices > 100, "fence", detail);
+
+    // The fence outline: the segments its primitive draws (pairs for GL_LINES, consecutive vertices for a
+    // strip or loop, plus the closing one for a loop), each end's bearing from the antenna taken in the
+    // antenna's local East-North-Up frame. Neighbouring bearings are 0.5 deg apart; a chord across a
+    // skipped bearing spans at least 1 deg. The fixture's ridge runs north-south 5 km east, so near
+    // north and south it lies beyond 50 km and those bearings are skipped: the gap the check needs.
+    {
+        const HorizonTable& t = app.tables().at("1");
+        int skipped = 0;
+        for (int i = 0; i < t.nAz; ++i) skipped += fencePoint(t, i).range_m >= 50000.0;
+        osg::Geometry* outline = nullptr;
+        osg::Matrixd worldToLocal;
+        for (unsigned i = 0; i < app.mapNode()->getNumChildren() && !outline; ++i) {
+            osg::Group* group = app.mapNode()->getChild(i)->asGroup();
+            if (!group || group->getName() != "fc3d-fence" || group->getNumChildren() == 0) continue;
+            auto* transform = dynamic_cast<osg::MatrixTransform*>(group->getChild(0));
+            if (!transform || transform->getNumChildren() < 2 || !transform->getChild(1)->asGeode()) continue;
+            outline = transform->getChild(1)->asGeode()->getDrawable(0)->asGeometry();
+            osgEarth::GeoPoint antenna;
+            antenna.fromWorld(app.mapNode()->getMapSRS(), transform->getMatrix().getTrans());
+            osg::Matrixd localToWorld;
+            antenna.createLocalToWorld(localToWorld);
+            worldToLocal = osg::Matrixd::translate(transform->getMatrix().getTrans()) * osg::Matrixd::inverse(localToWorld);
+        }
+        size_t segments = 0;
+        double widest = 0.0;
+        if (outline) {
+            auto* v = static_cast<const osg::Vec3Array*>(outline->getVertexArray());
+            auto* draw = static_cast<const osg::DrawArrays*>(outline->getPrimitiveSet(0));
+            const GLenum mode = draw->getMode();
+            const unsigned first = draw->getFirst(), count = draw->getCount();
+            auto bearingOf = [&](unsigned k) {
+                osg::Vec3d local = osg::Vec3d((*v)[k]) * worldToLocal;
+                return bearingEnu(local.x(), local.y());
+            };
+            auto segment = [&](unsigned a, unsigned b) {
+                widest = std::max(widest, std::abs(shortestDelta(bearingOf(a), bearingOf(b))));
+                ++segments;
+            };
+            if (mode == GL_LINES) {
+                for (unsigned k = first; k + 1 < first + count; k += 2) segment(k, k + 1);
+            } else {
+                for (unsigned k = first; k + 1 < first + count; ++k) segment(k, k + 1);
+                if (mode == GL_LINE_LOOP && count > 2) segment(first + count - 1, first);
+            }
+        }
+        std::snprintf(detail, sizeof detail, "%d bearings skipped, %zu segments, widest %.2f deg (limit 0.6)", skipped,
+                      segments, widest);
+        report.add(skipped > 0 && segments > 0 && widest <= 0.6, "fence_outline", detail);
+    }
 
     // The fence must also show from above (a sheet wound the wrong way would be culled): in this
     // top-down view, the 21 x 21 pixel box around the sheet's point 24 km east of the antenna (about
@@ -474,17 +530,87 @@ void checkMaskOverlays(App& app, Report& report, const osg::Image* image) {
         report.add(onScreen && shown - hidden >= 8.0, "fence_draws", detail);
     }
 
-    const std::string state =
-        R"({"type":"state","t":100,"moving":[],"beams":[{"owner_id":"1","attachment_id":11,"shape":"cone",)"
-        R"("faint":false,"az_deg":90,"half_az_deg":2,"el_deg":0,"half_el_deg":2,"range_m":60000,)"
-        R"("colour":[0.9,0.3,0.3]}],"access":[{"emitter_id":"1","attachment_id":11,"target_id":"sut",)"
-        R"("detected":false,"pd":0.1,"reason":"terrain","ridge":{"lat":13.40,"lon":77.70,"alt_m":1200}}]})";
+    // One cut beam and two missed access lines from "1" to the SUT: terrain (with its ridge point) and body.
+    auto stateJson = [](double az) {
+        char line[900];
+        std::snprintf(line, sizeof line,
+                      R"({"type":"state","t":100,"moving":[],"beams":[{"owner_id":"1","attachment_id":11,)"
+                      R"("shape":"cone","faint":false,"az_deg":%.1f,"half_az_deg":2,"el_deg":0,"half_el_deg":2,)"
+                      R"("range_m":60000,"colour":[0.9,0.3,0.3]}],"access":[{"emitter_id":"1","attachment_id":11,)"
+                      R"("target_id":"sut","detected":false,"pd":0.1,"reason":"terrain",)"
+                      R"("ridge":{"lat":13.40,"lon":77.70,"alt_m":1200}},{"emitter_id":"1","attachment_id":12,)"
+                      R"("target_id":"sut","detected":false,"pd":0.2,"reason":"body"}]})",
+                      az);
+        return std::string(line);
+    };
+    const std::string state = stateJson(90.0);
     applyJson(app, state, report, "ridge");
     app.updateScene(nowSeconds());
     app.viewer().frame();
-    report.add(o.ridgeMarkerCount() == 1, "ridge", std::to_string(o.ridgeMarkerCount()) + " ridge marker(s)");
-    size_t cutOn = o.cutBeamCount();
+    size_t cutOn = o.cutBeamCount(), builtFirst = o.cutBeamsRebuilt();
     double reachOn = firstBeamReach(app);
+
+    // The ridge marker must stand at the ridge point (swapped lat/lon would put it thousands of km away).
+    {
+        osgEarth::GeoPoint placed;
+        osg::Vec3d placedWorld, expectedWorld;
+        bool have = o.ridgeMarkerPosition(0, placed) && placed.toWorld(placedWorld);
+        osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), 77.70, 13.40, 1200.0,
+                           osgEarth::ALTMODE_ABSOLUTE)
+            .toWorld(expectedWorld);
+        double off = have ? (placedWorld - expectedWorld).length() : -1.0;
+        std::snprintf(detail, sizeof detail, "%zu ridge marker(s), %.2f m from the ridge point", o.ridgeMarkerCount(),
+                      off);
+        report.add(o.ridgeMarkerCount() == 1 && have && off < 1.0, "ridge", detail);
+    }
+
+    // The access lines' colours (one per line, from the per-vertex array) and the shown label texts.
+    auto lineColours = [&]() {
+        std::vector<osg::Vec4> colours;
+        osg::Geometry* lines = firstGeometry(app, "fc3d-access");
+        auto* array = lines ? dynamic_cast<osg::Vec4Array*>(lines->getColorArray()) : nullptr;
+        for (size_t k = 0; array && k + 1 < array->size(); k += 2) colours.push_back((*array)[k]);
+        return colours;
+    };
+    auto sameColour = [](const osg::Vec4& a, const osg::Vec4& b) { return (a - b).length() < 0.01f; };
+    auto labelsText = [&]() {
+        std::string all;
+        for (const std::string& text : o.shownAccessLabels()) all += (all.empty() ? "" : " | ") + text;
+        return all;
+    };
+    const osg::Vec4 e1Red(0.95f, 0.25f, 0.2f, 1.0f);
+    {
+        std::vector<osg::Vec4> colours = lineColours();
+        std::vector<std::string> labels = o.shownAccessLabels();
+        bool ok = colours.size() == 2 && sameColour(colours[0], reasonColour("terrain")) &&
+                  sameColour(colours[1], reasonColour("body")) && labels.size() == 2 &&
+                  labels[0] == "Pd 0.10 \u00b7 terrain" && labels[1] == "Pd 0.20 \u00b7 body";
+        report.add(ok, "access_reasons", "labels: " + labelsText());
+    }
+    applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("access_reasons":false)"), report, "access_e1");
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    {
+        std::vector<osg::Vec4> colours = lineColours();
+        std::vector<std::string> labels = o.shownAccessLabels();
+        bool ok = colours.size() == 2 && sameColour(colours[0], e1Red) && sameColour(colours[1], e1Red) &&
+                  o.ridgeMarkerCount() == 0 && labels.size() == 2 && labels[0] == "Pd 0.10" && labels[1] == "Pd 0.20";
+        std::snprintf(detail, sizeof detail, "%zu ridge marker(s), lines E1 red: %s, labels: ", o.ridgeMarkerCount(),
+                      colours.size() == 2 && sameColour(colours[0], e1Red) && sameColour(colours[1], e1Red) ? "yes" : "no");
+        report.add(ok, "access_e1", detail + labelsText());
+    }
+
+    // The cut cache: the same state again reuses the cut node; a beam turned by one degree is rebuilt.
+    applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("fence":true)"), report, "cut_cache");
+    applyJson(app, state, report, "cut_cache");
+    size_t builtSame = o.cutBeamsRebuilt();
+    double reachSame = firstBeamReach(app);
+    applyJson(app, stateJson(91.0), report, "cut_cache");
+    size_t builtTurned = o.cutBeamsRebuilt();
+    std::snprintf(detail, sizeof detail, "first state built %zu, same state %zu (reach %.0f m), turned 1 deg %zu",
+                  builtFirst, builtSame, reachSame, builtTurned);
+    report.add(builtFirst == 1 && builtSame == 0 && reachSame >= 0.0 && reachSame <= 7000.0 && builtTurned == 1,
+               "cut_cache", detail);
     applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("cut_beams":false)"), report, "cut_beams");
     applyJson(app, state, report, "cut_beams");
     size_t cutOff = o.cutBeamCount();
