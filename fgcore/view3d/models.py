@@ -25,6 +25,9 @@ _OFFSET_TAGS = (("x_m", "x-m"), ("y_m", "y-m"), ("z_m", "z-m"), ("heading_deg", 
 
 
 def _zero_offsets() -> dict:
+    """A fresh offsets dict with every _OFFSET_TAGS key (x/y/z in metres,
+    heading/pitch/roll in degrees) set to 0.0, the model placement used when
+    a wrapper XML has no offsets."""
     return {key: 0.0 for key, _tag in _OFFSET_TAGS}
 
 

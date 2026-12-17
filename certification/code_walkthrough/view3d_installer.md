@@ -1,7 +1,7 @@
 # Code Walkthrough: building, shipping and self-checking the 3D viewer in the installer (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** the E1 parts only, from `git diff e27f4e49..HEAD`: `installer/build.py` lines 66-70, 343-376, 404-405, 424-426 and 444 (46 lines added, 2 changed; the file is 623 lines in all); `installer/selfcheck.py` lines 10-15, 18-19, 37-39, 106-129 and 171 (37 lines added, 4 changed; the file is 195 lines in all). Also changed, not Python: `installer/flightcore.iss` (one uninstall line for `fc3d.log`) and `installer/local_paths.example.json` (the `devkit_dir` key).
+**Lines of code (at time of writing):** the E1 parts only, from `git diff e27f4e49..HEAD`: `installer/build.py` lines 66-70, 343-376, 404-405, 424-426 and 444 (46 lines added, 2 changed; the file is 623 lines in all); `installer/selfcheck.py` lines 10-15, 18-19, 37-39, 106-130 and 172 (38 lines added, 4 changed; the file is 196 lines in all). Also changed, not Python: `installer/flightcore.iss` (one uninstall line for `fc3d.log`) and `installer/local_paths.example.json` (the `devkit_dir` key).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -36,13 +36,13 @@ The rest of the installer (gather, stage, compile, the DevKit and MSVC setups) i
 
 **`VIEWER_SELFTEST_TIMEOUT_S = 180` (line 39).** How long the viewer's self-test may take: it loads DTED, renders about 2,000 frames and writes a PNG, a few seconds on this PC; the 3 minutes leave room for a slow disk or GPU.
 
-**`check_viewer3d(app_dir)` (line 106).** Returns one `("3D viewer", ok, detail)` result.
+**`check_viewer3d(app_dir)` (line 106).** (The `subprocess.run` now passes `encoding="utf-8", errors="replace"`: final review fix 161.) Returns one `("3D viewer", ok, detail)` result.
 1. `<app_dir>/viewer3d/bin/fc3d.exe` missing: FAIL with "<path> is missing".
 2. It runs `fc3d.exe --selftest <tmp>/selftest.png --data-root <app_dir> --log <tmp>/selftest.log` with output captured and the 180 s time-out, inside a temporary folder that is deleted afterwards (`ignore_cleanup_errors=True`, because Windows may still hold the log briefly). It does not pass `--dted-dir`, so the viewer reads `<app_dir>/terrain_data/dted`, where the setup puts the terrain.
 3. `OSError` (the file is not a program) or `TimeoutExpired`: FAIL with the exception's type and text.
 4. It takes the last non-empty line of the viewer's standard output as the detail (or "(no output)"). A non-zero exit code is FAIL with "exit N: <last line>"; an exit code 0 is OK with that last line, which is normally `SELFTEST_OK frame_ms=<number>`.
 
-**`run_all`, the E1 line (171).** `check_viewer3d(app_dir)` runs after the DTED check and before the FlightGear and writability checks, so the printed order is imports, VLC, tile folders, DTED, 3D viewer, FlightGear, writable.
+**`run_all`, the E1 line (172).** `check_viewer3d(app_dir)` runs after the DTED check and before the FlightGear and writability checks, so the printed order is imports, VLC, tile folders, DTED, 3D viewer, FlightGear, writable.
 
 The module docstring (lines 10-15) now says the check writes only temporary files, including the viewer's picture and log in a temporary folder that is deleted afterwards.
 
@@ -50,7 +50,6 @@ The module docstring (lines 10-15) now says the check writes only temporary file
 
 All of these are Task 10 review minors, deferred after checking each against the code.
 - `check_viewer3d` passes on exit code 0 without requiring the text `SELFTEST_OK`; a program that exits 0 and prints nothing would pass (the detail would read "(no output)").
-- `subprocess.run(..., text=True)` has no `errors="replace"`: output that is not valid in the console code page could raise `UnicodeDecodeError`, which is not caught.
 - In `build_viewer`, `export FC3D_BIN_DIR="$(cygpath -u …)"` hides a `cygpath` failure (an `export` of a failed command substitution returns 0), and `bin_dir` is not made absolute or checked: `build.sh` runs `rm -rf "$bin_dir"`, so a broad folder given as `bin_dir` would be emptied. Nobody passes one today (the stage step uses the default; the one other use was `C:\fc3d-bin2`).
 - Every stage run rebuilds and re-bundles the viewer even when nothing changed. On this PC the build plus bundle step took about 10 minutes, nearly all in `bundle.sh`'s DLL loop, which re-scans every file on each pass (Task 10 minor; the script is in [view3d_build.md](view3d_build.md)).
 - The setup ships the viewer's sources too: `export_tracked_files` uses `git archive` of everything tracked, which includes `viewer3d/src`.

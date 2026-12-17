@@ -56,10 +56,12 @@ constexpr double kTrailStepM = 20.0;      // trail points at least this far apar
 constexpr double kTrailStepS = 1.0;       // ...or this long apart
 
 // A Mesh as a translucent node of one colour (alpha in colour.a()):
-// blend on, depth writes off, both faces, unlit, transparent bin. With
-// farShellOnly the FRONT faces are culled instead (the mesh must be wound
-// outward): only the far shell is drawn, so a closed dome blends one layer
-// per pixel, seen from outside or from inside, rather than two.
+// blend on, depth writes off, unlit, transparent bin. By default no faces
+// are culled, so both sides of every triangle draw and winding doesn't
+// matter. With farShellOnly the FRONT faces are culled instead, so the mesh
+// must be wound outward: only the far shell is drawn, so a closed dome blends
+// one layer per pixel, seen from outside or from inside, rather than two.
+// The domes and beams use farShellOnly; the edit arrow doesn't.
 osg::ref_ptr<osg::Geode> meshGeode(const Mesh& mesh, const osg::Vec4& colour, bool farShellOnly = false);
 
 class Overlays {

@@ -1,7 +1,7 @@
 # Code Walkthrough: the viewer's build files (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 66 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`), counted with `wc -l`.
+**Lines of code (at time of writing):** 67 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -44,6 +44,8 @@ Takes the target folder as `$1`. It finds the OSG plugin folder name (`osgPlugin
 **Step 2, DLL closure.** A `while true` loop counts the DLLs in `$bin`, then for `fc3d.exe`, every DLL in `$bin` and every DLL in the plugin folder runs `ldd`, keeps the dependency paths under `/ucrt64/bin/` (Windows' own DLLs are on every PC), and copies any not yet present. It repeats until a pass adds nothing, because a newly copied DLL can need others.
 
 **Step 3, data.** Deletes and re-copies `/ucrt64/share/gdal` and `/ucrt64/share/proj` into `$bin/share`. `App::configureOffline` sets `GDAL_DATA` and `PROJ_DATA` to those folders (see [view3d_main_app.md](view3d_main_app.md)). The last line prints the DLL and plugin counts (the Task 10 run printed "bundled 195 DLLs and 51 plugins").
+
+(Final review fix M5: the comment above `add_executable(fc3d ...)` now describes the program instead of "later tasks add ...".)
 
 ## 3. Known limitations
 

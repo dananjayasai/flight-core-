@@ -1,7 +1,7 @@
 # Code Walkthrough: viewer entry point and App (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 79 (`viewer3d/src/main.cpp`) + 127 (`app.h`) + 294 (`app.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 79 (`viewer3d/src/main.cpp`) + 127 (`app.h`) + 316 (`app.cpp`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -22,7 +22,7 @@ Exit codes as the code sets them: 0 quit received or the user closed the standal
 
 **`nowSeconds()`.** Seconds on `std::chrono::steady_clock`, as a double. The viewer's own time base: the smoothers, trails and frame timing all use it. It never uses FlightCore's clock, because the two processes have different clocks.
 
-**`exitProcess(code)`** (`[[noreturn]]`). Flushes the spdlog default logger and `stdout`, then calls `TerminateProcess(GetCurrentProcess(), code)`, with `std::abort()` after it that is not reached. A normal return from `main` (and `std::exit`) hung `fc3d.exe` on this PC. The suspected area is teardown of the OpenGL context and osgEarth's worker threads, but the root cause was never found. The workaround ends the process directly; every way out of `main` after the log is open goes through it. Because nothing is torn down, destructors do not run on exit.
+**`exitProcess(code)`** (`[[noreturn]]`). First deletes this viewer's scratch folder `<temp>/fc3d-<process id>` (the DTED mosaic; `g_tempDir`, set by `App::init`; best effort with an `error_code`, final review fix M4), then flushes the spdlog default logger and `stdout` and calls `TerminateProcess(GetCurrentProcess(), code)`, with `std::abort()` after it that is not reached. A normal return from `main` (and `std::exit`) hung `fc3d.exe` on this PC. The suspected area is teardown of the OpenGL context and osgEarth's worker threads, but the root cause was never found. The workaround ends the process directly; every way out of `main` after the log is open goes through it. Because nothing is torn down, destructors do not run on exit.
 
 ### 2.3 `App` set-up
 
@@ -52,7 +52,7 @@ Exit codes as the code sets them: 0 quit received or the user closed the standal
 
 **`KeyForwarder`** (file-local class, an `osgGA::GUIEventHandler`). `handle` ignores everything but `KEYDOWN` that no earlier handler marked handled. F11 sends `makeKey("F11")`, Esc sends `makeKey("Esc")`; both return true. FlightCore does the full-screen toggle (the viewer has no full screen of its own except in standalone mode).
 
-**`App::showStandalone()`.** Gives the window back a frame: `SetParent(hwnd, nullptr)`, `SetWindowLongPtrW(GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS)`, `SetWindowPos(... SWP_FRAMECHANGED)`, `ShowWindow(SW_SHOWNORMAL)`, `SetForegroundWindow`. Used when embedding failed (the `standalone` message).
+**`App::showStandalone()`.** Gives the window back a frame: `SetParent(hwnd, nullptr)`, `SetWindowLongPtrW(GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS)`, `SetWindowPos(... SWP_FRAMECHANGED)`, `ShowWindow(SW_SHOWNORMAL)`, `SetForegroundWindow`. Used when embedding failed (the `standalone` message). First it puts an `osgViewer::WindowSizeHandler` at the front of the viewer's handler list, with its toggle-full-screen key set to F11 and its other keys disabled (window resolution up and down set to key 0, `setChangeWindowedResolution(false)`), so F11 toggles full screen in the viewer's own window; it is first so it sees F11 before `KeyForwarder` marks it handled (final review fix M1). Esc does not leave full screen there. Not checked by hand: no input was simulated.
 
 ### 2.4 `App` frame loop
 
@@ -85,6 +85,8 @@ Exit codes as the code sets them: 0 quit received or the user closed the standal
 When the user closes the standalone window, OSG's window handling sets the viewer done and the loop ends with code 0; FlightCore reads exit code 0 as "the user closed the viewer" (`ViewerLink.stopped(True)`).
 
 **`loadModelCheck(path)`.** `osgDB::readRefNodeFile`; logs and returns 1 if null, otherwise logs "model loaded" and returns 0. Used by `--load-model`.
+
+(Final review fix M5: the `loadModelCheck` comment in `app.h` no longer claims a node count is logged.)
 
 ## 3. Known limitations
 

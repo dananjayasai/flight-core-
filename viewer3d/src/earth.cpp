@@ -64,19 +64,27 @@ static osg::ref_ptr<osgEarth::XYZImageLayer> makeTileLayer(const std::string& na
 void setImagery(osgEarth::MapNode* mapNode, const std::string& basemapDir, const std::string& labelsDir) {
     osgEarth::Map* map = mapNode->getMap();
     static std::string currentBasemap, currentLabels;
+    // The last call found no tiles and added no layer, on this map: the same
+    // request again has nothing to redo and nothing to log.
+    static bool lastHadNoTiles = false;
+    static const osgEarth::Map* lastMap = nullptr;
     // Compare normalised paths: init passes backslashes, scene messages forward slashes.
     auto norm = [](const std::string& path) {
         return path.empty() ? path : fs::path(path).lexically_normal().generic_string();
     };
-    if (norm(basemapDir) == currentBasemap && norm(labelsDir) == currentLabels && findLayer(map, kBasemapLayer)) return;
+    bool sameRequest = norm(basemapDir) == currentBasemap && norm(labelsDir) == currentLabels;
+    if (sameRequest && (findLayer(map, kBasemapLayer) || (lastHadNoTiles && map == lastMap))) return;
     for (const char* name : {kBasemapLayer, kLabelsLayer}) {
         if (osgEarth::Layer* old = findLayer(map, name)) map->removeLayer(old);
     }
     currentBasemap = norm(basemapDir);
     currentLabels = norm(labelsDir);
+    lastMap = map;
+    lastHadNoTiles = false;
     std::error_code ec;
     if (basemapDir.empty() || !fs::is_directory(basemapDir, ec)) {
         spdlog::warn("no map tiles at '{}': plain globe", basemapDir);
+        lastHadNoTiles = true;
         return;
     }
     map->addLayer(makeTileLayer(kBasemapLayer, basemapDir, "jpg", 4).get());

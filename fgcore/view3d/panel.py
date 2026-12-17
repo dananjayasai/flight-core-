@@ -132,6 +132,12 @@ class _EmbedHost(QWidget):
 
 
 class View3DPanel(QWidget):
+    """The 3D View's content: a toolbar (layer toggles, Rings choice, Follow
+    SUT, Look at selected, Pop out, Full screen) above a stacked area that
+    shows either a message page (starting, failure, standalone; with an
+    optional Restart button) or the embedded viewer window. It only emits
+    signals for what the user asked and shows what it is told;
+    View3DController decides what each one does."""
     # Every toggle change: the whole layers dict (DEFAULT_LAYERS' keys).
     layers_changed = Signal(dict)
     # A camera message to send as it is, e.g. {"mode": "follow_sut"}.
@@ -173,7 +179,7 @@ class View3DPanel(QWidget):
                 self._toolbar.addWidget(self._rings)
         self._toolbar.addSeparator()
         follow = self._toolbar.addAction("Follow SUT")
-        follow.setToolTip("Put the camera behind the SUT and keep it there")
+        follow.setToolTip("Put the camera about 3 km behind the SUT, looking along its heading, and keep following it as it turns")
         follow.triggered.connect(lambda: self.camera_requested.emit({"mode": "follow_sut"}))
         look = self._toolbar.addAction("Look at selected")
         look.setToolTip("Turn the camera to the object selected on the map or in the Object Browser")

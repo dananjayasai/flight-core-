@@ -9,6 +9,7 @@
 #include <osg/Camera>
 #include <osgDB/ReadFile>
 #include <osgDB/Registry>
+#include <osgViewer/ViewerEventHandlers>
 #include <osgEarth/Cache>
 #include <osgEarth/EarthManipulator>
 #include <osgEarth/GLUtils>
@@ -45,7 +46,15 @@ double nowSeconds() {
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
+// This viewer's scratch folder (the DTED mosaic), set by App::init and
+// removed by exitProcess, which skips every destructor.
+static fs::path g_tempDir;
+
 void exitProcess(int code) {
+    if (!g_tempDir.empty()) {
+        std::error_code ec;  // best effort: a file GDAL still holds open just stays
+        fs::remove_all(g_tempDir, ec);
+    }
     spdlog::default_logger()->flush();
     std::fflush(stdout);
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
@@ -150,8 +159,10 @@ bool App::init(std::string& error) {
     // bundle.sh now copies it, so none should appear.
     viewer_.setRealizeOperation(new osgEarth::GL3RealizeOperation());
 
-    fs::path tempDir = fs::temp_directory_path() / "fc3d";
-    mapNode_ = buildEarth(options_.dtedDir, tempDir.string());
+    // One folder per viewer process, so two viewers never write the same
+    // dted.vrt; removed again at exit (exitProcess).
+    g_tempDir = fs::temp_directory_path() / ("fc3d-" + std::to_string(GetCurrentProcessId()));
+    mapNode_ = buildEarth(options_.dtedDir, g_tempDir.string());
     root_ = new osg::Group();
     root_->addChild(mapNode_.get());
     viewer_.setSceneData(root_.get());
@@ -187,6 +198,17 @@ bool App::init(std::string& error) {
 }
 
 void App::showStandalone() {
+    // The window is now the user's own, with nothing from FlightCore around
+    // it to toggle full screen, so F11 gets OSG's window-size handler. Its
+    // other keys (resolution up/down) are disabled with key 0, which no
+    // event carries. It goes first in the handler list so it sees F11 before
+    // the key forwarder, which marks the key handled.
+    osg::ref_ptr<osgViewer::WindowSizeHandler> sizeHandler = new osgViewer::WindowSizeHandler();
+    sizeHandler->setKeyEventToggleFullscreen(osgGA::GUIEventAdapter::KEY_F11);
+    sizeHandler->setChangeWindowedResolution(false);
+    sizeHandler->setKeyEventWindowedResolutionUp(0);
+    sizeHandler->setKeyEventWindowedResolutionDown(0);
+    viewer_.getEventHandlers().push_front(sizeHandler.get());
     SetParent(hwnd_, nullptr);
     SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);

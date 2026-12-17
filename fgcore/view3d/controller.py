@@ -52,11 +52,16 @@ class _View3DDock(QDockWidget):
     closed = Signal()
 
     def __init__(self, parent):
+        """Creates the dock titled "3D View" under parent, named so its
+        place can be saved, with only the movable and closable features
+        (no floatable: see the module docstring)."""
         super().__init__("3D View", parent)
         self.setObjectName("view3dDock")
         self.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
 
     def closeEvent(self, event) -> None:
+        """Lets Qt close the dock, then emits closed so the controller
+        closes the 3D View (hiding or moving the dock never gets here)."""
         super().closeEvent(event)
         self.closed.emit()
 
@@ -68,6 +73,8 @@ class _View3DWindow(QWidget):
     closed = Signal()
 
     def __init__(self):
+        """Creates the hidden top-level window "FlightCore 3D View" with a
+        zero-margin vertical layout that holds the panel."""
         super().__init__(None, Qt.Window)
         self.setWindowTitle("FlightCore 3D View")
         self._layout = QVBoxLayout(self)
@@ -78,11 +85,20 @@ class _View3DWindow(QWidget):
         self._layout.addWidget(panel)
 
     def closeEvent(self, event) -> None:
+        """Lets Qt close the window, then emits closed so the controller
+        closes the 3D View (hiding it for a re-dock never gets here)."""
         super().closeEvent(event)
         self.closed.emit()
 
 
 class View3DController(QObject):
+    """Owns one 3D View: the viewer process link, the panel and its dock or
+    window frame. open() and close() show and hide it; while it is open two
+    timers send the host's state (100 ms) and scene (500 ms, only when it
+    changed) to the viewer, and _on_message turns the viewer's messages
+    (select, edit, key, camera_pose) into host calls. The frame state is
+    saved to the settings store on close and restored on open."""
+
     def __init__(self, host, settings_store, command: list[str] | None = None, log_path: Path | None = None,
                  data_root: Path = REPO_ROOT, dted_dir: Path | None = None, env: dict | None = None, parent=None):
         """host: the QMainWindow that docks the frame and answers the
@@ -315,6 +331,10 @@ class View3DController(QObject):
         """Starts the viewer and shows "Starting 3D View…". A missing
         fc3d.exe (and no other command given) shows how to build it."""
         if self.link.running:
+            # Restart pressed while the viewer that failed to start is still
+            # being killed: start the new one as soon as it has exited.
+            self._restart_pending = True
+            self.panel.show_message(STARTING_TEXT)
             return
         self.panel.release()
         self._standalone = False
@@ -481,8 +501,10 @@ class View3DController(QObject):
         """Acts on one viewer message by its type: selected (select that
         marker in FlightCore), edit (apply it through the host, show a note
         if refused, then resend the scene either way), key (F11/Esc, ignored
-        while the viewer has its own window), camera_pose (remember it for
-        the saved state); anything else is logged."""
+        while the viewer has its own window), camera_pose (remember it, and
+        when the 3D View is already closed write it into the saved state, as
+        the viewer's final pose arrives after close() saved); anything else
+        is logged."""
         kind = message.get("type")
         if kind == "selected":
             object_id = message.get("id")
@@ -500,8 +522,9 @@ class View3DController(QObject):
             # now has it (a refused drag snaps back).
             self._send_scene(force=True)
         elif kind == "key":
-            # In standalone mode the viewer's own window handles F11 and Esc;
-            # acting here would full-screen FlightCore's placeholder frame.
+            # In standalone mode the viewer's own window handles F11 itself (a
+            # window-size handler bound to F11 only; Esc does nothing there),
+            # so acting here would full-screen FlightCore's placeholder frame.
             if self._standalone:
                 return
             if message.get("key") == "F11":
@@ -514,5 +537,9 @@ class View3DController(QObject):
                 logger.warning("3D View: bad camera_pose %r", message)
             else:
                 self._camera = camera
+                if not self._open:
+                    # close() already saved the state and this is the pose the
+                    # viewer sent on quitting: put it in the stored state too.
+                    self._settings.set_view3d_state({**self._settings.get_view3d_state(), "camera": camera})
         else:
             logger.warning("3D View: unknown message %r", message)

@@ -28,21 +28,34 @@ std::vector<fs::path> findDtedFiles(const fs::path& root) {
     std::vector<fs::path> result;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return result;
-    // Cell key: "<lon folder>/<lat stem>", e.g. "e077/n12". Value: the finest file seen.
-    std::map<std::string, std::pair<int, fs::path>> best;
-    for (const auto& lonDir : fs::directory_iterator(root, ec)) {
-        if (!lonDir.is_directory()) continue;
-        std::error_code subEc;
-        for (const auto& entry : fs::directory_iterator(lonDir.path(), subEc)) {
-            int level = dtedLevel(entry.path());
-            if (level < 0 || !entry.is_regular_file()) continue;
-            std::string key = lonDir.path().filename().string() + "/" + entry.path().stem().string();
-            auto it = best.find(key);
-            if (it == best.end() || level > it->second.first) best[key] = {level, entry.path()};
-        }
-        if (subEc) spdlog::warn("DTED folder '{}' not fully read: {}", lonDir.path().string(), subEc.message());
+    // Walk the whole tree, at any depth: File > Import DTED writes
+    // imported/e077/n12.dt2, one folder deeper than the bundled e077/n12.dt2,
+    // and FlightCore's TerrainLibrary uses rglob for the same reason. The
+    // iterator is stepped by hand with an error code so an unreadable folder
+    // or file is skipped with a warning instead of throwing out of the scan.
+    std::vector<std::pair<int, fs::path>> candidates;  // (level, path)
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        std::error_code entryEc;
+        int level = dtedLevel(it->path());
+        if (level >= 0 && it->is_regular_file(entryEc)) candidates.emplace_back(level, it->path());
+        it.increment(ec);
     }
     if (ec) spdlog::warn("DTED root '{}' not fully read: {}", root.string(), ec.message());
+
+    // Same pick as TerrainLibrary: paths in sorted order, and a cell's file is
+    // replaced only by a strictly finer level (its "spacing < current"), so on
+    // an equal level the first path in sorted order stays. The cell key is
+    // "<lon folder>/<lat stem>" (e.g. "e077/n12"), whatever folders sit above.
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& a, const auto& b) { return a.second < b.second; });
+    std::map<std::string, std::pair<int, fs::path>> best;
+    for (const auto& [level, path] : candidates) {
+        std::string key = path.parent_path().filename().string() + "/" + path.stem().string();
+        auto found = best.find(key);
+        if (found == best.end() || level > found->second.first) best[key] = {level, path};
+    }
     for (const auto& [key, value] : best) result.push_back(value.second);
     std::sort(result.begin(), result.end());
     return result;

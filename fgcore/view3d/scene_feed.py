@@ -238,5 +238,5 @@ def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[i
 
 def scene_text(scene: dict) -> str:
     """The scene as compact JSON with sorted keys: equal scenes give equal
-    text, which is how MainWindow decides whether to resend it."""
+    text, which is how View3DController decides whether to resend it."""
     return json.dumps(scene, separators=(",", ":"), sort_keys=True)

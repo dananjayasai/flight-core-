@@ -23,8 +23,9 @@ struct Mat3 {
     Mat3 operator*(const Mat3& other) const;
 };
 
-// Triangles as index triples into vertices (the overlays draw both faces,
-// so winding doesn't matter).
+// Triangles as index triples into vertices. The meshes are wound outward:
+// the domes and beams are drawn far shell only (front faces culled, see
+// meshGeode), so a mesh wound the other way would vanish.
 struct Mesh {
     std::vector<Vec3> vertices;
     std::vector<unsigned> triangles;

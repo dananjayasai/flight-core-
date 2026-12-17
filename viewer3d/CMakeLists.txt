@@ -36,7 +36,8 @@ add_library(fc3dcore STATIC
 target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
 
-# The viewer program. Later tasks add objects/camera/overlays/edit here.
+# The viewer program: the window, the globe (earth), the scene objects, the
+# camera, the overlays (domes, beams, trails, routes), editing and the self-test.
 add_executable(fc3d WIN32
     src/main.cpp
     src/app.cpp

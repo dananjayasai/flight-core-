@@ -79,6 +79,8 @@ Returns `(marker id, fields)`. In order:
 
 ### 2.13 `scene_text(scene)` (line 239)
 
+(Its docstring said MainWindow decides whether to resend the scene; it is `View3DController`, and the comment now says so: final review fix M5.)
+
 The scene as compact JSON with sorted keys. Equal scenes give equal text, which is how `View3DController` decides whether to resend (changed text, or a forced send). It uses the default `allow_nan`, so a NaN would be written as the token `NaN` here and caught later by `ViewerLink.send`.
 
 ## 3. Known limitations

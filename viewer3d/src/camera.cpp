@@ -32,7 +32,13 @@ void CameraControl::apply(const CameraMsg& msg, const ObjectSet& objects) {
             spdlog::warn("camera follow_sut: no SUT position yet");
             return;
         }
+        // Tether to the SUT's node following its position and heading only
+        // (not its pitch and roll), with a heading of 0 relative to the
+        // SUT's nose: the camera sits behind the aircraft, looking along
+        // its heading, and swings round as it turns.
+        manipulator_->getSettings()->setTetherMode(osgEarth::Util::EarthManipulator::TETHER_CENTER_AND_HEADING);
         vp.setNode(sut->attitude.get());
+        vp.heading() = Angle(0.0, Units::DEGREES);
         vp.range() = Distance(3000.0, Units::METERS);
         vp.pitch() = Angle(-20.0, Units::DEGREES);
         manipulator_->setViewpoint(vp, 1.0);
@@ -71,13 +77,16 @@ std::string CameraControl::poseLine() const {
                           roundTo(vp.range()->as(osgEarth::Units::METERS), 1.0));
 }
 
-// Rate-limits poseLine(): at most one per 2 s, only when it changed.
+// Rate-limits poseLine(): the pose is read and formatted at most once per
+// 2 s (lastSent_ is the time of the last check, not of the last send, so a
+// still camera costs nothing between checks), and a line is returned only
+// when it differs from the last one returned.
 std::string CameraControl::poseLineIfMoved(double now_s) {
     if (now_s - lastSent_ < 2.0) return "";
+    lastSent_ = now_s;
     std::string line = poseLine();
     if (line == lastLine_) return "";
     lastLine_ = line;
-    lastSent_ = now_s;
     return line;
 }
 

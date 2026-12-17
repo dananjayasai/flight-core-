@@ -7,10 +7,12 @@
 
 namespace fc3d {
 
-// Lists the DTED files under root, laid out as root/<lon folder>/<lat file>
-// (e.g. e077/n12.dt2), the layout of terrain_data/dted. Only .dt0, .dt1 and
+// Lists the DTED files under root at any depth, each laid out as
+// <lon folder>/<lat file> (e.g. e077/n12.dt2): terrain_data/dted/e077/n12.dt2
+// and what File > Import DTED writes, imported/e077/n12.dt2. Only .dt0, .dt1 and
 // .dt2 files count. When a cell has several levels, only the finest is kept
-// (dt2 over dt1 over dt0), the same rule as FlightCore's TerrainLibrary.
+// (dt2 over dt1 over dt0); on an equal level the first path in sorted order
+// wins. Both rules are FlightCore's TerrainLibrary's.
 // Sorted by path; empty if root doesn't exist.
 std::vector<std::filesystem::path> findDtedFiles(const std::filesystem::path& root);
 

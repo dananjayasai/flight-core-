@@ -3771,30 +3771,42 @@ class MainWindow(QMainWindow):
         lat, lon = self._last_aircraft_position
         return EndState(lat, lon, self._last_aircraft_altitude_ft * 0.3048, self._last_aircraft_heading_deg, True)
 
-    def _platform_map_state(self, marker: MapMarker) -> EndState | None:
+    def _platform_map_state(self, marker: MapMarker, elevation_grid=None) -> EndState | None:
         """A platform's position for map drawing: an aircraft's live state
         (None before its first tick), else the marker position at mast
-        height. No terrain lookup - the 2D wedges don't need heights."""
+        height. Without elevation_grid (the 2D wedges, which only need
+        azimuths) the height is the mast alone, an above-ground value. With
+        one (the 3D beams, whose elevation angles are measured against the
+        SUT's height above sea level) a ground platform's height is terrain
+        plus mast, exactly as detection places it
+        (_emitter_lat_lon_height_m)."""
         if marker.kind is MarkerKind.EMITTER_AIRBORNE:
             state = self._airborne_emitter_state.get(marker.id)
             if state is None:
                 return None
             return self._platform_end_state(marker, state["lat"], state["lon"], state["altitude_ft"] * 0.3048)
+        if elevation_grid is not None:
+            return self._platform_end_state(marker, *self._emitter_lat_lon_height_m(marker, elevation_grid))
         return self._platform_end_state(marker, marker.lat, marker.lon, marker.mast_height_agl_m or 0.0)
 
-    def _coverage_items(self) -> tuple[float, list[_CoverageItem]]:
+    def _coverage_items(self, terrain_heights: bool = False) -> tuple[float, list[_CoverageItem]]:
         """FlightCore's simulation time now and every enabled radar and
         sensor attachment ready to draw, for the 2D wedges and the 3D
-        beams. Owners without a position this tick (an aircraft before
+        beams. terrain_heights=False (the 2D wedges) keeps a ground
+        platform at its bare mast height, so the wedge output is unchanged;
+        True (the 3D beams) places it at terrain plus mast like detection
+        does, so a beam's elevation is the real angle to the SUT over high
+        ground (_platform_map_state). Owners without a position this tick (an aircraft before
         its first tick, the SUT before telemetry) are skipped. A radar's
         ref is where its antenna tracks; a targeted sensor's is its
         target's direction; both None when unknown. Radius: the owner's
         range ring (or _DEFAULT_WEDGE_RADIUS_KM), a sensor's own maximum
         range when it has one (plan ruling 19)."""
         sut = self._sut_end_state()
+        grid = self._get_elevation_grid() if terrain_heights else None
         platforms = {}
         for marker in self._emitter_markers:
-            state = self._platform_map_state(marker) if marker.id is not None else None
+            state = self._platform_map_state(marker, grid) if marker.id is not None else None
             if state is not None:
                 platforms[marker.id] = (marker, state)
         now_s = self._sim_elapsed_clock.now()
@@ -3924,7 +3936,7 @@ class MainWindow(QMainWindow):
                            sample.heading_deg, sample.pitch_deg, sample.roll_deg)
         airborne = {m.id: self._airborne_emitter_state[m.id] for m in self._emitter_markers
                     if m.kind is MarkerKind.EMITTER_AIRBORNE and m.id in self._airborne_emitter_state}
-        now_s, items = self._coverage_items()
+        now_s, items = self._coverage_items(terrain_heights=True)
         beams = []
         for item in items:
             owner = "sut" if item.owner_id is None else str(item.owner_id)

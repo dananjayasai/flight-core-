@@ -2409,7 +2409,7 @@ Left to right:
   airborne emitter's pattern).
 - **Labels** - each object's name.
 - **Edit** - lets you move and turn ground and sea emitters (see below).
-- **Follow SUT** - puts the camera behind the SUT and keeps it there.
+- **Follow SUT** - flies the camera to about 3 km behind the SUT (and above it, looking down 20 degrees along the SUT's heading) and keeps it there: the camera follows the SUT's position and swings round as the SUT turns its heading, but ignores the SUT's pitch and roll.
 - **Look at selected** - turns the camera to the object selected on the map or
   in the Object Browser. With nothing selected the toolbar tells you to select one.
 - **Pop out / Dock** - moves the 3D View to its own window, or back.
@@ -2464,7 +2464,9 @@ around it.
   switch.
 - **F11** toggles full screen. From the docked view F11 pops it out first and
   then goes full screen. **Esc** leaves full screen but the view stays popped
-  out; press **Dock** to put it back.
+  out; press **Dock** to put it back. In the viewer's own window (see "3D View
+  is open in its own window" below) F11 toggles full screen in that window, and
+  Esc does not leave it: press F11 again.
 - **Minimising** the main window (docked) or the 3D View window (popped out)
   pauses rendering.
 - **Closing** the dock or the window closes the 3D View and stops the viewer.
@@ -2484,8 +2486,9 @@ around it.
   from the C++ DevKit, or use a FlightCore installed from its setup, which
   includes it. Then press Restart.
 - **"3D View is open in its own window."** FlightCore could not embed the
-  viewer's window, so the viewer shows its own window instead. It works the same;
-  closing that window closes the 3D View.
+  viewer's window, so the viewer shows its own window instead. It works the same,
+  except that full screen is F11 in that window (Esc does not leave it); closing
+  that window closes the 3D View.
 - **"Not applied: ..."** - a refused edit (see above).
 - A model file you fix while FlightCore is running is picked up only after you
   restart FlightCore (FlightCore remembers each model's lookup for the session).

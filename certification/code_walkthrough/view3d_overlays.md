@@ -1,7 +1,7 @@
 # Code Walkthrough: overlays (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 151 (`viewer3d/src/overlays.h`) + 487 (`overlays.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 153 (`viewer3d/src/overlays.h`) + 487 (`overlays.cpp`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -85,6 +85,8 @@ Per frame, after `ObjectSet::update`. For each beam: if its owner has a placed f
 ### 2.13 Counters
 
 `beamCount()`, `accessCount()`, `ringCount()` (draped plus following), `routeCount()` (children of the routes group), `domeAlpha()`, `beamAlpha()` are inline and used by the self-test. **`routeVertexCount()`** adds the vertex counts of every geometry in the routes group. **`trailPoints(id)`** is the number of drawn trail points (0 if none).
+
+(Final review fix M5: the `meshGeode` comment in `overlays.h` now says the default draws both faces and the domes and beams use `farShellOnly`.)
 
 ## 3. Known limitations
 

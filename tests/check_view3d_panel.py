@@ -319,6 +319,31 @@ assert not control9._popped_out and control9._window is None, "F11 acted in stan
 control9.shutdown()
 print("ok standalone ignores F11")
 
+# (e) M3: the viewer's final camera_pose arrives after close() already saved
+#     the state; it must still reach the stored state.
+control11, _e = make_controller("ok", tmp / "final_pose.txt")
+control11.open()
+assert wait_until(lambda: control11.link.is_ready, 10)
+control11.close()
+final_pose = {"lat": 14.5, "lon": 78.5, "alt_m": 1200.0, "heading_deg": 45.0, "pitch_deg": -30.0, "range_m": 8000.0}
+control11._on_message({"type": "camera_pose", **final_pose})
+assert settings.get_view3d_state()["camera"] == final_pose, settings.get_view3d_state()
+control11.shutdown()
+print("ok final camera pose saved after close")
+
+# (g) M9: Restart pressed while the old process is still ending starts a new
+#     viewer once it has exited instead of doing nothing.
+control12, embedded12 = make_controller("ok", tmp / "restart_busy.txt")
+control12.open()
+assert wait_until(lambda: len(embedded12) == 1, 10)
+control12.link.stop()
+assert control12.link.running, "the viewer ended at once; the test needs it still ending"
+control12.panel.restart_requested.emit()
+assert control12._restart_pending
+assert wait_until(lambda: len(embedded12) == 2, 10), "Restart during the old viewer's exit was lost"
+control12.shutdown()
+print("ok restart while the old viewer is still ending")
+
 # (f) Bad saved settings fall back to defaults instead of raising.
 settings.set_view3d_state({"popped_out": True, "layers": "oops", "geometry": 12345,
                            "camera": {"lat": "x", "lon": 1, "alt_m": 1, "heading_deg": 1, "pitch_deg": 1,
@@ -378,5 +403,74 @@ assert isinstance(now_s, float) and all(isinstance(i, mw._CoverageItem) for i in
 assert isinstance(main._coverage_wedges(), list)
 main._view3d.shutdown()
 print("ok MainWindow wiring")
+
+# 14. I1: over high ground a tracking radar's 3D beam elevation is the angle
+#     detection measures (terrain + mast at the facility), not one taken
+#     from the bare mast. A synthetic 900 m plateau stands in for DTED.
+import math  # noqa: E402
+import time  # noqa: E402
+from fgcore.attachments.model import (  # noqa: E402
+    SCAN_TRACK, Attachment, AttachmentType, AntennaSettings, RadarSettings,
+)
+from fgcore.los.attachment_detection import target_az_el_range  # noqa: E402
+from fgcore.models.telemetry import TelemetrySample  # noqa: E402
+
+
+class Plateau:
+    """Stand-in elevation source: 900 m everywhere, covering everywhere."""
+    def has_coverage(self, lat, lon):
+        return True
+
+    def height_m(self, lat, lon):
+        return 900.0
+
+
+main._elevation_grid = Plateau()
+main._elevation_grid_load_attempted = True
+main._marker_store.add_attachment(Attachment(
+    AttachmentType.RADAR, "Tracker", radar=RadarSettings(
+        preset_id="Long-range search radar", antenna=AntennaSettings(scan=SCAN_TRACK, el_deg=0.0)),
+    owner_marker_id=marker.id))
+main._reload_attachments()
+sample = TelemetrySample(0.0, 13.68, 77.9, 1524.0 / 0.3048, 0.0, 100.0, 100.0, 0.0, 90.0, 0.0, 0.0, 0.5, 2000.0, 50.0,
+                         False)
+main._last_sut_sample = sample
+main._last_aircraft_position = (sample.latitude_deg, sample.longitude_deg)
+main._last_aircraft_altitude_ft = sample.altitude_ft
+main._last_aircraft_heading_deg = sample.heading_deg
+placed = main._platform_end_state(main._marker_by_id(marker.id), *main._emitter_lat_lon_height_m(
+    main._marker_by_id(marker.id), main._elevation_grid))
+expected_el = target_az_el_range(placed, main._sut_end_state())[1]
+beams = [b for b in main.view3d_state()["beams"] if b["owner_id"] == str(marker.id) and b["shape"] == "cone"]
+assert beams, "tracking radar drew no cone"
+assert abs(beams[0]["el_deg"] - expected_el) < 0.1, (beams[0]["el_deg"], expected_el)
+bare = math.degrees(math.atan2(1524.0, target_az_el_range(placed, main._sut_end_state())[2] * 1000.0))
+assert abs(bare - expected_el) > 1.0, "the plateau must make the old and new angles differ"
+# 2D wedges keep the bare-mast placement (byte-identical to before).
+assert [i for i in main._coverage_items()[1] if i.owner_id == marker.id][0].observer.height_m == (main._marker_by_id(marker.id).mast_height_agl_m or 0.0)
+print("ok I1 terrain-aware 3D beam elevation: beam %.3f deg, detection %.3f deg, old %.3f deg"
+      % (beams[0]["el_deg"], expected_el, bare))
+
+# 15. M6: the real MainWindow.view3d_state() with 64 emitters (min of 5
+#     batches of 20 calls, per call).
+for i in range(63):
+    main._on_emitter_added(13.0 + i * 0.01, 77.0, MarkerKind.EMITTER_STATIC, f"E{i}", 50.0, 10.0, None, None, None,
+                           None, None)
+for extra in main._marker_store.load_all():
+    if extra.kind.is_emitter and extra.id != marker.id:  # every one gets a tracking radar, the costly case
+        main._marker_store.add_attachment(Attachment(
+            AttachmentType.RADAR, "Tracker", radar=RadarSettings(
+                preset_id="Long-range search radar", antenna=AntennaSettings(scan=SCAN_TRACK, el_deg=0.0)),
+            owner_marker_id=extra.id))
+main._reload_attachments()
+batches = []
+for _batch in range(5):
+    t0 = time.perf_counter()
+    for _ in range(20):
+        main.view3d_state()
+    batches.append((time.perf_counter() - t0) / 20 * 1000.0)
+print("view3d_state with %d emitters: min %.3f ms per call (batches %s)"
+      % (len(main._emitter_markers), min(batches), ", ".join("%.3f" % b for b in batches)))
+
 
 print("VIEW3D_PANEL_OK")

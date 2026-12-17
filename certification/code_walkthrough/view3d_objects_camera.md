@@ -1,7 +1,7 @@
 # Code Walkthrough: objects and camera (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 150 (`viewer3d/src/objects.h`) + 369 (`objects.cpp`) + 41 (`camera.h`) + 84 (`camera.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 150 (`viewer3d/src/objects.h`) + 369 (`objects.cpp`) + 41 (`camera.h`) + 93 (`camera.cpp`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -47,9 +47,9 @@ Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame Eas
 
 - **`roundTo(value, perUnit)`** (anonymous): `round(value x perUnit) / perUnit`. Dividing by an exact integer scale, not multiplying by 1e-5, keeps 13.0 as 13.0.
 - **`CameraControl(manipulator, mapNode)`**: stores both.
-- **`apply(msg, objects)`**: builds an `osgEarth::Viewpoint` per mode. `follow_sut`: the SUT must exist and be placed (else logs and returns); the viewpoint is tethered to the SUT's `attitude` node with range 3000 m and pitch -20 degrees, 1 s flight; panning breaks the tether (EarthManipulator default). `look_at`: the object must be drawn; the focal point is its `place` translation converted with `GeoPoint::fromWorld`, range 5000 m, pitch -30 degrees, 1 s flight. `pose`: focal point (lon, lat, alt absolute), heading, pitch and range as given, an instant jump (duration 0). It logs `camera: <mode>`.
+- **`apply(msg, objects)`**: builds an `osgEarth::Viewpoint` per mode. `follow_sut`: the SUT must exist and be placed (else logs and returns); the manipulator's tether mode is set to `TETHER_CENTER_AND_HEADING` (the camera follows the node's position and heading only, not pitch and roll; final review fix M2, before, the default tether mode left the camera behind in no defined direction), then the viewpoint is tethered to the SUT's `attitude` node with heading 0 (relative to the nose, so the camera sits behind the aircraft), range 3000 m and pitch -20 degrees, 1 s flight; panning breaks the tether (EarthManipulator default). `look_at`: the object must be drawn; the focal point is its `place` translation converted with `GeoPoint::fromWorld`, range 5000 m, pitch -30 degrees, 1 s flight. `pose`: focal point (lon, lat, alt absolute), heading, pitch and range as given, an instant jump (duration 0). It logs `camera: <mode>`.
 - **`poseLine()`**: reads `manipulator->getViewpoint()`, transforms the focal point to geographic (a tethered viewpoint may hold it in the map SRS), rounds latitude and longitude to 1e-5 degrees, altitude and range to 1 m, angles to 0.1 degree, and returns `makeCameraPose(...)`.
-- **`poseLineIfMoved(now_s)`**: returns `""` if less than 2 s has passed since the last report, or if the rounded line equals the last one; otherwise remembers it and returns it.
+- **`poseLineIfMoved(now_s)`**: returns `""` if less than 2 s has passed since the last check; otherwise it records the time of this check, formats the pose, and returns it only if it differs from the last line returned (final review fix M10: the time was recorded only on a send, so a still camera formatted a JSON line on every frame after 2 s).
 
 ## 3. Known limitations
 
@@ -59,7 +59,7 @@ Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame Eas
 - `bearingEnu(0, 0)` and similar degenerate inputs belong to the edit handler; see [view3d_edit.md](view3d_edit.md).
 - A moving object that stops receiving states stays at its last pose; it is not removed until the scene drops it.
 - The model cache is keyed by path and never invalidated: a model file edited while the viewer runs is not reloaded.
-- `follow_sut` and `poseLine` while tethered were not checked live (no check drives a tethered camera).
+- `follow_sut` and `poseLine` while tethered were not checked live (no check drives a tethered camera), and the tether-mode change (behind the SUT) is likewise unverified on screen. A change in the pose is reported within about 2 s of the last check, not at once.
 - `applyScene` re-places every ground object on each scene message (the scene is resent only when its text changes, or on an edit, so this is cheap).
 
 ## 4. Verification

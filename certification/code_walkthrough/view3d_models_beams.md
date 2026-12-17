@@ -1,7 +1,7 @@
 # Code Walkthrough: model files and beam volumes for the 3D View (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 152 (`fgcore/view3d/models.py`) + 104 (`fgcore/view3d/beams.py`), counted with `wc -l`.
+**Lines of code (at time of writing):** 155 (`fgcore/view3d/models.py`) + 104 (`fgcore/view3d/beams.py`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -19,7 +19,7 @@ Both are pure functions with no Qt. `MainWindow.view3d_scene` calls `resolve_mod
 
 **Module level (lines 1-24).** `_MAX_WRAPPER_DEPTH = 3` is how many XML wrappers may be followed, one inside another. `_OFFSET_TAGS` pairs each result key with its XML tag: `x_m`/`x-m`, `y_m`/`y-m`, `z_m`/`z-m`, `heading_deg`/`heading-deg`, `pitch_deg`/`pitch-deg`, `roll_deg`/`roll-deg`. The module's docstring lists what is ignored: animations, sub-models (`<model>` children) and their offsets; E1 draws the static model.
 
-**`_zero_offsets()` (line 27).** A dict of the six offset keys, all `0.0`.
+**`_zero_offsets()` (line 27).** A fresh dict of the six offset keys, all `0.0`; it now has a docstring saying so (final review fix M5).
 
 **`_read_offsets(root)` (line 31).** Reads the wrapper's own top-level `<offsets>` block (`root.find("offsets")`, so a `<model><offsets>` of a sub-model is not read). Each tag found is parsed with `float`; a missing tag is 0; text that is not a number logs a warning and leaves that value 0.
 

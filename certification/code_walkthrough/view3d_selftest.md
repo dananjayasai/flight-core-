@@ -1,7 +1,7 @@
 # Code Walkthrough: self-test and unit tests (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 698 (`selftest.cpp`) + 43 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 124 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 698 (`selftest.cpp`) + 60 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 124 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -74,6 +74,6 @@ Returns 0 when every check passes, 1 otherwise. In order:
 
 ## 4. Verification
 
-- `ctest` (`fc3d_tests`) runs the Catch2 cases in section 2.4 on every `build.sh`.
+- `ctest` (`fc3d_tests`) runs the Catch2 cases in section 2.4 on every `build.sh`, including the final review's "findDtedFiles finds imported tiles one folder deeper". Final fix-wave run: `BUILD_FC3D_OK`, self-test `SELFTEST_OK frame_ms=12.96`.
 - `fc3d --selftest` is run by hand and by the installer (`installer/build.py` `selftest_viewer`, `installer/selfcheck.py` `check_viewer3d`). Reports: Task 1 printed "OK terrain Nandi 1441 m, Bengaluru 888 m, sea 0 m" and the imagery line; Task 5 reached `SELFTEST_OK frame_ms=12.91` with the performance scene; Task 6 reported 12.86 and 14.08 in two runs; Task 10's installer-side runs reported 13.03 and (a first run in the installer cache) 25.51.
 - The self-test's own checks (the `OK`/`FAIL` lines above) are not themselves tested; they were exercised against deliberately broken inputs in Task 1 (`--data-root` without a tile cache gives `FAIL imagery` and exit code 1).

@@ -1,7 +1,7 @@
 # Code Walkthrough: geometry and smoothing (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 90 (`viewer3d/src/geometry.h`) + 152 (`geometry.cpp`) + 42 (`smoothing.h`) + 46 (`smoothing.cpp`), counted with `wc -l`.
+**Lines of code (at time of writing):** 91 (`viewer3d/src/geometry.h`) + 152 (`geometry.cpp`) + 42 (`smoothing.h`) + 46 (`smoothing.cpp`), counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -56,6 +56,8 @@
 **`Smoother::push(time_s, pose)`.** Keeps two samples. A time not after the newest sample's resets the history to this one sample alone (the clock may have restarted); otherwise the newer becomes the older and the new one becomes the newer.
 
 **`Smoother::at(time_s)`.** Empty before the first push. With one sample, or when `time_s` is at or after the newest, it returns the newest pose; at or before the older, the older pose; between, `interpolate` with `f = (t - older.t) / (newer.t - older.t)`. It clamps and **never extrapolates**, so an object stops at the last sample instead of overshooting when updates stop. The sample times are arrival times in the viewer's own steady-clock seconds.
+
+(Final review fix M5: the `Mesh` comment in `geometry.h` no longer says winding doesn't matter; the meshes are wound outward because the domes and beams draw the far shell only.)
 
 ## 3. Known limitations
 

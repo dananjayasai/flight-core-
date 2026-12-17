@@ -118,7 +118,8 @@ def check_viewer3d(app_dir) -> list:
         cmd = [str(exe), "--selftest", str(Path(tmp) / "selftest.png"), "--data-root", str(app_dir),
                "--log", str(Path(tmp) / "selftest.log")]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=VIEWER_SELFTEST_TIMEOUT_S)
+            done = subprocess.run(cmd, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=VIEWER_SELFTEST_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return [(label, False, f"{type(exc).__name__}: {exc}")]
     lines = [line for line in (done.stdout or "").splitlines() if line.strip()]

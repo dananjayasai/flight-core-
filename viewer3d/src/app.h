@@ -121,7 +121,7 @@ private:
 };
 
 // --load-model: reads the model file with OSG and returns 0 if it loaded
-// (with a node count logged), 1 if not.
+// (logging "model loaded"), 1 (logging an error) if it did not.
 int loadModelCheck(const std::string& path);
 
 }  // namespace fc3d
