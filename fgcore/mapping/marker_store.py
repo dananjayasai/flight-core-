@@ -96,6 +96,8 @@ class MarkerStore:
         "sensor" object of attachment_to_dict)."""
         data = {"type": row["type"], "name": row["name"], "enabled": bool(row["enabled"]),
                 row["type"]: json.loads(row["settings_json"])}
+        if row["body_mask"]:
+            data["body_mask"] = json.loads(row["body_mask"])
         attachment = attachment_from_dict(data)
         attachment.id = row["id"]
         attachment.owner_marker_id = row["owner_marker_id"]
@@ -106,6 +108,12 @@ class MarkerStore:
         """The settings_json column value for one attachment."""
         data = attachment_to_dict(attachment)
         return json.dumps(data[attachment.type.value])
+
+    @staticmethod
+    def _body_mask_json(attachment: Attachment) -> str | None:
+        """The body_mask column value: the mask's dict as JSON text, None = no mask."""
+        mask = attachment_to_dict(attachment).get("body_mask")
+        return json.dumps(mask) if mask is not None else None
 
     def load_attachments(self) -> list[Attachment]:
         """Every attachment: the SUT's first, then each platform's in list order."""
@@ -120,21 +128,21 @@ class MarkerStore:
         position = len(self.attachments_for(attachment.owner_marker_id))
         attachment.id = database.insert_attachment(
             self._conn, attachment.owner_marker_id, position, attachment.type.value, attachment.name,
-            attachment.enabled, self._settings_json(attachment),
+            attachment.enabled, self._settings_json(attachment), self._body_mask_json(attachment),
         )
         return attachment
 
     def update_attachment(self, attachment: Attachment) -> None:
         """Writes an existing attachment's name, on/off state and settings."""
         database.update_attachment(
-            self._conn, attachment.id, attachment.name, attachment.enabled, self._settings_json(attachment),
+            self._conn, attachment.id, attachment.name, attachment.enabled, self._settings_json(attachment), self._body_mask_json(attachment),
         )
 
     def update_attachments(self, attachments: list[Attachment]) -> None:
         """Writes several existing attachments' names, on/off states and
         settings in one database transaction: all of them or none."""
         database.update_attachments(self._conn, [
-            (a.id, a.name, a.enabled, self._settings_json(a)) for a in attachments
+            (a.id, a.name, a.enabled, self._settings_json(a), self._body_mask_json(a)) for a in attachments
         ])
 
     def remove_attachment(self, attachment_id: int) -> None:

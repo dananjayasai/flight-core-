@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from fgcore.comms.modulation import MODULATIONS
+from fgcore.los.body_mask import BodyMask, body_mask_dict_errors, body_mask_from_dict, body_mask_to_dict
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 
@@ -596,7 +597,8 @@ class Attachment:
     any RWR), a sensor is active, a transmitter transmits, a receiver
     listens. owner_marker_id None = owned by the SUT.
     id and owner_marker_id come from the attachments table and are never
-    written to a scenario or library dict."""
+    written to a scenario or library dict.
+    body_mask: the optional Az-El body mask (E3), None = the platform blocks nothing."""
     type: AttachmentType
     name: str
     enabled: bool = True
@@ -607,6 +609,7 @@ class Attachment:
     receiver: ReceiverSettings | None = None
     id: int | None = None
     owner_marker_id: int | None = None
+    body_mask: BodyMask | None = None
 
 
 def target_marker_id(target_ref: str) -> int | None:
@@ -640,6 +643,8 @@ def attachment_to_dict(attachment: Attachment) -> dict:
         data[key] = _comm_to_dict(settings)
     else:
         data["sensor"] = dict(vars(attachment.sensor))
+    if attachment.body_mask is not None:
+        data["body_mask"] = body_mask_to_dict(attachment.body_mask)
     return data
 
 
@@ -675,6 +680,15 @@ def _comm_from_dict(cls, data: dict):
 
 
 def attachment_from_dict(data: dict) -> Attachment:
+    """_attachment_from_dict_base plus the optional "body_mask" object (absent or null = None, so
+    attachments saved before E3 load unchanged)."""
+    attachment = _attachment_from_dict_base(data)
+    if data.get("body_mask") is not None:
+        attachment.body_mask = body_mask_from_dict(data["body_mask"])
+    return attachment
+
+
+def _attachment_from_dict_base(data: dict) -> Attachment:
     """The inverse of attachment_to_dict, and the single place old radar
     dicts migrate (plan ruling 1): a radar dict with no "antenna" object
     and no "antenna_link" is a C1 radar (database row, version 1/2
@@ -942,6 +956,15 @@ def _comm_dict_type_errors(data: object, cls, prefix: str) -> list[str]:
 
 
 def validate_attachment_dict(data: object, prefix: str) -> list[str]:
+    """_validate_attachment_fields plus body_mask_dict_errors for an optional "body_mask" object
+    (absent or null is valid, so pre-E3 dicts pass)."""
+    errors = _validate_attachment_fields(data, prefix)
+    if isinstance(data, dict) and data.get("body_mask") is not None:
+        errors.extend(body_mask_dict_errors(data["body_mask"], prefix))
+    return errors
+
+
+def _validate_attachment_fields(data: object, prefix: str) -> list[str]:
     """Every problem in one attachment dict (a scenario file entry or a
     library file's "attachment"), each message starting with prefix.
     Never raises. Checks JSON types first (so a string where a number

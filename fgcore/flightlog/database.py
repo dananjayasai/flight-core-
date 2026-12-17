@@ -307,6 +307,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         except BaseException:
             conn.rollback()
             raise
+    # body_mask: the attachment's E3 Az-El body mask as JSON text
+    # (body_mask_to_dict), NULL = none. Added to databases from before E3.
+    if "body_mask" not in {row[1] for row in conn.execute("PRAGMA table_info(attachments)")}:
+        conn.execute("ALTER TABLE attachments ADD COLUMN body_mask TEXT")
+        conn.commit()
 
 
 def _attachment_settings_json(attachment) -> str:
@@ -608,38 +613,39 @@ def list_attachments(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     position and id."""
     conn.row_factory = sqlite3.Row
     return conn.execute(
-        "SELECT id, owner_marker_id, position, type, name, enabled, settings_json FROM attachments "
+        "SELECT id, owner_marker_id, position, type, name, enabled, settings_json, body_mask FROM attachments "
         "ORDER BY owner_marker_id IS NOT NULL, owner_marker_id, position, id"
     ).fetchall()
 
 
 def insert_attachment(
     conn: sqlite3.Connection, owner_marker_id: int | None, position: int, type_value: str, name: str,
-    enabled: bool, settings_json: str,
+    enabled: bool, settings_json: str, body_mask: str | None = None,
 ) -> int:
-    """Adds one attachment row and returns its id."""
+    """Adds one attachment row (body_mask: JSON text or None) and returns its id."""
     cur = conn.execute(
-        "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (owner_marker_id, position, type_value, name, int(enabled), settings_json),
+        "INSERT INTO attachments (owner_marker_id, position, type, name, enabled, settings_json, body_mask) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (owner_marker_id, position, type_value, name, int(enabled), settings_json, body_mask),
     )
     conn.commit()
     return cur.lastrowid
 
 
-def update_attachment(conn: sqlite3.Connection, attachment_id: int, name: str, enabled: bool, settings_json: str) -> None:
-    """Rewrites one attachment's name, on/off state and settings."""
+def update_attachment(conn: sqlite3.Connection, attachment_id: int, name: str, enabled: bool, settings_json: str,
+                      body_mask: str | None = None) -> None:
+    """Rewrites one attachment's name, on/off state, settings and body mask JSON (None = no mask)."""
     conn.execute(
-        "UPDATE attachments SET name = ?, enabled = ?, settings_json = ? WHERE id = ?",
-        (name, int(enabled), settings_json, attachment_id),
+        "UPDATE attachments SET name = ?, enabled = ?, settings_json = ?, body_mask = ? WHERE id = ?",
+        (name, int(enabled), settings_json, body_mask, attachment_id),
     )
     conn.commit()
 
 
-def update_attachments(conn: sqlite3.Connection, rows: list[tuple[int, str, bool, str]]) -> None:
+def update_attachments(conn: sqlite3.Connection, rows: list[tuple]) -> None:
     """Rewrites several attachments' name, on/off state and settings in
     one transaction. rows holds (attachment id, name, enabled,
-    settings_json) tuples. Either every row is written, or - if any
+    settings_json, body_mask JSON text or None) tuples. Either every row is written, or - if any
     UPDATE raises - the transaction is rolled back so none is, and the
     error is re-raised. An open implicit transaction is committed first,
     because BEGIN inside a transaction raises an error. Used by an
@@ -649,10 +655,10 @@ def update_attachments(conn: sqlite3.Connection, rows: list[tuple[int, str, bool
         conn.commit()
     conn.execute("BEGIN")
     try:
-        for attachment_id, name, enabled, settings_json in rows:
+        for attachment_id, name, enabled, settings_json, body_mask in rows:
             conn.execute(
-                "UPDATE attachments SET name = ?, enabled = ?, settings_json = ? WHERE id = ?",
-                (name, int(enabled), settings_json, attachment_id),
+                "UPDATE attachments SET name = ?, enabled = ?, settings_json = ?, body_mask = ? WHERE id = ?",
+                (name, int(enabled), settings_json, body_mask, attachment_id),
             )
         conn.commit()
     except BaseException:
