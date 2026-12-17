@@ -27,11 +27,18 @@ from fgcore.models.telemetry import TelemetrySample
 from fgcore.view3d.scene_feed import DEFAULT_LAYERS
 from fgcore.mapping.models import MarkerKind
 
-# E1's measured numbers (commit 2593975a, this script with --baseline, 64 emitters with a tracking radar
+# E1's measured numbers (ABSOLUTE times on this PC: the check is machine-specific) (commit 2593975a, this script with --baseline, 64 emitters with a tracking radar
 # each, no body masks, real DTED, same machine, best of two runs: LOS 33.02 / 34.04, state 0.91, scene 0.12): ms per call.
 E1_LOS_MS = 33.02
 E1_STATE_MS = 0.91
 E1_SCENE_MS = 0.12
+# Per-part limits. LOS: 1.10x E1 (the spec's target). state: 1.10x E1 plus 0.2 ms, because its E1 value is under
+# 1 ms and run-to-run noise there is a few 0.1 ms. scene (every 0.5 s, E1 0.12 ms): absolute 2 ms, about 2.7x the
+# measured 0.73 ms and 0.4% of its interval; the pre-fix 17 ms would fail it. masks (new message): absolute 1 ms,
+# 5x the measured 0.20 ms; the pre-fix 14 ms would fail it.
+STATE_NOISE_MS = 0.2
+SCENE_BUDGET_MS = 2.0
+MASKS_BUDGET_MS = 1.0
 N_EMITTERS = 64
 BUILD_TIMEOUT_S = 120.0
 HAS_E3 = hasattr(mw.MainWindow, "view3d_masks")
@@ -112,13 +119,20 @@ def main_check():
     main._az_el_masks.clear()
     straight = measure(main)
     print("tables disabled (straight-line check): " + ", ".join(f"{k} {v:.2f} ms" for k, v in straight.items()))
-    total = masked["los"] + masked["state"] + masked["scene"]
+    # The E1 numbers are absolute times measured on this PC, so every limit below is machine-specific.
+    print("NOTE: the E1 baselines are absolute times measured on the author's PC; this check is machine-specific.")
+    total = masked["los"] + masked["state"] + masked["scene"] + masked["masks"]
     e1_total = E1_LOS_MS + E1_STATE_MS + E1_SCENE_MS
-    print(f"tick total (LOS + state + scene): E3 {total:.2f} ms vs E1 {e1_total:.2f} ms = {total / e1_total:.3f}x "
+    print(f"tick total (LOS + state + scene + masks): E3 {total:.2f} ms vs E1 {e1_total:.2f} ms = {total / e1_total:.3f}x "
           f"(LOS {masked['los'] / E1_LOS_MS:.3f}x, state {masked['state'] / E1_STATE_MS:.3f}x, "
-          f"scene {masked['scene'] / E1_SCENE_MS:.3f}x)")
+          f"scene {masked['scene']:.2f} ms vs budget {SCENE_BUDGET_MS}, masks {masked['masks']:.2f} ms vs budget {MASKS_BUDGET_MS})")
     main._view3d.shutdown()
-    assert total <= 1.1 * e1_total, f"E3 tick {total:.2f} ms exceeds 1.1 x E1's {e1_total:.2f} ms"
+    # Each part has its own limit so a large regression in one cannot hide inside the sum.
+    assert masked["los"] <= 1.10 * E1_LOS_MS, f"LOS tick {masked['los']:.2f} ms > 1.10 x E1 {E1_LOS_MS} ms"
+    assert masked["state"] <= 1.10 * E1_STATE_MS + STATE_NOISE_MS, f"view3d_state {masked['state']:.2f} ms over its limit"
+    assert masked["scene"] <= SCENE_BUDGET_MS, f"view3d_scene {masked['scene']:.2f} ms > {SCENE_BUDGET_MS} ms"
+    assert masked["masks"] <= MASKS_BUDGET_MS, f"view3d_masks {masked['masks']:.2f} ms > {MASKS_BUDGET_MS} ms"
+    assert total <= 1.10 * e1_total, f"E3 tick {total:.2f} ms exceeds 1.10 x E1's {e1_total:.2f} ms"
     print("E3_TIMING_OK")
 
 
