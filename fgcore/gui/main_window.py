@@ -1837,6 +1837,12 @@ class MainWindow(QMainWindow):
             "terrain blocks them")
         self._map_panel.map_view.set_show_comm_links(self._show_comm_links_action.isChecked())
         self._show_comm_links_action.toggled.connect(self._on_show_comm_links_toggled)
+        self._show_ridges_action = view.addAction("Show Blocking Ridges")
+        self._show_ridges_action.setCheckable(True)
+        self._show_ridges_action.setChecked(self._settings_store.get_show_ridges())
+        self._show_ridges_action.setToolTip("An x on the 2D map where terrain blocks an emitter's view of the SUT")
+        self._map_panel.map_view.set_show_ridges(self._show_ridges_action.isChecked())
+        self._show_ridges_action.toggled.connect(self._on_show_ridges_toggled)
 
         analysis = self._menus["analysis"]
         analysis.addAction("Coverage Figures of Merit").triggered.connect(
@@ -2088,6 +2094,11 @@ class MainWindow(QMainWindow):
         self._map_panel.map_view.set_show_comm_links(enabled)
         self._settings_store.set_show_comm_links(enabled)
 
+    def _on_show_ridges_toggled(self, enabled: bool) -> None:
+        """View > Show Blocking Ridges: shows or hides the map's ridge x markers and remembers the choice."""
+        self._map_panel.map_view.set_show_ridges(enabled)
+        self._settings_store.set_show_ridges(enabled)
+
     def _disconnect(self) -> None:
         # Sent while the connection still exists, not after: tearing down
         # self._autopilot first would leave any active replay ghost stuck
@@ -2175,6 +2186,7 @@ class MainWindow(QMainWindow):
         self._eoir_by_marker_id.clear()
         self._rwr_blips_by_attachment_id.clear()
         self._attachment_readouts.clear()
+        self._map_panel.map_view.set_ridge_markers([])
         # Open radar windows' pattern plots drop their SUT marker with the
         # readouts, so they agree with the emptied results table.
         self._update_pattern_markers()
@@ -4488,6 +4500,8 @@ class MainWindow(QMainWindow):
                 for stale_id in set(stale_dict) - live_ids:
                     del stale_dict[stale_id]
             self._attachment_readouts = readouts
+            self._map_panel.map_view.set_ridge_markers(
+                sorted({r.blocked_at[:2] for r in readouts.values() if r.blocked_at}))
             self._rwr_blips_by_attachment_id = blips
             self._sweep_tracker.prune_untouched()
             self._push_comm_lines(owners, radar_jam_pairs)

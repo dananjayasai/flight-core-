@@ -1,0 +1,58 @@
+"""Checks the E3 table and map additions: reason_text formats a terrain reason with the ridge's
+distance and height and leaves other reasons alone; write_table writes .csv and .xlsx with the same
+cells; the Emitters panel has a Reason column and an Export Results button; MapView keeps ridge markers
+and its toggle; the settings store remembers the toggle. Prints MASK_UI_OK."""
+
+import csv
+import sys
+import os
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from openpyxl import load_workbook
+from PySide6.QtWidgets import QApplication
+
+from fgcore.gui.widgets import emitters_panel as ep
+from fgcore.gui.widgets.map_view import MapView
+from fgcore.gui.widgets.table_export import write_table
+from fgcore.los.attachment_detection import REASON_PD, REASON_TERRAIN
+from fgcore.settings_store import AppSettingsStore
+
+
+def main():
+    app = QApplication.instance() or QApplication([])
+    text = ep.reason_text(REASON_TERRAIN, (12.1, 77.0, 812.4), 12.0, 77.0)
+    assert text.startswith(REASON_TERRAIN) and "ridge 11.1 km" in text and "812 m" in text, text
+    assert ep.reason_text(REASON_PD, None, 12.0, 77.0) == REASON_PD
+    assert ep.reason_text(REASON_TERRAIN, None, 12.0, 77.0) == REASON_TERRAIN
+    assert "Reason" in ep._TABLE_COLUMNS
+
+    with tempfile.TemporaryDirectory() as tmp:
+        headers, rows = ["A", "B"], [["1", "x"], ["  2", ""]]
+        write_table(Path(tmp) / "t.csv", headers, rows)
+        with open(Path(tmp) / "t.csv", newline="", encoding="utf-8") as f:
+            assert list(csv.reader(f)) == [headers] + rows
+        write_table(Path(tmp) / "t.xlsx", headers, rows)
+        ws = load_workbook(Path(tmp) / "t.xlsx").active
+        assert [[c.value or "" for c in r] for r in ws.iter_rows()] == [headers] + rows
+
+        store = AppSettingsStore(Path(tmp) / "s.sqlite3")
+        assert store.get_show_ridges() is True
+        store.set_show_ridges(False)
+        assert AppSettingsStore(Path(tmp) / "s.sqlite3").get_show_ridges() is False
+
+    panel = ep.EmittersPanel()
+    assert any(b.text() == "Export Results..." for b in panel.findChildren(type(panel._export_chain_log_btn)))
+    view = MapView()
+    view.set_ridge_markers([(12.1, 77.0)])
+    assert view._ridge_markers == [(12.1, 77.0)]
+    view.set_show_ridges(False)
+    assert view._show_ridges is False
+    print("MASK_UI_OK")
+
+
+if __name__ == "__main__":
+    main()

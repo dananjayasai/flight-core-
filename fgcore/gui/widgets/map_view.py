@@ -65,6 +65,7 @@ _COMM_LINK_RGB = {STATUS_UP: (90, 230, 130), STATUS_MARGINAL: (255, 200, 60), ST
 # jammer's owner to an owner it jams, drawn 1 pixel wide, dotted, purple.
 JAM_LINE_STATUS = "jamming"
 _JAM_LINE_RGB = (190, 110, 255)
+_RIDGE_RGB = (230, 60, 40)  # E3: terrain-reason colour for blocking-ridge x markers
 
 
 @dataclass(frozen=True)
@@ -475,6 +476,8 @@ class MapView(QWidget):
         self._show_coverage = True
         self._comm_links: list[CommLinkLine] = []
         self._show_comm_links = True
+        self._ridge_markers: list[tuple[float, float]] = []
+        self._show_ridges = True
         # Per-airborne-emitter trails, keyed by marker id since there can be
         # several emitters flying at once, each with its own independent
         # trail rather than one shared line. Same _DecimatedTrail approach
@@ -898,6 +901,25 @@ class MapView(QWidget):
         """View > Show Comm Links."""
         self._show_comm_links = enabled
         self.update()
+
+    def set_ridge_markers(self, points: list[tuple[float, float]]) -> None:
+        """Replaces the blocking-ridge markers (E3): the terrain points that block an emitter's view of
+        the SUT this tick. MainWindow sends them every line-of-sight tick."""
+        self._ridge_markers = list(points)
+        self.update()
+
+    def set_show_ridges(self, enabled: bool) -> None:
+        """View > Show Blocking Ridges."""
+        self._show_ridges = enabled
+        self.update()
+
+    def _paint_ridge_markers(self, painter: QPainter) -> None:
+        """A 5-pixel x in the terrain-reason colour at each blocking ridge."""
+        painter.setPen(QPen(QColor(*_RIDGE_RGB), 2))
+        for lat, lon in self._ridge_markers:
+            p = self._to_pixel(lat, lon)
+            painter.drawLine(QPointF(p.x() - 5, p.y() - 5), QPointF(p.x() + 5, p.y() + 5))
+            painter.drawLine(QPointF(p.x() - 5, p.y() + 5), QPointF(p.x() + 5, p.y() - 5))
 
     def _paint_comm_links(self, painter: QPainter) -> None:
         """Each link hop as a 2-pixel line between its two ends' map
@@ -1725,6 +1747,8 @@ class MapView(QWidget):
             self._paint_coverage_wedges(painter)
         if self._show_comm_links and self._comm_links:
             self._paint_comm_links(painter)
+        if self._show_ridges and self._ridge_markers:
+            self._paint_ridge_markers(painter)
         if self._show_emitter_trails:
             self._paint_emitter_trails(painter)
         if self._show_aircraft_trail:

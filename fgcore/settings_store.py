@@ -89,6 +89,7 @@ _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 _RECENT_SCENARIOS_KEY = "recent_scenarios"
 _WORKSPACE_STATE_KEY = "workspace_state"
 _SHOW_COMM_LINKS_KEY = "show_comm_links"
+_SHOW_RIDGES_KEY = "show_ridges"
 _VIEW3D_STATE_KEY = "view3d_state"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
@@ -238,6 +239,14 @@ class AppSettingsStore:
 
     def set_show_comm_links(self, enabled: bool) -> None:
         self._set(_SHOW_COMM_LINKS_KEY, "1" if enabled else "0")
+
+    def get_show_ridges(self) -> bool:
+        """View > Show Blocking Ridges (E3): whether the 2D map marks the terrain points blocking an
+        emitter's view of the SUT. On by default, so anything but a stored "0" reads True."""
+        return self._get(_SHOW_RIDGES_KEY) != "0"
+
+    def set_show_ridges(self, enabled: bool) -> None:
+        self._set(_SHOW_RIDGES_KEY, "1" if enabled else "0")
 
     def get_sut_rcs_preset_id(self) -> str:
         """Which fgcore.los.rcs_presets.RCS_PRESETS entry represents the

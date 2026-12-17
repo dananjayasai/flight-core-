@@ -50,7 +50,8 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.attachments.model import ROLE_ESM, Attachment, AttachmentType
 from fgcore.comms.report import format_ber, status_text
-from fgcore.los.attachment_detection import REASON_NOT_PAINTED
+from fgcore.los.attachment_detection import REASON_NOT_PAINTED, REASON_TERRAIN
+from fgcore.gui.widgets.table_export import write_table
 from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
@@ -150,6 +151,8 @@ _TABLE_COLUMNS = (
     # the end for the same fixed-index reason as "Turn Radius (ft)".
     "J/S (dB)",
     "Burn-through (km)",
+    # E3: why an attachment does or doesn't detect; a terrain block names the ridge
+    "Reason",
 )
 # Plain-English tooltips for _TABLE_COLUMNS headers that aren't
 # self-explanatory from the label alone - an acronym (AOA, RTT, RWR,
@@ -211,6 +214,18 @@ _TABLE_COLUMN_TOOLTIPS = {
     "where it is. \"--\" when no jammer is in its band.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
+
+
+def reason_text(reason: str, blocked_at, owner_lat: float | None, owner_lon: float | None) -> str:
+    """The Reason cell: the readout's reason, and for a terrain block with a known ridge point the
+    ridge's horizontal distance from the owner and its height, e.g.
+    "below horizon / terrain (ridge 47.2 km, 812 m)"."""
+    if reason != REASON_TERRAIN or blocked_at is None or owner_lat is None or owner_lon is None:
+        return reason
+    distance_km = haversine_distance_km(owner_lat, owner_lon, blocked_at[0], blocked_at[1])
+    return f"{reason} (ridge {distance_km:.1f} km, {blocked_at[2]:.0f} m)"
+
+
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
 _COL_SIGNAL = _TABLE_COLUMNS.index("Signal (dBm)")
 _COL_SUT_RWR = _TABLE_COLUMNS.index("SUT RWR")
@@ -227,6 +242,7 @@ _LINK_COLUMNS = (_COL_EBNO, _COL_BER, _COL_MARGIN, _COL_LINK)
 _COL_JS = _TABLE_COLUMNS.index("J/S (dB)")
 _COL_BURN_THROUGH = _TABLE_COLUMNS.index("Burn-through (km)")
 _JAM_COLUMNS = (_COL_JS, _COL_BURN_THROUGH)
+_COL_REASON = _TABLE_COLUMNS.index("Reason")
 _COMM_TYPES = (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)
 # The SUT's top-level row (plan ruling 5) keeps this as its marker-id data;
 # marker ids start at 1, so it never collides (the Object Browser uses the
@@ -896,6 +912,11 @@ class EmittersPanel(QWidget):
         coverage_row.addWidget(self._coverage_toggle_btn)
         coverage_row.addWidget(self._coverage_reset_btn)
         coverage_row.addWidget(self._coverage_readout_label, stretch=1)
+        self._export_results_btn = QPushButton("Export Results...")
+        self._export_results_btn.setToolTip("Save the table as it is now (every row and column, Reason included) "
+                                            "to Excel or CSV")
+        self._export_results_btn.clicked.connect(self._on_export_results_clicked)
+        coverage_row.addWidget(self._export_results_btn)
 
         # -- Chains (multi-hop access) - see docs/superpowers/specs/
         # 2026-10-08-chains-multi-hop-access-design.md. Shares Coverage
@@ -1013,6 +1034,31 @@ class EmittersPanel(QWidget):
             set_cell(self._chain_log_table, row, 1, started_text)
             set_cell(self._chain_log_table, row, 2, ended_text)
             set_cell(self._chain_log_table, row, 3, duration_text)
+
+    def _on_export_results_clicked(self) -> None:
+        """Asks for a file and writes the results tree as shown: every top-level row and its attachment
+        rows (names indented by four spaces), every column's text."""
+        out_path, _ = QFileDialog.getSaveFileName(self, "Export Results", "", "Excel files (*.xlsx);;CSV files (*.csv)")
+        if not out_path:
+            return
+        if not out_path.lower().endswith((".xlsx", ".csv")):
+            out_path += ".xlsx"
+        headers = [self._tree.headerItem().text(c) for c in range(self._tree.columnCount())]
+        rows = []
+        for i in range(self._tree.topLevelItemCount()):
+            item = self._tree.topLevelItem(i)
+            rows.append([item.text(c) for c in range(len(headers))])
+            for k in range(item.childCount()):
+                child = item.child(k)
+                cells = [child.text(c) for c in range(len(headers))]
+                cells[_COL_NAME] = "    " + cells[_COL_NAME]
+                rows.append(cells)
+        try:
+            write_table(out_path, headers, rows)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return
+        QMessageBox.information(self, "Export complete", f"Exported {len(rows)} rows to:\n{out_path}")
 
     def _on_export_chain_log_clicked(self) -> None:
         out_path, _ = QFileDialog.getSaveFileName(
@@ -1210,6 +1256,7 @@ class EmittersPanel(QWidget):
             for child_index, attachment in enumerate(attachments):
                 self._fill_attachment_item(
                     item.child(child_index), attachment, attachment_readouts.get(attachment.id), link_tick,
+                    (state["lat"], state["lon"]) if state else (marker.lat, marker.lon),
                 )
 
     def clear(self) -> None:
@@ -1257,7 +1304,8 @@ class EmittersPanel(QWidget):
             item.addChild(child)
 
     @staticmethod
-    def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout, link_tick=None) -> None:
+    def _fill_attachment_item(child: QTreeWidgetItem, attachment: Attachment, readout, link_tick=None,
+                              owner_pos=(None, None)) -> None:
         """One attachment's own values. A radar fills Detection %, Signal
         and SUT RWR (whether the SUT hears it). A radar also fills Gain to target
         (relative to peak, main lobe or sidelobe; blank for a sector antenna)
@@ -1268,7 +1316,8 @@ class EmittersPanel(QWidget):
         as "out of sector". The four link columns read "--" here; a Transmitter or
         Receiver row is filled by _fill_comm_item from link_tick instead.
         A radar also fills J/S (dB) and Burn-through (km) while a jammer is
-        in its band; "--" on every other row and when none is."""
+        in its band; "--" on every other row and when none is. The Reason cell
+        is reason_text for the owner's position owner_pos (lat, lon)."""
         set_tree_cell(child, _COL_KIND, attachment.type.display_name)
         set_tree_cell(child, _COL_NAME, attachment.name if attachment.enabled else f"{attachment.name} (off)")
         if attachment.type in _COMM_TYPES:
@@ -1307,6 +1356,8 @@ class EmittersPanel(QWidget):
         else:
             set_tree_cell(child, _COL_EOIR, _yes_no(readout.detected if readout else None))
         reason = readout.reason if readout else ""
+        set_tree_cell(child, _COL_REASON,
+                      reason_text(reason, readout.blocked_at if readout else None, *owner_pos))
         if child.toolTip(_COL_NAME) != reason:
             for col in range(len(_TABLE_COLUMNS)):
                 child.setToolTip(col, reason)
@@ -1347,6 +1398,8 @@ class EmittersPanel(QWidget):
                               else "Received isotropic power, RIP (Simple model)")
         for col, text in texts.items():
             set_tree_cell(child, col, text)
+        # A down link's reason is the part of its Link text after "Down: "; every other state has none.
+        set_tree_cell(child, _COL_REASON, texts[_COL_LINK].partition("Down: ")[2])
         if child.toolTip(_COL_SIGNAL) != signal_tip:
             child.setToolTip(_COL_SIGNAL, signal_tip)
         if child.toolTip(_COL_LINK) != link_tip:
