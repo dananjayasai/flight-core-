@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -17,6 +18,7 @@
 #include <osgGA/GUIEventHandler>
 #include <osgViewer/Viewer>
 
+#include "masks.h"
 #include "messages.h"
 
 namespace fc3d {
@@ -25,6 +27,7 @@ class ObjectSet;
 class CameraControl;
 class Overlays;
 class EditHandler;
+class Viewshed;
 
 // Seconds on a steady clock (the viewer's own time base for smoothing).
 double nowSeconds();
@@ -92,6 +95,9 @@ public:
     CameraControl& cameraControl() { return *camera_; }
     Overlays& overlays() { return *overlays_; }
     EditHandler& edit() { return *edit_; }
+    Viewshed& viewshed() { return *viewshed_; }
+    // The loaded horizon tables by emitter id (from the masks message).
+    const std::map<std::string, HorizonTable>& tables() const { return tables_; }
     osgGA::GUIEventHandler* keyForwarder() { return keys_.get(); }
 
 private:
@@ -99,6 +105,11 @@ private:
     // osgEarth cache off and adds the bundled plugin folder to OSG's search
     // path. Must run before osgEarth::initialize().
     void configureOffline();
+
+    // The masks message: (re)loads each entry's .fcmask (only when its file changed; a failure is
+    // logged and the entry skipped), drops tables whose id is gone, and hands the viewshed the
+    // entries with viewshed on, first 16 in message order (logging once when more are chosen).
+    void applyMasks(const MasksMsg& masks);
 
     // standalone: gives the window back its title bar and borders, takes
     // it out of any parent and shows it as a normal top-level window.
@@ -115,6 +126,11 @@ private:
     std::unique_ptr<ObjectSet> objects_;
     std::unique_ptr<CameraControl> camera_;
     std::unique_ptr<Overlays> overlays_;
+    std::unique_ptr<Viewshed> viewshed_;
+    std::map<std::string, HorizonTable> tables_;    // id -> table, reloaded only when the file changes
+    std::map<std::string, MaskEntry> maskEntries_;  // id -> the last masks entry with a loaded table
+    double sutAltM_ = 0.0;                          // the SUT's drawn altitude (MSL), 0 with no SUT
+    bool warnedTooManyViewsheds_ = false;
     std::function<void(const std::string&)> sender_;
     Layers layers_;
     bool visible_ = true;

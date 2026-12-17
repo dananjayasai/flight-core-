@@ -24,7 +24,8 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
 
-# Window-free code, unit-tested. Messages, link, geometry, smoothing, DTED index and log live here.
+# Window-free code, unit-tested. Messages, link, geometry, smoothing, DTED index, log and the E3
+# masks maths (.fcmask tables, body masks, beam cuts) live here.
 add_library(fc3dcore STATIC
     src/log.cpp
     src/dted_index.cpp
@@ -32,12 +33,14 @@ add_library(fc3dcore STATIC
     src/link.cpp
     src/geometry.cpp
     src/smoothing.cpp
+    src/masks.cpp
 )
 target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
 
 # The viewer program: the window, the globe (earth), the scene objects, the
-# camera, the overlays (domes, beams, trails, routes), editing and the self-test.
+# camera, the overlays (domes, beams, trails, routes), editing, the E3 terrain viewshed shader and the
+# self-test.
 add_executable(fc3d WIN32
     src/main.cpp
     src/app.cpp
@@ -48,8 +51,11 @@ add_executable(fc3d WIN32
     src/overlays.cpp
     src/edit.cpp
     src/selftest.cpp
+    src/viewshed.cpp
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})
+# The self-test's viewshed check reads the Python-written fixture tests/data/mask_fixture.fcmask.
+target_compile_definitions(fc3d PRIVATE FC3D_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/../tests/data")
 target_link_libraries(fc3d PRIVATE fc3dcore osgEarth::osgEarth ${OPENSCENEGRAPH_LIBRARIES} opengl32)
 
 add_executable(fc3d_tests
@@ -58,8 +64,11 @@ add_executable(fc3d_tests
     tests/test_link.cpp
     tests/test_geometry.cpp
     tests/test_smoothing.cpp
+    tests/test_masks.cpp
 )
 target_link_libraries(fc3d_tests PRIVATE fc3dcore Catch2::Catch2WithMain)
+# The folder of shared test fixtures (tests/data/mask_fixture.fcmask and .json, written by Python).
+target_compile_definitions(fc3d_tests PRIVATE FC3D_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/../tests/data")
 
 enable_testing()
 add_test(NAME fc3d_tests COMMAND fc3d_tests)

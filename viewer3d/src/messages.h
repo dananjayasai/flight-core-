@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -29,16 +30,22 @@ struct SceneObject {
     std::optional<double> range_m;
     std::optional<ModelRef> model;
     bool editable = false;
+    // E3: the encoded body masks of this platform's attachments, (attachment_id, base64 bits);
+    // decodeBodyMask (masks.h) unpacks the bits. Empty when the scene has none.
+    std::vector<std::pair<int, std::string>> body_masks;
 };
 
 struct RoutePoint { double lat = 0, lon = 0, alt_m = 0; };
 struct Route { std::string owner_id; std::vector<RoutePoint> points; };
 
-// The toolbar's layer toggles. rings is "off", "ring" or "dome".
+// The toolbar's layer toggles. rings is "off", "ring" or "dome". The E3 four (terrain fence,
+// viewshed, beams cut at terrain, access lines coloured by reason) are optional in the message, so an
+// E1 scene without them parses with these defaults.
 struct Layers {
     bool beams = true, access = true;
     std::string rings = "off";
     bool trails = true, routes = true, labels = true, edit = false;
+    bool fence = false, viewshed = false, cut_beams = true, access_reasons = true;
 };
 
 struct SceneMsg {
@@ -72,6 +79,10 @@ struct Access {
     std::string target_id;
     bool detected = false;
     std::optional<double> pd;
+    // E3: why: "detected", "terrain", "body", "range", "sector" or "other" (default: "detected" when
+    // detected, else "other"), and the blocking ridge point (lat, lon, alt_m) when terrain blocked it.
+    std::string reason = "detected";
+    std::optional<std::array<double, 3>> ridge;
 };
 
 struct StateMsg {
@@ -87,11 +98,19 @@ struct CameraMsg {
     double lat = 0, lon = 0, alt_m = 0, heading_deg = 0, pitch_deg = -45, range_m = 10000;
 };
 
+// One ground emitter's horizon table and viewshed choice (E3 "masks" message).
+struct MaskEntry {
+    std::string id, file, mode;  // mode: "sut", "msl" or "agl"
+    bool on = false;
+    double height_m = 0, range_m = 0;
+};
+struct MasksMsg { std::vector<MaskEntry> emitters; };
+
 struct VisibleMsg { bool value = true; };
 struct StandaloneMsg {};
 struct QuitMsg {};
 
-using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg>;
+using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg, MasksMsg>;
 
 // Parses one received line. Returns the message, or nothing with error set
 // ("bad JSON: ...", "unknown type 'x'", "scene.objects[2].kind: missing",

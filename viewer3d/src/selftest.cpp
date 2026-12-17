@@ -26,6 +26,7 @@
 #include "messages.h"
 #include "objects.h"
 #include "overlays.h"
+#include "viewshed.h"
 
 namespace fc3d {
 
@@ -260,6 +261,100 @@ void checkOverlays(App& app, Report& report) {
     report.add(o.beamCount() == 2 && o.accessCount() == 2 && o.ringCount() == 2 && o.trailPoints("sut") >= 20 &&
                    o.routeCount() == 2 && o.routeVertexCount() == 5,
                "overlays", detail);
+}
+
+// The Python-written horizon-table fixture (tests/data/mask_fixture.fcmask: an antenna 25 m above MSL
+// at 12.0 N, 77.0 E with a ridge 5 km east), and where it sits.
+const std::string kFixtureMask = std::string(FC3D_TEST_DATA) + "/mask_fixture.fcmask";
+constexpr double kFixtureLat = 12.0, kFixtureLon = 77.0;
+
+// A masks message giving `count` emitters ("1", then "vs1", "vs2", ...) the fixture table, all with
+// the viewshed on for a target 100 m above MSL out to 50 km.
+std::string fixtureMasksJson(int count) {
+    std::string json = R"({"type":"masks","emitters":[)";
+    for (int i = 0; i < count; ++i) {
+        json += std::string(i ? "," : "") + R"({"id":")" + (i ? "vs" + std::to_string(i) : std::string("1")) +
+                R"(","file":")" + kFixtureMask +
+                R"(","viewshed":{"on":true,"mode":"msl","height_m":100,"range_m":50000}})";
+    }
+    return json + "]}";
+}
+
+// The test scene with the viewshed layer on or off (the rest unchanged).
+std::string testSceneWithViewshed(const App& app, bool on) {
+    std::string json = testSceneJson(app);
+    std::string key = R"("edit":true})";
+    return json.replace(json.find(key), key.size(), std::string(R"("edit":true,"viewshed":)") + (on ? "true}" : "false}"));
+}
+
+// The viewshed check: the fixture table for the test scene's facility, the camera 60 km above the
+// table's antenna looking straight down, one frame with the viewshed off and one with it on. The two
+// must differ in at least 5% of pixels (a shader that failed to compile changes nothing), and at least
+// half the pixels of the 200 x 200 centre square must be tinted: green-dominant (seen) or a dark red
+// (red at least 1.5 x green and blue; untinted brown ground is not).
+void checkViewshed(App& app, Report& report, const osg::Image* image) {
+    if (!applyJson(app, fixtureMasksJson(1), report, "viewshed")) return;
+    lookAt(app, kFixtureLat, kFixtureLon, 60000.0, -89.0);
+    applyJson(app, testSceneWithViewshed(app, false), report, "viewshed");
+    renderFor(app, 10.0);
+    osg::ref_ptr<osg::Image> off = new osg::Image(*image, osg::CopyOp::DEEP_COPY_ALL);
+    applyJson(app, testSceneWithViewshed(app, true), report, "viewshed");
+    renderFor(app, 1.0);
+    const int w = image->s(), h = image->t();
+    const unsigned char* on = image->data();
+    const unsigned char* was = off->data();
+    size_t changed = 0, centre = 0, tinted = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const unsigned char* p = on + (size_t(y) * w + x) * 4;
+            const unsigned char* q = was + (size_t(y) * w + x) * 4;
+            if (std::abs(p[0] - q[0]) > 8 || std::abs(p[1] - q[1]) > 8 || std::abs(p[2] - q[2]) > 8) ++changed;
+            if (std::abs(x - w / 2) < 100 && std::abs(y - h / 2) < 100) {
+                ++centre;
+                bool green = p[1] > p[0] && p[1] > p[2];
+                bool darkRed = p[0] >= 1.5 * p[1] && p[0] >= 1.5 * p[2];
+                if (green || darkRed) ++tinted;
+            }
+        }
+    }
+    double changedPct = 100.0 * changed / (double(w) * h), tintedPct = 100.0 * tinted / double(centre);
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "layers %zu, %.1f%% of pixels changed, %.1f%% of the centre tinted",
+                  app.viewshed().layerCount(), changedPct, tintedPct);
+    report.add(app.viewshed().layerCount() == 1 && changedPct >= 5.0 && tintedPct >= 50.0, "viewshed", detail);
+}
+
+// Median frame time (ms) of `frames` frames of the current view.
+double medianFrameMs(App& app, int frames) {
+    std::vector<double> ms;
+    for (int i = 0; i < frames; ++i) {
+        double start = nowSeconds();
+        app.updateScene(start);
+        app.viewer().frame();
+        ms.push_back((nowSeconds() - start) * 1000.0);
+    }
+    std::sort(ms.begin(), ms.end());
+    return ms[ms.size() / 2];
+}
+
+// The viewshed's cost (spec section 8: at most +3 ms with 16 emitters): the fixture fed 16 times under
+// different ids, all covering the view of checkViewshed, timed with the viewshed off and then on.
+// Clears the masks afterwards, so the later checks draw without them.
+void timeViewshed(App& app, Report& report) {
+    applyJson(app, fixtureMasksJson(16), report, "viewshed_perf");
+    applyJson(app, testSceneWithViewshed(app, false), report, "viewshed_perf");
+    renderFor(app, 1.0);
+    double off = medianFrameMs(app, 300);
+    applyJson(app, testSceneWithViewshed(app, true), report, "viewshed_perf");
+    renderFor(app, 1.0);
+    double on = medianFrameMs(app, 300);
+    size_t layers = app.viewshed().layerCount();
+    applyJson(app, testSceneWithViewshed(app, false), report, "viewshed_perf");
+    applyJson(app, R"({"type":"masks","emitters":[]})", report, "viewshed_perf");
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "16 emitters: median %.2f ms on, %.2f ms off (+%.2f ms, limit +3), layers %zu",
+                  on, off, on - off, layers);
+    report.add(layers == 16 && on - off <= 3.0, "viewshed_perf", detail);
 }
 
 // The performance scene (spec section 9): the SUT flying and n facilities
@@ -674,6 +769,10 @@ int runSelftest(App& app) {
     checkPick(app, report);
     checkOverlays(app, report);
     checkEdits(app, report, sent);
+
+    // E3: the terrain viewshed draws, and what it costs with 16 emitters.
+    checkViewshed(app, report, image.get());
+    timeViewshed(app, report);
 
     // Frame time with the performance scene (n emitters, every layer on).
     double median = timePerformanceScene(app, report);

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdio>
 #include <nlohmann/json.hpp>
 
 #include "messages.h"
@@ -100,6 +101,101 @@ TEST_CASE("bad lines are refused with a reason") {
     CHECK_THAT(error, ContainsSubstring("lat"));
     CHECK_FALSE(fc3d::parseLine(R"({"type":"camera","mode":"orbit"})", error).has_value());
     CHECK_THAT(error, ContainsSubstring("mode"));
+}
+
+// E3: an E1 scene (no fence/viewshed/cut_beams/access_reasons keys, no body_masks) still parses, with
+// the defaults; a scene with them reads them.
+TEST_CASE("E3 layer keys default when missing and body masks parse") {
+    std::string error;
+    const std::string objects =
+        R"({"type":"scene","objects":[{"id":"sut","kind":"sut","name":"SUT","lat":null,"lon":null,"alt_m":null,)"
+        R"("mast_height_m":0,"facing_deg":0,"range_m":null,"model":null,"editable":false%s}],"routes":[],)"
+        R"("basemap":null,"labels_dir":null,"layers":{"beams":true,"access":true,"rings":"off","trails":true,)"
+        R"("routes":true,"labels":true,"edit":false%s},"trail_seconds":300})";
+    auto fill = [&](const char* masks, const char* layers) {
+        char line[1024];
+        std::snprintf(line, sizeof line, objects.c_str(), masks, layers);
+        return std::string(line);
+    };
+    auto old = fc3d::parseLine(fill("", ""), error);
+    REQUIRE(old.has_value());
+    const auto& a = std::get<fc3d::SceneMsg>(*old);
+    CHECK_FALSE(a.layers.fence);
+    CHECK_FALSE(a.layers.viewshed);
+    CHECK(a.layers.cut_beams);
+    CHECK(a.layers.access_reasons);
+    CHECK(a.objects[0].body_masks.empty());
+
+    auto now = fc3d::parseLine(fill(R"(,"body_masks":[{"attachment_id":4,"bits":"AAAA"}])",
+                                    R"(,"fence":true,"viewshed":true,"cut_beams":false,"access_reasons":false)"),
+                               error);
+    REQUIRE(now.has_value());
+    const auto& b = std::get<fc3d::SceneMsg>(*now);
+    CHECK(b.layers.fence);
+    CHECK(b.layers.viewshed);
+    CHECK_FALSE(b.layers.cut_beams);
+    CHECK_FALSE(b.layers.access_reasons);
+    REQUIRE(b.objects[0].body_masks.size() == 1);
+    CHECK(b.objects[0].body_masks[0].first == 4);
+    CHECK(b.objects[0].body_masks[0].second == "AAAA");
+
+    CHECK_FALSE(fc3d::parseLine(fill("", R"(,"fence":1)"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("fence"));
+}
+
+TEST_CASE("masks lines parse and a bad mode is refused") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        R"({"type":"masks","emitters":[{"id":"7","file":"C:/mask_cache/ab.fcmask",)"
+        R"("viewshed":{"on":true,"mode":"agl","height_m":10,"range_m":40000}}]})",
+        error);
+    REQUIRE(msg.has_value());
+    const auto& masks = std::get<fc3d::MasksMsg>(*msg);
+    REQUIRE(masks.emitters.size() == 1);
+    CHECK(masks.emitters[0].id == "7");
+    CHECK(masks.emitters[0].file == "C:/mask_cache/ab.fcmask");
+    CHECK(masks.emitters[0].on);
+    CHECK(masks.emitters[0].mode == "agl");
+    CHECK(masks.emitters[0].height_m == 10.0);
+    CHECK(masks.emitters[0].range_m == 40000.0);
+
+    CHECK_FALSE(fc3d::parseLine(
+        R"({"type":"masks","emitters":[{"id":"7","file":"C:/a.fcmask",)"
+        R"("viewshed":{"on":true,"mode":"up","height_m":10,"range_m":40000}}]})",
+        error).has_value());
+    CHECK_THAT(error, ContainsSubstring("masks.emitters[0]"));
+}
+
+TEST_CASE("access reasons and ridges parse; an unknown reason is refused") {
+    std::string error;
+    const char* head = R"({"type":"state","t":1,"moving":[],"beams":[],"access":[)";
+    auto msg = fc3d::parseLine(
+        std::string(head) +
+            R"({"emitter_id":"7","attachment_id":3,"target_id":"sut","detected":false,"pd":0.1,)"
+            R"("reason":"terrain","ridge":{"lat":13.2,"lon":77.5,"alt_m":950}},)"
+            R"({"emitter_id":"8","attachment_id":4,"target_id":"sut","detected":true,"pd":0.9},)"
+            R"({"emitter_id":"9","attachment_id":5,"target_id":"sut","detected":false,"pd":null,"ridge":null}]})",
+        error);
+    REQUIRE(msg.has_value());
+    const auto& state = std::get<fc3d::StateMsg>(*msg);
+    CHECK(state.access[0].reason == "terrain");
+    REQUIRE(state.access[0].ridge.has_value());
+    CHECK((*state.access[0].ridge)[2] == 950.0);
+    CHECK(state.access[1].reason == "detected");
+    CHECK_FALSE(state.access[1].ridge.has_value());
+    CHECK(state.access[2].reason == "other");
+
+    CHECK_FALSE(fc3d::parseLine(
+        std::string(head) +
+            R"({"emitter_id":"7","attachment_id":3,"target_id":"sut","detected":false,"pd":0.1,"reason":"x"}]})",
+        error).has_value());
+    CHECK_THAT(error, ContainsSubstring("reason"));
+    CHECK_FALSE(fc3d::parseLine(
+        std::string(head) +
+            R"({"emitter_id":"7","attachment_id":3,"target_id":"sut","detected":false,"pd":0.1,)"
+            R"("reason":"terrain","ridge":{"lat":99,"lon":77.5,"alt_m":950}}]})",
+        error).has_value());
+    CHECK_THAT(error, ContainsSubstring("ridge"));
 }
 
 TEST_CASE("outgoing lines use the protocol's names") {

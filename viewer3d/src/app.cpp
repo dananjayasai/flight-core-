@@ -28,6 +28,7 @@
 #include "objects.h"
 #include "overlays.h"
 #include "smoothing.h"
+#include "viewshed.h"
 #include "window.h"
 
 namespace fs = std::filesystem;
@@ -84,6 +85,21 @@ public:
 
 private:
     App& app_;
+};
+
+// Runs just before the main camera draws: sets the viewshed's per-frame uniforms from the view matrix
+// this frame is really drawn with. (App::updateScene runs before viewer.frame(), when the camera still
+// holds last frame's matrix; using that would make the tint slide over the ground while the view moves.)
+class ViewshedUpdater : public osg::Camera::DrawCallback {
+public:
+    ViewshedUpdater(Viewshed& viewshed, const double& sutAltM) : viewshed_(viewshed), sutAltM_(sutAltM) {}
+    void operator()(osg::RenderInfo& info) const override {
+        if (const osg::Camera* camera = info.getCurrentCamera()) viewshed_.update(camera, sutAltM_);
+    }
+
+private:
+    Viewshed& viewshed_;
+    const double& sutAltM_;
 };
 
 }  // namespace
@@ -182,6 +198,9 @@ bool App::init(std::string& error) {
 
     objects_ = std::make_unique<ObjectSet>(mapNode_.get());
     overlays_ = std::make_unique<Overlays>(mapNode_.get(), *objects_);
+    overlays_->setTables(&tables_);
+    viewshed_ = std::make_unique<Viewshed>(mapNode_.get());
+    camera->setPreDrawCallback(new ViewshedUpdater(*viewshed_, sutAltM_));
     camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
     // The edit handler goes first: it marks the events it uses as handled,
     // so the key forwarder skips an Esc that cancelled a drag and the
@@ -227,6 +246,9 @@ void App::apply(const Incoming& message, double now_s) {
         objects_->setLabelsVisible(layers_.labels);
         objects_->setHandlesVisible(layers_.edit);
         edit_->setEnabled(layers_.edit);
+        viewshed_->setEnabled(layers_.viewshed);
+    } else if (const auto* masks = std::get_if<MasksMsg>(&message)) {
+        applyMasks(*masks);
     } else if (const auto* state = std::get_if<StateMsg>(&message)) {
         objects_->applyState(*state, now_s);
         overlays_->applyState(*state);
@@ -243,9 +265,59 @@ void App::apply(const Incoming& message, double now_s) {
     }
 }
 
+void App::applyMasks(const MasksMsg& masks) {
+    bool tablesChanged = false;
+    std::map<std::string, MaskEntry> entries;
+    for (const MaskEntry& entry : masks.emitters) {
+        auto old = maskEntries_.find(entry.id);
+        bool loaded = tables_.count(entry.id) && old != maskEntries_.end() && old->second.file == entry.file;
+        if (!loaded) {
+            std::string error;
+            std::optional<HorizonTable> table = loadFcmask(entry.file, error);
+            if (!table) {
+                spdlog::warn("masks: skipping emitter {}: {}", entry.id, error);
+                continue;
+            }
+            tables_[entry.id] = std::move(*table);
+            tablesChanged = true;
+        }
+        entries[entry.id] = entry;
+    }
+    for (auto it = tables_.begin(); it != tables_.end();) {
+        if (entries.count(it->first)) {
+            ++it;
+        } else {
+            it = tables_.erase(it);
+            tablesChanged = true;
+        }
+    }
+    maskEntries_ = std::move(entries);
+
+    std::vector<ViewshedEmitter> chosen;
+    size_t wanted = 0;
+    for (const MaskEntry& entry : masks.emitters) {  // message order
+        auto table = tables_.find(entry.id);
+        if (!entry.on || table == tables_.end()) continue;
+        if (++wanted > Viewshed::kMaxEmitters) continue;
+        chosen.push_back({&table->second, entry.mode == "agl", entry.mode == "sut", entry.height_m, entry.range_m});
+    }
+    if (wanted > Viewshed::kMaxEmitters && !warnedTooManyViewsheds_) {
+        spdlog::warn("masks: {} emitters have the viewshed on; the 3D view draws the first {}", wanted,
+                     Viewshed::kMaxEmitters);
+        warnedTooManyViewsheds_ = true;
+    }
+    // A table reloaded in place (or a new one where an old one was freed) can keep its address, which
+    // the viewshed compares to decide on a re-upload: clearing first forces it.
+    if (tablesChanged) viewshed_->setEmitters({});
+    viewshed_->setEmitters(chosen);
+    spdlog::info("masks: {} table(s) loaded, viewshed on for {}", tables_.size(), chosen.size());
+}
+
 void App::updateScene(double now_s) {
     objects_->update(now_s - kRenderDelay, viewer_.getCamera());
     overlays_->update(now_s - kRenderDelay);
+    const ObjectNode* sut = objects_->find("sut");
+    sutAltM_ = sut && sut->placed ? sut->pose.alt_m : 0.0;  // read by the viewshed just before drawing
 }
 
 // The interactive loop; see app.h.

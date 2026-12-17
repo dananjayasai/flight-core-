@@ -64,6 +64,11 @@ bool boolean(const json& j, const char* key, const std::string& where) {
     return v.get<bool>();
 }
 
+// A boolean at j[key], or fallback when the key is missing (E3 additions to older messages).
+bool optBoolean(const json& j, const char* key, const std::string& where, bool fallback) {
+    return j.contains(key) ? boolean(j, key, where) : fallback;
+}
+
 // The array at j[key].
 const json& array(const json& j, const char* key, const std::string& where) {
     const json& v = field(j, key, where);
@@ -117,6 +122,14 @@ SceneMsg parseScene(const json& j) {
             obj.model = ref;
         }
         obj.editable = boolean(o, "editable", where);
+        if (o.contains("body_masks")) {
+            const json& masks = array(o, "body_masks", where);
+            for (size_t k = 0; k < masks.size(); ++k) {
+                std::string mw = where + ".body_masks[" + std::to_string(k) + "]";
+                obj.body_masks.emplace_back(static_cast<int>(num(masks[k], "attachment_id", mw)),
+                                            str(masks[k], "bits", mw));
+            }
+        }
         scene.objects.push_back(std::move(obj));
     }
     const json& routes = array(j, "routes", "scene");
@@ -146,6 +159,10 @@ SceneMsg parseScene(const json& j) {
     scene.layers.routes = boolean(layers, "routes", "scene.layers");
     scene.layers.labels = boolean(layers, "labels", "scene.layers");
     scene.layers.edit = boolean(layers, "edit", "scene.layers");
+    scene.layers.fence = optBoolean(layers, "fence", "scene.layers", false);
+    scene.layers.viewshed = optBoolean(layers, "viewshed", "scene.layers", false);
+    scene.layers.cut_beams = optBoolean(layers, "cut_beams", "scene.layers", true);
+    scene.layers.access_reasons = optBoolean(layers, "access_reasons", "scene.layers", true);
     scene.trail_seconds = num(j, "trail_seconds", "scene");
     return scene;
 }
@@ -202,9 +219,48 @@ StateMsg parseState(const json& j) {
         entry.target_id = str(a, "target_id", where);
         entry.detected = boolean(a, "detected", where);
         entry.pd = optNum(a, "pd", where);
+        entry.reason = optStr(a, "reason", where);
+        if (entry.reason.empty()) entry.reason = entry.detected ? "detected" : "other";
+        if (entry.reason != "detected" && entry.reason != "terrain" && entry.reason != "body" &&
+            entry.reason != "range" && entry.reason != "sector" && entry.reason != "other") {
+            throw FieldError(where + ".reason: unknown '" + entry.reason + "'");
+        }
+        auto ridge = a.find("ridge");
+        if (ridge != a.end() && !ridge->is_null()) {
+            std::string rw = where + ".ridge";
+            if (!ridge->is_object()) throw FieldError(rw + ": not an object");
+            std::array<double, 3> point{num(*ridge, "lat", rw), num(*ridge, "lon", rw), num(*ridge, "alt_m", rw)};
+            checkLatLon(point[0], point[1], rw);
+            entry.ridge = point;
+        }
         state.access.push_back(entry);
     }
     return state;
+}
+
+// The "masks" message: one entry per ground emitter with a horizon table, its file and viewshed choice.
+MasksMsg parseMasks(const json& j) {
+    MasksMsg masks;
+    const json& emitters = array(j, "emitters", "masks");
+    for (size_t i = 0; i < emitters.size(); ++i) {
+        std::string where = "masks.emitters[" + std::to_string(i) + "]";
+        const json& e = emitters[i];
+        MaskEntry entry;
+        entry.id = str(e, "id", where);
+        entry.file = str(e, "file", where);
+        std::string vw = where + ".viewshed";
+        const json& vs = field(e, "viewshed", where);
+        if (!vs.is_object()) throw FieldError(vw + ": not an object");
+        entry.on = boolean(vs, "on", vw);
+        entry.mode = str(vs, "mode", vw);
+        if (entry.mode != "sut" && entry.mode != "msl" && entry.mode != "agl") {
+            throw FieldError(vw + ".mode: unknown '" + entry.mode + "'");
+        }
+        entry.height_m = num(vs, "height_m", vw);
+        entry.range_m = num(vs, "range_m", vw);
+        masks.emitters.push_back(std::move(entry));
+    }
+    return masks;
 }
 
 // The "camera" message; which fields are needed depends on the mode.
@@ -243,6 +299,7 @@ std::optional<Incoming> parseLine(const std::string& line, std::string& error) {
         if (type == "scene") return Incoming{parseScene(j)};
         if (type == "state") return Incoming{parseState(j)};
         if (type == "camera") return Incoming{parseCamera(j)};
+        if (type == "masks") return Incoming{parseMasks(j)};
         if (type == "visible") return Incoming{VisibleMsg{boolean(j, "value", "visible")}};
         if (type == "standalone") return Incoming{StandaloneMsg{}};
         if (type == "quit") return Incoming{QuitMsg{}};

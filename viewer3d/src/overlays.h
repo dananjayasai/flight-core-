@@ -31,6 +31,7 @@
 #include <osgEarth/MapNode>
 
 #include "geometry.h"
+#include "masks.h"
 #include "messages.h"
 #include "objects.h"
 
@@ -94,6 +95,10 @@ public:
     float beamAlpha() const { return beamAlpha_; }
     size_t trailPoints(const std::string& id) const;
 
+    // Read access to the App's horizon tables by emitter id (E3: the fence and the beam cuts), set
+    // once at start-up. The map outlives this object.
+    void setTables(const std::map<std::string, HorizonTable>* tables) { tables_ = tables; }
+
 private:
     // One drawn beam: its owner, its rotation in the owner's East-North-Up
     // frame, and its transform (rotation * owner frame, set per frame).
@@ -148,6 +153,7 @@ private:
     float domeAlpha_ = 0.0f;  // set whenever the rings are rebuilt
     float beamAlpha_ = 0.0f;  // set whenever the beam list is replaced
     size_t beamCount_ = 0;    // beams in the current list, the N of stackedAlpha
+    const std::map<std::string, HorizonTable>* tables_ = nullptr;  // App's tables (setTables)
 };
 
 }  // namespace fc3d
