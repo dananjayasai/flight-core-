@@ -82,7 +82,7 @@ Last of all, on every process end, it emits `exited()`. It is emitted after the 
 
 Aborts every held connection and clears `_pending`; disconnects, aborts and `deleteLater`s the accepted socket; closes and `deleteLater`s the server. Called from `stop`, `_fail` and `_on_finished`.
 
-### 2.17 `tests/fake_fc3d.py`: `send(sock, message)` and `main()` (lines 28, 33)
+### 2.17 `tests/fake_fc3d.py`: `send(sock, message)` and `main()` (lines 25, 30)
 
 `send` writes one JSON line. `main` reads `--port` and `--token` from the arguments and `FAKE_FC3D_MODE` from the environment:
 

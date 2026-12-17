@@ -2374,7 +2374,7 @@ detection result.
 
 View > 3D View. It always opens (it never toggles). "Starting 3D View..." shows
 until the viewer program (`viewer3d\bin\fc3d.exe`) answers, usually in 2 to 3
-seconds. It reads the Karnataka DTED folder for terrain and the 2D map's own
+seconds. It reads the DTED folder (`terrain_data/dted`) for terrain and the 2D map's own
 tile folders for imagery, so the picture matches the map you have set (the
 place-names overlay appears only when the map is on the satellite layer).
 
