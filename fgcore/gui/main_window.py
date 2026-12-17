@@ -137,7 +137,8 @@ from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
 from fgcore.antennas.scan import SweepTracker
 from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
-    REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, beam_direction, combine_platform, fov_wedge,
+    REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, beam_direction, combine_platform,
+    effective_body_mask, fov_wedge,
     is_scanning, radar_eirp_toward_dbm, radar_result, rwr_result, scan_coverage, sensor_detects, target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
@@ -1309,6 +1310,9 @@ class MainWindow(QMainWindow):
         self._last_aircraft_altitude_ft: float | None = None
         self._last_aircraft_airspeed_kt: float | None = None
         self._last_aircraft_heading_deg: float | None = None
+        # Last telemetry pitch (nose up +) and roll (right wing down +), for the body-mask gates (E3).
+        self._last_aircraft_pitch_deg = 0.0
+        self._last_aircraft_roll_deg = 0.0
         # Throttles the "Fly To" heading-bug push in _on_sample to ~1/sec
         # instead of every telemetry sample (10Hz by default) - a GA
         # aircraft's bearing to a distant target doesn't change fast enough
@@ -2158,6 +2162,8 @@ class MainWindow(QMainWindow):
         self._last_aircraft_altitude_ft = None
         self._last_aircraft_airspeed_kt = None
         self._last_aircraft_heading_deg = None
+        self._last_aircraft_pitch_deg = 0.0
+        self._last_aircraft_roll_deg = 0.0
         # A previous session's Detection % values are meaningless once
         # telemetry stops - without this, the Emitters panel would keep
         # showing stale numbers until enough fresh 1Hz ticks after a
@@ -2207,6 +2213,8 @@ class MainWindow(QMainWindow):
         self._last_aircraft_altitude_ft = sample.altitude_ft
         self._last_aircraft_airspeed_kt = sample.airspeed_kt
         self._last_aircraft_heading_deg = sample.heading_deg
+        self._last_aircraft_pitch_deg = sample.pitch_deg
+        self._last_aircraft_roll_deg = sample.roll_deg
         self._last_sut_sample = sample
         # Real time between consecutive UDP packets actually arriving
         # (sample.received_at is stamped by UdpTelemetryWorker at the
@@ -3779,11 +3787,14 @@ class MainWindow(QMainWindow):
     def _platform_end_state(self, marker: MapMarker, lat: float, lon: float, height_m: float) -> EndState:
         """One platform as a detection end: an aircraft is airborne with
         its tracked heading (0 when it has no state yet, as the old RWR
-        check assumed); a facility, ship or marine craft has no heading."""
+        check assumed), with its pitch and bank for the body-mask gates; a
+        facility, ship or marine craft has no heading but its marker's facing."""
         if marker.kind is MarkerKind.EMITTER_AIRBORNE:
             state = self._airborne_emitter_state.get(marker.id)
-            return EndState(lat, lon, height_m, state["heading_deg"] if state else 0.0, True)
-        return EndState(lat, lon, height_m, None, False)
+            return EndState(lat, lon, height_m, state["heading_deg"] if state else 0.0, True,
+                            pitch_deg=state.get("pitch_deg", 0.0) if state else 0.0,
+                            roll_deg=state.get("bank_deg", 0.0) if state else 0.0)
+        return EndState(lat, lon, height_m, None, False, facing_deg=marker.facing_deg)
 
     def _sut_end_state(self) -> EndState | None:
         """The SUT as a detection end, or None before its first telemetry.
@@ -3793,7 +3804,8 @@ class MainWindow(QMainWindow):
         if self._last_aircraft_position is None or self._last_aircraft_altitude_ft is None:
             return None
         lat, lon = self._last_aircraft_position
-        return EndState(lat, lon, self._last_aircraft_altitude_ft * 0.3048, self._last_aircraft_heading_deg, True)
+        return EndState(lat, lon, self._last_aircraft_altitude_ft * 0.3048, self._last_aircraft_heading_deg, True,
+                        pitch_deg=self._last_aircraft_pitch_deg, roll_deg=self._last_aircraft_roll_deg)
 
     def _platform_map_state(self, marker: MapMarker, elevation_grid=None) -> EndState | None:
         """A platform's position for map drawing: an aircraft's live state
@@ -4337,7 +4349,8 @@ class MainWindow(QMainWindow):
                             result = self._evaluate_attachment(
                                 attachment,
                                 lambda: radar_result(attachment, antenna, platform, sut_as_target, "sut", sut_rcs,
-                                                     reading, now_s, track, self._sweep_tracker, platform_jammers),
+                                                     reading, now_s, track, self._sweep_tracker, platform_jammers,
+                                                     effective_body_mask(attachment, attachments)),
                                 _INVALID_ATTACHMENT_RESULT,
                             )
                         radar_jam_pairs.update((source.owner, marker.id) for source in platform_jammers
@@ -4352,7 +4365,8 @@ class MainWindow(QMainWindow):
                             heard = self._evaluate_attachment(
                                 attachment,
                                 lambda: rwr_result(sut, platform, attachment, antenna, elevation_grid, now_s, track,
-                                                   self._sweep_tracker, "sut"),
+                                                   self._sweep_tracker, "sut",
+                                                   body_mask=effective_body_mask(attachment, attachments)),
                                 False,
                             )
                         if heard:
@@ -4379,7 +4393,7 @@ class MainWindow(QMainWindow):
                     readouts[attachment.id] = AttachmentReadout(
                         result.pd, result.signal_dbm, heard, result.detected, result.reason,
                         result.gain_rel_db, result.main_lobe, result.painted_age_s,
-                        result.js_db, result.burn_through_km, result.jammed_by,
+                        result.js_db, result.burn_through_km, result.jammed_by, result.blocked_at,
                     )
                 combined = combine_platform(attachments, readouts)
                 for target_dict, value in (
@@ -4418,7 +4432,8 @@ class MainWindow(QMainWindow):
                             radar,
                             lambda: rwr_result(platform, sut, radar, sut_antenna, elevation_grid, now_s, sut_track,
                                                self._sweep_tracker, marker.id, ground_reading=ground_reading,
-                                               receiver_sector=sector),
+                                               receiver_sector=sector,
+                                               body_mask=effective_body_mask(radar, sut_attachments)),
                             False,
                         )
                         heard_any = heard_any or heard
@@ -4447,7 +4462,7 @@ class MainWindow(QMainWindow):
                                     attachment,
                                     lambda: radar_result(attachment, sut_antenna, sut, platform, marker.id,
                                                          platform_rcs, reading, now_s, sut_track, self._sweep_tracker,
-                                                         sut_jammers),
+                                                         sut_jammers, effective_body_mask(attachment, sut_attachments)),
                                     _INVALID_ATTACHMENT_RESULT,
                                 )
                                 radar_jam_pairs.update((source.owner, None) for source in sut_jammers

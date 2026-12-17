@@ -50,6 +50,7 @@ from fgcore.los.detection import (
     radar_equation_constant, received_power_dbm, receiver_noise_floor_dbm, required_snr_for_pd,
     snr_linear_from_dbm, wavelength_m,
 )
+from fgcore.los.body_mask import BodyMask, body_blocked, body_direction
 from fgcore.los.engine import AccessReading, check_access_straight_line
 from fgcore.los.eoir import check_eoir_detection
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EoirSignaturePreset
@@ -69,6 +70,7 @@ REASON_PD = "too far for Pd"
 REASON_UNKNOWN = "unknown preset"
 REASON_NO_TARGET = "target not found"
 REASON_NO_SIGNATURE = "no target signature"
+REASON_BODY = "blocked by own body"
 # A radar that would detect without jamming but doesn't with it (C3b).
 REASON_JAMMED = "jammed"
 # Set by MainWindow's line-of-sight tick, not by this module: the
@@ -88,11 +90,17 @@ _KM_PER_DEG_LON_AT_EQUATOR = 111.32
 
 @dataclass
 class EndState:
+    """One end of a detection or link: position (height above MSL), heading (aircraft only; None for
+    ground/sea and an SUT without telemetry yet), whether airborne, and for the body-mask gates (E3) a
+    ground/sea platform's facing and an aircraft's pitch (nose up +) and roll (right wing down +)."""
     lat: float
     lon: float
     height_m: float
     heading_deg: float | None
     is_airborne: bool
+    facing_deg: float | None = None
+    pitch_deg: float = 0.0
+    roll_deg: float = 0.0
 
 
 @dataclass
@@ -111,7 +119,8 @@ class AttachmentResult:
     current bearing where its jammed Pd falls to 0.5 (C3b spec 4.3/4.4),
     both None when no jammer is in the radar's band (burn_through_km also
     None when no range reaches Pd 0.5); jammed_by: the attachment ids of
-    the jammers whose own J/N is above 0 dB, for the map's jamming lines."""
+    the jammers whose own J/N is above 0 dB, for the map's jamming lines.
+    blocked_at: (lat, lon, height_m) of the ridge that blocked a terrain-blocked result (E3), else None."""
     detected: bool
     pd: float | None
     signal_dbm: float | None
@@ -122,6 +131,7 @@ class AttachmentResult:
     js_db: float | None = None
     burn_through_km: float | None = None
     jammed_by: tuple[int, ...] = ()
+    blocked_at: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -133,7 +143,8 @@ class AttachmentReadout:
     whether that is within 3 dB (None for sensors and sector antennas);
     painted_age_s: seconds since a scanning beam last painted the target
     (None when not scanning). js_db, burn_through_km and jammed_by: as
-    AttachmentResult (C3b), None / () when unjammed."""
+    AttachmentResult (C3b), None / () when unjammed. blocked_at: the blocking ridge point, as
+    AttachmentResult (E3)."""
     pd: float | None
     signal_dbm: float | None
     heard_by_sut: bool | None
@@ -145,6 +156,7 @@ class AttachmentReadout:
     js_db: float | None = None
     burn_through_km: float | None = None
     jammed_by: tuple[int, ...] = ()
+    blocked_at: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -176,6 +188,44 @@ def target_az_el_range(observer: EndState, target: EndState) -> tuple[float, flo
     rise_m = target.height_m - observer.height_m
     elevation = math.degrees(math.atan2(rise_m, ground_m)) if (ground_m or rise_m) else 0.0
     return azimuth, elevation, math.hypot(ground_m, rise_m) / 1000.0
+
+
+def _ridge(reading: AccessReading) -> tuple[float, float, float] | None:
+    """The blocking ridge of a terrain-blocked reading as (lat, lon, height_m), None when not known."""
+    if reading.blocking_point is None or reading.blocking_height_m is None:
+        return None
+    return (*reading.blocking_point, reading.blocking_height_m)
+
+
+def _body_view(observer: EndState) -> tuple[float, float, float]:
+    """(heading, pitch, roll) of the observer's body frame: an airborne end's heading (0 if unknown),
+    else its facing (0 if none)."""
+    if observer.is_airborne:
+        heading = observer.heading_deg or 0.0
+    else:
+        heading = observer.facing_deg or 0.0
+    return heading, observer.pitch_deg, observer.roll_deg
+
+
+def blocked_toward(mask: BodyMask | None, observer: EndState, target: EndState) -> bool:
+    """Whether the observer's body mask blocks the direction to target (False without a mask): the
+    world azimuth/elevation to the target is turned into the body frame and looked up in the mask."""
+    if mask is None:
+        return False
+    azimuth, elevation, _range = target_az_el_range(observer, target)
+    return body_blocked(mask, *body_direction(*_body_view(observer), azimuth, elevation))
+
+
+def effective_body_mask(attachment: Attachment, owner_attachments) -> BodyMask | None:
+    """The mask that applies to an attachment (spec 4.3): a radar with no embedded antenna that links to
+    an Antenna attachment (matched by name, as resolve_antenna does) uses that Antenna's mask when it
+    has one, otherwise its own."""
+    if attachment.type is AttachmentType.RADAR and attachment.radar.antenna is None and attachment.radar.antenna_link:
+        for other in owner_attachments or ():
+            if (other.type is AttachmentType.ANTENNA and other.name == attachment.radar.antenna_link
+                    and other.body_mask is not None):
+                return other.body_mask
+    return attachment.body_mask
 
 
 def mean_rcs_m2(preset: RcsPreset) -> float:
@@ -297,8 +347,10 @@ def radar_detects(
     radar: Attachment, observer: EndState, target: EndState, target_rcs: RcsPreset, reading: AccessReading,
     antenna: AntennaSettings | None = None, beam: "BeamGain | None" = None, jammers=(),
     boresight: tuple[float, float] | None = None, track_az_el: tuple[float, float] | None = None,
+    body_mask: BodyMask | None = None,
 ) -> AttachmentResult:
-    """Does this radar on the observer detect the target? antenna: the
+    """Does this radar on the observer detect the target? body_mask: the mask that applies (None = the
+    radar's own); a blocked direction gives Pd 0.0 "blocked by own body" right after the terrain gate. antenna: the
     radar's resolved antenna (None = its embedded antenna). Gates in
     order: off (no result), unknown preset (no result), reading not
     visible (terrain, 0.0). Then:
@@ -326,7 +378,9 @@ def radar_detects(
     if preset is None:
         return AttachmentResult(False, None, None, REASON_UNKNOWN)
     if not reading.visible:
-        return AttachmentResult(False, 0.0, None, REASON_TERRAIN)
+        return AttachmentResult(False, 0.0, None, REASON_TERRAIN, blocked_at=_ridge(reading))
+    if blocked_toward(body_mask if body_mask is not None else radar.body_mask, observer, target):
+        return AttachmentResult(False, 0.0, None, REASON_BODY)
     if antenna is None:
         antenna = settings.antenna
     if not is_pattern_antenna(antenna):
@@ -383,10 +437,11 @@ def radar_detects(
 def rwr_hears(
     receiver: EndState, transmitter: EndState, radar: Attachment, elevation_grid,
     ground_reading: AccessReading | None = None, receiver_sector: tuple[float, float] | None = None,
-    antenna: AntennaSettings | None = None, rel_db: float | None = None,
+    antenna: AntennaSettings | None = None, rel_db: float | None = None, body_mask: BodyMask | None = None,
 ) -> bool:
     """Does the receiver's RWR hear this radiating radar on the
-    transmitter? Off or unknown radars are silent. antenna: the radar's
+    transmitter? Off or unknown radars are silent, and so is a radar whose body mask (body_mask, else
+    its own) blocks the direction to the receiver. antenna: the radar's
     resolved antenna (None = its embedded antenna). A pattern antenna
     scales the preset's intercept range by 10^(rel_db / 20), rel_db being
     its gain toward the receiver relative to peak (None = no direction
@@ -403,6 +458,8 @@ def rwr_hears(
         return False
     preset = RADAR_PRESETS.get(radar.radar.preset_id)
     if preset is None:
+        return False
+    if blocked_toward(body_mask if body_mask is not None else radar.body_mask, transmitter, receiver):
         return False
     if antenna is None:
         antenna = radar.radar.antenna
@@ -423,6 +480,15 @@ def rwr_hears(
 
 
 REASON_NOT_PAINTED = "not painted"
+
+# How the 3D access lines colour each reason (E3 spec 7.1): one short word per reason string.
+REASON_KIND = {
+    REASON_DETECTED: "detected", REASON_TERRAIN: "terrain", REASON_BODY: "body",
+    REASON_MAX_RANGE: "range", REASON_MIN_RANGE: "range", REASON_PD: "range", REASON_NOT_PAINTED: "range",
+    REASON_SECTOR: "sector", REASON_FOV: "sector",
+    REASON_OFF: "other", REASON_UNKNOWN: "other", REASON_NO_TARGET: "other", REASON_NO_SIGNATURE: "other",
+    REASON_JAMMED: "other", REASON_INVALID: "other",
+}
 
 
 @dataclass
@@ -565,7 +631,7 @@ def scan_coverage(antenna: AntennaSettings, observer: EndState) -> tuple[float, 
 def radar_result(
     radar: Attachment, antenna: AntennaSettings | None, observer: EndState, target: EndState, target_key,
     target_rcs: RcsPreset, reading: AccessReading, now_s: float, track_az_el: tuple[float, float] | None,
-    tracker: SweepTracker, jammers=(),
+    tracker: SweepTracker, jammers=(), body_mask: BodyMask | None = None,
 ) -> AttachmentResult:
     """One radar's detection of one target with its resolved antenna,
     the single call MainWindow's tick makes. antenna None (a dangling
@@ -584,7 +650,7 @@ def radar_result(
     if antenna is None:
         antenna = sector_antenna(None, None)
     if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
-        return radar_detects(radar, observer, target, target_rcs, reading, antenna, jammers=jammers)
+        return radar_detects(radar, observer, target, target_rcs, reading, antenna, jammers=jammers, body_mask=body_mask)
     frequency = antenna_frequency_mhz(radar.radar, antenna)
     target_az, target_el, _range_km = target_az_el_range(observer, target)
     if is_scanning(antenna):
@@ -593,7 +659,8 @@ def radar_result(
         def on_paint() -> AttachmentResult:
             boresight = (target_az, boresight_elevation(antenna))
             beam = beam_gain(antenna, frequency, boresight, target_az, target_el)
-            return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight)
+            return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight,
+                                 body_mask=body_mask)
 
         held, age = tracker.update(
             ("det", radar.id, target_key), antenna, now_s, half_bw,
@@ -604,15 +671,17 @@ def radar_result(
         return replace(held, painted_age_s=age)
     boresight = antenna_boresight(antenna, observer, now_s, track_az_el)
     beam = None if boresight is None else beam_gain(antenna, frequency, boresight, target_az, target_el, track_az_el)
-    return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight, track_az_el)
+    return radar_detects(radar, observer, target, target_rcs, reading, antenna, beam, jammers, boresight, track_az_el,
+                         body_mask)
 
 
 def rwr_result(
     receiver: EndState, transmitter: EndState, radar: Attachment, antenna: AntennaSettings | None,
     elevation_grid, now_s: float, track_az_el: tuple[float, float] | None, tracker: SweepTracker, receiver_key,
     ground_reading: AccessReading | None = None, receiver_sector: tuple[float, float] | None = None,
+    body_mask: BodyMask | None = None,
 ) -> bool:
-    """Does the receiver's RWR hear this radar, with the radar's resolved
+    """Does the receiver's RWR hear this radar (body_mask as rwr_hears), with the radar's resolved
     antenna (spec 2.4)? A sector antenna (or None, plan ruling 9) and a
     radar that is off go to rwr_hears unchanged. A pattern antenna scales
     the intercept range by its gain toward the receiver relative to peak,
@@ -624,9 +693,11 @@ def rwr_result(
     if antenna is None:
         antenna = sector_antenna(None, None)
     if not is_pattern_antenna(antenna) or not radar.enabled or radar.radar.preset_id not in RADAR_PRESETS:
-        return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna)
+        return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna,
+                         body_mask=body_mask)
     rel_db = rwr_rel_db(receiver, transmitter, radar, antenna, now_s, track_az_el, tracker, receiver_key)
-    return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna, rel_db)
+    return rwr_hears(receiver, transmitter, radar, elevation_grid, ground_reading, receiver_sector, antenna, rel_db,
+                     body_mask)
 
 
 def rwr_rel_db(
@@ -756,12 +827,14 @@ def sensor_detects(
         return AttachmentResult(False, blocked_pd, None, REASON_NO_TARGET)
     if not in_fov(settings, boresight, (azimuth, elevation)):
         return AttachmentResult(False, blocked_pd, None, REASON_FOV)
+    if blocked_toward(sensor.body_mask, observer, target):
+        return AttachmentResult(False, blocked_pd, None, REASON_BODY)
     if not is_eoir:
         reading = check_access_straight_line(
             observer.lat, observer.lon, observer.height_m, target.lat, target.lon, target.height_m, elevation_grid,
         )
         if not reading.visible:
-            return AttachmentResult(False, None, None, REASON_TERRAIN)
+            return AttachmentResult(False, None, None, REASON_TERRAIN, blocked_at=_ridge(reading))
         return AttachmentResult(True, None, None, REASON_DETECTED)
     preset = EOIR_SENSOR_PRESETS.get(settings.eoir_preset_id)
     if preset is None:

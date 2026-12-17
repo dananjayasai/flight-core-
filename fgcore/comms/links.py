@@ -29,7 +29,9 @@ from fgcore.comms.link_budget import (
     combine_regenerative_ber, ebno_from_cn0_db, g_over_t_dbk, link_status, system_temperature_k,
 )
 from fgcore.comms.modulation import ber, required_ebno_db, signal_bandwidth_hz
-from fgcore.los.attachment_detection import EndState, antenna_boresight, beam_gain, target_az_el_range
+from fgcore.los.attachment_detection import (
+    EndState, antenna_boresight, beam_gain, blocked_toward, effective_body_mask, target_az_el_range,
+)
 from fgcore.los.detection import free_space_path_loss_db
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,7 @@ def log_skipped_once(attachment_id: int, what: str) -> None:
 REASON_OFF = "off"
 REASON_NO_TRANSMITTER = "no transmitter"
 REASON_TERRAIN = "terrain"
+REASON_BODY = "blocked by own body"
 REASON_RELAY_DOWN = "relay input down"
 REASON_RELAY_MISSING = "relay input missing"
 REASON_RELAY_LOOP = "relay loop"
@@ -72,7 +75,8 @@ _NO_TARGET = object()
 class HopResult:
     """One transmitter -> receiver hop. tx_gain_dbi / rx_gain_dbi and
     tsys_k / carrier_dbm are None for the Simple model of that end.
-    visible: terrain line of sight between the two owners."""
+    visible: terrain line of sight between the two owners. body_blocked: the transmitter's or the
+    receiver's body mask (E3) blocks the direction to the other end."""
     transmitter_id: int | None
     transmitter_owner: int | None
     receiver_id: int | None
@@ -107,6 +111,7 @@ class HopResult:
     jn_db: float | None = None
     in_db: float | None = None
     jammed_by: tuple[int, ...] = ()
+    body_blocked: bool = False
 
     @property
     def effective_cn0_dbhz(self) -> float:
@@ -152,7 +157,7 @@ class LinkResult:
 @dataclass
 class LinkLine:
     """One map line: a hop from a transmitter's owner to a receiver's
-    owner, coloured by that receiver's status, dashed when terrain
+    owner, coloured by that receiver's status, dashed when terrain or a body mask
     blocks the hop."""
     from_owner: int | None
     to_owner: int | None
@@ -311,11 +316,16 @@ class _Evaluator:
         gt, rx_gain, tsys, rx_line_loss, antenna_temp, noise_figure = self.gt_toward(
             receiver, rx_state, tx_state, frequency)
         carrier = rip + rx_gain - rx_line_loss if rx_gain is not None else None
+        # E3: either end's body mask (or its linked Antenna's) hides the other end.
+        body = blocked_toward(effective_body_mask(transmitter, self.attachments_by_owner.get(tx_owner, [])),
+                              tx_state, rx_state) \
+            or blocked_toward(effective_body_mask(receiver, self.attachments_by_owner.get(rx_owner, [])),
+                              rx_state, tx_state)
         return HopResult(
             transmitter.id, tx_owner, receiver.id, rx_owner, range_km, frequency, eirp, tx_gain, fspl, rip,
             rx_gain, tsys, gt, carrier, cn0_dbhz(eirp, fspl, gt), self.visible(tx_owner, rx_owner),
             tx_power, tx_line_loss, antenna_temp, noise_figure,
-            rx_line_loss,
+            rx_line_loss, body_blocked=body,
         )
 
     # -- pairing --------------------------------------------------------------
@@ -567,7 +577,8 @@ class _Evaluator:
         receiver's target BER), margin and BER are computed; the result
         reports the worst segment's margin, the end-to-end BER and the
         last segment's C/N. Any hop without line of sight makes the link
-        Down with reason "terrain".
+        Down with reason "terrain", and any hop whose body mask blocks it makes it Down with reason
+        "blocked by own body" (E3).
         C3b: every hop first gets its jamming and interference
         (interference, in that hop receiver's band: its own manual
         bandwidth, or in automatic mode its transmitter's signal
@@ -631,6 +642,8 @@ class _Evaluator:
         ebno, required, margin, worst_modulation, worst_coding_gain = worst
         if not all(hop.visible for hop in hops):
             status, reason = STATUS_DOWN, REASON_TERRAIN
+        elif any(hop.body_blocked for hop in hops):
+            status, reason = STATUS_DOWN, REASON_BODY
         elif margin < 0.0 <= worst_clear:
             status, reason = STATUS_DOWN, REASON_JAMMED
         else:
@@ -707,7 +720,7 @@ def evaluate_links(owners: dict, attachments_by_owner: dict, los, now_s: float) 
                 transmitters[attachment.id] = TX_RELAYING if ok else TX_NO_INPUT
     lines = [
         LinkLine(result.hops[-1].transmitter_owner, result.hops[-1].receiver_owner, result.status,
-                 not result.hops[-1].visible)
+                 not result.hops[-1].visible or result.hops[-1].body_blocked)
         for result in evaluator.results.values() if result.hops
     ]
     jam_lines = list(dict.fromkeys(
