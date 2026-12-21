@@ -12,6 +12,8 @@ adds only the vertical (elevation-angle/terrain) side of the problem.
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 from fgcore.los import terrain_mask
 from fgcore.los.elevation_grid import ElevationGrid
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
@@ -20,11 +22,32 @@ from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 # fgcore.los.earth_model; the old private names stay as aliases for existing callers.
 from fgcore.los.earth_model import (  # noqa: F401 - re-exported: callers import these from engine
     EARTH_RADIUS_M as _EARTH_RADIUS_M, EFFECTIVE_EARTH_RADIUS_M as _EFFECTIVE_EARTH_RADIUS_M,
-    curvature_drop_m, elevation_angle_deg,
+    EFFECTIVE_EARTH_RADIUS_M, curvature_drop_m, elevation_angle_deg,
 )
 
 # Step (km) between terrain samples along a straight-line path check (check_access_straight_line).
 RANGE_STEP_KM = 0.5
+EDIT_STEP_M = 7.0
+
+
+def first_edit_block(lat1, lon1, height1_m, lat2, lon2, height2_m, terrain, range_m):
+    """(t, lat, lon, height) of the first 7 m sample of edited ground that rises above the straight
+    curvature-corrected line from point 1 to point 2, or None. Only parts of the path inside edited tiles
+    are sampled (terrain.edit_spans), each in one vectorised read of edited posts only."""
+    spans = terrain.edit_spans(lat1, lon1, lat2, lon2) if hasattr(terrain, "edit_spans") else []
+    flat2 = height2_m - curvature_drop_m(range_m)
+    for t0, t1 in spans:
+        n = max(2, int(math.ceil((t1 - t0) * range_m / EDIT_STEP_M)) + 1)
+        ts = np.linspace(t0, t1, n)
+        la, lo = lat1 + (lat2 - lat1) * ts, lon1 + (lon2 - lon1) * ts
+        h = terrain.edit_heights_m(la, lo)
+        d = range_m * ts
+        above = (h - d**2 / (2.0 * EFFECTIVE_EARTH_RADIUS_M)) > height1_m + (flat2 - height1_m) * ts
+        hit = np.flatnonzero(above & (ts > 0) & (ts < 1))
+        if hit.size:
+            i = hit[0]
+            return float(ts[i]), float(la[i]), float(lo[i]), float(h[i])
+    return None
 
 
 @dataclass
@@ -142,7 +165,8 @@ def check_access_straight_line(
     is a fixed facility a mask could be precomputed for (airborne-to-
     airborne, or the SUT vs. an airborne emitter) - samples terrain along
     the direct path and checks whether any sample rises above the
-    curvature-corrected line connecting the two endpoints. Any sample with
+    curvature-corrected line connecting the two endpoints. Edited ground (E2) gets a finer 7 m pass
+    (first_edit_block), so a thin edit between the 0.5 km samples still blocks. Any sample with
     no real terrain data (true almost everywhere outside the one small
     Delhi validation patch today) is treated as sea-level (0m) rather than
     skipped, so the curvature-corrected comparison below naturally produces
@@ -166,9 +190,11 @@ def check_access_straight_line(
     # real height turns the 3D great-circle problem into a plain 2D
     # straight-line-vs-profile comparison.
     flattened_height2 = height2_m - curvature_drop_m(range_m)
+    edit_hit = first_edit_block(lat1, lon1, height1_m, lat2, lon2, height2_m, elevation_grid, range_m)  # E2
     steps = max(2, int(range_km / RANGE_STEP_KM))
     for i in range(1, steps):
         t = i / steps
+        if edit_hit is not None and t > edit_hit[0]: break  # E2: the edited sample is nearer
         sample_lat = lat1 + (lat2 - lat1) * t
         sample_lon = lon1 + (lon2 - lon1) * t
         d_m = range_m * t
@@ -185,6 +211,10 @@ def check_access_straight_line(
                 blocking_point=(sample_lat, sample_lon),
                 blocking_height_m=terrain_height_m,
             )
+    if edit_hit is not None:  # E2: the first edited sample above the line blocks it
+        return AccessReading(visible=False, elevation_deg=elevation, azimuth_deg=azimuth,
+                             slant_range_km=_true_slant_range_km(range_km, height1_m, height2_m),
+                             blocking_point=(edit_hit[1], edit_hit[2]), blocking_height_m=edit_hit[3])
     return AccessReading(
         visible=True, elevation_deg=elevation, azimuth_deg=azimuth,
         slant_range_km=_true_slant_range_km(range_km, height1_m, height2_m),

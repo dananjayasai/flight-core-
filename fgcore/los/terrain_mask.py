@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from fgcore.los.earth_model import EARTH_RADIUS_M, EFFECTIVE_EARTH_RADIUS_M, elevation_angle_deg
+from fgcore.los.layered_terrain import STEP_M, TILE_POSTS, tile_bounds
 from fgcore.mapping.geo import destination_point_deg
 
 N_AZ = 720
@@ -31,6 +32,9 @@ MIN_POST_M = 10.0
 _STEP_ANGLE_RAD = math.radians(AZ_STEP_DEG)
 # Mean radius in km, as fgcore.mapping.geo uses for every great-circle formula.
 _EARTH_RADIUS_KM = EARTH_RADIUS_M / 1000.0
+NEAR_RANGE_M = 2500.0     # inside this range, edited ground is sampled directly along every bearing
+NEAR_STEP_M = 7.0         # ...every 7 m (less than half the 15 m smallest top width)
+_BLOCK_SIZES = [d for d in range(1, TILE_POSTS + 1) if TILE_POSTS % d == 0]
 
 
 @dataclass
@@ -90,11 +94,70 @@ def destination_points(lat: float, lon: float, bearings_deg: np.ndarray, ranges_
     return np.degrees(phi2), lons
 
 
+def _range_bearing(lat, lon, lats, lons):
+    """(ranges in metres, bearings in degrees) from (lat, lon) to each point: haversine on the 6,371 km
+    sphere and the initial great-circle bearing, as fgcore.mapping.geo computes them one at a time."""
+    phi1, lam1 = math.radians(lat), math.radians(lon)
+    phi2, lam2 = np.radians(lats), np.radians(lons)
+    dphi, dlam = phi2 - phi1, lam2 - lam1
+    a = np.sin(dphi / 2) ** 2 + math.cos(phi1) * np.cos(phi2) * np.sin(dlam / 2) ** 2
+    ranges = 2 * EARTH_RADIUS_M * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+    x = np.sin(dlam) * np.cos(phi2)
+    y = math.cos(phi1) * np.sin(phi2) - math.sin(phi1) * np.cos(phi2) * np.cos(dlam)
+    return ranges, (np.degrees(np.arctan2(x, y)) + 360.0) % 360.0
+
+
+def edit_horizon_samples(lat, lon, height_m, ranges, terrain):
+    """(bearing index, sample index, elevation angle) arrays for the edited ground around an antenna, or
+    None when terrain has no edit tiles. Near the antenna (closer than NEAR_RANGE_M) edited posts are read
+    every NEAR_STEP_M along all 720 bearings; farther out each edited tile is reduced to blocks no larger
+    than half a bearing cell at the tile's nearest point, each block giving its highest post. A post at
+    range r goes to the first sample at or beyond r and to its nearest bearing."""
+    tiles = getattr(terrain, "edit_tiles", None)
+    if not tiles:
+        return None
+    max_r = float(ranges[-1])
+    lats_l, lons_l, heights_l, near = [], [], [], False
+    for key in tiles:
+        w, s, e, n = tile_bounds(key)
+        r_min = float(_range_bearing(lat, lon, np.array([min(max(lat, s), n)]), np.array([min(max(lon, w), e)]))[0][0])
+        if r_min > max_r:
+            continue
+        near |= r_min < NEAR_RANGE_M
+        half_cell = max(r_min, NEAR_RANGE_M) * _STEP_ANGLE_RAD / 2
+        block = max(b for b in _BLOCK_SIZES if b == 1 or b * STEP_M <= half_cell)
+        la, lo, h = terrain.edit_block_maxima(key, block)
+        lats_l.append(la)
+        lons_l.append(lo)
+        heights_l.append(h)
+    if not lats_l:
+        return None
+    la, lo, h = np.concatenate(lats_l), np.concatenate(lons_l), np.concatenate(heights_l)
+    r, az = _range_bearing(lat, lon, la, lo)
+    keep = (r <= max_r) & (r >= (NEAR_RANGE_M if near else 1.0))
+    r, az, h = r[keep], az[keep], h[keep]
+    az_idx = np.rint(az / AZ_STEP_DEG).astype(np.int64) % N_AZ
+    if near:
+        steps = np.arange(NEAR_STEP_M, min(NEAR_RANGE_M, max_r), NEAR_STEP_M)
+        bearings = np.arange(N_AZ) * AZ_STEP_DEG
+        g_lat, g_lon = destination_points(lat, lon, bearings, steps)
+        g_h = terrain.edit_heights_m(g_lat.ravel(), g_lon.ravel())
+        ok = ~np.isnan(g_h)
+        r = np.concatenate([r, np.broadcast_to(steps, g_lat.shape).ravel()[ok]])
+        az_idx = np.concatenate([az_idx, np.repeat(np.arange(N_AZ), steps.size)[ok]])
+        h = np.concatenate([h, g_h[ok]])
+    k = np.minimum(np.searchsorted(ranges, r, side="left"), ranges.size - 1)
+    angle = np.degrees(np.arctan2(h - r**2 / (2.0 * EFFECTIVE_EARTH_RADIUS_M) - height_m, r))
+    order = np.argsort(az_idx, kind="stable")
+    return az_idx[order], k[order], angle[order]
+
+
 def build_horizon_table(lat: float, lon: float, height_m: float, terrain, chunk: int = 60, pause=None) -> HorizonTable:
     """Builds the table for an antenna at lat/lon, height_m above MSL. terrain: anything with
     heights_m(lats, lons) and post_spacing_m(lat, lon) (TerrainLibrary, ElevationGrid), or None for sea
     level everywhere. Bearings are done chunk at a time; pause(), when given, is called between chunks
-    (the builder passes time.sleep(0) so the GUI thread gets the GIL)."""
+    (the builder passes time.sleep(0) so the GUI thread gets the GIL). Edited ground (a LayeredTerrain
+    with edit tiles) raises the cells it falls in, from edit_horizon_samples."""
     post = terrain.post_spacing_m(lat, lon) if terrain is not None else None
     post = max(MIN_POST_M, post if post else DEFAULT_POST_M)
     ranges = sample_ranges_m(post, mask_range_m(height_m))
@@ -103,12 +166,16 @@ def build_horizon_table(lat: float, lon: float, height_m: float, terrain, chunk:
     index = np.arange(n_range)
     angles = np.empty((N_AZ, n_range), dtype=np.float32)
     ridge = np.empty((N_AZ, n_range), dtype=np.uint16)
+    extra = edit_horizon_samples(lat, lon, height_m, ranges, terrain) if terrain is not None else None  # E2
     for start in range(0, N_AZ, chunk):
         stop = min(start + chunk, N_AZ)
         bearings = np.arange(start, stop) * AZ_STEP_DEG
         lats, lons = destination_points(lat, lon, bearings, ranges)
         heights = terrain.heights_m(lats, lons) if terrain is not None else np.zeros(lats.shape)
         elev = np.degrees(np.arctan2(heights - drop[None, :] - height_m, ranges[None, :]))
+        if extra is not None:  # E2: edited ground raises the cells it falls in
+            lo, hi = np.searchsorted(extra[0], [start, stop])
+            np.maximum.at(elev, (extra[0][lo:hi] - start, extra[1][lo:hi]), extra[2][lo:hi])
         running = np.maximum.accumulate(elev, axis=1)
         # A sample sets a new maximum when it is above the running maximum just before it.
         before = np.concatenate([np.full((elev.shape[0], 1), -np.inf), running[:, :-1]], axis=1)
