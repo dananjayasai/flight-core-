@@ -179,6 +179,47 @@ def check_migration():
         store.close()  # Windows cannot delete the temp folder while a connection is open
 
 
+def check_two_threads_open():
+    """Two threads opening the same database at the same moment (what the main window and the flight
+    logger's thread do at start-up) both succeed, for a new database and one from before E3, and both E3
+    columns exist afterwards. A barrier releases the threads together, 15 rounds each."""
+    import sqlite3
+    import tempfile
+    import threading
+    from contextlib import closing
+    from pathlib import Path
+    from fgcore.flightlog import database
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        for kind in ("new", "pre-E3"):
+            errors = []
+            for i in range(15):
+                path = Path(folder) / f"{kind}{i}.sqlite3"
+                if kind == "pre-E3":
+                    with closing(sqlite3.connect(path)) as old:
+                        old.executescript(PRE_E3_SQL)
+                barrier = threading.Barrier(2)
+
+                def open_it():
+                    """Waits for the other thread, then opens and closes the database."""
+                    barrier.wait()
+                    try:
+                        database.connect(path).close()
+                    except Exception as exc:  # noqa: BLE001 - every failure is counted
+                        errors.append(str(exc))
+
+                threads = [threading.Thread(target=open_it) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                with closing(sqlite3.connect(path)) as seen:
+                    for table, column in (("map_markers", "viewshed"), ("attachments", "body_mask")):
+                        if column not in [r[1] for r in seen.execute(f"PRAGMA table_info({table})")]:
+                            errors.append(f"{table}.{column} missing")
+            assert not errors, f"{kind} database: {len(errors)} failures in 15 rounds: {sorted(set(errors))}"
+
+
 def check_database():
     """The attachments table keeps the mask: add, reload, update to none, in a temporary database."""
     import tempfile
@@ -207,4 +248,5 @@ if __name__ == "__main__":
     check_paint_and_dict()
     check_database()
     check_migration()
+    check_two_threads_open()
     print("BODY_MASK_OK")

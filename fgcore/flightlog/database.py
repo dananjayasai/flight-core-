@@ -7,6 +7,7 @@ and queries can be reasoned about/tested on their own.
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 from fgcore.attachments.model import attachment_to_dict, legacy_attachments
@@ -130,8 +131,34 @@ _INSERT_SAMPLE_SQL = (
 )
 
 
+# Held by connect() while it sets a database up. At start-up the flight
+# logger's thread and the main window open the same file at the same moment.
+# Unguarded, both could find a column missing and both add it ("duplicate
+# column name"), or meet while a new file is switched to WAL ("database is
+# locked"), and the loser failed to open the database at all.
+# ponytail: covers the threads of one process, not two FlightCore processes
+# starting at once; that would need a lock file or a retry here.
+_setup_lock = threading.Lock()
+
+
 def connect(db_path: str | Path) -> sqlite3.Connection:
+    """Opens the database and brings it up to date (pragmas, tables, missing
+    columns), one thread at a time: a second caller waits, then finds
+    everything already there. If the set-up fails the connection is closed
+    and the error goes to the caller."""
     conn = sqlite3.connect(str(db_path))
+    try:
+        with _setup_lock:
+            _set_up(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _set_up(conn: sqlite3.Connection) -> None:
+    """The set-up connect() runs under its lock: the connection's pragmas,
+    the tables a new database lacks, then the migrations."""
     # SQLite's default rollback-journal mode fsyncs on every commit AND
     # blocks any reader for the duration of a writer's transaction - a
     # real cost with FlightLogger committing every ~1s/50 samples,
@@ -157,7 +184,6 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn.executescript(SCHEMA_SQL)
     _migrate(conn)
     conn.commit()
-    return conn
 
 
 # The attachments table (docs/superpowers/specs/2026-12-10-attached-
