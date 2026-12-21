@@ -1,7 +1,7 @@
 # Code Walkthrough: masks maths (`viewer3d/src/masks.h`, `masks.cpp`) (sub-project E3)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 90 (`masks.h`) + 200 (`masks.cpp`) + 89 (`viewer3d/tests/test_masks.cpp`) = 379, counted with `wc -l`.
+**Lines of code (at time of writing):** 91 (`masks.h`) + 202 (`masks.cpp`) + 105 (`viewer3d/tests/test_masks.cpp`) = 398, counted with `wc -l`.
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -14,9 +14,9 @@ E3 spec sections 3.5, 4 and 7. Window-free C++ (no OSG) in the `fc3dcore` librar
 
 `HorizonTable`: `lat`, `lon`, `height_m`, `nAz`, `nRange`, `ranges` (double), `angles` (float, `[nAz * nRange]` row-major by bearing), `ridge` (uint16). `angle(i, k)` indexes the running maximum. Constants: `kAzStepDeg = 0.5`, `kEarthRadiusM = 6371000`, `kEffectiveEarthRadiusM = 4/3` of it.
 
-### 2.2 `loadFcmask(path, error)` (line 24)
+### 2.2 `loadFcmask(path, error)` (line 26)
 
-Reads the whole file, checks it is at least 40 bytes with the magic `FCMASK1\0`, then `nAz == 720`, `1 <= nRange <= 65535` and the exact length `40 + 8n + 6 * 720 n`, and `memcpy`s the three arrays in file order (the file is little-endian; a `static_assert` on `__BYTE_ORDER__` says so, because the project builds as C++17 and `std::endian` is C++20). Returns `std::nullopt` with `error` set to the reason for a missing file or any failed check.
+`path` is UTF-8, as the JSON message carries it. It is opened through `std::filesystem::u8path`, a wide path: an `ifstream` given the `std::string` itself reads it in the ANSI code page and fails for a folder with letters outside it (final review fix M4). Reads the whole file, checks it is at least 40 bytes with the magic `FCMASK1\0`, then `nAz == 720`, `1 <= nRange <= 65535` and the exact length `40 + 8n + 6 * 720 n`, and `memcpy`s the three arrays in file order (the file is little-endian; a `static_assert` on `__BYTE_ORDER__` says so, because the project builds as C++17 and `std::endian` is C++20). Returns `std::nullopt` with `error` set to the reason for a missing file or any failed check.
 
 ### 2.3 `nearerBearing(az)` (line 64)
 
@@ -59,4 +59,4 @@ For every non-apex vertex (length over 1e-9 m): its ENU direction is the vertex 
 
 ## 4. Verification
 
-`viewer3d/tests/test_masks.cpp` (five `TEST_CASE`s, lines 19-78): `loadFcmask` reads the Python fixture (`tests/data/mask_fixture.fcmask`, expected values in `mask_fixture.json`) and refuses a bad magic, wrong length and missing file; `cutRange`, `fencePoint` and `heightAlong` match the values Python computed for the fixture; body masks decode and look up like Python (including a bad base64 and a wrong length); `bodyDirection` matches the Python cases; `cutMesh` shortens and collapses vertices. The viewer self-test (`viewshed`, `fence`, `cut_beams`, `cut_body`) exercises the same functions end to end.
+`viewer3d/tests/test_masks.cpp` (six `TEST_CASE`s, lines 20-94): `loadFcmask` reads the Python fixture (`tests/data/mask_fixture.fcmask`, expected values in `mask_fixture.json`) and refuses a bad magic, wrong length and missing file; it opens a file in a folder named with accented, Greek and Chinese letters; `cutRange`, `fencePoint` and `heightAlong` match the values Python computed for the fixture; body masks decode and look up like Python (including a bad base64 and a wrong length); `bodyDirection` matches the Python cases; `cutMesh` shortens and collapses vertices. The viewer self-test (`viewshed`, `fence`, `cut_beams`, `cut_body`) exercises the same functions end to end.

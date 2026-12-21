@@ -1,7 +1,7 @@
 # Code Walkthrough: the viewer's build files (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 74 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`), counted with `wc -l` (67 CMake lines when first written).
+**Lines of code (at time of writing):** 75 (`viewer3d/CMakeLists.txt`) + 25 (`viewer3d/build.sh`) + 48 (`viewer3d/bundle.sh`) + 2 (`viewer3d/src/fc3d.rc`) + 29 (`viewer3d/src/fc3d.manifest`) = 179, counted with `wc -l` (67 CMake lines when first written).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -21,6 +21,8 @@ Three targets:
 - `fc3dcore`, a static library of the code that needs no window and no GPU: `log.cpp`, `dted_index.cpp`, `messages.cpp`, `link.cpp`, `geometry.cpp`, `smoothing.cpp`. Its include directory `src` is `PUBLIC`, and it links `nlohmann_json`, `spdlog`, `GDAL` and `ws2_32` publicly. The split exists so the Catch2 tests link these files directly.
 - `fc3d`, the program, declared `WIN32` so it uses the Windows GUI subsystem and no console window opens when FlightCore starts it. Sources: `main.cpp`, `app.cpp`, `window.cpp`, `earth.cpp`, `objects.cpp`, `camera.cpp`, `overlays.cpp`, `edit.cpp`, `selftest.cpp`. It links `fc3dcore`, `osgEarth::osgEarth`, the OSG libraries and `opengl32`. The comment above it ("Later tasks add objects/camera/overlays/edit here") is out of date: all of those are already listed.
 - `fc3d_tests`, the five Catch2 test files linked to `fc3dcore` and `Catch2::Catch2WithMain`. `enable_testing()` and `add_test(NAME fc3d_tests ...)` let `ctest` run it.
+
+**The manifest (E3).** `fc3d.rc` embeds `fc3d.manifest` in `fc3d.exe` (resource type 24), replacing the toolchain's default manifest, whose two parts (run without elevation, supported Windows versions) it repeats. Its `activeCodePage` of UTF-8 (Windows 10 1903 and later) makes the program's arguments, `fopen` and every narrow Windows call use UTF-8, so an install, data or log folder with letters outside the PC's ANSI code page works. `fc3d_tests` has no manifest, on purpose: its non-ASCII test then proves `loadFcmask` alone does not depend on it.
 
 `install(TARGETS fc3d RUNTIME DESTINATION .)` copies only `fc3d.exe`; everything else comes from `bundle.sh`.
 

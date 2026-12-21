@@ -1,7 +1,7 @@
 # Code Walkthrough: self-test and unit tests (sub-project E1)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (matches this project's existing PSAC.md's own "Draft — foundational pass" disclaimer convention).
-**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 1,187 (`selftest.cpp`) + 60 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 220 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l` (698 and 124 when first written; E3 added 489 and 96; `test_masks.cpp` is counted in `view3d_masks_cpp.md`).
+**Lines of code (at time of writing):** 17 (`viewer3d/src/selftest.h`) + 1,224 (`selftest.cpp`) + 60 (`viewer3d/tests/test_dted_index.cpp`) + 147 (`test_geometry.cpp`) + 102 (`test_link.cpp`) + 220 (`test_messages.cpp`) + 54 (`test_smoothing.cpp`), counted with `wc -l` (698 and 124 when first written; E3 added 526 and 96; `test_masks.cpp` is counted in `view3d_masks_cpp.md`).
 **Requirements traced (if any):** None currently tagged — no `BASELINE_REQUIREMENTS.md` REQ-* entries cover the 3D View. See `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -38,7 +38,7 @@ Returns 0 when every check passes, 1 otherwise. In order:
 - **`checkOverlays`**: 2 beams, 2 access entries, 2 rings, SUT trail at least 20 points, 2 routes and 5 route vertices.
 - **`perfSceneJson(app, n)`**: the SUT, `n` facilities (default 64, `--emitters`) on an 8-wide grid 0.05 degree apart (about 5.5 km) around Nandi Hills, each with the radar model, a 40 km range shown as a dome and a facing of `(i x 37) % 360`; two aircraft emitters (ids 900, 901, 30 km range); routes for the SUT and aircraft 900; all layers on, rings `dome`.
 - **`perfStateJson(t, n, sutLat)`**: the SUT moving north, the two aircraft flying small circles (about 5 km radius), one 60 x 20 degree sector beam per facility each turning at its own angle (36 degrees per second plus 10 degrees per facility), two cones for the aircraft, and an access line per emitter alternating detected and not.
-- **`timePerformanceScene`**: applies the scene, checks `perf_overlays` (66 domes, 2 routes with 5 vertices, dome alpha within the 0.35 budget), looks at the grid from 60 km at pitch -35, then loops: a state every 6th frame (10 Hz at 60 fps), `updateScene`, `frame`. The first 10 s are warm-up (tiles and models load); the next 600 frames are timed. Checks `perf_trails` (both aircraft trails at least 20 points, 66 beams and access entries, beam alpha within budget), logs `INFO performance  median X ms over 600 frames, 64 emitters, every layer on, 1920x1080` and returns the median. The text "1920x1080" is hard-coded.
+- **`timePerformanceScene`**: applies the scene, checks `perf_overlays` (66 domes, 2 routes with 5 vertices, dome alpha within the 0.35 budget), looks at the grid from 60 km at pitch -35, then loops: a state every 6th frame (10 Hz at 60 fps), `updateScene`, `frame`. The first 10 s are warm-up (tiles and models load); the next 300 frames (`kPerfFrames`) are timed. Checks `perf_trails` (both aircraft trails at least 20 points, 66 beams and access entries, beam alpha within budget), logs `INFO performance  median X ms over 300 frames, 64 emitters, every layer on, 1920x1080` and returns the median. The text "1920x1080" is hard-coded.
 - **`makeEvent(app, type, x, y, key)`**: a `GUIEventAdapter` as the handlers receive it: input range equal to the viewport, y increasing upwards, left button (mask 0 on release), the key code.
 - **`feed(app, events)`**: for each event calls `EditHandler::handle`, marks the event handled if it was used, then calls the `KeyForwarder`, then `updateScene` and one frame, like the viewer's handler order.
 - **`pixelOfLocal(app, id, local, x, y)`**: projects a point given in an object's ENU frame to a window pixel.
@@ -80,12 +80,13 @@ Returns 0 when every check passes, 1 otherwise. In order:
 
 ## 5. E3 update (terrain and body masking)
 
-New self-test steps (`selftest.cpp`), all using the Python-written fixture (`tests/data/mask_fixture.fcmask`: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight north-south ridge 5 km east) found at **`<dataRoot>/tests/data/mask_fixture.fcmask`** (`fixtureMaskPath`, line 270). This path is under the data root, not compiled in from the dev tree: the installer exports every tracked file (`git archive`), so the fixture ships with the app and the installed self-check passes on a second PC (a Task 10 review fix: the first design compiled `FC3D_TEST_DATA` into the viewer and failed on every installed PC). `FC3D_TEST_DATA` is now defined for `fc3d_tests` only (`CMakeLists.txt` line 69).
+New self-test steps (`selftest.cpp`), all using the Python-written fixture (`tests/data/mask_fixture.fcmask`: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight north-south ridge 5 km east) found at **`<dataRoot>/tests/data/mask_fixture.fcmask`** (`fixtureMaskPath`, line 271). This path is under the data root, not compiled in from the dev tree: the installer exports every tracked file (`git archive`), so the fixture ships with the app and the installed self-check passes on a second PC (a Task 10 review fix: the first design compiled `FC3D_TEST_DATA` into the viewer and failed on every installed PC). `FC3D_TEST_DATA` is now defined for `fc3d_tests` only (`CMakeLists.txt` line 69).
 
-Run order in `runSelftest` (lines 1157-1168): `checkOverlays`, `checkEdits`, **`checkViewshed`** (line 337), **`checkMaskOverlays`** (428), **`timeViewshed`** (661), then `timePerformanceScene`, then **`timeMaskOverlays`** (796), so the E1 `performance` INFO line is unchanged.
+Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 669); after `checkOverlays` and `checkEdits`, **`checkViewshed`** (line 338), **`checkMaskOverlays`** (429), **`timeViewshed`** (691), then `timePerformanceScene`, then **`timeMaskOverlays`** (829), so the E1 `performance` INFO line is unchanged.
 
 | Check | What it proves |
 |---|---|
+| `viewshed_sut` | A viewshed for the SUT's altitude is not drawn while the SUT has no position and is drawn once it has one. |
 | `viewshed` | Camera 60 km above the table's antenna looking down; frames with the viewshed off and on differ in at least 5% of pixels (a shader that failed to compile changes nothing) and at least half the centre 200 x 200 pixels are tinted. **Orientation:** the 21 x 21 pixel box around ground 10 km west must be mostly green and the box 10 km east (behind the ridge) mostly dark red; a swapped east/north axis or mirrored bearing would fail. |
 | `fence` | None shown with the layer off; with it on one fence with more than 100 sheet vertices; the ground below visibly tints from above. |
 | `fence_outline` | Every outline segment joins neighbouring bearings' ridge points although the fixture has bearings whose ridge is past 50 km (no chord across the gaps; widest 0.6 degree). |
@@ -93,9 +94,13 @@ Run order in `runSelftest` (lines 1157-1168): `checkOverlays`, `checkEdits`, **`
 | `access_reasons` / `access_e1` | With the layer on, lines are reason-coloured and a missed label carries " · <reason>"; with it off, E1's red, no suffix and no marker. |
 | `cut_cache` / `cut_beams` / `cut_body` | The same state again rebuilds no cut beam, a beam turned one degree is rebuilt; a 2 x 2 degree cone at bearing 90 and 60 km long is cut to within 7 km on the fixture's 3.13 degree ridge (reaches 60 km with `cut_beams` off); a body mask blocking everything collapses the beam to its apex. |
 | `reason` | `reasonColour("body")` is magenta. |
-| `viewshed_perf` | 16 emitters (the fixture fed under 16 ids): median +1.2 to +1.7 ms with the viewshed on, limit +3 ms. |
-| `mask_perf` | The 64-facility performance scene with fences and cut beams on against off: median about +0.3 ms (limit +1 ms), 64 fences, 64 cut beams. |
+| `viewshed_layers` | The fixture fed under 16 ids gives 16 viewshed layers. |
+| `viewshed_perf` (INFO, not judged) | Those 16 emitters: median +1.2 to +2.2 ms with the viewshed on (spec target +3 ms). |
+| `mask_overlays` | The 64-facility performance scene with fences and cut beams on has 64 fences and 64 cut beams. |
+| `mask_perf` (INFO, not judged) | That scene with them on against off: median -0.5 to +0.6 ms over runs (spec target +1 ms). |
 | `mask_perf_in_view` (INFO, not judged) | The 64 identical fences stacked in view: about +2.7 to +3.1 ms; the open decision recorded in `view3d_overlays.md` section 6. |
 
-Catch2: `test_masks.cpp` (5 cases, `view3d_masks_cpp.md` section 4) and three new cases in `test_messages.cpp`.
-**Note:** launched from Git Bash the self-test's perf checks fail (a different GL environment); run it from PowerShell or a clean `PATH`, as the installer does. Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, a ridge marker on reason body, wrong body colour, a 2 ms busy-wait while the fence is shown) each failed the intended check.
+**Frame times never fail the run** (final review fix I2). The installer runs this self-test on the user's PC, where a slower GPU would otherwise report a working viewer as broken; only the counts above are judged. The timed frame counts (`kViewshedFrames` 120, `kPerfFrames` 300, `kMaskFrames` 150) are kept low for the installer's 180 s limit: a full run took 132 s with the earlier 300, 600 and 600, and 91 s now.
+
+Catch2: `test_masks.cpp` (6 cases, `view3d_masks_cpp.md` section 4) and three new cases in `test_messages.cpp`.
+**Note:** launched from Git Bash the self-test's frame times are distorted (a different GL environment); run it from PowerShell or a clean `PATH`, as the installer does. Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, a ridge marker on reason body, wrong body colour, a 2 ms busy-wait while the fence is shown) each failed the intended check.

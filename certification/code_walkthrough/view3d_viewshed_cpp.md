@@ -18,7 +18,7 @@ E3 spec section 7.4. A shader on osgEarth's terrain surface that tints every gro
 
 Opens the map (the terrain engine only exists once it is open), reserves two texture image units from the engine's resources, loads the two shader functions into a `VirtualProgram` on the engine's surface state set, and adds the uniforms (count 0 = off; per-emitter arrays of 16). It then builds placeholder 1-layer textures so the samplers always have a texture of their type. **Ruling P3's spike** found the VirtualProgram plus `GL_R32F` texture-array hook works, so no fallback program was needed.
 
-### 2.3 The vertex stage (line 19)
+### 2.3 The vertex stage (line 22)
 
 `fc3d_vs_vertex` (vertex_view) copies the view-space position to `fc3d_vs_view`.
 
@@ -53,8 +53,8 @@ Once per frame with the camera whose view matrix this frame is really drawn with
 ### 2.9 Hooks in `app.cpp`
 
 - `ViewshedUpdater` (line 93) is a camera pre-draw callback that calls `update` with the camera of the frame being drawn; running it from `App::updateScene` (before `viewer.frame()`) would use the matrix the camera held last frame, which made the tint slide over the ground while the view moved.
-- `App::applyMasks(masks)` (line 268): loads each entry's `.fcmask` only when its file changed (a failure is logged and the entry skipped), drops tables whose id is gone, and hands the viewshed the entries with `on` true, **the first 16 in message order**; with more it logs once ("the 3D view draws the first 16"). A table reloaded in place can keep its address, which `setEmitters` compares to decide on a re-upload, so `setEmitters({})` is called first when any table changed. It then re-hands the tables to the overlays (fences rebuild if anything changed).
-- Each state sets `sutAltM_` from the SUT's drawn altitude (line 321).
+- `App::applyMasks(masks)` (line 268): loads each entry's `.fcmask` only when its file changed (a failure is logged and the entry skipped), drops tables whose id is gone, and calls `chooseViewsheds()` (line 306), which hands the viewshed the entries with `on` true, **the first 16 in message order**; with more it logs once ("the 3D view draws the first 16"). An entry in SUT-altitude mode is left out until the SUT has a position: its altitude would be 0, so the tint would be for a target at sea level (final review fix M3). A table reloaded in place can keep its address, which `setEmitters` compares to decide on a re-upload, so `setEmitters({})` is called first when any table changed. It then re-hands the tables to the overlays (fences rebuild if anything changed).
+- Each frame `App::updateScene` sets `sutAltM_` from the SUT's drawn altitude (line 329) and calls `chooseViewsheds()` again when the SUT gains or loses its position.
 - `viewshed_->setEnabled(layers_.viewshed)` (line 249) follows the scene's `viewshed` layer.
 
 ## 3. Known limitations

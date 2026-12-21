@@ -76,9 +76,17 @@ The timing check found two real hot spots before the targets were met: a full ma
 
 **Open decision for the user:** 64 identical fences stacked on one on-screen spot cost about +2.7 to +3.1 ms from fill rate (`mask_perf_in_view`, INFO only); the fence layer is off by default. A stencil-based single-layer fence would remove the stacking cost but changes the look (overlapping fences would no longer deepen). Left for the user to choose.
 
-**Findings noted while documenting** (not changed, docs only):
-- `MainWindow._reload_terrain` closes the terrain library on the line before `MaskBuilder.forget_all()` waits for a running build, the reverse of the intent written in `forget_all`'s docstring; a build running at that moment could re-open a tile that Import DTED is replacing.
-- Test gaps already recorded in the review ledger: no test of a pre-E3 database migration, of `view3d_masks` send-on-change, or of the Generate worker; `check_mask_builder`'s deliberate-failure case prints a logged traceback.
+**Final review fix wave** (2026-12-21; verdict "ready with fixes", every finding fixed in one pass):
+- **I1.** `MainWindow._reload_terrain` now waits for the running table build (`forget_all()`) before it closes the terrain library. In the old order the build mapped the tiles again and Import DTED could not replace the files on Windows.
+- **I2.** The viewer self-test no longer fails on frame times. The installer runs it on the user's PC, so a slower GPU would have reported a working viewer as broken. `viewshed_perf` and `mask_perf` are INFO lines; the counts they carried are the pass/fail lines `viewshed_layers` and `mask_overlays`. A full run took 132 s against the installer's 180 s limit, so the timed frames were cut from 3,600 to 1,140: 91 s now. INSTALL.md said "a few seconds"; it now gives the real time.
+- **M1.** The terrain fingerprint is read from disk once per `TerrainLibrary`, not on every request (a failed emitter asked again each tick used to `stat` every tile).
+- **M2.** Changing the mount point with no body mask no longer creates an empty "custom" mask; the value waits for the next mask made. A mask can therefore no longer be painted from nothing: choose a preset, import or generate first.
+- **M3.** A viewshed set to the SUT's altitude is not drawn until the SUT has a position (it used to tint for a target at sea level).
+- **M4.** The viewer opens `.fcmask` files through wide paths, and `fc3d.exe` has a manifest that makes its arguments and narrow file names UTF-8, so an install or data folder with non-ASCII letters works.
+- **M5.** The 400-file cache cap never deletes a table an emitter is using.
+- **M6, F1-F4.** Comment and doc corrections (`view3d_masks`, `check_access_from_mask`, the export apostrophe rule, the regression report's wording about its ridge check), an unused import removed, and new tests: a pre-E3 database migration (`check_body_mask`) and the masks message sent only on change (`check_view3d_panel`).
+
+**Test gaps left** (from the review ledger): no test of a full Generate run through the page; `check_mask_builder`'s deliberate-failure case prints a logged traceback.
 
 **Live checklist still to run** (build PC with FlightGear and the viewer):
 1. Open the 3D View on a hilly site (a facility near the Western Ghats or Nandi Hills), turn on **Fence** and **Viewshed**; the fence should hang from the ridge line and the tint should show dark red behind ridges, green in front.

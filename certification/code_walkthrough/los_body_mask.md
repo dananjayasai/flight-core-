@@ -75,6 +75,6 @@ Walks the AC3D `OBJECT` tree: each object's vertices are placed by its own `rot`
 
 ## 4. Verification
 
-- `tests/check_body_mask.py` (`BODY_MASK_OK`): `check_direction` (heading/pitch/roll cases), `check_presets_and_lookup`, `check_csv` (wrap, errors), `check_bmsk` (both STK training files), `check_paint_and_dict` (dict round trip and validation), `check_database` (a mask stored through the database and marker store comes back equal; there is no test that opens a pre-E3 database and checks the migration, a deferred review note).
+- `tests/check_body_mask.py` (`BODY_MASK_OK`): `check_direction` (heading/pitch/roll cases), `check_presets_and_lookup`, `check_csv` (wrap, errors), `check_bmsk` (both STK training files), `check_paint_and_dict` (dict round trip and validation), `check_database` (a mask stored through the database and marker store comes back equal), `check_migration` (a database with the pre-E3 `map_markers` and `attachments` tables opens, gains the `viewshed` and `body_mask` columns, and its old rows read as `None`).
 - `tests/check_body_mask_model.py` (`BODY_MASK_MODEL_OK`): an `.ac` written with `write_ac` reads back to the same triangles; a square plate in front of the mount blocks the expected solid angle and nothing else; the ignore radius skips the housing; wrapper offsets move the model; 50,000 triangles in under 5 s (about 0.70 s).
 - `viewer3d/tests/test_masks.cpp` holds the C++ decode, lookup and `bodyDirection` equal to Python's.

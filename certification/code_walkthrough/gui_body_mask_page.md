@@ -1,7 +1,7 @@
 # Code Walkthrough: the Body Mask page, the AzElMask status line and the viewshed form (sub-project E3)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (same convention as the rest of this folder).
-**Lines of code (at time of writing):** 260 (`fgcore/gui/widgets/body_mask_page.py`) + 41 added in `attachment_property_pages.py` = 301, counted with `wc -l` and `git diff --numstat`; the changes to `object_property_pages.py` and `terrain_widgets.py` are counted in `property_pages.md`.
+**Lines of code (at time of writing):** 267 (`fgcore/gui/widgets/body_mask_page.py`) + 41 added in `attachment_property_pages.py` = 308, counted with `wc -l` and `git diff --numstat`; the changes to `object_property_pages.py` and `terrain_widgets.py` are counted in `property_pages.md`.
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -18,14 +18,14 @@ A widget that draws the mask as an image: azimuth 0-360 across, elevation -90 at
 
 Builds the widgets: the preset combo (`presets_for_kind(owner_kind)`, so an aircraft sees five presets, a ship two, a facility one), three mount spin boxes (-500..500 m, 2 decimals), the picture, Import, **Generate from 3D model** (enabled only when `get_model()` returns a model), Clear, a progress bar, a source line and an error label. A 100 ms `QTimer` polls the Generate job.
 
-### 2.3 The working copy: `mask()`, `set_mask(mask)`, `_set_and_notify`, `_sync_widgets` (lines 142-177)
+### 2.3 The working copy: `mask()`, `set_mask(mask)`, `_set_and_notify`, `_sync_widgets` (lines 141-177)
 
 The page edits a **copy**. `mask()` returns a copy (so the stored attachment never shares an object with the page's painting); `set_mask(mask)` stores a copy, abandons a Generate still running (its late result is dropped), clears the error text and syncs the widgets **without** emitting `changed`. `_sync_widgets` sets the combo, mounts and picture with signals blocked: the combo shows the preset named by `source` (`preset:<id>`) or nothing for imported, model or custom masks.
 
-### 2.4 User actions (lines 179-260)
+### 2.4 User actions (lines 179-267)
 
-- `_on_preset` builds `preset_mask(id)` (keeping the current mount point) and emits `changed`; a facility's only entry is "None".
-- `_on_mount` updates `mount_m` (creating a `custom` mask when none exists) and emits `changed`.
+- `_on_preset` builds `preset_mask(id)` with the mount point from `_mount()` (the current mask's, else what the boxes show) and emits `changed`; a facility's only entry is "None".
+- `_on_mount` updates `mount_m` and emits `changed`. With no mask it does nothing: the value waits in the boxes and goes into the next mask made by a preset, an import or Generate (final review fix M2; it used to create an empty `custom` mask). Painting also needs a mask, so a mask can no longer be painted from nothing: choose a preset, import or generate first.
 - `import_text(text, source)` decides by content: text starting with `stk.v.` is `.bmsk`, else CSV boxes. On a `BodyMaskImportError` it shows the message (which names the line), returns it and leaves the working copy unchanged. `_on_import` opens a file dialog, reads the file (latin-1) and reports an unreadable file on the page.
 - `_on_generate` starts a daemon thread that runs `model_triangles_body` and `generate_from_triangles` with a progress callback; `_poll_generate` updates the progress bar and, when done, drops the result if the page was cancelled or reset meanwhile, shows an error on failure, else sets the mask and emits `changed`.
 - Clear sets the mask to `None`.
@@ -52,4 +52,4 @@ Takes `body_page` (default `None`); the page's `changed` marks the window dirty;
 
 ## 4. Verification
 
-`tests/check_mask_ui.py` (`MASK_UI_OK`): `check_body_mask_page` (the preset list per kind, picking a preset and None, mount edits, Generate disabled without a model, a CSV import's error text naming the line with the mask unchanged, a missing import file showing its error on the page, a Generate result arriving after Cancel being dropped), `check_viewshed_field` (a marker's viewshed stored and reloaded through the database and marker store, a scenario file carrying it validating and loading, bad values rejected), `check_azel_page_status_and_form` (the page shows `Mask: building`, hosts the form, the height box disables in SUT mode and `settings()` returns the chosen values). `tests/check_property_pages.py` was extended for the new `AzElMaskPage` arguments. There is no committed test of the Generate worker itself (its engine is covered by `check_body_mask_model.py`).
+`tests/check_mask_ui.py` (`MASK_UI_OK`): `check_body_mask_page` (the preset list per kind, picking a preset and None, mount edits, a mount edit with no mask staying `None` and going into the next preset or import, Generate disabled without a model, a CSV import's error text naming the line with the mask unchanged, a missing import file showing its error on the page, a Generate result arriving after Cancel being dropped), `check_viewshed_field` (a marker's viewshed stored and reloaded through the database and marker store, a scenario file carrying it validating and loading, bad values rejected), `check_azel_page_status_and_form` (the page shows `Mask: building`, hosts the form, the height box disables in SUT mode and `settings()` returns the chosen values). `tests/check_property_pages.py` was extended for the new `AzElMaskPage` arguments. There is no committed test of the Generate worker itself (its engine is covered by `check_body_mask_model.py`).

@@ -1,7 +1,7 @@
 # Code Walkthrough: `fgcore/los/mask_cache.py` (sub-project E3)
 
 **Status:** Draft — informal walkthrough, not yet conducted as a formal review session with sign-off (same convention as the rest of this folder).
-**Lines of code (at time of writing):** 137 (`wc -l`)
+**Lines of code (at time of writing):** 138 (`wc -l`)
 **Requirements traced (if any):** None currently tagged — see `INDEX.md`'s scope-gap note.
 
 ## 1. Purpose and Role
@@ -31,15 +31,15 @@ SHA-1 of `repr(terrain.fingerprint_items())` (every DTED tile and grid file's pa
 - `key(lat, lon, height_m, fingerprint)`: SHA-1 of `"{version}|{lat:.7f}|{lon:.7f}|{height:.2f}|{fingerprint}"`. Site is rounded to 1e-7 degree (about 1 cm), height to 1 cm. Rounding can straddle at the edge of a rounding step; that gives a miss, never a wrong hit.
 - `path(key)`: `folder/<key>.fcmask`.
 - `load(key)`: `None` on a miss. A file that fails `read_fcmask` is logged, deleted and reported as a miss. A hit touches the file's mtime (`os.utime`), which is the "recently used" mark the cap uses.
-- `store(key, table)`: creates the folder, writes `<key>.<pid>.tmp`, `os.replace`s it into place (so a reader never sees half a file) and calls `_prune`. Returns the path.
-- `_prune(keep)`: sorts `*.fcmask` by mtime and deletes the oldest beyond 400, never the file just written; a delete that fails is skipped.
+- `store(key, table, in_use=())`: creates the folder, writes `<key>.<pid>.tmp`, `os.replace`s it into place (so a reader never sees half a file) and calls `_prune`. Returns the path.
+- `_prune(keep)`: sorts `*.fcmask` by mtime and deletes the oldest beyond 400, never a file in `keep`: the one just written and the tables of the keys in `in_use` (the builder passes every key a marker wants). The cap is therefore soft: with more than 400 tables in use at once the folder holds them all. A delete that fails is skipped.
 
 ## 3. Known limitations
 
 - A crash between writing the temporary file and renaming it leaves a `*.pid.tmp` file that `_prune` never sweeps (it only globs `*.fcmask`); a deferred review note.
-- Two FlightCore processes sharing one database folder share the cache; the atomic rename keeps that safe, the cap pruning can delete a file the other is about to read, which then counts as a miss.
+- Two FlightCore processes sharing one database folder share the cache; the atomic rename keeps that safe, the cap pruning can delete a file the other is using (`in_use` only knows this process's markers), which then counts as a miss.
 - The fixture path in `check_mask_cache.py` is relative to the working directory (the brief required it).
 
 ## 4. Verification
 
-`tests/check_mask_cache.py` (prints `MASK_CACHE_OK`): round trip, the exact byte layout, the key changing with the fingerprint, atomic write (no `.tmp` left), a corrupt file recovered as a miss and deleted, the 400-file cap keeping the newest, and the load time (about 9.1 ms). It also writes `tests/data/mask_fixture.fcmask` (an antenna 25 m above MSL at 12.0 N, 77.0 E with a straight north-south ridge 5 km east) and `mask_fixture.json` (expected values), which `viewer3d/tests/test_masks.cpp` and the viewer's self-test read.
+`tests/check_mask_cache.py` (prints `MASK_CACHE_OK`): round trip, the exact byte layout, the key changing with the fingerprint, atomic write (no `.tmp` left), a corrupt file recovered as a miss and deleted, the 400-file cap keeping the newest (`check_mask_builder.py` checks that it spares tables in use), and the load time (about 9.1 ms). It also writes `tests/data/mask_fixture.fcmask` (an antenna 25 m above MSL at 12.0 N, 77.0 E with a straight north-south ridge 5 km east) and `mask_fixture.json` (expected values), which `viewer3d/tests/test_masks.cpp` and the viewer's self-test read.

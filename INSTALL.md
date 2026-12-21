@@ -18,7 +18,7 @@ Installing takes time: FlightCore 20 to 50 minutes (it copies about 330,000 file
 ## Installing FlightCore
 1. Run FlightCore-Setup.exe from its folder.
 2. Choose the folder (default C:\Users\<you>\FlightCore) and the type: "FlightCore with FlightGear" or "FlightCore only".
-3. When it finishes, open Start > FlightCore > "Check FlightCore installation". Every line should say OK and the last line SELFCHECK_OK. The check also runs the 3D viewer's own self-test; the line `OK  3D viewer  SELFTEST_OK frame_ms=...` means the 3D View works on this PC. It takes up to 3 minutes (a few seconds on most PCs).
+3. When it finishes, open Start > FlightCore > "Check FlightCore installation". Every line should say OK and the last line SELFCHECK_OK. The check also runs the 3D viewer's own self-test; the line `OK  3D viewer  SELFTEST_OK frame_ms=...` means the 3D View works on this PC. That takes about a minute and a half (91 s on the build PC), longer with a slower graphics card; the check gives up after 3 minutes. The frame time is only information and never fails the check.
 4. Start FlightCore from Start > FlightCore > FlightCore. With the FlightGear component installed, the FlightGear launcher's paths are already filled in, and offline scenery is on.
 
 Your other Python work can use FlightCore's Python: `<FlightCore>\python\python.exe` has OpenCV (`import cv2`) and VLC (`import vlc`).

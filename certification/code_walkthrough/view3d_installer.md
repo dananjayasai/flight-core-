@@ -34,7 +34,7 @@ The rest of the installer (gather, stage, compile, the DevKit and MSVC setups) i
 
 ### 2.2 `installer/selfcheck.py`
 
-**`VIEWER_SELFTEST_TIMEOUT_S = 180` (line 39).** How long the viewer's self-test may take: it loads DTED, renders about 2,000 frames and writes a PNG, a few seconds on this PC; the 3 minutes leave room for a slow disk or GPU.
+**`VIEWER_SELFTEST_TIMEOUT_S = 180` (line 39).** How long the viewer's self-test may take: it loads DTED, renders its scenes (about 75 s of fixed render times plus 1,140 timed frames) and writes a PNG, 91 s in all on this PC; at 60 ms a frame, about four times this PC's performance-scene time, it would still end in about 2.5 minutes.
 
 **`check_viewer3d(app_dir)` (line 106).** (The `subprocess.run` now passes `encoding="utf-8", errors="replace"`: final review fix 161.) Returns one `("3D viewer", ok, detail)` result.
 1. `<app_dir>/viewer3d/bin/fc3d.exe` missing: FAIL with "<path> is missing".

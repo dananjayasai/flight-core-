@@ -2404,7 +2404,7 @@ way of an attached radar, sensor, antenna, transmitter or receiver.
   on screen, every row and column, Reason included, to an Excel (`.xlsx`) or
   CSV file. Text that a spreadsheet would read as a formula (starting with
   `=`, `+`, `-`, `@`) is saved with a leading apostrophe so it is shown as
-  text.
+  text. Text that is simply a number, such as `-12.5`, is left as it is.
 
 ### Show Blocking Ridges
 
@@ -2427,6 +2427,8 @@ shaded cells are blocked. Nothing is blocked by default.
   angles). Facility and Marine craft: None only.
 - **Mount point (m):** where the antenna sits on the platform, x forward, y
   right, z up from the platform's origin. It matters for Generate from 3D model.
+  Typing one does not make a mask: with no mask yet it waits on the page and
+  goes into the next mask you make (preset, import or generate).
 - **Import...** reads an STK body mask (`.bmsk`) or a CSV list of boxes. For
   CSV each line is `az_min, az_max, el_min, el_max` in degrees; azimuth runs
   clockwise from `az_min` to `az_max`, so `350,10,...` passes through the nose.
@@ -2447,7 +2449,9 @@ shaded cells are blocked. Nothing is blocked by default.
   model). It is off when the platform has no 3D model. Triangles within half a
   metre of the mount point are ignored (the antenna's own housing).
 - **Painting:** drag on the picture with the **left** button to block and the
-  **right** button to clear (5-degree brush). Painted masks show as "custom".
+  **right** button to clear (5-degree brush). There must be a mask to paint on,
+  so choose a preset, import or generate one first. Painted masks show as
+  "custom".
 - **Clear** removes the mask.
 - Nothing is saved until you Apply; **Cancel** puts the stored mask back, also
   after painting.
