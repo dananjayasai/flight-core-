@@ -21,8 +21,10 @@ _BRUSH_DEG = 5.0
 
 class MaskPicture(QWidget):
     """The mask as an image: azimuth 0-360 across, elevation -90 (bottom) to +90 (top); blocked points
-    in the highlight colour. Mouse drags paint through bm.paint and emit painted()."""
+    in the highlight colour. Mouse drags paint through bm.paint and emit painted(). A left press with no
+    mask first emits mask_needed(); whoever handles it gives the picture a mask (set_mask) to paint on."""
     painted = Signal()
+    mask_needed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -38,6 +40,8 @@ class MaskPicture(QWidget):
         return pos.x() / self.width() * 360.0, 90.0 - pos.y() / self.height() * 180.0
 
     def mousePressEvent(self, event) -> None:
+        if self._mask is None and event.button() == Qt.LeftButton:
+            self.mask_needed.emit()  # answered at once (a direct connection), so the press paints below
         if self._mask is not None and event.button() in (Qt.LeftButton, Qt.RightButton):
             self._button = event.button()
             self._paint_at(event.position())
@@ -86,6 +90,7 @@ class BodyMaskPage(QWidget):
         self.source_label = QLabel()
         self.picture = MaskPicture()
         self.picture.painted.connect(self._on_painted)
+        self.picture.mask_needed.connect(self._start_custom_mask)
         self.import_button = QPushButton("Import...")
         self.import_button.setToolTip("STK body mask (.bmsk) or CSV boxes: az_min,az_max,el_min,el_max per line")
         self.import_button.clicked.connect(self._on_import)
@@ -197,6 +202,12 @@ class BodyMaskPage(QWidget):
             return
         self._mask.mount_m = (self.mount_x.value(), self.mount_y.value(), self.mount_z.value())
         self.changed.emit()
+
+    def _start_custom_mask(self) -> None:
+        """A left press on the empty picture: starts an empty custom mask at the mount point in the boxes.
+        changed comes from the stroke that follows (_on_painted)."""
+        self._mask = bm.BodyMask("custom", self._mount())
+        self._sync_widgets()
 
     def _on_painted(self) -> None:
         self.source_label.setText(f"Source: {self._mask.source}")

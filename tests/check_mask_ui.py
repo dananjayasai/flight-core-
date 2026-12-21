@@ -44,6 +44,31 @@ def check_body_mask_page():
     page.mount_x.setValue(2.0)
     page.import_text("0,10,0,10\n", "file:m.csv")
     assert page.mask().mount_m == (2.0, 0.0, 0.0), page.mask().mount_m
+    # Painting with no mask: a right press does nothing; a left press starts a custom mask with the
+    # mount boxes' values, and a drag goes on painting it. set_mask(None) is what Cancel calls.
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    page.set_mask(None)
+    page.mount_y.setValue(-1.25)
+    page.picture.resize(720, 362)  # 2 pixels a degree
+    changes.clear()
+    ahead, right_side = QPoint(20, 181), QPoint(180, 181)  # az 10 el 0 and az 90 el 0
+    QTest.mousePress(page.picture, Qt.RightButton, Qt.NoModifier, ahead)
+    QTest.mouseMove(page.picture, right_side)
+    QTest.mouseRelease(page.picture, Qt.RightButton, Qt.NoModifier, right_side)
+    assert page.mask() is None and not changes, "a right press made a mask"
+    QTest.mousePress(page.picture, Qt.LeftButton, Qt.NoModifier, ahead)
+    mask = page.mask()
+    assert mask is not None and changes, "a left press on an empty picture painted nothing"
+    assert mask.source == "custom" and mask.mount_m == (0.0, -1.25, 0.0), (mask.source, mask.mount_m)
+    assert bm.body_blocked(mask, 10.0, 0.0) and not bm.body_blocked(mask, 90.0, 0.0)
+    assert page.source_label.text() == "Source: custom" and page.preset_combo.currentIndex() == -1
+    QTest.mouseMove(page.picture, right_side)
+    QTest.mouseRelease(page.picture, Qt.LeftButton, Qt.NoModifier, right_side)
+    assert bm.body_blocked(page.mask(), 90.0, 0.0), "the drag did not go on painting"
+    page.set_mask(None)
+    assert page.mask() is None and page.source_label.text() == "No body mask."
+
     page.set_mask(bm.preset_mask("nose"))
     page.mount_x.setValue(4.0)
     assert page.mask().mount_m[0] == 4.0
