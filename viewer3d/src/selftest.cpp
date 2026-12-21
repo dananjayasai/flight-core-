@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -16,6 +18,7 @@
 #include <osgGA/GUIEventAdapter>
 #include <osgDB/WriteFile>
 #include <osgEarth/EarthManipulator>
+#include <osgEarth/GeoData>
 #include <osgEarth/Map>
 #include <osgEarth/Viewpoint>
 #include <spdlog/spdlog.h>
@@ -26,6 +29,7 @@
 #include "messages.h"
 #include "objects.h"
 #include "overlays.h"
+#include "terrain_layer.h"
 #include "viewshed.h"
 
 namespace fc3d {
@@ -53,12 +57,12 @@ void renderFor(App& app, double seconds) {
 
 // Points the camera at lat/lon (focal point alt metres above sea level)
 // from range metres, looking down at pitch.
-void lookAt(App& app, double lat, double lon, double range, double pitch, double alt = 0.0) {
+void lookAt(App& app, double lat, double lon, double range, double pitch, double alt = 0.0, double heading = 0.0) {
     auto* manipulator = dynamic_cast<osgEarth::Util::EarthManipulator*>(app.viewer().getCameraManipulator());
     osgEarth::Viewpoint vp;
     vp.focalPoint() = osgEarth::GeoPoint(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat, alt,
                                          osgEarth::ALTMODE_ABSOLUTE);
-    vp.heading() = osgEarth::Angle(0.0, osgEarth::Units::DEGREES);
+    vp.heading() = osgEarth::Angle(heading, osgEarth::Units::DEGREES);
     vp.pitch() = osgEarth::Angle(pitch, osgEarth::Units::DEGREES);
     vp.range() = osgEarth::Distance(range, osgEarth::Units::METERS);
     manipulator->setViewpoint(vp, 0.0);
@@ -1153,6 +1157,409 @@ void checkEdits(App& app, Report& report, std::vector<std::string>& sent) {
     report.add(found && dragHandled && relHandled && sent.empty(), "edit cancel swallows", dragHandled ? "drag handled" : "drag leaked");
 }
 
+// ---- E2: terrain edits and imports (spec risks 13.1, 13.2, 13.3) ---------------------------------------
+
+// The Python-written fixture (tests/data/e2_fixture.json and e2_fixture/), loaded from under the data root.
+struct E2Fixture {
+    nlohmann::json json;
+    std::string dir;  // <data-root>/tests/data
+    std::string tileFile() const { return dir + "/" + json["tile"]["file"].get<std::string>(); }
+    std::string importFile() const { return dir + "/" + json["import"]["files"][0].get<std::string>(); }
+};
+
+// Reads the fixture; false (with a failed report line, as mask_fixture does) when it can't be read.
+bool loadE2Fixture(const App& app, Report& report, E2Fixture& out) {
+    namespace fs = std::filesystem;
+    out.dir = (fs::u8path(app.options().dataRoot) / "tests/data").generic_u8string();
+    std::string path = out.dir + "/e2_fixture.json";
+    std::ifstream in(fs::u8path(path));
+    try {
+        out.json = nlohmann::json::parse(in);
+        return true;
+    } catch (const std::exception& e) {
+        report.add(false, "e2_fixture", "could not load " + path + ": " + e.what());
+        return false;
+    }
+}
+
+// A terrain message: the fixture's edit tile and/or import, and the redraw bounds (null = everything).
+std::string e2TerrainJson(const E2Fixture& f, bool withTile, bool withImport, bool changedIsTile) {
+    using nlohmann::json;
+    json msg = {{"type", "terrain"}, {"imports", json::array()}, {"tiles", json::array()}, {"changed", nullptr}};
+    if (withImport) msg["imports"].push_back({{"id", f.json["import"]["id"]}, {"files", {f.importFile()}}});
+    int ti = f.json["tile"]["ti"], tj = f.json["tile"]["tj"];
+    if (withTile) msg["tiles"].push_back({{"file", f.tileFile()}, {"ti", ti}, {"tj", tj}});
+    if (changedIsTile) {  // the tile's covered area: its outer posts plus half a post
+        msg["changed"] = {(tj * 540 - 0.5) / 10800.0, (ti * 540 - 0.5) / 10800.0, (tj * 540 + 539.5) / 10800.0,
+                          (ti * 540 + 539.5) / 10800.0};
+    }
+    return msg.dump();
+}
+
+// A scene with one facility (id "e2", a marker, 10 m mast) at lat/lon and the default imagery.
+std::string e2SceneJson(const App& app, double lat, double lon) {
+    namespace fs = std::filesystem;
+    std::string root = fs::path(app.options().dataRoot).generic_string();
+    char head[256];
+    std::snprintf(head, sizeof head,
+                  R"({"type":"scene","objects":[{"id":"e2","kind":"facility","name":"E2","lat":%.6f,"lon":%.6f,)"
+                  R"("alt_m":null,"mast_height_m":10,"facing_deg":0,"range_m":null,"model":null,"editable":false}],)",
+                  lat, lon);
+    return std::string(head) + R"("routes":[],"basemap":")" + root +
+           R"(/fgcore/data/tile_cache","labels_dir":null,"layers":{"beams":true,"access":true,"rings":"off",)"
+           R"("trails":true,"routes":true,"labels":false,"edit":false},"trail_seconds":300})";
+}
+
+// Mean of R, G and B over the top quarter of the frame in image (0..255), the sky-and-far-ground band.
+double topQuarterMean(const osg::Image* image) {
+    const int rows = image->t(), cols = image->s();
+    double sum = 0;
+    long count = 0;
+    for (int t = rows * 3 / 4; t < rows; ++t) {  // row 0 is the bottom of the frame
+        const unsigned char* p = image->data(0, t);
+        for (int s = 0; s < cols; ++s, p += 4) {
+            sum += p[0] + p[1] + p[2];
+            count += 3;
+        }
+    }
+    return sum / count;
+}
+
+// The height of the DRAWN terrain above lat/lon: the world point (lat, lon, nearH) is projected to a pixel
+// and the scene intersected there, as edit.cpp's terrainAt does for a click. False when off screen / missed.
+bool drawnHeight(App& app, double lat, double lon, double nearH, double& out) {
+    osg::Vec3d world;
+    osgEarth::GeoPoint point(app.mapNode()->getMapSRS()->getGeographicSRS(), lon, lat, nearH, osgEarth::ALTMODE_ABSOLUTE);
+    point.toWorld(world);
+    double x = 0, y = 0;
+    if (!projectToWindow(app.viewer().getCamera(), world, x, y)) return false;
+    const osg::Viewport* vp = app.viewer().getCamera()->getViewport();
+    if (x < 0 || x >= vp->width() || y < 0 || y >= vp->height()) return false;
+    osg::Vec3d hit;
+    if (!terrainAt(app.viewer().getCamera(), app.mapNode(), x, y, hit)) return false;
+    osgEarth::GeoPoint ground;
+    ground.fromWorld(app.mapNode()->getMapSRS(), hit);
+    out = ground.z();
+    return true;
+}
+
+// The world height (above the ellipsoid, = MSL here) of an object's origin; false when it has no position.
+bool objectHeight(App& app, const std::string& id, double& out) {
+    osg::Matrixd frame;
+    if (!app.objects().frame(id, frame)) return false;
+    osgEarth::GeoPoint p;
+    p.fromWorld(app.mapNode()->getMapSRS(), frame.getTrans());
+    out = p.z();
+    return true;
+}
+
+// The edit layers on the globe, one named line per check (see the E2 plan, Task 4): terrain_apply (the tile
+// sent as a message shows in the elevation within 1 m; reports the pool's ms and the drawn mesh's ms),
+// terrain_heights (200 posts within 1 m of Python), terrain_no_flash (risk 13.1: ground far from the change
+// never moves and the top quarter of the picture stays within 2% while the change redraws), terrain_edges
+// (risk 13.2: no step along a line across the hill's foot differs from Python's by over 3 m), terrain_detail
+// (risk 13.3: how close the camera must be to see the berm, always passes), terrain_objects (a facility
+// follows the new ground), terrain_import (an import shows, its void lets DTED through), and four pictures.
+void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
+    using nlohmann::json;
+    E2Fixture f;
+    if (!loadE2Fixture(app, report, f)) return;
+    const json& samples = f.json["samples"];
+    const json& ground = f.json["ground"];
+    const json hill = f.json["pictures"]["hill"], berm = f.json["pictures"]["berm"];
+    char detail[320];
+
+    // Before: DTED heights at every sample, at the berm crest and at the import's void centre; the facility
+    // goes on the hill's centre.
+    applyJson(app, e2SceneJson(app, hill[0], hill[1]), report, "terrain_objects");
+    std::vector<double> before(samples.size(), 0.0);
+    for (size_t i = 0; i < samples.size(); ++i) terrainHeight(app.mapNode(), samples[i][0], samples[i][1], before[i]);
+    double hillBefore = 0, bermBefore = 0, voidBefore = 0;
+    terrainHeight(app.mapNode(), hill[0], hill[1], hillBefore);
+    terrainHeight(app.mapNode(), berm[0], berm[1], bermBefore);
+    const double voidLat = 13.36 - 36.0 / 3600.0, voidLon = 77.60 + 36.0 / 3600.0;  // the import's void square centre
+    terrainHeight(app.mapNode(), voidLat, voidLon, voidBefore);
+    // The sample that moves most: the apply check waits for this one to reach its edited height.
+    size_t best = 0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (std::fabs(samples[i][2].get<double>() - before[i]) > std::fabs(samples[best][2].get<double>() - before[best])) best = i;
+    }
+    const double bestLat = samples[best][0], bestLon = samples[best][1], bestWant = samples[best][2];
+
+    // A control picture of the hill before any edit (same view as the "hill" picture below).
+    {
+        std::string stem = app.options().selftestPng;
+        if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".png") == 0) stem.resize(stem.size() - 4);
+        lookAt(app, hill[0], hill[1], 1500.0, -35.0, hillBefore);
+        renderFor(app, 4.0);
+        report.add(osgDB::writeImageFile(*image, stem + "_e2_hill_before.png"), "terrain_picture_hill_before", stem + "_e2_hill_before.png");
+    }
+
+    // The view: from the tile's south edge looking south, so the top quarter of the picture is ground 2 to 4 km
+    // clear of the tile, which nothing in this change redraws (the flash check below watches it).
+    double southH = 0;
+    terrainHeight(app.mapNode(), 13.30, 77.62, southH);
+    lookAt(app, 13.30, 77.62, 4000.0, -35.0, southH, 180.0);
+    // The first terrain message adds the layers (a whole-globe rebuild); send it empty and let that settle, so
+    // the timed apply below is the partial redraw (invalidateRegion) the user's edits will use.
+    applyJson(app, R"({"type":"terrain","imports":[],"tiles":[],"changed":null})", report, "terrain_apply");
+    renderFor(app, 8.0);
+    const double flashLat = 13.29, flashLon = 77.59;  // 3 km outside the tile
+    double flashBase = 0;
+    bool haveFlash = terrainHeight(app.mapNode(), flashLat, flashLon, flashBase);
+    double topBase = 0;
+    for (int i = 0; i < 5; ++i) {
+        app.viewer().frame();
+        topBase += topQuarterMean(image) / 5.0;
+    }
+
+    // The picture's natural drift with nothing happening: 1.5 s of frames against the baseline.
+    double driftPct = 0;
+    for (double end = nowSeconds() + 1.5; nowSeconds() < end;) {
+        app.viewer().frame();
+        driftPct = std::max(driftPct, std::fabs(topQuarterMean(image) - topBase) / topBase * 100.0);
+    }
+
+    // Sends message, then draws frame by frame (up to 5 s, at least minSeconds) until the elevation at the best
+    // sample reads want within 1 m; returns the ms from before the send to that first matching read (-1 if it
+    // never did). Also tracks, while it runs, the far ground height (moved at most flashMax), frames with no
+    // data there, and the top quarter's colour change in percent (topMax).
+    double flashMax = 0, topMax = 0, applyMs = 0, maxFrameMs = 0;
+    int noData = 0, frames = 0;
+    auto timedApply = [&](const std::string& message, double want, double minSeconds) {
+        flashMax = topMax = maxFrameMs = 0;
+        noData = frames = 0;
+        double ms = -1;
+        const double t0 = nowSeconds();
+        applyJson(app, message, report, "terrain_apply");
+        applyMs = (nowSeconds() - t0) * 1000.0;
+        auto read = [&]() {
+            double h = 0;
+            if (ms < 0 && terrainHeight(app.mapNode(), bestLat, bestLon, h) && std::fabs(h - want) <= 1.0) ms = (nowSeconds() - t0) * 1000.0;
+        };
+        read();
+        while (nowSeconds() - t0 < 5.0 && (ms < 0 || nowSeconds() - t0 < minSeconds)) {
+            double frameStart = nowSeconds();
+            app.updateScene(frameStart);
+            app.viewer().frame();
+            maxFrameMs = std::max(maxFrameMs, (nowSeconds() - frameStart) * 1000.0);
+            ++frames;
+            read();
+            double away = 0;
+            if (!haveFlash || !terrainHeight(app.mapNode(), flashLat, flashLon, away)) {
+                ++noData;
+            } else {
+                flashMax = std::max(flashMax, std::fabs(away - flashBase));
+            }
+            topMax = std::max(topMax, std::fabs(topQuarterMean(image) - topBase) / topBase * 100.0);
+        }
+        return ms;
+    };
+    const double poolMs = timedApply(e2TerrainJson(f, true, false, true), bestWant, 3.0);
+    const int frames0 = frames;
+    const double flashMaxDiff = flashMax, topMaxPct = topMax;
+    const int noDataFrames = noData;
+    {
+        double now = 0;
+        terrainHeight(app.mapNode(), bestLat, bestLon, now);
+        std::snprintf(detail, sizeof detail,
+                      "elevation reads the new height after %.0f ms (the apply call itself %.0f ms, slowest frame %.0f ms, %d frames); sample %.1f -> %.1f m (want %.1f)",
+                      poolMs, applyMs, maxFrameMs, frames0, before[best], now, bestWant);
+    }
+    report.add(poolMs >= 0, "terrain_apply", detail);
+    std::snprintf(detail, sizeof detail,
+                  "%d frames: far ground moved at most %.3f m (limit 0.5), no-data frames %d, top quarter colour moved at most %.2f%% (limit 2; with no change at all it drifts %.2f%%)",
+                  frames0, flashMaxDiff, noDataFrames, topMaxPct, driftPct);
+    report.add(haveFlash && flashMaxDiff <= 0.5 && noDataFrames == 0 && topMaxPct <= 2.0, "terrain_no_flash", detail);
+    renderFor(app, 2.0);
+
+    // 200 posts against Python's height there.
+    double worst = 0;
+    int missing = 0;
+    for (size_t i = 0; i < ground.size(); ++i) {
+        double h = 0;
+        if (!terrainHeight(app.mapNode(), ground[i][0], ground[i][1], h)) {
+            ++missing;
+            continue;
+        }
+        worst = std::max(worst, std::fabs(h - ground[i][2].get<double>()));
+    }
+    std::snprintf(detail, sizeof detail, "%zu posts, largest difference %.3f m (limit 1.0), %d without data", ground.size(), worst, missing);
+    report.add(worst <= 1.0 && missing == 0, "terrain_heights", detail);
+
+    // Risk 13.2: no step along the line across the hill's foot may differ from Python's by over 3 m.
+    const json& line = f.json["edge_line"];
+    double stepWorst = 0, prev = 0, prevWant = 0;
+    int gaps = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        double h = 0, want = line[i][2];
+        if (!terrainHeight(app.mapNode(), line[i][0], line[i][1], h)) {
+            ++gaps;
+            continue;
+        }
+        if (i > 0) stepWorst = std::max(stepWorst, std::fabs((h - prev) - (want - prevWant)));
+        prev = h;
+        prevWant = want;
+    }
+    std::snprintf(detail, sizeof detail, "%zu points 5 m apart, largest step error %.2f m (limit 3), %d without data", line.size(), stepWorst, gaps);
+    report.add(stepWorst <= 3.0 && gaps == 0, "terrain_edges", detail);
+
+    // The facility on the hill follows the new ground (placed before the change, mast 10 m). The drawn
+    // terrain is only as fine as the camera range makes it, and an object sits on the drawn terrain, so
+    // look at it from 150 m first.
+    lookAt(app, hill[0], hill[1], 150.0, -35.0, hillBefore + 60.0);
+    renderFor(app, 4.0);
+    {
+        double ground = 0, top = 0;
+        bool haveG = terrainHeight(app.mapNode(), hill[0], hill[1], ground);
+        bool haveO = objectHeight(app, "e2", top);
+        std::snprintf(detail, sizeof detail, "ground %.1f m (was %.1f), facility origin %.1f m, expected ground + 10 = %.1f (limit 2)",
+                      ground, hillBefore, top, ground + 10.0);
+        report.add(haveG && haveO && ground - hillBefore > 30.0 && std::fabs(top - (ground + 10.0)) <= 2.0, "terrain_objects", detail);
+    }
+
+    // Risk 13.3: the berm (8 m high, 15 m top) from three ranges. The drawn height at the crest against the
+    // ground 8 m up; always passes, the numbers say how close the camera must be.
+    {
+        std::string text;
+        for (double range : {500.0, 2000.0, 8000.0}) {
+            lookAt(app, berm[0], berm[1], range, -35.0, bermBefore);
+            renderFor(app, 2.0);
+            double drawn = 0, pool = 0;
+            bool got = drawnHeight(app, berm[0], berm[1], bermBefore + 8.0, drawn);
+            terrainHeight(app.mapNode(), berm[0], berm[1], pool);
+            char one[160];
+            std::snprintf(one, sizeof one, "%s%.0f m: drawn %.1f m (%+.1f from ground + 8 = %.1f), pool %.1f; ", got ? "" : "MISSED ",
+                          range, drawn, drawn - (bermBefore + 8.0), bermBefore + 8.0, pool);
+            text += one;
+        }
+        report.add(true, "terrain_detail", text);
+    }
+
+    // The four pictures, 1.5 km out at -35 degrees, 3 s each.
+    {
+        std::string stem = app.options().selftestPng;
+        if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".png") == 0) stem.resize(stem.size() - 4);
+        for (auto it = f.json["pictures"].begin(); it != f.json["pictures"].end(); ++it) {
+            double lat = it.value()[0], lon = it.value()[1], h = 0;
+            terrainHeight(app.mapNode(), lat, lon, h);
+            lookAt(app, lat, lon, 1500.0, -35.0, h);
+            renderFor(app, 3.0);
+            std::string path = stem + "_e2_" + it.key() + ".png";
+            bool wrote = osgDB::writeImageFile(*image, path);
+            report.add(wrote, "terrain_picture_" + it.key(), path);
+        }
+    }
+
+    // Redraw speed (spec 13.1) three ways, reported only: the same change as terrain_apply with (1) the whole
+    // tile redrawn, (2) only the hill's 600 m box redrawn, (3) the fallback that removes and re-adds the edit
+    // layer instead of calling invalidateRegion. Each starts from "no edit tiles" and ends back there.
+    {
+        const std::string none = R"({"type":"terrain","imports":[],"tiles":[],"changed":null})";
+        const std::string tileJson = e2TerrainJson(f, true, false, true);
+        nlohmann::json smallBox = nlohmann::json::parse(tileJson);
+        smallBox["changed"] = {77.6075, 13.3325, 77.6125, 13.3375};
+        lookAt(app, 13.30, 77.62, 4000.0, -35.0, southH, 180.0);
+        std::string text;
+        for (int variant = 0; variant < 3; ++variant) {
+            applyJson(app, none, report, "terrain_apply");
+            renderFor(app, 6.0);
+            app.terrain().setFallbackRedraw(variant == 2);
+            haveFlash = terrainHeight(app.mapNode(), flashLat, flashLon, flashBase);
+            topBase = 0;
+            for (int i = 0; i < 5; ++i) {
+                app.viewer().frame();
+                topBase += topQuarterMean(image) / 5.0;
+            }
+            double ms = timedApply(variant == 1 ? smallBox.dump() : tileJson, bestWant, 3.0);
+            app.terrain().setFallbackRedraw(false);
+            char one[160];
+            std::snprintf(one, sizeof one, "%s: elevation %.0f ms (apply call %.0f ms, slowest frame %.0f ms, %d frames), top quarter moved %.2f%%, far ground %.3f m; ",
+                          variant == 0 ? "invalidateRegion, whole tile" : variant == 1 ? "invalidateRegion, 600 m box" : "re-add layer, whole tile",
+                          ms, applyMs, maxFrameMs, frames, topMax, flashMax);
+            text += one;
+        }
+        report.info("terrain_redraw", text);
+        applyJson(app, none, report, "terrain_apply");
+        renderFor(app, 2.0);
+    }
+
+    // An import: shows at its posts, and the DTED comes through its void square. No edit tile this time.
+    applyJson(app, e2TerrainJson(f, false, true, false), report, "terrain_import");
+    renderFor(app, 2.0);
+    {
+        double worstImport = 0;
+        int n = 0, miss = 0;
+        for (const auto& s : f.json["import_samples"]) {
+            if (n++ >= 5) break;
+            double h = 0;
+            if (!terrainHeight(app.mapNode(), s[0], s[1], h)) ++miss;
+            else worstImport = std::max(worstImport, std::fabs(h - s[2].get<double>()));
+        }
+        double inVoid = 0;
+        bool haveVoid = terrainHeight(app.mapNode(), voidLat, voidLon, inVoid);
+        std::snprintf(detail, sizeof detail, "5 posts, largest difference %.2f m (limit 1.0); void centre %.1f m vs DTED %.1f m (limit 1.0)",
+                      worstImport, inVoid, voidBefore);
+        report.add(miss == 0 && worstImport <= 1.0 && haveVoid && std::fabs(inVoid - voidBefore) <= 1.0, "terrain_import", detail);
+    }
+
+    // Clean up: no imports, no tiles.
+    applyJson(app, R"({"type":"terrain","imports":[],"tiles":[],"changed":null})", report, "terrain_apply");
+    renderFor(app, 1.0);
+}
+
+// The cost of the layers (target: +1 ms or less per frame): the median frame time of the performance scene
+// with no terrain layers, then with 2 imports (the fixture import twice) and 50 edit tiles (the fixture
+// tile copied under 50 tile positions with a rewritten header). Clears the layers and the copies again.
+void timeTerrainLayers(App& app, Report& report) {
+    using nlohmann::json;
+    namespace fs = std::filesystem;
+    E2Fixture f;
+    if (!loadE2Fixture(app, report, f)) return;
+    const int n = app.options().selftestEmitters;
+    fs::path dir = fs::temp_directory_path() / ("fc3d-e2-tiles-" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(dir);
+    json msg = {{"type", "terrain"}, {"imports", json::array()}, {"tiles", json::array()}, {"changed", nullptr}};
+    for (const char* id : {"timeA", "timeB"}) msg["imports"].push_back({{"id", id}, {"files", {f.importFile()}}});
+    std::string hdrText;
+    {
+        std::ifstream in(fs::u8path(f.tileFile()).replace_extension(".hdr"));
+        hdrText.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    int count = 0;
+    for (int ti = 266; ti < 271; ++ti) {
+        for (int tj = 1552; tj < 1562; ++tj, ++count) {
+            fs::path flt = dir / ("t_" + std::to_string(ti) + "_" + std::to_string(tj) + ".flt");
+            fs::copy_file(fs::u8path(f.tileFile()), flt, fs::copy_options::overwrite_existing);
+            std::ofstream hdr(flt.parent_path() / (flt.stem().string() + ".hdr"));
+            std::istringstream lines(hdrText);
+            std::string one;
+            while (std::getline(lines, one)) {
+                if (one.rfind("ULXMAP", 0) == 0) one = "ULXMAP " + std::to_string(tj * 540 / 10800.0);
+                if (one.rfind("ULYMAP", 0) == 0) one = "ULYMAP " + std::to_string((ti * 540 + 539) / 10800.0);
+                hdr << one << "\n";
+            }
+            msg["tiles"].push_back({{"file", flt.generic_u8string()}, {"ti", ti}, {"tj", tj}});
+        }
+    }
+    applyJson(app, perfSceneJson(app, n), report, "terrain_perf");
+    lookAt(app, 13.37, 77.67, 60000.0, -35.0);
+    renderFor(app, 3.0);
+    double medianOff = 0, meanOff = 0, medianOn = 0, meanOn = 0;
+    timePerfFrames(app, report, n, kMaskFrames, medianOff, meanOff);
+    applyJson(app, msg.dump(), report, "terrain_perf");
+    renderFor(app, 6.0);
+    timePerfFrames(app, report, n, kMaskFrames, medianOn, meanOn);
+    char detail[200];
+    std::snprintf(detail, sizeof detail, "%d emitters, 2 imports + %d edit tiles: median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off",
+                  n, count, medianOn, medianOff, medianOn - medianOff, meanOn, meanOff);
+    report.add(medianOn - medianOff <= 1.0, "terrain_perf", detail);
+    applyJson(app, R"({"type":"terrain","imports":[],"tiles":[],"changed":null})", report, "terrain_perf");
+    renderFor(app, 1.0);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int runSelftest(App& app) {
@@ -1203,6 +1610,10 @@ int runSelftest(App& app) {
     checkViewshed(app, report, image.get());
     checkMaskOverlays(app, report, image.get());
     timeViewshed(app, report);
+
+    // E2: the baked edit tiles and imports on the globe, and what they cost.
+    checkTerrainEdits(app, report, image.get());
+    timeTerrainLayers(app, report);
 
     // Frame time with the performance scene (n emitters, every layer on).
     double median = timePerformanceScene(app, report);

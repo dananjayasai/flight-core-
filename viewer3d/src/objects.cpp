@@ -248,6 +248,13 @@ void ObjectSet::placeGround(ObjectNode& node) {
     node.placed = true;
 }
 
+// Runs placeGround on every ground object again: setPosition re-reads the ground height under each one.
+void ObjectSet::reclamp() {
+    for (auto& entry : objects_) {
+        if (!isMovingKind(entry.second.info.kind)) placeGround(entry.second);
+    }
+}
+
 // Takes the object's place and label nodes out of the scene.
 void ObjectSet::removeNode(ObjectNode& node) {
     objectsRoot_->removeChild(node.place.get());

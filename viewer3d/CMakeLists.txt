@@ -25,7 +25,7 @@ find_package(spdlog CONFIG REQUIRED)
 find_package(Catch2 3 CONFIG REQUIRED)
 
 # Window-free code, unit-tested. Messages, link, geometry, smoothing, DTED index, log and the E3
-# masks maths (.fcmask tables, body masks, beam cuts) live here.
+# masks maths (.fcmask tables, body masks, beam cuts) and the E2 height-file reader (terrain_tiles) live here.
 add_library(fc3dcore STATIC
     src/log.cpp
     src/dted_index.cpp
@@ -34,12 +34,14 @@ add_library(fc3dcore STATIC
     src/geometry.cpp
     src/smoothing.cpp
     src/masks.cpp
+    src/terrain_tiles.cpp
 )
 target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
 
 # The viewer program: the window, the globe (earth), the scene objects, the
-# camera, the overlays (domes, beams, trails, routes), editing, the E3 terrain viewshed shader, the
+# camera, the overlays (domes, beams, trails, routes), editing, the E3 terrain viewshed shader, the E2
+# terrain layers (baked edit tiles and imports), the
 # self-test, and the Windows manifest (fc3d.rc) that makes the program's narrow strings UTF-8.
 add_executable(fc3d WIN32
     src/main.cpp
@@ -52,6 +54,7 @@ add_executable(fc3d WIN32
     src/edit.cpp
     src/selftest.cpp
     src/viewshed.cpp
+    src/terrain_layer.cpp
     src/fc3d.rc
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})
@@ -64,9 +67,10 @@ add_executable(fc3d_tests
     tests/test_geometry.cpp
     tests/test_smoothing.cpp
     tests/test_masks.cpp
+    tests/test_terrain_tiles.cpp
 )
 target_link_libraries(fc3d_tests PRIVATE fc3dcore Catch2::Catch2WithMain)
-# The folder of shared test fixtures (tests/data/mask_fixture.fcmask and .json, written by Python).
+# The folder of shared test fixtures (tests/data/mask_fixture.fcmask and .json, e2_fixture/ and .json, written by Python).
 target_compile_definitions(fc3d_tests PRIVATE FC3D_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/../tests/data")
 
 enable_testing()

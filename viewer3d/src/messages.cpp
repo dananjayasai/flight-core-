@@ -263,6 +263,59 @@ MasksMsg parseMasks(const json& j) {
     return masks;
 }
 
+// An integer at j[key] within [lo, hi].
+int integer(const json& j, const char* key, const std::string& where, int lo, int hi) {
+    const json& v = field(j, key, where);
+    if (!v.is_number_integer()) throw FieldError(where + "." + key + ": not an integer");
+    long long n = v.get<long long>();
+    if (n < lo || n > hi) throw FieldError(where + "." + key + ": out of range");
+    return static_cast<int>(n);
+}
+
+// The "terrain" message (E2): the imports (top first), the baked edit tiles and the redraw bounds.
+TerrainMsg parseTerrain(const json& j) {
+    TerrainMsg terrain;
+    const json& imports = array(j, "imports", "terrain");
+    for (size_t i = 0; i < imports.size(); ++i) {
+        std::string where = "terrain.imports[" + std::to_string(i) + "]";
+        ImportRef ref;
+        ref.id = str(imports[i], "id", where);
+        const json& files = array(imports[i], "files", where);
+        if (files.empty()) throw FieldError(where + ".files: empty");
+        for (size_t k = 0; k < files.size(); ++k) {
+            if (!files[k].is_string() || files[k].get<std::string>().empty()) {
+                throw FieldError(where + ".files[" + std::to_string(k) + "]: not a path");
+            }
+            ref.files.push_back(files[k].get<std::string>());
+        }
+        terrain.imports.push_back(std::move(ref));
+    }
+    const json& tiles = array(j, "tiles", "terrain");
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        std::string where = "terrain.tiles[" + std::to_string(i) + "]";
+        TileRef tile;
+        tile.file = str(tiles[i], "file", where);
+        if (tile.file.empty()) throw FieldError(where + ".file: empty");
+        tile.ti = integer(tiles[i], "ti", where, -1600, 1600);   // 0.05 degree tiles: lat -80..80
+        tile.tj = integer(tiles[i], "tj", where, -3600, 3600);
+        terrain.tiles.push_back(std::move(tile));
+    }
+    auto it = j.find("changed");
+    if (it != j.end() && !it->is_null()) {
+        if (!it->is_array() || it->size() != 4) throw FieldError("terrain.changed: needs 4 numbers");
+        std::array<double, 4> box{};
+        for (int k = 0; k < 4; ++k) {
+            if (!(*it)[k].is_number()) throw FieldError("terrain.changed: not a number");
+            box[k] = (*it)[k].get<double>();
+            if (!std::isfinite(box[k])) throw FieldError("terrain.changed: not finite");
+        }
+        if (box[0] < -180 || box[2] > 180 || box[1] < -90 || box[3] > 90) throw FieldError("terrain.changed: out of range");
+        if (!(box[0] < box[2]) || !(box[1] < box[3])) throw FieldError("terrain.changed: west/south must be below east/north");
+        terrain.changed = box;
+    }
+    return terrain;
+}
+
 // The "camera" message; which fields are needed depends on the mode.
 CameraMsg parseCamera(const json& j) {
     CameraMsg camera;
@@ -299,6 +352,7 @@ std::optional<Incoming> parseLine(const std::string& line, std::string& error) {
         if (type == "scene") return Incoming{parseScene(j)};
         if (type == "state") return Incoming{parseState(j)};
         if (type == "camera") return Incoming{parseCamera(j)};
+        if (type == "terrain") return Incoming{parseTerrain(j)};
         if (type == "masks") return Incoming{parseMasks(j)};
         if (type == "visible") return Incoming{VisibleMsg{boolean(j, "value", "visible")}};
         if (type == "standalone") return Incoming{StandaloneMsg{}};

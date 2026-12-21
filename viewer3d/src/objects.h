@@ -116,6 +116,10 @@ public:
     // draw_t, and rescales every object for the camera's distance.
     void update(double draw_t, const osg::Camera* camera);
 
+    // Places every ground object again, so each takes its height above the ground as it is now (after a
+    // terrain message changed the elevation under it).
+    void reclamp();
+
     void setLabelsVisible(bool on);
     void setHandlesVisible(bool on);
 

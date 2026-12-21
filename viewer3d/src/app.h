@@ -28,6 +28,7 @@ class CameraControl;
 class Overlays;
 class EditHandler;
 class Viewshed;
+class TerrainLayers;
 
 // Seconds on a steady clock (the viewer's own time base for smoothing).
 double nowSeconds();
@@ -96,6 +97,7 @@ public:
     Overlays& overlays() { return *overlays_; }
     EditHandler& edit() { return *edit_; }
     Viewshed& viewshed() { return *viewshed_; }
+    TerrainLayers& terrain() { return *terrain_; }
     // The loaded horizon tables by emitter id (from the masks message).
     const std::map<std::string, HorizonTable>& tables() const { return tables_; }
     osgGA::GUIEventHandler* keyForwarder() { return keys_.get(); }
@@ -133,6 +135,7 @@ private:
     std::unique_ptr<CameraControl> camera_;
     std::unique_ptr<Overlays> overlays_;
     std::unique_ptr<Viewshed> viewshed_;
+    std::unique_ptr<TerrainLayers> terrain_;       // E2: the import and edit elevation layers
     std::map<std::string, HorizonTable> tables_;    // id -> table, reloaded only when the file changes
     std::map<std::string, MaskEntry> maskEntries_;  // id -> the last masks entry with a loaded table
     std::vector<std::string> maskOrder_;            // the ids in maskEntries_, in message order

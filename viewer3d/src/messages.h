@@ -106,11 +106,20 @@ struct MaskEntry {
 };
 struct MasksMsg { std::vector<MaskEntry> emitters; };
 
+// E2: the terrain layers to show (see terrain_layer.h). imports top first.
+struct ImportRef { std::string id; std::vector<std::string> files; };
+struct TileRef { std::string file; int ti = 0, tj = 0; };
+struct TerrainMsg {
+    std::vector<ImportRef> imports;
+    std::vector<TileRef> tiles;
+    std::optional<std::array<double, 4>> changed;  // west, south, east, north; nothing = redraw everything
+};
+
 struct VisibleMsg { bool value = true; };
 struct StandaloneMsg {};
 struct QuitMsg {};
 
-using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg, MasksMsg>;
+using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg, MasksMsg, TerrainMsg>;
 
 // Parses one received line. Returns the message, or nothing with error set
 // ("bad JSON: ...", "unknown type 'x'", "scene.objects[2].kind: missing",

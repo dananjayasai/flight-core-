@@ -28,6 +28,7 @@
 #include "objects.h"
 #include "overlays.h"
 #include "smoothing.h"
+#include "terrain_layer.h"
 #include "viewshed.h"
 #include "window.h"
 
@@ -128,7 +129,9 @@ void App::configureOffline() {
     // it passes with full terrain detail and the same frame time.
     _putenv_s("OSGEARTH_REX_NO_POOL", "1");
     _putenv_s("GDAL_DRIVER_PATH", "");
-    CPLSetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
+    // TRUE (no directory listings, but GDAL still probes for named sidecar files): E2 imports are .flt files
+    // whose .hdr GDAL's EHdr driver finds only by probing; "EMPTY_DIR" hid it and the import failed to open.
+    CPLSetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "TRUE");
     CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (entry.is_directory() && entry.path().filename().string().rfind("osgPlugins-", 0) == 0) {
@@ -200,6 +203,7 @@ bool App::init(std::string& error) {
     overlays_ = std::make_unique<Overlays>(mapNode_.get(), *objects_);
     overlays_->setTables(&tables_, &maskEntries_);
     viewshed_ = std::make_unique<Viewshed>(mapNode_.get());
+    terrain_ = std::make_unique<TerrainLayers>(mapNode_.get(), g_tempDir.string());
     camera->setPreDrawCallback(new ViewshedUpdater(*viewshed_, sutAltM_));
     camera_ = std::make_unique<CameraControl>(manipulator_.get(), mapNode_.get());
     // The edit handler goes first: it marks the events it uses as handled,
@@ -247,6 +251,9 @@ void App::apply(const Incoming& message, double now_s) {
         objects_->setHandlesVisible(layers_.edit);
         edit_->setEnabled(layers_.edit);
         viewshed_->setEnabled(layers_.viewshed);
+    } else if (const auto* terrain = std::get_if<TerrainMsg>(&message)) {
+        terrain_->apply(*terrain);
+        objects_->reclamp();  // ground objects take their height from the new ground
     } else if (const auto* masks = std::get_if<MasksMsg>(&message)) {
         applyMasks(*masks);
     } else if (const auto* state = std::get_if<StateMsg>(&message)) {

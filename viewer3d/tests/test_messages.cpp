@@ -218,3 +218,58 @@ TEST_CASE("outgoing lines use the protocol's names") {
     CHECK(pose["type"] == "camera_pose");
     CHECK(pose["range_m"] == 9000.0);
 }
+
+// A terrain message with the given fields spliced in (imports, tiles and changed JSON text).
+static std::string terrainLine(const std::string& imports, const std::string& tiles, const std::string& changed) {
+    std::string line = R"({"type":"terrain")";
+    if (!imports.empty()) line += ",\"imports\":" + imports;
+    if (!tiles.empty()) line += ",\"tiles\":" + tiles;
+    if (!changed.empty()) line += ",\"changed\":" + changed;
+    return line + "}";
+}
+
+TEST_CASE("terrain parses imports in order, tiles and changed") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        terrainLine(R"([{"id":"a","files":["C:/x/a1.flt","C:/x/a2.flt"]},{"id":"b","files":["C:/x/b.flt"]}])",
+                    R"([{"file":"C:/e/t.flt","ti":266,"tj":1552},{"file":"C:/e/u.flt","ti":-3,"tj":-7}])",
+                    "[77.6,13.3,77.65,13.35]"),
+        error);
+    REQUIRE(msg.has_value());
+    const auto& t = std::get<fc3d::TerrainMsg>(*msg);
+    REQUIRE(t.imports.size() == 2);
+    CHECK(t.imports[0].id == "a");
+    CHECK(t.imports[0].files.size() == 2);
+    CHECK(t.imports[1].files[0] == "C:/x/b.flt");
+    REQUIRE(t.tiles.size() == 2);
+    CHECK(t.tiles[0].ti == 266);
+    CHECK(t.tiles[0].tj == 1552);
+    CHECK(t.tiles[1].tj == -7);
+    REQUIRE(t.changed.has_value());
+    CHECK((*t.changed)[0] == 77.6);
+    CHECK((*t.changed)[3] == 13.35);
+    auto all = fc3d::parseLine(terrainLine("[]", "[]", "null"), error);
+    REQUIRE(all.has_value());
+    CHECK_FALSE(std::get<fc3d::TerrainMsg>(*all).changed.has_value());
+}
+
+TEST_CASE("terrain refuses bad fields and names them") {
+    std::string error;
+    const std::string imports = "[]", tiles = R"([{"file":"C:/e/t.flt","ti":1,"tj":2}])";
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, "", "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.tiles"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, R"([{"file":"C:/e/t.flt","ti":1.5,"tj":2}])", "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.tiles[0].ti"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, R"([{"file":"C:/e/t.flt","ti":1,"tj":99999}])", "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.tiles[0].tj"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, R"([{"file":"","ti":1,"tj":2}])", "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.tiles[0].file"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, tiles, "[77.6,13.3,77.65]"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.changed"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(imports, tiles, "[77.65,13.3,77.6,13.35]"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.changed"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(R"([{"id":"a"}])", tiles, "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.imports[0].files"));
+    CHECK_FALSE(fc3d::parseLine(terrainLine(R"([{"id":"a","files":[]}])", tiles, "null"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain.imports[0].files"));
+}
