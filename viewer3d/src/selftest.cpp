@@ -427,6 +427,11 @@ double firstBeamReach(App& app) {
 //   reason     - reasonColour("body") is magenta.
 // Leaves the test scene as checkViewshed had it (fence and cut_beams back to their defaults).
 void checkMaskOverlays(App& app, Report& report, const osg::Image* image) {
+    // Every check below reads the fixture's table. When the file could not be loaded, say so and stop here.
+    if (!app.tables().count("1")) {
+        report.add(false, "mask_fixture", "could not load " + fixtureMaskPath(app));
+        return;
+    }
     Overlays& o = app.overlays();
     size_t fencesOff = o.fenceCount();  // checkViewshed's scene leaves the fence layer off
     applyJson(app, withLayers(testSceneWithViewshed(app, false), R"("fence":true)"), report, "fence");

@@ -82,7 +82,7 @@ Returns 0 when every check passes, 1 otherwise. In order:
 
 New self-test steps (`selftest.cpp`), all using the Python-written fixture (`tests/data/mask_fixture.fcmask`: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight north-south ridge 5 km east) found at **`<dataRoot>/tests/data/mask_fixture.fcmask`** (`fixtureMaskPath`, line 271). This path is under the data root, not compiled in from the dev tree: the installer exports every tracked file (`git archive`), so the fixture ships with the app and the installed self-check passes on a second PC (a Task 10 review fix: the first design compiled `FC3D_TEST_DATA` into the viewer and failed on every installed PC). `FC3D_TEST_DATA` is now defined for `fc3d_tests` only (`CMakeLists.txt` line 69).
 
-Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 669); after `checkOverlays` and `checkEdits`, **`checkViewshed`** (line 338), **`checkMaskOverlays`** (429), **`timeViewshed`** (691), then `timePerformanceScene`, then **`timeMaskOverlays`** (829), so the E1 `performance` INFO line is unchanged.
+Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 674); after `checkOverlays` and `checkEdits`, **`checkViewshed`** (line 338), **`checkMaskOverlays`** (429; when the fixture could not be loaded it reports `mask_fixture` FAIL with the path and returns, instead of crashing on the missing table), **`timeViewshed`** (696), then `timePerformanceScene`, then **`timeMaskOverlays`** (834), so the E1 `performance` INFO line is unchanged.
 
 | Check | What it proves |
 |---|---|

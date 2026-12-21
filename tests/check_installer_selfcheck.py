@@ -93,9 +93,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
                        check=True, capture_output=True)
         subprocess.run(["cmd", "/c", "mklink", "/J", str(real_app / "viewer3d"), str(REPO / "viewer3d")],
                        check=True, capture_output=True)
+        # The self-test loads tests/data/mask_fixture.fcmask, which the installer ships. Without it the
+        # viewer must finish and report a failure, not crash (a crash exits with a huge code and no output).
+        name, ok, detail = selfcheck.check_viewer3d(real_app)[0]
+        assert not ok and "SELFTEST_FAILED" in detail, detail
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(real_app / "tests"), str(REPO / "tests")],
+                       check=True, capture_output=True)
         name, ok, detail = selfcheck.check_viewer3d(real_app)[0]
         assert ok and "SELFTEST_OK" in detail, detail
-        for junction in ("terrain_data/dted", "fgcore", "viewer3d"):
+        for junction in ("terrain_data/dted", "fgcore", "viewer3d", "tests"):
             (real_app / junction).rmdir()  # removes the junction only, never its target
         print("  check_viewer3d passed on the built viewer:", detail)
     else:
