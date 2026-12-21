@@ -89,3 +89,9 @@ class ElevationGrid:
     def post_spacing_m(self, lat: float, lon: float) -> float:
         """The grid's pixel size in metres: the larger of the two axis steps in degrees x 111,320 m."""
         return max(math.hypot(self._a, self._d), math.hypot(self._b, self._e)) * 111_320.0
+
+    def grid_heights(self, lats_1d, lons_1d) -> np.ndarray:
+        """Heights on the grid lats_1d x lons_1d by heights_m (nearest pixel): the bundled grid is a small
+        validation patch, so bilinear blending is not worth its code here."""
+        lon_g, lat_g = np.meshgrid(np.asarray(lons_1d, dtype=np.float64), np.asarray(lats_1d, dtype=np.float64))
+        return self.heights_m(lat_g, lon_g)

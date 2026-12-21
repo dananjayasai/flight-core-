@@ -49,3 +49,4 @@ installer/local_paths.json
 viewer3d/build/
 viewer3d/bin/
 mask_cache/
+terrain_user/

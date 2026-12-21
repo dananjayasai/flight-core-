@@ -122,6 +122,29 @@ class DtedTile:
         near an emitter on this tile."""
         return self.spacing_deg * 111_320.0
 
+    def grid_heights(self, lats_1d, lons_1d) -> np.ndarray:
+        """Bilinear heights on the grid lats_1d x lons_1d, every point already inside this tile: reads one
+        contiguous block of the memory map (columns are longitudes, posts within a column run south to north),
+        decodes sign and voids as height_m does (a void reads 0 m), then blends the four posts around each point.
+        Returns a [len(lats), len(lons)] array."""
+        fr = np.clip((np.asarray(lats_1d, dtype=np.float64) - self.origin_lat) / self.lat_step, 0, self.rows - 1)
+        fc = np.clip((np.asarray(lons_1d, dtype=np.float64) - self.origin_lon) / self.lon_step, 0, self.cols - 1)
+        r0 = np.floor(fr).astype(np.intp)
+        c0 = np.floor(fc).astype(np.intp)
+        r1 = np.minimum(r0 + 1, self.rows - 1)
+        c1 = np.minimum(c0 + 1, self.cols - 1)
+        rlo, rhi, clo, chi = int(r0.min()), int(r1.max()), int(c0.min()), int(c1.max())
+        raw = np.asarray(self._open()[clo:chi + 1, 4 + rlo:4 + rhi + 1]).astype(np.int32)  # [col, row]
+        value = np.where(raw & 0x8000, -(raw & 0x7FFF), raw)
+        block = np.where(value == -32767, 0.0, value).astype(np.float64).T  # [row (south to north), col]
+        r0, r1, c0, c1 = r0 - rlo, r1 - rlo, c0 - clo, c1 - clo
+        # Separable bilinear: blend the two rows around each latitude, then the two columns around each
+        # longitude (the same result as blending four corners, at a fraction of the cost).
+        tr = (fr - np.floor(fr))[:, None]
+        tc = (fc - np.floor(fc))[None, :]
+        rows = block[r0] * (1 - tr) + block[r1] * tr
+        return rows[:, c0] * (1 - tc) + rows[:, c1] * tc
+
 
 class TerrainLibrary:
     """Every DTED tile found under the given folders, plus any
@@ -253,6 +276,36 @@ class TerrainLibrary:
                 items.append((str(path), -1, -1))
         self._fingerprint = sorted(items)
         return self._fingerprint
+
+    def grid_heights(self, lats_1d, lons_1d) -> np.ndarray:
+        """Heights on the grid lats_1d x lons_1d with height_m's rule (the DTED tile of each whole-degree
+        cell, bilinear; else the first grid that covers the point; else 0 m). Returns [len(lats), len(lons)]."""
+        lats_1d = np.asarray(lats_1d, dtype=np.float64)
+        lons_1d = np.asarray(lons_1d, dtype=np.float64)
+        out = np.zeros((lats_1d.size, lons_1d.size))
+        done = np.zeros(out.shape, dtype=bool)
+        cell_lat = np.floor(lats_1d).astype(np.int64)
+        cell_lon = np.floor(lons_1d).astype(np.int64)
+        for cl in np.unique(cell_lat):
+            rows = np.flatnonzero(cell_lat == cl)
+            for cn in np.unique(cell_lon):
+                cols = np.flatnonzero(cell_lon == cn)
+                tile = self._tiles.get((int(cl), int(cn)))
+                if tile is None:
+                    continue
+                r_in = rows[(lats_1d[rows] >= tile.origin_lat) & (lats_1d[rows] <= tile.max_lat)]
+                c_in = cols[(lons_1d[cols] >= tile.origin_lon) & (lons_1d[cols] <= tile.max_lon)]
+                if r_in.size and c_in.size:
+                    out[np.ix_(r_in, c_in)] = tile.grid_heights(lats_1d[r_in], lons_1d[c_in])
+                    done[np.ix_(r_in, c_in)] = True
+        if not done.all():
+            lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+            for grid in self._grids:
+                todo = ~done & grid.covers_many(lat_g, lon_g)
+                if todo.any():
+                    out[todo] = grid.heights_m(lat_g[todo], lon_g[todo])
+                    done |= todo
+        return out
 
 
 def level_name(tile: DtedTile) -> str:
