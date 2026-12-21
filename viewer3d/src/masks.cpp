@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -20,9 +21,10 @@ static double rad(double deg) { return deg * kPi / 180.0; }
 static double deg(double rad) { return rad * 180.0 / kPi; }
 
 // Reads the whole file into memory, validates the header and the length, then memcpys the three arrays
-// in file order (ranges float64, angles float32, ridge uint16).
+// in file order (ranges float64, angles float32, ridge uint16). u8path turns the UTF-8 text into a wide
+// path; an ifstream given the std::string itself would read it in the ANSI code page.
 std::optional<HorizonTable> loadFcmask(const std::string& path, std::string& error) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) {
         error = "cannot open '" + path + "'";
         return std::nullopt;

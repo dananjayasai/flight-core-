@@ -8,7 +8,7 @@
 #   fc3d_tests - the Catch2 unit tests, run by ctest.
 # Built by build.sh with the C++ DevKit's MSYS2 UCRT64 toolchain.
 cmake_minimum_required(VERSION 3.20)
-project(fc3d LANGUAGES CXX)
+project(fc3d LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,8 +39,8 @@ target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
 
 # The viewer program: the window, the globe (earth), the scene objects, the
-# camera, the overlays (domes, beams, trails, routes), editing, the E3 terrain viewshed shader and the
-# self-test.
+# camera, the overlays (domes, beams, trails, routes), editing, the E3 terrain viewshed shader, the
+# self-test, and the Windows manifest (fc3d.rc) that makes the program's narrow strings UTF-8.
 add_executable(fc3d WIN32
     src/main.cpp
     src/app.cpp
@@ -52,6 +52,7 @@ add_executable(fc3d WIN32
     src/edit.cpp
     src/selftest.cpp
     src/viewshed.cpp
+    src/fc3d.rc
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})
 target_link_libraries(fc3d PRIVATE fc3dcore osgEarth::osgEarth ${OPENSCENEGRAPH_LIBRARIES} opengl32)

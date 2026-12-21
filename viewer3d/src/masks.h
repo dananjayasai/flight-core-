@@ -38,7 +38,8 @@ constexpr double kEffectiveEarthRadiusM = kEarthRadiusM * 4.0 / 3.0;
 
 // Reads an .fcmask file: checks the magic "FCMASK1\0", nAz == 720, 1 <= nRange <= 65535 and the exact
 // file length 40 + 8n + 6*720*n, then copies the little-endian arrays. Nothing, with error set to the
-// reason, when the file is missing or any check fails.
+// reason, when the file is missing or any check fails. path is UTF-8 (as it arrives in the JSON message)
+// and is opened through its wide form, so a folder with non-ASCII letters works on every Windows locale.
 std::optional<HorizonTable> loadFcmask(const std::string& path, std::string& error);
 
 // The table bearing index nearest az_deg: round(wrap360(az) / 0.5) % 720 (halves to even, as Python).

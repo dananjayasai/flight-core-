@@ -1,0 +1,2 @@
+// Embeds fc3d.manifest in fc3d.exe (resource 1 of type 24, RT_MANIFEST), replacing the toolchain's default.
+1 24 "fc3d.manifest"

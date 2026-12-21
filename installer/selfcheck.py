@@ -34,8 +34,8 @@ LIBRARIES = ("PySide6", "numpy", "openpyxl", "cv2", "vlc")
 # The three map tile caches the 2D map reads, under fgcore/data.
 TILE_FOLDERS = ("tile_cache", "tile_cache_standard", "tile_cache_terrain")
 
-# How long the viewer's own self-test may take (it loads DTED, renders
-# about 2 000 frames and writes a PNG; a few seconds on this PC).
+# How long the viewer's own self-test may take (it loads DTED, renders its
+# scenes, about 75 s of it fixed, plus 1 140 timed frames; 91 s on this PC).
 VIEWER_SELFTEST_TIMEOUT_S = 180
 
 

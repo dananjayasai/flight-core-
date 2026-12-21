@@ -268,6 +268,7 @@ void App::apply(const Incoming& message, double now_s) {
 void App::applyMasks(const MasksMsg& masks) {
     bool tablesChanged = false;
     std::map<std::string, MaskEntry> entries;
+    std::vector<std::string> order;
     for (const MaskEntry& entry : masks.emitters) {
         auto old = maskEntries_.find(entry.id);
         bool loaded = tables_.count(entry.id) && old != maskEntries_.end() && old->second.file == entry.file;
@@ -281,6 +282,7 @@ void App::applyMasks(const MasksMsg& masks) {
             tables_[entry.id] = std::move(*table);
             tablesChanged = true;
         }
+        if (!entries.count(entry.id)) order.push_back(entry.id);
         entries[entry.id] = entry;
     }
     for (auto it = tables_.begin(); it != tables_.end();) {
@@ -292,12 +294,22 @@ void App::applyMasks(const MasksMsg& masks) {
         }
     }
     maskEntries_ = std::move(entries);
+    maskOrder_ = std::move(order);
+    // A table reloaded in place (or a new one where an old one was freed) can keep its address, which
+    // the viewshed compares to decide on a re-upload: clearing first forces it.
+    if (tablesChanged) viewshed_->setEmitters({});
+    chooseViewsheds();
+    overlays_->setTables(&tables_, &maskEntries_);  // rebuilds the fences if a table or range changed
+    spdlog::info("masks: {} table(s) loaded, viewshed on for {}", tables_.size(), viewshed_->layerCount());
+}
 
+void App::chooseViewsheds() {
     std::vector<ViewshedEmitter> chosen;
     size_t wanted = 0;
-    for (const MaskEntry& entry : masks.emitters) {  // message order
-        auto table = tables_.find(entry.id);
-        if (!entry.on || table == tables_.end()) continue;
+    for (const std::string& id : maskOrder_) {
+        const MaskEntry& entry = maskEntries_.at(id);
+        auto table = tables_.find(id);
+        if (!entry.on || table == tables_.end() || (entry.mode == "sut" && !sutPlaced_)) continue;
         if (++wanted > Viewshed::kMaxEmitters) continue;
         chosen.push_back({&table->second, entry.mode == "agl", entry.mode == "sut", entry.height_m, entry.range_m});
     }
@@ -306,19 +318,19 @@ void App::applyMasks(const MasksMsg& masks) {
                      Viewshed::kMaxEmitters);
         warnedTooManyViewsheds_ = true;
     }
-    // A table reloaded in place (or a new one where an old one was freed) can keep its address, which
-    // the viewshed compares to decide on a re-upload: clearing first forces it.
-    if (tablesChanged) viewshed_->setEmitters({});
     viewshed_->setEmitters(chosen);
-    overlays_->setTables(&tables_, &maskEntries_);  // rebuilds the fences if a table or range changed
-    spdlog::info("masks: {} table(s) loaded, viewshed on for {}", tables_.size(), chosen.size());
 }
 
 void App::updateScene(double now_s) {
     objects_->update(now_s - kRenderDelay, viewer_.getCamera());
     overlays_->update(now_s - kRenderDelay);
     const ObjectNode* sut = objects_->find("sut");
-    sutAltM_ = sut && sut->placed ? sut->pose.alt_m : 0.0;  // read by the viewshed just before drawing
+    const bool placed = sut && sut->placed;
+    sutAltM_ = placed ? sut->pose.alt_m : 0.0;  // read by the viewshed just before drawing
+    if (placed != sutPlaced_) {
+        sutPlaced_ = placed;
+        chooseViewsheds();  // the SUT-altitude viewsheds appear or go with the SUT
+    }
 }
 
 // The interactive loop; see app.h.

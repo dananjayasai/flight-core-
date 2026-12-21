@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -26,6 +27,21 @@ TEST_CASE("loadFcmask reads the fixture and refuses bad files") {
     CHECK(table->ranges.size() == size_t(table->nRange));
     CHECK_FALSE(fc3d::loadFcmask(kData + "/mask_fixture.json", error));
     CHECK_FALSE(error.empty());
+}
+
+// The path arrives as UTF-8 (JSON): a folder with accented, Greek and Chinese letters must open, although
+// this test program runs in the ANSI code page (no single code page has all three).
+TEST_CASE("loadFcmask opens a UTF-8 path with non-ASCII letters") {
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / fs::u8path("fc3d-\xC3\xA9-\xCE\xA9-\xE4\xB8\xAD");
+    fs::create_directories(dir);
+    fs::copy_file(fs::u8path(kData) / "mask_fixture.fcmask", dir / "t.fcmask", fs::copy_options::overwrite_existing);
+    std::string error;
+    auto table = fc3d::loadFcmask((dir / "t.fcmask").u8string(), error);
+    fs::remove_all(dir);
+    INFO(error);
+    REQUIRE(table);
+    CHECK(table->height_m == 25.0);
 }
 
 TEST_CASE("cutRange, fencePoint and heightAlong match Python") {

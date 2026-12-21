@@ -107,10 +107,15 @@ private:
     void configureOffline();
 
     // The masks message: (re)loads each entry's .fcmask (only when its file changed; a failure is
-    // logged and the entry skipped), drops tables whose id is gone, and hands the viewshed the
-    // entries with viewshed on, first 16 in message order (logging once when more are chosen), then
-    // re-hands the overlays both maps so they rebuild the fences when something changed.
+    // logged and the entry skipped), drops tables whose id is gone, re-chooses the viewshed's emitters
+    // (chooseViewsheds), then re-hands the overlays both maps so they rebuild the fences when something
+    // changed.
     void applyMasks(const MasksMsg& masks);
+
+    // Hands the viewshed the entries with viewshed on and a loaded table, first 16 in message order
+    // (logging once when more are chosen). Entries that use the SUT's altitude are left out while the
+    // SUT has no position: there is no altitude to compare with, and 0 would tint for a sea-level target.
+    void chooseViewsheds();
 
     // standalone: gives the window back its title bar and borders, takes
     // it out of any parent and shows it as a normal top-level window.
@@ -130,7 +135,9 @@ private:
     std::unique_ptr<Viewshed> viewshed_;
     std::map<std::string, HorizonTable> tables_;    // id -> table, reloaded only when the file changes
     std::map<std::string, MaskEntry> maskEntries_;  // id -> the last masks entry with a loaded table
-    double sutAltM_ = 0.0;                          // the SUT's drawn altitude (MSL), 0 with no SUT
+    std::vector<std::string> maskOrder_;            // the ids in maskEntries_, in message order
+    bool sutPlaced_ = false;                        // the SUT has a position (updateScene tracks it)
+    double sutAltM_ = 0.0;                          // the SUT's drawn altitude (MSL), unused until sutPlaced_
     bool warnedTooManyViewsheds_ = false;
     std::function<void(const std::string&)> sender_;
     Layers layers_;

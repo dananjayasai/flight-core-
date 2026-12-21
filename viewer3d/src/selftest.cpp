@@ -265,11 +265,12 @@ void checkOverlays(App& app, Report& report) {
 
 // The Python-written horizon-table fixture: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight
 // north-south ridge 5 km east of it. The file is tests/data/mask_fixture.fcmask under the data root (a
-// tracked file the installer ships with the app folder), found the same way as the model files.
+// tracked file the installer ships with the app folder), found the same way as the model files. The path
+// is returned as UTF-8, as FlightCore's JSON has it (the program's arguments are UTF-8 too: fc3d.manifest).
 constexpr double kFixtureLat = 12.0, kFixtureLon = 77.0;
 std::string fixtureMaskPath(const App& app) {
     namespace fs = std::filesystem;
-    return (fs::path(app.options().dataRoot) / "tests/data/mask_fixture.fcmask").generic_string();
+    return (fs::u8path(app.options().dataRoot) / "tests/data/mask_fixture.fcmask").generic_u8string();
 }
 
 // A masks message giving `count` emitters the fixture table, with the viewshed on (viewshedOn) or off for
@@ -642,6 +643,13 @@ void checkMaskOverlays(App& app, Report& report, const osg::Image* image) {
     applyJson(app, testSceneWithViewshed(app, false), report, "fence");
 }
 
+// How many frames each timing uses. They are kept low because the installer's self-check runs the whole
+// self-test with a 180 s limit (installer/selfcheck.py), and only these counts, not the fixed render
+// times, grow with a slow GPU: 1,140 timed frames in all (2 x 120, 300, 4 x 150).
+constexpr int kViewshedFrames = 120;
+constexpr size_t kPerfFrames = 300;
+constexpr int kMaskFrames = 150;
+
 // Median frame time (ms) of `frames` frames of the current view.
 double medianFrameMs(App& app, int frames) {
     std::vector<double> ms;
@@ -655,24 +663,48 @@ double medianFrameMs(App& app, int frames) {
     return ms[ms.size() / 2];
 }
 
-// The viewshed's cost (spec section 8: at most +3 ms with 16 emitters): the fixture fed 16 times under
-// different ids, all covering the view of checkViewshed, timed with the viewshed off and then on.
-// Clears the masks afterwards, so the later checks draw without them.
+// An emitter whose viewshed targets the SUT's altitude is not drawn until the SUT has a position (there
+// is no altitude to use), and is drawn as soon as it has one. Loads the test scene without a state (its
+// SUT has no position yet), then with one. Clears the masks and leaves the test scene loaded.
+void checkSutViewshed(App& app, Report& report) {
+    std::string masks = fixtureMasksJson(app, 1);
+    const std::string mode = R"("mode":"msl")";
+    masks.replace(masks.find(mode), mode.size(), R"("mode":"sut")");
+    applyJson(app, testSceneJson(app), report, "viewshed_sut");
+    applyJson(app, masks, report, "viewshed_sut");
+    app.updateScene(nowSeconds());
+    size_t before = app.viewshed().layerCount();
+    applyJson(app, testStateJson(0.0, 13.33), report, "viewshed_sut");
+    app.updateScene(nowSeconds());
+    size_t after = app.viewshed().layerCount();
+    applyJson(app, R"({"type":"masks","emitters":[]})", report, "viewshed_sut");
+    char detail[120];
+    std::snprintf(detail, sizeof detail, "layers %zu before the SUT has a position, %zu after", before, after);
+    report.add(before == 0 && after == 1, "viewshed_sut", detail);
+}
+
+// The viewshed's cost (spec section 8 targets at most +3 ms with 16 emitters): the fixture fed 16 times
+// under different ids, all covering the view of checkViewshed, timed with the viewshed off and then on.
+// The layer count (16) is a pass/fail check; the frame times are an INFO line only, because the installer
+// runs this self-test on the user's PC and a slower GPU must not mark a working viewer as broken (E1's
+// performance line is info-only for the same reason). Clears the masks afterwards.
 void timeViewshed(App& app, Report& report) {
     applyJson(app, fixtureMasksJson(app, 16), report, "viewshed_perf");
     applyJson(app, testSceneWithViewshed(app, false), report, "viewshed_perf");
     renderFor(app, 1.0);
-    double off = medianFrameMs(app, 300);
+    double off = medianFrameMs(app, kViewshedFrames);
     applyJson(app, testSceneWithViewshed(app, true), report, "viewshed_perf");
     renderFor(app, 1.0);
-    double on = medianFrameMs(app, 300);
+    double on = medianFrameMs(app, kViewshedFrames);
     size_t layers = app.viewshed().layerCount();
     applyJson(app, testSceneWithViewshed(app, false), report, "viewshed_perf");
     applyJson(app, R"({"type":"masks","emitters":[]})", report, "viewshed_perf");
     char detail[160];
-    std::snprintf(detail, sizeof detail, "16 emitters: median %.2f ms on, %.2f ms off (+%.2f ms, limit +3), layers %zu",
-                  on, off, on - off, layers);
-    report.add(layers == 16 && on - off <= 3.0, "viewshed_perf", detail);
+    std::snprintf(detail, sizeof detail, "%zu of 16 emitters drawn as viewshed layers", layers);
+    report.add(layers == 16, "viewshed_layers", detail);
+    std::snprintf(detail, sizeof detail, "16 emitters: median %.2f ms on, %.2f ms off (%+.2f ms, target +3)", on,
+                  off, on - off);
+    report.info("viewshed_perf", detail);
 }
 
 // The performance scene (spec section 9): the SUT flying and n facilities
@@ -784,7 +816,7 @@ void timePerfFrames(App& app, Report& report, int n, int frames, double& median,
     median = ms[ms.size() / 2];
 }
 
-// The cost of the fence and the cut beams (spec section 8: at most +1 ms): the performance scene with the
+// The cost of the fence and the cut beams (spec section 8 targets at most +1 ms): the performance scene with the
 // fixture table fed under every facility's id ("100", "101", ...; viewshed off), timed with the fence and
 // cut_beams layers off and then on, in two views:
 //   - the performance view (timePerformanceScene's): the checked figure. Every facility's beam is cut
@@ -792,7 +824,8 @@ void timePerfFrames(App& app, Report& report, int n, int frames, double& median,
 //     fixture's antenna at 12.0 N, 77.0 E, 150 km behind this camera, so they cost no pixels;
 //   - a view framing those 64 fences (all identical, stacked on one spot) as well as the facilities,
 //     reported only: there the 64 stacked translucent sheets cost fill rate on top.
-// Clears the masks afterwards.
+// The fence and cut-beam counts are a pass/fail check; both views' frame times are INFO lines only (see
+// timeViewshed: a slower GPU must not fail the installer's self-check). Clears the masks afterwards.
 void timeMaskOverlays(App& app, Report& report) {
     const int n = app.options().selftestEmitters;
     applyJson(app, fixtureMasksJson(app, n, 100, false), report, "mask_perf");
@@ -810,7 +843,7 @@ void timeMaskOverlays(App& app, Report& report) {
         for (int layer = 0; layer < 2; ++layer) {
             applyJson(app, layer ? on : off, report, "mask_perf");
             renderFor(app, 2.0);
-            timePerfFrames(app, report, n, 600, median[view][layer], mean[view][layer]);
+            timePerfFrames(app, report, n, kMaskFrames, median[view][layer], mean[view][layer]);
             if (view == 0 && layer == 1) {
                 fences = app.overlays().fenceCount();
                 cut = app.overlays().cutBeamCount();
@@ -820,19 +853,20 @@ void timeMaskOverlays(App& app, Report& report) {
     applyJson(app, off, report, "mask_perf");
     applyJson(app, R"({"type":"masks","emitters":[]})", report, "mask_perf");
     char detail[224];
+    std::snprintf(detail, sizeof detail, "%d emitters: fences %zu, beams cut %zu", n, fences, cut);
+    report.add(fences == size_t(n) && cut == size_t(n), "mask_overlays", detail);
     std::snprintf(detail, sizeof detail,
-                  "%d emitters: median %.2f ms on, %.2f ms off (+%.2f ms, limit +1); mean %.2f on, %.2f off; "
-                  "fences %zu, beams cut %zu",
-                  n, median[0][1], median[0][0], median[0][1] - median[0][0], mean[0][1], mean[0][0], fences, cut);
-    report.add(fences == size_t(n) && cut == size_t(n) && median[0][1] - median[0][0] <= 1.0, "mask_perf", detail);
+                  "%d emitters: median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off", n,
+                  median[0][1], median[0][0], median[0][1] - median[0][0], mean[0][1], mean[0][0]);
+    report.info("mask_perf", detail);
     std::snprintf(detail, sizeof detail,
-                  "%d stacked fences in view: median %.2f ms on, %.2f ms off (+%.2f ms); mean %.2f on, %.2f off", n,
+                  "%d stacked fences in view: median %.2f ms on, %.2f ms off (%+.2f ms); mean %.2f on, %.2f off", n,
                   median[1][1], median[1][0], median[1][1] - median[1][0], mean[1][1], mean[1][0]);
     report.info("mask_perf_in_view", detail);
 }
 
 // Loads the performance scene, warms it up for 10 s (tiles and models
-// load), then times 600 frames with a state every 6th frame (10 Hz at 60
+// load), then times kPerfFrames frames with a state every 6th frame (10 Hz at 60
 // fps). Returns the median frame time in ms.
 double timePerformanceScene(App& app, Report& report) {
     const int n = app.options().selftestEmitters;
@@ -865,7 +899,7 @@ double timePerformanceScene(App& app, Report& report) {
         app.viewer().frame();
         ++frame;
         if (now - start >= 10.0) frames.push_back((nowSeconds() - now) * 1000.0);
-        if (frames.size() >= 600) break;
+        if (frames.size() >= kPerfFrames) break;
     }
     std::sort(frames.begin(), frames.end());
     double median = frames[frames.size() / 2];
@@ -1143,6 +1177,9 @@ int runSelftest(App& app) {
         }
         report.add(frames > 0, "close", std::to_string(frames) + " frames rendered 1 km above the ground");
     }
+
+    // The first scene, before any state: a SUT-altitude viewshed waits for the SUT.
+    checkSutViewshed(app, report);
 
     // The test scene, seen from 3 km above the facility while the SUT flies.
     loadTestScene(app, report);
