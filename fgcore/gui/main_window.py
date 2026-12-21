@@ -3721,12 +3721,15 @@ class MainWindow(QMainWindow):
         """Drops the terrain library and everything computed from it, so
         the next LOS check rebuilds from the files now on disk. The
         AzElMask cache is cleared too: each fixed emitter's horizon mask
-        was traced against the old terrain."""
+        was traced against the old terrain. forget_all comes first: it
+        waits for the running table build, which would otherwise map the
+        terrain files again after close() and leave them locked, so an
+        import could not replace them."""
+        self._mask_builder.forget_all()
         if self._elevation_grid is not None:
             self._elevation_grid.close()
         self._elevation_grid = None
         self._elevation_grid_load_attempted = False
-        self._mask_builder.forget_all()
         self._az_el_masks.clear()
 
     def _get_az_el_mask(self, marker: MapMarker, elevation_grid) -> AzElMask | None:
@@ -4017,7 +4020,8 @@ class MainWindow(QMainWindow):
     def view3d_masks(self) -> dict:
         """The 3D View's masks message: every ground or sea emitter whose horizon table is ready, with
         its .fcmask file and its viewshed settings; a missing table is requested (the next tick sends it
-        once built). range_m is the emitter's range ring when set, else the table's own reach."""
+        once built). range_m, how far the viewshed and the fence are drawn, is the smaller of the table's
+        reach and the emitter's range ring, or the table's reach when no ring is set."""
         grid = self._get_elevation_grid()
         entries = []
         for marker in self._emitter_markers:

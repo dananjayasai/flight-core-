@@ -475,5 +475,96 @@ for _batch in range(5):
 print("view3d_state with %d emitters: min %.3f ms per call (batches %s)"
       % (len(main._emitter_markers), min(batches), ", ".join("%.3f" % b for b in batches)))
 
+import numpy as np  # noqa: E402
+
+# 16. E3: the masks message goes out when MainWindow.view3d_masks() changes and not
+#     otherwise. A real MainWindow and a real controller, with the fake viewer
+#     recording what arrives. The scene ticks are called by hand (the timers are stopped).
+record16 = tmp / "masks.txt"
+masks_main = mw.MainWindow(db_path=str(tmp / "masks.sqlite3"))
+
+
+class SlowPlateau(Plateau):
+    """The plateau with the vectorised calls a horizon table reads, each taking delay_s. close()
+    counts its calls and notes whether a table build was still running."""
+    def __init__(self):
+        self.delay_s, self.closed, self.closed_while_building = 0.0, 0, False
+
+    def heights_m(self, lats, lons):
+        time.sleep(self.delay_s)
+        return np.full(np.shape(lats), 900.0)
+
+    def post_spacing_m(self, lat, lon):
+        return 900.0
+
+    def fingerprint_items(self):
+        return [("plateau", 0, 0)]
+
+    def close(self):
+        self.closed += 1
+        if not all(f.done() for f in masks_main._mask_builder._futures):
+            self.closed_while_building = True
+
+
+masks_main._elevation_grid = SlowPlateau()
+masks_main._elevation_grid_load_attempted = True
+control16 = View3DController(masks_main, settings, command=[sys.executable, FAKE], log_path=tmp / "fc3d.log",
+                             env={"FAKE_FC3D_MODE": "ok", "FAKE_FC3D_RECORD": str(record16)})
+control16.panel.embed = lambda hwnd: True
+control16._check_embed = lambda: None
+control16.open()
+assert wait_until(lambda: "masks" in types(record16), 10), types(record16)
+control16._scene_timer.stop()
+
+
+def masks_sent() -> list[dict]:
+    """The masks messages the fake viewer has received so far."""
+    return [m for m in recorded(record16) if m["type"] == "masks"]
+
+
+def masks_after_send() -> list[dict]:
+    """Calls _send_masks once, then sends a marker message and waits for it, so any masks message
+    sent before it has certainly been recorded (the link keeps the order)."""
+    control16._send_masks()
+    count = types(record16).count("visible")
+    control16.link.send({"type": "visible", "value": True})
+    assert wait_until(lambda: types(record16).count("visible") > count, 5)
+    return masks_sent()
+
+
+assert masks_sent()[-1]["emitters"] == []
+sent_count = len(masks_sent())
+masks_main._on_emitter_added(13.2, 77.7, MarkerKind.EMITTER_STATIC, "SAM 2", 50.0, 10.0, None, None, None, None, None)
+sam2 = [m for m in masks_main._marker_store.load_all() if m.kind.is_emitter][0]
+masks_main.view3d_masks()  # requests the table
+assert wait_until(lambda: sam2.id in masks_main._az_el_masks, 30), masks_main._mask_status(sam2.id)
+got16 = masks_after_send()
+assert len(got16) == sent_count + 1, "a finished table did not send one masks message"
+assert [e["id"] for e in got16[-1]["emitters"]] == [str(sam2.id)] and Path(got16[-1]["emitters"][0]["file"]).is_file()
+assert got16[-1]["emitters"][0]["viewshed"]["range_m"] == 50000.0, "range ring below the table reach"
+masks_after_send()
+assert len(masks_after_send()) == sent_count + 1, "an unchanged masks message was sent again"
+masks_main._apply_marker_fields(sam2.id, {"viewshed": {"on": True, "mode": "agl", "height_m": 150.0}})
+masks_main.view3d_masks()  # the edit dropped the table; ask again
+assert wait_until(lambda: sam2.id in masks_main._az_el_masks, 30)
+got16 = masks_after_send()
+assert len(got16) > sent_count + 1 and got16[-1]["emitters"][0]["viewshed"]["on"] is True, got16[-1]
+control16.shutdown()
+print("ok masks sent only when changed")
+
+# 17. E3: a terrain reload waits for the running table build BEFORE closing the terrain files (a
+#     build still running would map them again and block an import from replacing them).
+terrain17 = masks_main._elevation_grid
+terrain17.delay_s = 0.05
+masks_main._drop_az_el_mask(sam2.id)
+masks_main._mask_builder.request(sam2.id, 13.2, 77.7, 933.0, terrain17)  # a new height: not in the cache
+time.sleep(0.02)
+assert not all(f.done() for f in masks_main._mask_builder._futures), "the build must still be running"
+masks_main._reload_terrain()
+assert terrain17.closed == 1 and not terrain17.closed_while_building, "terrain closed under a running build"
+assert masks_main._elevation_grid is None and not masks_main._az_el_masks
+masks_main._mask_builder.shutdown()
+masks_main._view3d.shutdown()
+print("ok terrain reload closes the files after the build")
 
 print("VIEW3D_PANEL_OK")

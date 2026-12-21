@@ -60,7 +60,8 @@ class MaskBuilder(QObject):
             cached = table is not None
             if table is None:
                 table = build_horizon_table(lat, lon, height_m, terrain, pause=lambda: time.sleep(0))
-                self._cache.store(key, table)
+                # list() copies the GUI thread's dict in one step, safe from this thread.
+                self._cache.store(key, table, in_use=list(self._wanted.values()))
             self._finished.emit(marker_id, key, table, "", time.perf_counter() - start, cached)
         except Exception as exc:  # noqa: BLE001 - any failure is reported to the GUI, never lost
             logger.exception("Horizon table build failed for marker %s", marker_id)

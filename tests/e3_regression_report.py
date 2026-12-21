@@ -108,8 +108,12 @@ def main():
     # Direct check of the claim "the old grid could not see this rise", for every suspect: take the old
     # engine's own sample points (every 0.5 km, strictly closer than the target and within its 50 km cap)
     # along the exact bearing (the test bearings are multiples of 2 degrees, so no interpolation), read the
-    # terrain there from DTED, and take the highest elevation angle. The new requirement must be the true
-    # angle of the new ridge, and the old maximum must sit below it by at least 80% of the reported gap.
+    # terrain there from DTED, and take the highest elevation angle. Two conditions:
+    # (a) the angle to the reported ridge point agrees with the new requirement. This is a consistency check
+    #     of the table with itself, not an independent terrain reading: ridge_point derives the ridge's height
+    #     from the table's own angle, so it shows the reported point is the one that set the requirement;
+    # (b) the old maximum, read independently from DTED, sits below the new requirement by at least 80% of
+    #     the reported gap.
     problems = []
     for f in suspects:
         direct_old = max(old.elevation_angle_deg(f["height"], terrain.height_m(*destination_point_deg(
@@ -117,11 +121,11 @@ def main():
             f["lat"], f["lon"], float(f["az"]), k * old.RANGE_STEP_KM)) else 0.0, k * old.RANGE_STEP_KM * 1000.0)
             for k in range(1, int(round(min(f["rng"], old.MAX_MASK_RANGE_KM) / old.RANGE_STEP_KM) + 1))
             if k * old.RANGE_STEP_KM < f["rng"] - 1e-9)
-        true_ridge = old.elevation_angle_deg(f["height"], f["ridge"][2], haversine_distance_km(
+        table_ridge = old.elevation_angle_deg(f["height"], f["ridge"][2], haversine_distance_km(
             f["lat"], f["lon"], f["ridge"][0], f["ridge"][1]) * 1000.0)
-        f["old_max"], f["true_ridge"] = direct_old, true_ridge
+        f["old_max"], f["table_ridge"] = direct_old, table_ridge
         gap = f["req_new"] - f["req_old"]
-        if abs(true_ridge - f["req_new"]) > 0.1 or direct_old > f["req_new"] - 0.8 * gap:
+        if abs(table_ridge - f["req_new"]) > 0.1 or direct_old > f["req_new"] - 0.8 * gap:
             problems.append(f)
     unexplained = problems
     ratios = [(f["req_new"] - f["old_max"]) / (f["req_new"] - f["req_old"]) for f in suspects]
@@ -166,8 +170,11 @@ def main():
            "steps of one DTED post near the site (old 0.5 km) catch rises the old grid stepped over. These are real "
            "differences caused by resolution, not tuning. For every such flip whose required elevation differs by "
            "more than 1°, the script re-reads DTED at the old engine's own 0.5 km sample points on that bearing and "
-           "asserts the old maximum angle sat well below the new ridge's true angle, i.e. the rise lay within the "
-           "old first 0.5 km step or between two old samples. The Ridge km column gives its distance.", "",
+           "asserts the old maximum angle sat well below the new requirement, i.e. the rise lay within the "
+           "old first 0.5 km step or between two old samples. It also asserts that the angle to the reported ridge "
+           "point matches the new requirement; the ridge's height there is derived from the table itself, so that part "
+           "only shows the table agrees with itself and is not an independent DTED reading. The Ridge km column gives "
+           "the ridge's distance.", "",
            "## Full list of flips", ""]
     if all_flips:
         out += ["| Scenario | Emitter | Bearing | Range km | Alt m | Old -> New | Req old° | Req new° | Ridge km | Cause |",
@@ -181,7 +188,7 @@ def main():
     if unexplained:
         out += ["", "## UNEXPLAINED flips (real differences, script fails)", ""] + [
             f"- {f['emitter']} bearing {f['az']} range {f['rng']} km: req old {f['req_old']:.3f}, req new {f['req_new']:.3f}, "
-            f"direct old max {f['old_max']:.3f}, true ridge {f['true_ridge']:.3f}" for f in unexplained]
+            f"direct old max {f['old_max']:.3f}, table ridge {f['table_ridge']:.3f}" for f in unexplained]
     path = ROOT / "certification" / "e3_regression_report.md"
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
     assert all(f["cause"] in CAUSES for f in all_flips)

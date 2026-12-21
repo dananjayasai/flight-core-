@@ -153,6 +153,7 @@ class TerrainLibrary:
                 if current is None or tile.spacing_deg < current.spacing_deg:
                     self._tiles[key] = tile
         self._grids = list(grids)
+        self._fingerprint: list[tuple[str, int, int]] | None = None  # fingerprint_items' answer, once asked
 
     @property
     def tiles(self) -> list[DtedTile]:
@@ -239,7 +240,10 @@ class TerrainLibrary:
 
     def fingerprint_items(self) -> list[tuple[str, int, int]]:
         """(path, size, mtime_ns) of every tile and grid file in use, sorted: what the mask cache key
-        hashes so changed terrain rebuilds every table."""
+        hashes so changed terrain rebuilds every table. The files are read once per library and the
+        answer kept, because a mask request can come every tick; a terrain reload makes a new library."""
+        if self._fingerprint is not None:
+            return self._fingerprint
         items = []
         for path in [t.path for t in self.tiles] + [g.path for g in self._grids if getattr(g, "path", None)]:
             try:
@@ -247,7 +251,8 @@ class TerrainLibrary:
                 items.append((str(path), st.st_size, st.st_mtime_ns))
             except OSError:
                 items.append((str(path), -1, -1))
-        return sorted(items)
+        self._fingerprint = sorted(items)
+        return self._fingerprint
 
 
 def level_name(tile: DtedTile) -> str:

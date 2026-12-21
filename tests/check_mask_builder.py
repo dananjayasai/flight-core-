@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -152,6 +154,33 @@ def main():
         time.sleep(0.2)
         app.processEvents()
         assert not got and builder.status(22) == "", got
+
+        # The terrain fingerprint (a stat() of every file) is taken once per TerrainLibrary, so a
+        # failed marker asked again every tick costs no disk access. The file is deleted after the
+        # first call: a second stat() would give -1 for it.
+        from fgcore.los.dted import TerrainLibrary
+        terrain_file = Path(tmp) / "grid.npz"
+        terrain_file.write_bytes(b"12345")
+        library = TerrainLibrary([], [SimpleNamespace(path=terrain_file)])
+        first = library.fingerprint_items()
+        assert first[0][1] == 5, first
+        terrain_file.unlink()
+        assert library.fingerprint_items() == first, "the fingerprint was read from disk again"
+        assert TerrainLibrary([], [SimpleNamespace(path=terrain_file)]).fingerprint_items() != first
+
+        # The cache cap never deletes the file of a table some marker is using, however old it is.
+        with mock.patch("fgcore.los.mask_cache.MAX_CACHE_FILES", 2):
+            got.clear()
+            builder.request(30, 12.0, 77.0, 50.0, Flat())
+            pump_until(app, lambda: got)
+            in_use = builder.file_for(30)
+            os.utime(in_use, (1, 1))  # the oldest file of all
+            for i in range(3):
+                got.clear()
+                builder.request(31, 12.0, 77.0, 60.0 + i, Flat())
+                pump_until(app, lambda: got)
+            assert in_use.is_file(), "the cap deleted a table in use"
+            assert len(list(Path(tmp).glob("*.fcmask"))) == 2
         builder.shutdown()
     print("MASK_BUILDER_OK")
 

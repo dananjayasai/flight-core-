@@ -13,7 +13,7 @@ the database), named by a SHA-1 of the inputs that decide a table: format versio
 path, size and mtime), so imported terrain rebuilds every table. Writes go to a temporary file and are
 renamed into place, so a reader never sees half a file. A bad file is deleted and reported as a miss.
 At most MAX_CACHE_FILES files are kept; the least recently used (oldest mtime; a hit touches it) go
-first."""
+first, but never one the caller says is in use."""
 
 import hashlib
 import logging
@@ -110,25 +110,26 @@ class MaskCache:
             pass
         return table
 
-    def store(self, key: str, table: HorizonTable) -> Path:
+    def store(self, key: str, table: HorizonTable, in_use=()) -> Path:
         """Writes the table atomically (temporary file, then os.replace) and trims the folder to
-        MAX_CACHE_FILES. Returns the file's path."""
+        MAX_CACHE_FILES, keeping the files of the keys in in_use. Returns the file's path."""
         self.folder.mkdir(parents=True, exist_ok=True)
         path = self.path(key)
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         write_fcmask(tmp, table)
         os.replace(tmp, path)
-        self._prune(keep=path)
+        self._prune({path, *map(self.path, in_use)})
         return path
 
-    def _prune(self, keep: Path) -> None:
-        """Deletes the oldest files (by mtime) beyond MAX_CACHE_FILES, never the one just written."""
+    def _prune(self, keep: set[Path]) -> None:
+        """Deletes the oldest files (by mtime) beyond MAX_CACHE_FILES, never one in keep (the file just
+        written and the tables in use, which the 3D viewer may load at any time)."""
         files = sorted(self.folder.glob("*.fcmask"), key=lambda p: p.stat().st_mtime)
         excess = len(files) - MAX_CACHE_FILES
         for old in files:
             if excess <= 0:
                 break
-            if old == keep:
+            if old in keep:
                 continue
             try:
                 old.unlink()

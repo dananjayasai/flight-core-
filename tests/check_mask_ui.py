@@ -34,6 +34,16 @@ def check_body_mask_page():
     assert changes and page.mask().source == "preset:top" and bm.body_blocked(page.mask(), 0.0, -30.0)
     page.preset_combo.setCurrentIndex(page.preset_combo.findData("none"))
     assert page.mask() is None
+    # With no mask, a mount edit makes none; the value waits and goes into the next mask made.
+    changes.clear()
+    page.mount_z.setValue(1.5)
+    assert page.mask() is None and not changes, "a mount edit created a mask"
+    page.preset_combo.setCurrentIndex(page.preset_combo.findData("top"))
+    assert page.mask().mount_m == (0.0, 0.0, 1.5) and changes, page.mask().mount_m
+    page.set_mask(None)
+    page.mount_x.setValue(2.0)
+    page.import_text("0,10,0,10\n", "file:m.csv")
+    assert page.mask().mount_m == (2.0, 0.0, 0.0), page.mask().mount_m
     page.set_mask(bm.preset_mask("nose"))
     page.mount_x.setValue(4.0)
     assert page.mask().mount_m[0] == 4.0

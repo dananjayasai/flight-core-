@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
     QVBoxLayout, QWidget,
@@ -180,13 +180,21 @@ class BodyMaskPage(QWidget):
         if self.preset_combo.currentData() is None:  # no entry selected (a facility only lists "None")
             return
         preset = bm.preset_mask(self.preset_combo.currentData())
-        if preset is not None and self._mask is not None:
-            preset.mount_m = self._mask.mount_m
+        if preset is not None:
+            preset.mount_m = self._mount()
         self._set_and_notify(preset)
 
+    def _mount(self) -> tuple[float, float, float]:
+        """The mount point for a mask about to be made: the current mask's, else what the boxes show."""
+        if self._mask is not None:
+            return self._mask.mount_m
+        return self.mount_x.value(), self.mount_y.value(), self.mount_z.value()
+
     def _on_mount(self, _value) -> None:
+        """A mount box changed: goes into the mask. With no mask nothing is created or reported; the
+        value stays in the box and the next mask made (preset, import, generate) takes it."""
         if self._mask is None:
-            self._mask = bm.BodyMask("custom")
+            return
         self._mask.mount_m = (self.mount_x.value(), self.mount_y.value(), self.mount_z.value())
         self.changed.emit()
 
@@ -202,8 +210,7 @@ class BodyMaskPage(QWidget):
         except bm.BodyMaskImportError as exc:
             self.error_label.setText(str(exc))
             return str(exc)
-        if self._mask is not None:
-            mask.mount_m = self._mask.mount_m
+        mask.mount_m = self._mount()
         self.error_label.setText("")
         self._set_and_notify(mask)
         return ""

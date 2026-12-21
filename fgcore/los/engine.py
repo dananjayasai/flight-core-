@@ -109,14 +109,15 @@ def check_access_from_mask(mask: AzElMask, target_lat: float, target_lon: float,
     required_elevation = mask.required_elevation_deg(azimuth, range_km)
     visible = actual_elevation >= required_elevation
     # The table's ridge index names the terrain sample that sets the required elevation, so a blocked
-    # reading carries the real ridge point and height (no stand-in at the target).
+    # reading carries a real ridge point and height. Past the table's end, where it can be the smooth-earth
+    # horizon that blocks, that is the row's last ridge.
     blocking = None
     blocking_height = None
     if not visible:
         ridge = terrain_mask.ridge_point(mask.table, azimuth, range_km * 1000.0)
         if ridge is not None:
             blocking, blocking_height = (ridge[0], ridge[1]), ridge[2]
-        else:  # blocked only by the smooth-earth horizon past the table: no single ridge, use the target
+        else:  # not reached with real numbers: no sample closer than the target means -90 required, so visible
             blocking = (target_lat, target_lon)
     return AccessReading(
         visible=visible,
