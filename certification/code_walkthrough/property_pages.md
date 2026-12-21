@@ -63,9 +63,9 @@ The SUT tree is a rename only: Basic > Start Position and Basic > Route. `MainWi
 
 ## E3 update (terrain and body masking): what changed in the pages and their storage
 
-Counted as E3 additions in the `INDEX.md` row: `terrain_widgets.py` +25, `object_property_pages.py` +68, `models.py` +2, `database.py` +31, `marker_store.py` +15, `scenario.py` +9.
+Counted as E3 additions in the `INDEX.md` row: `terrain_widgets.py` +25, `object_property_pages.py` +68, `models.py` +2, `database.py` +58, `marker_store.py` +15, `scenario.py` +9.
 
 - **AzElMask page (`terrain_widgets.py` line 130, `refresh` line 167)** shows the background builder's status line and a "building" placeholder; the chart note now says the mask runs to the radio horizon of a 20 km target (about 600 km) instead of 50 km. `horizon_profile()` is now 720 points. Detail in `gui_body_mask_page.md` 2.6.
 - **3D viewshed box (`object_property_pages.py`, `ViewshedForm` line 45)** on ground and sea emitters, committed by `EmitterBinding` (line 93); `AzElMaskPage` is built with the form (line 215). Detail in `gui_body_mask_page.md` 2.7.
-- **Storage.** `MapMarker.viewshed` (`models.py` line 82); `map_markers.viewshed TEXT` (`database.py` line 255, JSON text, NULL = off) read and written by `marker_store.py` (lines 49, 59, 77) and validated in scenario files (`scenario.py` line 199: `on` bool, `mode` sut/msl/agl, `height_m` 0 to 30000). `attachments.body_mask TEXT` is described in `los_body_mask.md` 2.11.
-- **Findings:** the viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (deferred note); there is no test that opens a pre-E3 database.
+- **Storage.** `MapMarker.viewshed` (`models.py` line 82); `map_markers.viewshed TEXT` (`database.py` line 282, JSON text, NULL = off) read and written by `marker_store.py` (lines 49, 59, 77) and validated in scenario files (`scenario.py` line 199: `on` bool, `mode` sut/msl/agl, `height_m` 0 to 30000). `attachments.body_mask TEXT` is described in `los_body_mask.md` 2.11.
+- **Findings:** the viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (deferred note). `check_body_mask.py` opens a pre-E3 database, also from two threads at once.

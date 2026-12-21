@@ -2428,7 +2428,7 @@ shaded cells are blocked. Nothing is blocked by default.
 - **Mount point (m):** where the antenna sits on the platform, x forward, y
   right, z up from the platform's origin. It matters for Generate from 3D model.
   Typing one does not make a mask: with no mask yet it waits on the page and
-  goes into the next mask you make (preset, import or generate).
+  goes into the next mask you make (preset, import, generate or painting).
 - **Import...** reads an STK body mask (`.bmsk`) or a CSV list of boxes. For
   CSV each line is `az_min, az_max, el_min, el_max` in degrees; azimuth runs
   clockwise from `az_min` to `az_max`, so `350,10,...` passes through the nose.
@@ -2449,9 +2449,9 @@ shaded cells are blocked. Nothing is blocked by default.
   model). It is off when the platform has no 3D model. Triangles within half a
   metre of the mount point are ignored (the antenna's own housing).
 - **Painting:** drag on the picture with the **left** button to block and the
-  **right** button to clear (5-degree brush). There must be a mask to paint on,
-  so choose a preset, import or generate one first. Painted masks show as
-  "custom".
+  **right** button to clear (5-degree brush). With no mask yet, a left press
+  starts an empty one at the mount point in the boxes and paints on it; a right
+  press does nothing. Painted masks show as "custom".
 - **Clear** removes the mask.
 - Nothing is saved until you Apply; **Cancel** puts the stored mask back, also
   after painting.

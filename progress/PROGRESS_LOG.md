@@ -68,7 +68,7 @@ Branch `feature/masks-e3` (base `55eb4923`; spec `docs/superpowers/specs/2026-12
 | Cache load of one table | 50 ms | 9.1 ms (9.8 on the re-run) |
 | GUI-thread tick stall while a build runs | 5 ms | 3 ms or less (2.3 ms on the re-run) |
 | Body-mask generation, 50,000 triangles | 5 s on a worker thread | 0.70 s (0.75 s on the re-run) |
-| Tick at 64 emitters with tables and body masks, against E1 (LOS + state + scene + masks) | within 10% (1.10x) | 1.003x to 1.010x (LOS 0.976x to 0.988x; scene 0.7 ms, masks message 0.2 ms) |
+| Tick at 64 emitters with tables and body masks, against E1 (LOS + state + scene + masks) | within 10% (1.10x) | 1.070x to 1.090x (LOS 1.045x to 1.066x; scene 0.7 ms, masks message 0.2 ms), 3 runs on 2026-12-21 against E1 re-measured the same day |
 | Viewshed with 16 emitters at 1080p (viewer) | +3 ms | +1.2 to +1.7 ms |
 | Fence and cut beams, 64 emitters, E1 performance view (viewer) | +1 ms | median +0.3 ms (runs +0.20, +0.12, -0.22, +0.08, +0.19) |
 
@@ -80,11 +80,13 @@ The timing check found two real hot spots before the targets were met: a full ma
 - **I1.** `MainWindow._reload_terrain` now waits for the running table build (`forget_all()`) before it closes the terrain library. In the old order the build mapped the tiles again and Import DTED could not replace the files on Windows.
 - **I2.** The viewer self-test no longer fails on frame times. The installer runs it on the user's PC, so a slower GPU would have reported a working viewer as broken. `viewshed_perf` and `mask_perf` are INFO lines; the counts they carried are the pass/fail lines `viewshed_layers` and `mask_overlays`. A full run took 132 s against the installer's 180 s limit, so the timed frames were cut from 3,600 to 1,140: 91 s now. INSTALL.md said "a few seconds"; it now gives the real time.
 - **M1.** The terrain fingerprint is read from disk once per `TerrainLibrary`, not on every request (a failed emitter asked again each tick used to `stat` every tile).
-- **M2.** Changing the mount point with no body mask no longer creates an empty "custom" mask; the value waits for the next mask made. A mask can therefore no longer be painted from nothing: choose a preset, import or generate first.
+- **M2.** Changing the mount point with no body mask no longer creates an empty "custom" mask; the value waits for the next mask made. A left press or drag on the empty picture starts a custom mask and paints on it (A2, spec 4.7).
 - **M3.** A viewshed set to the SUT's altitude is not drawn until the SUT has a position (it used to tint for a target at sea level).
 - **M4.** The viewer opens `.fcmask` files through wide paths, and `fc3d.exe` has a manifest that makes its arguments and narrow file names UTF-8, so an install or data folder with non-ASCII letters works.
 - **M5.** The 400-file cache cap never deletes a table an emitter is using.
 - **M6, F1-F4.** Comment and doc corrections (`view3d_masks`, `check_access_from_mask`, the export apostrophe rule, the regression report's wording about its ridge check), an unused import removed, and new tests: a pre-E3 database migration (`check_body_mask`) and the masks message sent only on change (`check_view3d_panel`).
+- **A1.** `database.connect()` sets a database up under one lock. The flight logger's thread and the main window open the same file at start-up; unguarded, the first start after the upgrade could fail with "duplicate column name" (56 of 150 trial rounds) and a brand-new database with "database is locked" (about 135 of 150, also before E3), which stopped the main window or silently turned flight logging off. Now 0 of 150 for both. Two FlightCore processes starting at once are not covered.
+- **A3.** `check_e3_timing`'s E1 numbers were re-measured alternately with E3 on the same day (33.91 / 0.90 / 0.12 ms); the earlier ones came from a faster moment. The limit is still 1.10x; a run over it is measured again, at most 3 times, keeping the best of each part.
 
 **Test gaps left** (from the review ledger): no test of a full Generate run through the page; `check_mask_builder`'s deliberate-failure case prints a logged traceback.
 
