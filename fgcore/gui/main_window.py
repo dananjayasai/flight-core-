@@ -8913,24 +8913,28 @@ class MainWindow(QMainWindow):
                 # alone, the SAME entry point a live "Fly Pattern Here" uses -
                 # it creates its OWN marker (name "<Kind> Pattern", position at
                 # the pattern's own start point, computed from route["params"]),
-                # not one built from this emitter's saved lat/lon/name. Calling
+                # not one placed at this emitter's saved lat/lon. Calling
                 # _on_emitter_added here too would create a stray SECOND marker
-                # for the same scenario entry. This loses nothing real:
-                # _on_pattern_start_requested's marker never carries a radar/
-                # EOIR preset or range/mast-height in LIVE mode either (read
-                # its body - MapMarker(...) there sets neither) - a pattern-
-                # flown emitter's saved preset/range fields are already always
-                # None by construction, on both the save and load side, so
-                # skipping them here matches live mode exactly rather than
-                # losing data.
+                # for the same scenario entry. The fields the user can edit
+                # on that marker afterwards (its Properties window's
+                # Definition and Range pages: name, range ring, mast height;
+                # Description; the viewshed) are saved with the entry, so
+                # they are written onto the new marker here; attachments
+                # are stored the same way as for any other emitter.
                 if route is not None and route["mode"] == "pattern":
                     self._on_pattern_start_requested(route["pattern_kind"], route["params"])
                     marker_id = self._marker_store.load_all()[-1].id
                     self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
+                    self._marker_store.update_fields(
+                        marker_id, name=emitter["name"], range_km=emitter.get("range_km"),
+                        mast_height_agl_m=emitter.get("mast_height_agl_m"),
+                    )
                     if description:
                         self._marker_store.update_fields(marker_id, description=description)
                     if emitter.get("viewshed") is not None:
                         self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
+                    # Shows the restored name and range ring on the map and in the Object Browser.
+                    self._refresh_markers()
                     continue
 
                 # No presets are passed: the entry's attachments are stored
