@@ -10,7 +10,8 @@
    uses for it;
 5. opening a radar with real RF values and a pattern antenna keeps the
    stored rf antenna_gain_dbi;
-6. CSV pattern import accepts files listing both ends of the azimuth wrap;
+6. CSV pattern import accepts files listing both ends of the azimuth wrap
+   (gains equal to within 0.01 dB, as rounded files give);
 7. Receiver Properties shows its antenna at the frequency the link / ESM
    maths uses;
 8. the Radar Performance page clears while the form is invalid;
@@ -216,7 +217,10 @@ def bug6_csv_closed_circle_import() -> None:
     assert len(read_csv(write("b.csv", rows_for(range(-180, 181, 10))))["az"]) == 36
     grid = read_csv(write("g.csv", [f"{a},{e},0" for a in range(0, 361, 90) for e in (-10, 0, 10)], "az,el,gain"))
     assert len(grid["az"]) == 4 and len(grid["el"]) == 3
-    for name, rows in (("differ.csv", ["0,1", "90,2", "360,5"]), ("dup.csv", ["0,1", "90,2", "0,1"])):
+    # The two wrap ends written with rounding (0.001 dB apart) are one row; the first row's gain is kept.
+    assert read_csv(write("round.csv", ["0,10.0", "90,3", "180,0", "270,3", "360,10.001"]))["gain"][2] == 10.0
+    for name, rows in (("differ.csv", ["0,1", "90,2", "360,5"]), ("dup.csv", ["0,1", "90,2", "0,1"]),
+                       ("near.csv", ["0,1", "90,2", "360,1.02"])):
         try:
             read_csv(write(name, rows))
         except PatternFileError as error:

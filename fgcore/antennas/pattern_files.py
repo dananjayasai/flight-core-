@@ -138,7 +138,8 @@ def read_csv(path: str) -> dict:
     Azimuths are folded into [-180, 180), so a closed-circle file that
     lists both ends of the wrap (0 and 360, or -180 and 180) gives the
     same azimuth twice: the second row is dropped when its gain equals
-    the first's (_wrap_duplicate), and is an error when it differs."""
+    the first's to within WRAP_GAIN_TOLERANCE_DB (_wrap_duplicate), and is
+    an error when it differs by more."""
     lines = _read_lines(path)
     # (line number, [az folded, (el,) gain], az as written in the file)
     rows: list[tuple[int, list[float], float]] = []
@@ -209,12 +210,19 @@ def read_csv(path: str) -> dict:
             "az": az_values, "el": el_values, "gain": gains}
 
 
+# How far apart (dB) the gains of the two ends of the azimuth wrap may be
+# and still count as one row written twice: files are often written with
+# rounding, so 0,10.0 and 360,10.001 are the same direction and gain.
+WRAP_GAIN_TOLERANCE_DB = 0.01
+
+
 def _wrap_duplicate(first_raw_az: float, raw_az: float, first_gain: float, gain: float) -> bool:
     """True when a row that folds onto an azimuth already read is the
     other end of the azimuth wrap with the same gain: the two azimuths as
     written are 360 degrees apart (0 and 360, -180 and 180) and the gains
-    are equal, so the row repeats the first and can be dropped."""
-    return abs(raw_az - first_raw_az) == 360.0 and gain == first_gain
+    differ by at most WRAP_GAIN_TOLERANCE_DB, so the row repeats the first
+    and can be dropped (the first row's gain is kept)."""
+    return abs(raw_az - first_raw_az) == 360.0 and abs(gain - first_gain) <= WRAP_GAIN_TOLERANCE_DB
 
 
 def _checked_peak(peak_dbi: float) -> float:
