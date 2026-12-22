@@ -516,6 +516,10 @@ and the FlightGear ghost(s) and returns to live.
   top-left corner, always on - the map never rotates (only aircraft/
   emitter icons spin to show heading), so this is a fixed reference, not
   something that updates live.
+- **Scale bar** (bottom-left corner): its length follows the zoom and the
+  latitude. It is always a round 1, 2 or 5 times a power of ten (50 m,
+  200 m, 1 km, 20 km, ...), between about 80 and 200 pixels long, labelled
+  in metres below 1 km and in kilometres from 1 km up.
 - **Satellite / Standard / Terrain basemap layers** (session 89): three
   toggle buttons in the map toolbar switch which pre-fetched tile set the
   map renders - Satellite is the same real-world imagery described below;
@@ -2538,16 +2542,24 @@ and the edit outlines on the maps show only while it is open). From top to
 bottom it holds:
 
 - the tool row: **Select**, **Hill** (the arrow beside it picks Hill, Ridge,
-  Berm, Pit or Flat pad), **Area**, **Brush**, **Point**, then Undo and Redo;
+  Berm, Pit or Flat pad), **Area**, **Brush**, **Point**, then **Undo** and
+  **Redo** (their tooltips name the shortcuts, Ctrl+Z and Ctrl+Y);
 - a list in three groups: **Imports**, **Everywhere** and **This scenario**.
-  Tick a row to turn it on. Rows higher in a group win over the ones below.
-  Right-click a row for Rename, Move up, Move down, Zoom to, Delete (an
-  import: Remove) and, for an edit, Move to the other place;
+  Tick a row to turn it on. Among imports, a higher row wins over the ones
+  below. Edits are applied top to bottom, each on the result of the ones above,
+  so for a *set* level or a pad level the lower row is applied last and wins.
+  Right-click a row for Rename, Move up, Move down, **Zoom to**, Delete (an
+  import: Remove) and, for an edit, Move to the other place. **Zoom to**
+  centres the 2D map on the edit or import and zooms so it fills the view (as
+  far as the map tiles go); if the 3D View is open its camera also looks down
+  at it from above;
 - the **Settings** of the selected row, or the starting values of the tool you
   picked;
 - **Save new edits to**: Everywhere or This scenario;
 - a status line ("Updating terrain...", an error, or "Masks rebuilding (12 of
-  64)").
+  64)"). If updating the terrain fails (a full disk, say), the line keeps the
+  reason, the previous terrain stays in use, and a **Retry** button appears
+  beside it; it goes away once an update works.
 
 ### Importing a terrain file (Tools > Terrain > Import Terrain...)
 
@@ -2595,7 +2607,9 @@ as **Use +87.0 m offset**. In Karnataka the two kinds of height differ by about
 85 to 90 m, so a GPS-height file would otherwise appear that far above or below
 the real ground. The button only fills the offset field when you click it;
 nothing is applied on its own. If nothing overlaps, there is nothing to compare
-and no warning.
+and no warning. A text file with latitude/longitude columns is checked the same
+way, using up to 2,000 points from the top of the file (with the columns you
+picked); a text file with easting/northing columns is not checked.
 
 **No coordinate system.** A file with no coordinate system of its own is read
 as WGS84 latitude/longitude when its numbers fit (within +/-180 degrees and
@@ -2626,21 +2640,26 @@ after drawing.
 - **Pit.** Click the middle. Starting values: Depth 10 m, Bottom width 30 m,
   Side slope 35 degrees.
 - **Flat pad.** Click the centre. Starting values: Length 100 m, Width 60 m,
-  Heading 0, Level above sea level 0 m, Side slope 35 degrees. Inside the
+  Heading 0, Side slope 35 degrees, and a **Level** equal to the natural
+  ground height where you click (the ground without any edit, as Flatten
+  measures it), so a pad sits on the ground as a site platform. If you type a
+  Level in the tool's Settings first, your level is used instead. Inside the
   rectangle the ground is set to the level; outside it, the ground is cut or
-  filled to stay within the side slope of that level, for up to 1 km. Set the
-  level to the ground height where you click to make a site platform.
+  filled to stay within the side slope of that level, for up to 1 km.
 - **Area.** Click the corners and finish with Enter or a double-click (three
   points at least). Choose the **operation**: *set* to a Level, *raise* or
   *lower* by an Amount. The change is full inside the polygon and fades out over
-  the **Blend** distance. **Flatten** (a button in the Settings) sets the level
-  to the average natural ground height inside the polygon.
+  the **Blend** distance. A new *set* area starts at the average natural
+  ground height inside the polygon (unless you typed a Level for the tool).
+  **Flatten** (a button in the Settings) sets the level to the average natural
+  ground height inside the polygon.
 - **Brush.** Press, drag and release to paint one stroke. Operations: raise or
   lower by Strength metres, **smooth** or **flatten** by a Strength fraction
   (0 to 1). The effect is full on the path and fades to nothing at the Radius,
   so it does not depend on how fast you move the mouse. Each stroke is its own
   undo step. Strokes join the selected brush entry when it is in the save
-  place, otherwise they start a new one.
+  place, otherwise they start a new one. A very long stroke is thinned evenly
+  to 2,000 points.
 - **Point.** Click to set the height at one spot (Radius 30 m by default). The
   New height starts as the ground height where you click.
 - **Select, move, delete.** With **Select**, click an outline to select it
@@ -2673,7 +2692,10 @@ end shows "Not applied:" and the reason, and the outline goes back.
   applied to every scenario.
 
 Imports are always everywhere. Right-click an edit and choose **Move to the
-other place** to change your mind. Scenario files saved before this feature
+other place** to change your mind. One edit is never in both places: if a
+scenario you open holds an edit that is already in Everywhere (you moved it
+there and did not save the scenario), the scenario's copy is left out, and the
+status line says so; an edit that only shares the id but differs gets a new id. Scenario files saved before this feature
 still open (they have no edits); a scenario saved now is schema version 5.
 
 ### Undo and redo
