@@ -3005,6 +3005,7 @@ class MainWindow(QMainWindow):
 
     def _on_stop_time_extend(self) -> None:
         self._scenario_info = replace(self._scenario_info, stop_utc=self._scenario_info.stop_utc + timedelta(hours=1))
+        self._refresh_scenario_window()
         self._set_scenario_modified(True)
         # Offline there is no FlightGear to resume, and the clocks must
         # stay stopped (ruling 24).
@@ -3584,18 +3585,22 @@ class MainWindow(QMainWindow):
         model setting; every other emitter kind uses its Platform Profile."""
         if not marker.kind.is_emitter:
             return build_map_point_properties_window(marker, self._apply_marker_fields, self)
-        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
-            model_path = self._settings_store.get_emitter_model_path()
-        else:
-            model_path = self._platform_profile_store.get(marker.kind).model_path
         return build_emitter_properties_window(
-            marker, model_path, self._make_attachments_page(marker.id), self._apply_marker_fields,
+            marker, lambda: self._emitter_model_path(marker.kind), self._make_attachments_page(marker.id),
+            self._apply_marker_fields,
             self._on_platform_library_requested,
             self._emitters_panel.open_control_dialog_for_marker, self,
             get_terrain=self._get_elevation_grid,
             get_mask=lambda: self._applied_az_el_mask(marker.id),
             get_status=lambda: self._mask_status(marker.id),
         )
+
+    def _emitter_model_path(self, kind: MarkerKind) -> str:
+        """The 3D model an emitter kind uses: the app-wide emitter model
+        setting for an aircraft, the kind's Platform Profile otherwise."""
+        if kind is MarkerKind.EMITTER_AIRBORNE:
+            return self._settings_store.get_emitter_model_path()
+        return self._platform_profile_store.get(kind).model_path
 
     def _applied_az_el_mask(self, marker_id: int) -> AzElMask | None:
         """The AzElMask page's mask: the one line of sight uses for the
@@ -3759,18 +3764,17 @@ class MainWindow(QMainWindow):
         """New terrain (an import or an edit) is in use: every horizon table was built on the old
         ground, so the builder forgets them (without waiting: nothing is closed) and new requests
         are held for 1 s, during which line of sight uses the exact straight-line check. Then what
-        shows a ground height is refreshed (the selected emitter's Position and AzElMask pages, the
-        2D map) and the 3D View is told the new tiles."""
+        shows a ground height is refreshed (the Position and AzElMask pages of every open emitter
+        Properties window, selected or not, and the 2D map) and the 3D View is told the new tiles."""
         self._mask_builder.forget_all(wait=False)
         self._az_el_masks.clear()
         self._reset_mask_progress()
         self._mask_hold_until = time.monotonic() + 1.0
-        if self._selected_object_id is not None:
-            window = self._properties_windows.window(("marker", self._selected_object_id))
-            if window is not None:
-                for binding in window.bindings():
-                    if hasattr(binding, "refresh_terrain"):
-                        binding.refresh_terrain()
+        # Only an emitter's EmitterBinding has refresh_terrain; other windows' bindings are skipped.
+        for window in self._properties_windows.windows():
+            for binding in window.bindings():
+                if hasattr(binding, "refresh_terrain"):
+                    binding.refresh_terrain()
         self._map_panel.map_view.redraw_static()
         self._view3d.send_terrain()
 
@@ -8279,6 +8283,10 @@ class MainWindow(QMainWindow):
         FlightGear restarted, which the status bar says."""
         for profile in profiles:
             self._platform_profile_store.save(profile)
+        # Open emitter windows show their kind's model on 3D Graphics > Model; re-read it there.
+        for window in self._properties_windows.windows():
+            if hasattr(window, "refresh_model_text"):
+                window.refresh_model_text()
         self.statusBar().showMessage(
             "Platform Library saved - for 3D model changes, use Install Emitter Control Script "
             "(Scenario Properties > FlightGear) and restart FlightGear",
@@ -8912,24 +8920,28 @@ class MainWindow(QMainWindow):
                 # alone, the SAME entry point a live "Fly Pattern Here" uses -
                 # it creates its OWN marker (name "<Kind> Pattern", position at
                 # the pattern's own start point, computed from route["params"]),
-                # not one built from this emitter's saved lat/lon/name. Calling
+                # not one placed at this emitter's saved lat/lon. Calling
                 # _on_emitter_added here too would create a stray SECOND marker
-                # for the same scenario entry. This loses nothing real:
-                # _on_pattern_start_requested's marker never carries a radar/
-                # EOIR preset or range/mast-height in LIVE mode either (read
-                # its body - MapMarker(...) there sets neither) - a pattern-
-                # flown emitter's saved preset/range fields are already always
-                # None by construction, on both the save and load side, so
-                # skipping them here matches live mode exactly rather than
-                # losing data.
+                # for the same scenario entry. The fields the user can edit
+                # on that marker afterwards (its Properties window's
+                # Definition and Range pages: name, range ring, mast height;
+                # Description; the viewshed) are saved with the entry, so
+                # they are written onto the new marker here; attachments
+                # are stored the same way as for any other emitter.
                 if route is not None and route["mode"] == "pattern":
                     self._on_pattern_start_requested(route["pattern_kind"], route["params"])
                     marker_id = self._marker_store.load_all()[-1].id
                     self._store_loaded_attachments(marker_id, attachment_dicts, emitter, new_ids_by_save_id)
+                    self._marker_store.update_fields(
+                        marker_id, name=emitter["name"], range_km=emitter.get("range_km"),
+                        mast_height_agl_m=emitter.get("mast_height_agl_m"),
+                    )
                     if description:
                         self._marker_store.update_fields(marker_id, description=description)
                     if emitter.get("viewshed") is not None:
                         self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
+                    # Shows the restored name and range ring on the map and in the Object Browser.
+                    self._refresh_markers()
                     continue
 
                 # No presets are passed: the entry's attachments are stored
@@ -9335,7 +9347,23 @@ class MainWindow(QMainWindow):
             path += ".json"
         self._scenario_info = replace(self._scenario_info, name=Path(path).stem, folder=os.path.dirname(path))
         self._scenario_path = path
+        self._refresh_scenario_window()
         return self._write_scenario(path)
+
+    def _refresh_scenario_window(self) -> None:
+        """The scenario info changed outside an open Scenario Properties
+        window (Extend 1 h, Save As): the window rebuilds its title, and
+        each page the user hasn't edited refills from the scenario (revert()
+        on a clean binding re-reads it). A page with unapplied edits keeps
+        them; its Apply writes only the fields edited there, so the outside
+        change survives either way."""
+        window = self._properties_windows.window("scenario")
+        if window is None:
+            return
+        for binding in window.bindings():
+            if not binding.is_dirty():
+                binding.revert()
+        window.refresh_title()
 
     def close_scenario(self) -> bool:
         """File > Close Scenario: offers to save, clears the scenario,

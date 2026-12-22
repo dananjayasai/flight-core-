@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from fgcore.gui.widgets.emitter_form import EmitterForm
+from fgcore.gui.widgets.emitter_form import DEFAULT_EMITTER_MAST_HEIGHT_M, EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
@@ -139,6 +139,14 @@ class EmitterBinding(EditBinding):
 
     def apply(self) -> None:
         fields = self._form.marker_fields()
+        # A heading or mast height the marker never had (None: old
+        # database rows, scenario files with null) is shown as 0 degrees /
+        # the default mast. If the spin still shows that stand-in value the
+        # user didn't set one, so the field is left out and stays None
+        # (no heading; flat-earth line of sight) instead of being invented.
+        for key, stand_in in (("facing_deg", 0.0), ("mast_height_agl_m", DEFAULT_EMITTER_MAST_HEIGHT_M)):
+            if getattr(self._marker, key) is None and fields.get(key) == stand_in:
+                del fields[key]
         if self._viewshed is not None:
             # Off and never set stays None; once set, off is stored as {"on": False, ...}.
             settings = self._viewshed.settings()
@@ -167,6 +175,7 @@ def _button_page_body(text: str, button_text: str, on_click: Callable[[], None])
     layout.addWidget(label)
     layout.addWidget(button)
     layout.addStretch(1)
+    body.label = label  # so a page whose text can go stale can set it again
     return body
 
 
@@ -200,7 +209,7 @@ def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWid
 
 
 def build_emitter_properties_window(
-    marker: MapMarker, model_path: str, attachments_page: QWidget, on_apply: ApplyFields,
+    marker: MapMarker, model_path: str | Callable[[], str], attachments_page: QWidget, on_apply: ApplyFields,
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
     get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
     get_status: Callable[[], str] = lambda: "",
@@ -208,7 +217,10 @@ def build_emitter_properties_window(
     """get_terrain returns the line-of-sight terrain library (or None)
     for the Position page's height lines; get_mask returns the platform's
     applied AzElMask for the AzElMask page. Both are only used for a
-    Facility, Ship or Marine craft (an aircraft has no fixed site)."""
+    Facility, Ship or Marine craft (an aircraft has no fixed site).
+    model_path is the 3D Graphics > Model page's path, or a function
+    returning it; with a function, window.refresh_model_text() re-reads it
+    into the page (MainWindow calls it after a Platform Library Apply)."""
     form = EmitterForm(marker.kind, show_position=True)
     airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
     viewshed = None if airborne else ViewshedForm()
@@ -243,21 +255,22 @@ def build_emitter_properties_window(
                      "Add and Remove take effect at once; each one has its own Properties window."),
         PropertyPage(("2D Graphics", "Range"), form.group("range"), binding),
     ]
-    model_text = model_path or "(none - this kind is shown on the map only)"
-    pages.append(PropertyPage(
-        ("3D Graphics", "Model"),
-        _button_page_body(
-            f"FlightGear model for every {marker.kind.display_name}:\n{model_text}\n\n"
-            "Models are assigned per kind in the Platform Library.",
-            "Open Platform Library...", on_open_platform_library,
-        ),
-    ))
+    get_model_path = model_path if callable(model_path) else lambda: model_path
+
+    def model_text() -> str:
+        path = get_model_path() or "(none - this kind is shown on the map only)"
+        return (f"FlightGear model for every {marker.kind.display_name}:\n{path}\n\n"
+                "Models are assigned per kind in the Platform Library.")
+
+    model_body = _button_page_body(model_text(), "Open Platform Library...", on_open_platform_library)
+    pages.append(PropertyPage(("3D Graphics", "Model"), model_body))
     window = PropertiesWindow(
         f"{marker.name} - {marker.kind.display_name} Properties", pages, parent,
         title_for=lambda: f"{binding.marker.name} - {marker.kind.display_name} Properties",
     )
     binding.setParent(window)
     form.setParent(window)
+    window.refresh_model_text = lambda: model_body.label.setText(model_text())
     return window
 
 
