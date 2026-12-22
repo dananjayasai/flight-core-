@@ -371,20 +371,29 @@ class View3DController(QObject):
             QTimer.singleShot(EMBED_CHECK_MS, self._check_embed)
         else:
             self._go_standalone(f"window {hwnd} is not a window")
-        try:
-            self._send_scene(force=True)
-            self._send_masks(force=True)
-            self.send_terrain()
-            self.send_terrain_ui(force=True)
-            if self._camera is not None:
-                self.link.send({"type": "camera", "mode": "pose", **self._camera})
-        finally:
-            # The viewer stays paused (and the pane blank) until it gets a
-            # visible message, so it is sent even if building one of the
-            # messages above raised; the timers resend the scene later.
-            self._update_visible(force=True)
-            self._state_timer.start()
-            self._scene_timer.start()
+        # Each start-up message is sent on its own: one that raises while being
+        # built is logged and the rest still go out (the scene timer resends
+        # scene, masks and terrain_ui later, but nothing resends the terrain or
+        # the saved camera). The viewer stays paused (and the pane blank) until
+        # it gets the visible message, so that and the timers always follow.
+        for what, send in (("scene", lambda: self._send_scene(force=True)),
+                           ("masks", lambda: self._send_masks(force=True)),
+                           ("terrain", self.send_terrain),
+                           ("terrain_ui", lambda: self.send_terrain_ui(force=True)),
+                           ("saved camera", self._send_saved_camera)):
+            try:
+                send()
+            except Exception:
+                logger.exception("3D View: sending the %s at start-up failed", what)
+        self._update_visible(force=True)
+        self._state_timer.start()
+        self._scene_timer.start()
+
+    def _send_saved_camera(self) -> None:
+        """Sends the camera pose saved from the last session (if any), so the
+        viewer opens where the user left it."""
+        if self._camera is not None:
+            self.link.send({"type": "camera", "mode": "pose", **self._camera})
 
     def _check_embed(self) -> None:
         """After ready or a move: the viewer's window must sit inside the
