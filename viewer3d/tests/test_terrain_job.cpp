@@ -322,3 +322,54 @@ TEST_CASE("a local file path as the source coordinate system is refused") {
     // EPSG codes still work.
     CHECK(fc3d::convertFile(makeUtm(dir, "n2.tif", 0).string(), (dir / "y.flt").string(), 1.0, 0.0, "EPSG:32643", error));
 }
+
+TEST_CASE("round 3: allow-list drivers, TIFF-only sidecars") {
+    fs::path dir = tmpDir("allow");
+    std::string error;
+    nlohmann::json out;
+    // An MRF file naming a UNC source: not an allowed driver, refused fast.
+    { std::ofstream(dir / "m.mrf") << "<MRF_META><Raster><Size x=\"10\" y=\"10\" c=\"1\"/><PageSize x=\"10\" y=\"10\" c=\"1\"/></Raster>"
+        "<CachedSource><Source>\\\\nohost\\share\\x.tif</Source></CachedSource></MRF_META>"; }
+    // A GTI tile index (text) naming a UNC tile.
+    { std::ofstream(dir / "t.gti") << "<GDALTileIndexDataset><IndexDataset>\\\\nohost\\share\\idx.gpkg</IndexDataset></GDALTileIndexDataset>"; }
+    auto t0 = std::chrono::steady_clock::now();
+    for (const char* f : {"m.mrf", "t.gti"}) {
+        CHECK_FALSE(fc3d::inspectFile((dir / f).string(), 10, out));
+        CHECK(out["refused"] == "not readable");
+    }
+    // A non-TIFF .msk sidecar and an .aux file refuse their raster.
+    fs::path a = makeUtm(dir, "a.tif");
+    { std::ofstream(dir / "a.tif.msk") << "not a tiff at all"; }
+    CHECK_FALSE(fc3d::inspectFile(a.string(), 10, out));
+    CHECK(out["refused"] == "not readable");
+    fs::path b = makeUtm(dir, "b.tif");
+    { std::ofstream(dir / "b.aux") << "x"; }
+    CHECK_FALSE(fc3d::inspectFile(b.string(), 10, out));
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    // Real GTiff .ovr and .msk are still accepted.
+    fs::path g = makeUtm(dir, "g.tif");
+    double gt[6] = {0, 1, 0, 0, 0, -1};
+    writeTif(dir / "g.tif.ovr", 50, 40, 1, gt, 0, [](int, int, int) { return 1.0f; });
+    writeTif(dir / "g.tif.msk", 100, 80, 1, gt, 0, [](int, int, int) { return 1.0f; });
+    REQUIRE(fc3d::inspectFile(g.string(), 10, out));
+    // The test-only translate action still writes HFA, AAIGrid and SRTMHGT from an EHdr source.
+    double gg[6] = {77.0, 1.0 / 1200, 0, 13.05, 0, -1.0 / 1200};
+    writeTif(dir / "s.tif", 60, 60, 1, gg, 4326, [](int, int c, int) { return float(100 + c); });
+    REQUIRE(fc3d::convertFile((dir / "s.tif").string(), (dir / "s.flt").string(), 1.0, 0.0, "", error));
+    // SRTMHGT needs a 1201 x 1201 grid, so it gets its own source.
+    double g2[6] = {77.0, 1.0 / 1200, 0, 14.0, 0, -1.0 / 1200};
+    writeTif(dir / "h.tif", 1201, 1201, 1, g2, 4326, [](int, int c, int) { return float(100 + c % 50); });
+    REQUIRE(fc3d::convertFile((dir / "h.tif").string(), (dir / "h.flt").string(), 1.0, 0.0, "", error));
+    for (auto fmt : {std::make_pair("HFA", "o.img"), std::make_pair("AAIGrid", "o.asc"), std::make_pair("SRTMHGT", "N13E077.hgt")}) {
+        fs::path j = dir / (std::string(fmt.first) + ".json"), r = dir / (std::string(fmt.first) + "_r.json");
+        std::string src = std::string(fmt.first) == "SRTMHGT" ? (dir / "h.flt").string() : (dir / "s.flt").string();
+        std::ofstream(j) << nlohmann::json{{"action", "translate"}, {"src", src},
+                                           {"dst", (dir / fmt.second).string()}, {"format", fmt.first}, {"result", r.string()}}.dump();
+        CHECK(fc3d::runTerrainJob(j.string()) == 0);
+        CHECK(nlohmann::json::parse(std::ifstream(r))["ok"] == true);
+        CHECK(fs::exists(dir / fmt.second));
+    }
+    // The translated files read back through the allow-list.
+    CHECK(fc3d::inspectFile((dir / "o.img").string(), 10, out));
+    CHECK(fc3d::inspectFile((dir / "o.asc").string(), 10, out));
+}

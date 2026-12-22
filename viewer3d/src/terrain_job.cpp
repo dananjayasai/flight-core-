@@ -78,40 +78,53 @@ bool isRemotePath(const std::string& path) {
     return p.rfind("\\\\", 0) == 0 || p.rfind("//", 0) == 0 || p.rfind("/vsi", 0) == 0 || p.find("://") != std::string::npos;
 }
 
-// True when a neighbouring overview or mask file (x.tif.ovr, x.ovr, x.tif.msk, x.msk) of `path` exists and is VRT
-// text. GDAL opens those sidecars on its own with every driver allowed, and a planted VRT there could name a
-// \\host\share source (an SMB access that leaks the user's NTLM credentials). Looks for "<vrtdataset" in the
-// first 2 KB, case-insensitively, so a BOM, whitespace or an XML header before it make no difference; a real
-// GTiff overview is binary and passes.
-bool hasVrtSidecar(const std::string& path) {
+// True when `path` has a neighbouring file GDAL would open on its own with every driver allowed, and that file is
+// not plainly safe. Checked names: <path>.ovr, <path>.msk, <stem>.ovr, <stem>.msk (accepted only when the first
+// 4 bytes are a TIFF or BigTIFF magic: II*\0, MM\0*, II+\0, MM\0+, so a planted VRT/MRF/GTI text file that names a
+// \\host\share source, which would leak the user's NTLM credentials, is refused) and <path>.aux, <stem>.aux
+// (an HFA-style overview file, refused whenever it exists). A real GTiff overview or mask passes.
+bool hasUnsafeSidecar(const std::string& path) {
     fs::path p(path);
     fs::path stem = p;
     stem.replace_extension("");
     for (const fs::path& base : {p, stem}) {
+        std::error_code ec;
+        if (fs::exists(base.string() + ".aux", ec)) return true;
         for (const char* ext : {".ovr", ".msk"}) {
             std::string side = base.string() + ext;
-            std::error_code ec;
-            if (!fs::is_regular_file(side, ec)) continue;
+            if (!fs::exists(side, ec)) continue;
+            unsigned char m[4] = {0, 0, 0, 0};
             std::ifstream f(side, std::ios::binary);
-            std::string head(2048, '\0');
-            f.read(head.data(), std::streamsize(head.size()));
-            head.resize(size_t(f.gcount()));
-            if (lower(head).find("<vrtdataset") != std::string::npos) return true;
+            f.read(reinterpret_cast<char*>(m), 4);
+            bool tiff = f.gcount() == 4 &&
+                        ((m[0] == 'I' && m[1] == 'I' && ((m[2] == '*' && m[3] == 0) || (m[2] == '+' && m[3] == 0))) ||
+                         (m[0] == 'M' && m[1] == 'M' && ((m[2] == 0 && m[3] == '*') || (m[2] == 0 && m[3] == '+'))));
+            if (!tiff) return true;
         }
     }
     return false;
 }
 
-// Opens a raster read-only (or update) with errors silenced: a bad file, a remote-looking path, a VRT sidecar or a VRT
-// (which names other files, possibly remote ones) just returns null. VRT is left out of the allowed drivers
-// of this open only; the VRT driver stays registered because GDALWarp builds warped VRTs internally.
+// The only drivers a user file may be opened with (an ALLOW-list: deny-lists kept leaking). All are plain raster
+// formats that read one file plus fixed-name sidecars and never follow a path stored inside the file:
+//   GTiff (also reads COG files)          one TIFF; its .ovr/.msk sidecars are vetted by hasUnsafeSidecar
+//   SRTMHGT, DTED, USGSDEM, BT            single-file elevation formats (.hgt, .dt*, .dem, .bt)
+//   AAIGrid, GRASSASCIIGrid, XYZ          single-file ASCII grids (a .prj beside AAIGrid is only read as text)
+//   GSAG, GSBG, GS7BG                     single-file Golden Software grids
+//   EHdr, ENVI                            a raw file plus its same-stem .hdr/.prj
+//   HFA                                   Erdas .img (what the test-only translate writes); one file, no path-following
+//                                         driver code apart from rarely-used dependent .rrd overview names
+// MRF, GTI, VRT, netCDF, Zarr, MBTiles, NITF and the like are left out because they can name other files.
+const char* const kAllowedDrivers[] = {"GTiff", "SRTMHGT", "AAIGrid", "GRASSASCIIGrid", "HFA", "EHdr", "ENVI", "DTED",
+                                       "USGSDEM", "XYZ", "BT", "GSAG", "GSBG", "GS7BG"};
+
+// Opens a raster read-only (or update) with errors silenced: a remote-looking path, an unsafe sidecar, a file that
+// is not in kAllowedDrivers, or a bad file all just return null.
 GDALDatasetH openRaster(const std::string& path, bool update = false) {
-    if (isRemotePath(path) || hasVrtSidecar(path)) return nullptr;
+    if (isRemotePath(path) || hasUnsafeSidecar(path)) return nullptr;
     char** allowed = nullptr;
-    for (int i = 0; i < GDALGetDriverCount(); ++i) {
-        const char* name = GDALGetDriverShortName(GDALGetDriver(i));
-        if (name && std::string(name) != "VRT") allowed = CSLAddString(allowed, name);
-    }
+    for (const char* name : kAllowedDrivers)
+        if (GDALGetDriverByName(name)) allowed = CSLAddString(allowed, name);
     CPLPushErrorHandler(CPLQuietErrorHandler);
     GDALDatasetH ds = GDALOpenEx(path.c_str(), GDAL_OF_RASTER | (update ? GDAL_OF_UPDATE : GDAL_OF_READONLY),
                                  allowed, nullptr, nullptr);
@@ -406,6 +419,8 @@ bool translateFile(const std::string& src, const std::string& dst, const std::st
         return false;
     }
     std::vector<std::string> args = {"-of", format};
+    // SRTMHGT stores 16-bit integers only.
+    if (format == "SRTMHGT") { args.push_back("-ot"); args.push_back("Int16"); }
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
