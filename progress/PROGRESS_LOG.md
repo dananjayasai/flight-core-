@@ -7,6 +7,19 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-22 (session 121) - FlightGear in its own tab
+
+The centre of the window is now a QTabWidget: **Map** (always the start tab)
+and **FlightGear**; the side-by-side splitter and the "split" layout are gone.
+View > Layout offers Map and FlightGear and switches tabs;
+`set_workspace_layout("flightgear")` shows the FlightGear tab and any other
+name (including an old "split") shows Map. Leaving the FlightGear tab calls
+`FlightGearViewContainer.deactivate()`, coming back calls `activate()`; the
+tab reads "FlightGear (running)" while FlightGear is starting or running
+(same status signal as Tools > Stop FlightGear). New check:
+`tests/check_workspace_tabs.py` (WORKSPACE_TABS_OK). Live FlightGear embed
+across tab switches not run (offscreen stand-in only).
+
 ## 2026-12-22 (session 120, follow-up) - Slow 3D View open, and the order-dependent embed check
 
 **Why.** `tests/check_view3d_embed.py` failed once when run straight after `tests/check_installer_selfcheck.py` (it passed when run alone, and on the second try), and the user reported that the 3D View "takes really long time to open". Both were looked at before pushing E2.

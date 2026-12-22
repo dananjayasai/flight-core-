@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
-    QSplitter,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -1673,9 +1673,9 @@ class MainWindow(QMainWindow):
     _WORKSPACE_STATE_VERSION = 1
 
     def _build_workspace(self) -> None:
-        """Builds the STK-style main window: the centre splitter with the 2D
-        map tile and the 3D FlightGear tile side by side (never overlapping:
-        nothing can be drawn over the embedded FlightGear window), the docks,
+        """Builds the STK-style main window: the centre tab widget with the
+        Map tab and the FlightGear tab (one shows at a time, so nothing is
+        drawn over the embedded FlightGear window), the docks,
         the menus, the scenario toolbar and the status bar.
 
         Fuel & Weather, the Route Manager and the FlightGear launcher are
@@ -1690,13 +1690,13 @@ class MainWindow(QMainWindow):
                       self._emitters_panel.setup_widget(), self._sut_signature_form):
             holder_layout.addWidget(panel)
 
-        self._workspace_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self._workspace_splitter.setObjectName("workspaceSplitter")
-        self._workspace_splitter.setChildrenCollapsible(False)
-        self._workspace_splitter.addWidget(self._map_panel)
-        self._workspace_splitter.addWidget(self._flightgear_view_container)
-        self._workspace_splitter.setStretchFactor(0, 1)
-        self._workspace_splitter.setStretchFactor(1, 1)
+        # The centre is two tabs, Map and FlightGear; only one is ever
+        # visible, so FlightGear's embedded window is hidden while Map shows.
+        self._workspace_tabs = QTabWidget()
+        self._workspace_tabs.setObjectName("workspaceTabs")
+        self._workspace_tabs.addTab(self._map_panel, "Map")
+        self._workspace_tabs.addTab(self._flightgear_view_container, "FlightGear")
+        self._workspace_tabs.currentChanged.connect(self._on_workspace_tab_changed)
         self._stop_time_bar = StopTimeBar()
         self._stop_time_bar.extend_requested.connect(self._on_stop_time_extend)
         self._stop_time_bar.keep_flying_requested.connect(self._on_stop_time_keep_flying)
@@ -1705,7 +1705,7 @@ class MainWindow(QMainWindow):
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
         central_layout.addWidget(self._stop_time_bar)
-        central_layout.addWidget(self._workspace_splitter, stretch=1)
+        central_layout.addWidget(self._workspace_tabs, stretch=1)
         self.setCentralWidget(central)
         self._flightgear_view_container.launch_requested.connect(self._on_flightgear_launch_requested)
 
@@ -1741,7 +1741,7 @@ class MainWindow(QMainWindow):
             self._add_dock(key, title, widget, bottom, visible, scroll=scroll)
             bottom_keys.append(key)
         # Docks on one side share one tab group, so opening several never
-        # squeezes the two tiles more than one dock's width.
+        # squeezes the central tabs more than one dock's width.
         for keys in (right_keys, bottom_keys):
             for key in keys[1:]:
                 self.tabifyDockWidget(self._docks[keys[0]], self._docks[key])
@@ -1768,10 +1768,10 @@ class MainWindow(QMainWindow):
 
     def _on_app_focus_changed(self, _old, new) -> None:
         """When keyboard focus moves to any FlightCore widget outside the
-        FlightGear tile, release a mouse capture or hidden cursor FlightGear's
+        FlightGear tab, release a mouse capture or hidden cursor FlightGear's
         own click-drag look-around may have left behind (see
-        FlightGearViewContainer.deactivate). With the map and FlightGear side
-        by side, this replaces the old Map/FlightGear toggle that did it."""
+        FlightGearViewContainer.deactivate), so a click anywhere else in
+        FlightCore frees the mouse."""
         container = self._flightgear_view_container
         if new is not None and new is not container and not container.isAncestorOf(new):
             self._deactivate_flightgear_view()
@@ -1851,16 +1851,15 @@ class MainWindow(QMainWindow):
         layout_group = QActionGroup(self)
         self._layout_actions: dict[str, QAction] = {}
         for name, text, icon_name in (
-            ("split", "2D + 3D side by side", "layout_split"),
-            ("map", "2D map only", "layout_map"),
-            ("3d", "3D FlightGear only", "layout_3d"),
+            ("map", "Map", "layout_map"),
+            ("flightgear", "FlightGear", "layout_3d"),
         ):
             action = layout_menu.addAction(icon(icon_name), text)
             action.setCheckable(True)
             layout_group.addAction(action)
             action.triggered.connect(lambda _checked=False, n=name: self.set_workspace_layout(n))
             self._layout_actions[name] = action
-        self._layout_actions["split"].setChecked(True)
+        self._layout_actions["map"].setChecked(True)
         view.addSeparator()
         self._show_coverage_action = view.addAction("Show Sensor Coverage")
         self._show_coverage_action.setCheckable(True)
@@ -2002,23 +2001,21 @@ class MainWindow(QMainWindow):
         dock.raise_()
 
     def set_workspace_layout(self, name: str) -> None:
-        """View > Layout: both tiles ("split"), the map only ("map") or the
-        FlightGear view only ("3d"). Hiding a tile hides the embedded
-        FlightGear window with it; showing it again resizes the embedded
-        window through FlightGearViewContainer.resizeEvent."""
-        if name not in self._layout_actions:
-            raise ValueError(f"Unknown workspace layout {name!r}; expected one of {sorted(self._layout_actions)}.")
-        show_map = name in ("split", "map")
-        show_3d = name in ("split", "3d")
-        if not show_3d:
+        """View > Layout: shows the "flightgear" tab; any other name (the
+        old "split" and "3d" included) shows the Map tab."""
+        self._workspace_tabs.setCurrentIndex(1 if name == "flightgear" else 0)
+
+    def _on_workspace_tab_changed(self, index: int) -> None:
+        """Runs for every tab switch (menu or click): leaving FlightGear
+        hides its embedded window and releases the keyboard/cursor
+        (deactivate); coming back gives it the keyboard (activate), and
+        FlightGearViewContainer.resizeEvent resizes the embedded window."""
+        show_fg = index == 1
+        if not show_fg:
             self._flightgear_view_container.deactivate()
-        self._map_panel.setVisible(show_map)
-        self._flightgear_view_container.setVisible(show_3d)
-        self._layout_actions[name].setChecked(True)
-        # The tile is visible again, so give an embedded FlightGear window
-        # the keyboard back (a no-op when nothing is embedded).
-        if show_3d:
+        else:
             self._flightgear_view_container.activate()
+        self._layout_actions["flightgear" if show_fg else "map"].setChecked(True)
 
     def _on_connection_settings_action(self) -> None:
         """Tools > Connection Settings: edits the host and ports used by the
@@ -2065,9 +2062,9 @@ class MainWindow(QMainWindow):
 
     def _on_reset_layout(self) -> None:
         """Window > Reset Layout: back to the layout as first built (only
-        the Object Browser, the two tiles and the Timeline showing)."""
+        the Object Browser, the Map tab and the Timeline showing)."""
         self.restoreState(self._default_workspace_state, self._WORKSPACE_STATE_VERSION)
-        self.set_workspace_layout("split")
+        self.set_workspace_layout("map")
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -3679,10 +3676,10 @@ class MainWindow(QMainWindow):
         self._on_marker_remove_requested(object_id)
 
     def _on_object_zoom_to_requested(self, object_id: int) -> None:
-        """Zoom To: centres the map on the object (showing the map tile if
-        the 3D-only layout hid it)."""
+        """Zoom To: centres the map on the object (showing the Map tab if
+        the FlightGear tab is up)."""
         if not self._map_panel.isVisible():
-            self.set_workspace_layout("split")
+            self.set_workspace_layout("map")
         if object_id == SUT_OBJECT_ID:
             self._map_panel.map_view.center_on_aircraft()
             return
@@ -3866,12 +3863,12 @@ class MainWindow(QMainWindow):
 
     def _on_terrain_zoom_requested(self, bounds) -> None:
         """The Terrain Editor's "Zoom to" on an edit or an import, bounds = (west, south, east, north): shows
-        the 2D map (switching to the split layout if the 3D-only layout hid it) and fits it to the box. When
+        the 2D map (switching to the Map tab if the FlightGear tab is up) and fits it to the box. When
         the 3D View is open, its camera is also pointed at the box centre (an E1 "pose" camera message,
         looking down at 45 degrees from 1.5 times the box's larger side, at least 500 m away)."""
         west, south, east, north = bounds
         if not self._map_panel.isVisible():
-            self.set_workspace_layout("split")
+            self.set_workspace_layout("map")
         self._map_panel.map_view.zoom_to_bounds(west, south, east, north)
         if self._view3d.is_open:
             lat, lon = (south + north) / 2, (west + east) / 2
@@ -6101,8 +6098,8 @@ class MainWindow(QMainWindow):
             )
             return None
         if method == METHOD_MAP_CLICK:
-            if self._layout_actions["3d"].isChecked():
-                self.set_workspace_layout("split")
+            if self._layout_actions["flightgear"].isChecked():
+                self.set_workspace_layout("map")
             self._pending_insert_altitude_ft = altitude_ft
             map_view = self._map_panel.map_view
             map_view.set_armed_insert_kind(kind)
@@ -8399,7 +8396,7 @@ class MainWindow(QMainWindow):
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
         """FlightGearLauncher.render_window_found - embeds FlightGear's
-        render window into the 3D tile. If this window is still hidden
+        render window into the FlightGear tab. If this window is still hidden
         (WelcomeWindow builds it hidden at startup and only shows it
         when a scenario is opened or Quick Fly is chosen), the embed is deferred instead:
         the HWND is stored in _pending_render_window_hwnd and showEvent
@@ -8411,9 +8408,10 @@ class MainWindow(QMainWindow):
         self._embed_flightgear_render_window(hwnd)
 
     def _embed_flightgear_render_window(self, hwnd: int) -> None:
-        # The 3D tile is a permanent part of the splitter, so embedding
-        # needs no view switch. If the "2D map only" layout is hiding the
-        # tile, it stays hidden; the window is sized when it is shown again.
+        # Embedding never switches tabs. While the Map tab is up the
+        # FlightGear tab stays hidden and the embedded window is not
+        # activated; the tab switch activates it and the container's
+        # resizeEvent sizes it.
         self._flightgear_view_container.set_render_window(hwnd)
 
     def _embed_pending_render_window(self) -> None:
@@ -8468,6 +8466,7 @@ class MainWindow(QMainWindow):
         running_or_starting = status in ("Running", "Starting")
         self._flightgear_view_container.set_launch_enabled(not running_or_starting)
         self._stop_flightgear_action.setEnabled(running_or_starting)
+        self._workspace_tabs.setTabText(1, "FlightGear (running)" if running_or_starting else "FlightGear")
         self._stop_flightgear_action.setToolTip(
             "Stop FlightGear" if running_or_starting else "Stop FlightGear - FlightGear isn't running"
         )

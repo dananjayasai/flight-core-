@@ -194,10 +194,13 @@ is the animation toolbar (see "Animation toolbar and scenario time").
 **Object Browser** (left): the tree of everything in the scenario - see
 "Object Browser and Properties windows".
 
-**The 2D map and the FlightGear 3D view** sit side by side. Drag the
-splitter between them to resize. **View > Layout** switches between
-**2D + 3D side by side**, **2D map only** and **3D FlightGear only**. If
-FlightGear isn't running, its tile shows a **Launch FlightGear** button.
+**The 2D map and the FlightGear 3D view** are two tabs in the middle of the
+window: **Map** (always the tab FlightCore starts on) and **FlightGear**.
+Click a tab, or use **View > Layout > Map / FlightGear**. Leaving the
+FlightGear tab hides its embedded window but FlightGear keeps running; the
+tab reads **FlightGear (running)** while it does. If FlightGear isn't
+running, its tab shows a **Launch FlightGear** button; launching never
+switches tabs.
 
 **Docks**: Telemetry, Autopilot, Navigation, Patterns, Emitters, RWR Scope
 and Property Tree on the right, Data Logging, Replay and Console at the
@@ -357,8 +360,8 @@ tooltip.
 
 ## FlightGear and the map
 
-FlightGear's 3D view is the right-hand tile of the workspace (see "The
-workspace" and **View > Layout**). If FlightGear isn't running that tile has
+FlightGear's 3D view is the FlightGear tab of the workspace (see "The
+workspace" and **View > Layout**). If FlightGear isn't running that tab has
 a **Launch FlightGear** button.
 
 ### FlightGear launch/stop

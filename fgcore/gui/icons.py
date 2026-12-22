@@ -19,7 +19,7 @@ ICON_NAMES: tuple[str, ...] = (
     "new", "open", "save", "insert", "reset", "step_back", "play", "pause", "step_forward", "reverse",
     "slower", "faster", "aircraft", "sut", "facility", "ship", "marine", "waypoint", "destination", "airport",
     "radar", "sensor", "scenario", "properties", "delete", "rename", "zoom_to", "follow", "connect",
-    "disconnect", "layout_split", "layout_map", "layout_3d", "timeline", "help", "warning", "launch", "exit",
+    "disconnect", "layout_map", "layout_3d", "timeline", "help", "warning", "launch", "exit",
     "screenshot",
 )
 
