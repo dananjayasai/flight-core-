@@ -67,14 +67,14 @@ One access line per platform attachment (an owner that is a marker, not the SUT)
 
 `message[key]` as a finite float. A bool, a string, a missing key, NaN or infinity raises `EditRejected("<key> is not a number: …")`. A very large Python integer (hundreds of digits) raises `OverflowError` from `math.isfinite` or `float()` instead, which `EditRejected` does not cover (see section 3).
 
-### 2.12 `validate_edit(message, markers_by_id)` (line 216)
+### 2.12 `validate_edit(message, markers_by_id)` (line 429)
 
 Returns `(marker id, fields)`. In order:
 1. `id` must be a string of digits; else `EditRejected("bad object id …")`. A non-ASCII digit such as `"²"` passes `isdigit` and then fails `int()` with `ValueError` (see section 3).
 2. The id must name a known marker (`no object N`).
 3. The marker's kind must be editable (`<name> can't be moved or turned in 3D`). The SUT (not digits) and aircraft are refused here.
 4. If `facing_deg` is in the message, the result is `{"facing_deg": value % 360.0}`.
-5. Otherwise, if `lat` or `lon` is present, both must be finite numbers on the Earth (latitude -90..90, longitude -180..180) and the result is `{"lat", "lon"}`.
+5. Otherwise, if `lat` or `lon` is present, both must be finite numbers on the Earth (latitude -90..90, longitude -180..180) and the result is `{"lat", "lon"}`, each rounded to 6 decimals (about 0.1 m; line 450), the precision the Properties form's spin boxes keep. Bug-hunt fix (2026-12-22): before, the viewer's full-precision position was stored, so a later Apply of only the name wrote the form's rounded value back, moved the object a few centimetres and dropped its horizon mask; `tests/check_view3d_bugfixes.py` check 4.
 6. Otherwise `EditRejected("the edit changes nothing")`.
 
 ### 2.13 `scene_text(scene)` (line 239)
@@ -120,6 +120,7 @@ The strengths of this design, and its costs and limits as the code stands at mas
 - `scene_feed.py` holds no state and imports no Qt, so `build_scene`, `build_state` and `validate_edit` are checked without a window or a database.
 - `build_state` filters each pose, beam and access entry on its own through `_valid_pose`, `_valid_beam` and `_valid_access`, so one bad aircraft (a NaN altitude, latitude 95) does not stop the frame; the result passes `json.dumps(..., allow_nan=False)`.
 - `validate_edit` trusts nothing from the viewer: it checks the id is digits and a known marker, the kind is facility, marine or ship, and the numbers are finite and on the Earth, and it refuses an edit that changes nothing; nine refusal cases are tested.
+- `validate_edit` rounds a dragged position to the Properties form's 6 decimals, so the stored position and the form agree and a later Apply of another field changes nothing else; `build_terrain_ui` keeps the message under a 50,000-point budget, so a big brush edit still reaches the viewer.
 - `scene_text` is compact JSON with sorted keys, so equal scenes give equal text and the controller can skip an unchanged resend cheaply.
 - The `_finite_numbers` fast path (a value whose class is exactly `float` needs only `math.isfinite`) keeps the check, which runs about 450 times per tick, inside the 2 ms budget; 64 rotating radars with 128 beams and 64 access entries took a minimum of 1.20 ms.
 - The timing check uses the fastest of 5 batches of 200 ticks, which made it stable on a busy PC after one 2.626 ms outlier made it flaky.

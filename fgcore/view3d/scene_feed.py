@@ -445,7 +445,9 @@ def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[i
         lat, lon = _number(message, "lat"), _number(message, "lon")
         if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
             raise EditRejected(f"position {lat}, {lon} is off the Earth")
-        return marker.id, {"lat": lat, "lon": lon}
+        # Rounded to the 6 decimals (about 0.1 m) the Properties form keeps, so a later Apply of any other
+        # field writes back the same position instead of moving the object and dropping its horizon mask.
+        return marker.id, {"lat": round(lat, 6), "lon": round(lon, 6)}
     raise EditRejected("the edit changes nothing")
 
 

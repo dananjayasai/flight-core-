@@ -222,7 +222,7 @@ The strengths of this design, and its costs and limits as the code stands at mas
 **Cons and limits**
 
 - Esc after F11 from the docked view leaves full screen but the view stays popped out until Dock is pressed (documented in HOW_TO_USE).
-- `EmitterForm.set_position` suppresses the form's change signal, so the Position page's ground and antenna height labels stay stale until the next edit; a 3D edit's position is also rounded to 6 decimals (about 0.1 m) on the next Apply.
+- `EmitterForm.set_position` suppresses the form's change signal, so the Position page's ground and antenna height labels stay stale until the next edit; a 3D edit's position is rounded to 6 decimals (about 0.1 m) by `validate_edit` when it is stored, the precision the form keeps, so a later Apply of another field does not move the object again.
 - The settings cache is dropped only by four signals and by View > 3D View, so a change to FG_ROOT, the aircraft or the emitter model by any other route is seen only after the next View > 3D View; Platform Profile model paths are not cached.
 - A start-up message that raised in `_on_ready` is only logged: the scene, masks and terrain_ui are resent by the scene timer, but the terrain waits for the next terrain change and the saved camera is not retried.
 - The scene and state builders run on the Qt main thread, so a slow refresh cannot be measured separately from the 2D map's.
