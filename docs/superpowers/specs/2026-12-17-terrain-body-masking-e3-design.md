@@ -125,7 +125,7 @@ The stale 50 km cap, `MAX_MASK_RANGE_KM`, and its "Delhi patch" comment are remo
 
 ### 3.6 Background builder: `fgcore/los/mask_builder.py`
 
-- **Worker:** `MaskBuilder` is a single worker thread (a `concurrent.futures` executor with one worker) owned by MainWindow.
+- **Worker:** `MaskBuilder` runs two worker threads (a `concurrent.futures` executor with two workers) and is owned by MainWindow. It started as a single worker; E2 raised it to two so that rebuilding all 64 tables after a terrain edit meets the E2 spec section 10 target of 6 s (one worker measured 5.7 s, two 4.0 s; see the session 120 E2 entry in progress/PROGRESS_LOG.md). The cache's load and store share one lock because of this.
 - **When a build is requested:** a ground emitter (facility, marine, ship) is placed, moved, has its mast height edited, or DTED is imported. The request is `request(marker_id, lat, lon, height_m)`.
 - **What the build does:**
   - it checks the cache first;

@@ -109,14 +109,15 @@ class MaskBuilder(QObject):
         library safely afterwards: a build still running would re-open the files. Terrain reload is
         rare, so the short wait is acceptable. With wait=False (an edit changed the
         terrain, nothing is closed) it returns at once; a running build's result is still dropped,
-        because its marker is no longer wanted."""
+        because its marker is no longer wanted. The builds still running are kept in _futures either way, so a
+        later forget_all(wait=True) (before the library is closed) waits for them too."""
         for marker_id in list(self._wanted):
             self.forget(marker_id)
         for f in self._futures:
             f.cancel()
         if wait:
             wait_for_futures(self._futures)
-        self._futures = []
+        self._futures = [f for f in self._futures if not f.done()]
 
     def shutdown(self) -> None:
         """Stops accepting work and cancels queued builds; a running build finishes in the

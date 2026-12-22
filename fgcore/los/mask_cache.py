@@ -76,9 +76,11 @@ def terrain_fingerprint(terrain) -> str:
 
 
 class MaskCache:
-    """The folder of cached tables (created on first store). store() holds a lock while it writes and trims,
-    because MaskBuilder runs more than one worker thread: two stores at once could otherwise write the same
-    temporary file (two emitters on one spot share a key) or trim the folder under each other."""
+    """The folder of cached tables (created on first store). store() and load() share one lock, because
+    MaskBuilder runs more than one worker thread: two stores at once could otherwise write the same temporary
+    file (two emitters on one spot share a key) or trim the folder under each other, and on Windows a load
+    reading a file while a store os.replace()s onto it makes the replace fail (PermissionError) and the
+    mask show "failed"."""
 
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -95,23 +97,25 @@ class MaskCache:
 
     def load(self, key: str) -> HorizonTable | None:
         """The cached table, or None on a miss. A file that fails to read is logged and deleted. A hit
-        has its mtime touched, so the cap keeps recently used tables."""
+        has its mtime touched, so the cap keeps recently used tables. Holds the store lock (see the class
+        docstring), so it never reads a file a store is replacing; a read takes a few milliseconds."""
         path = self.path(key)
-        if not path.is_file():
-            return None
-        try:
-            table = read_fcmask(path)
-        except (OSError, ValueError) as exc:
-            logger.warning("Mask cache: dropping unreadable %s (%s)", path.name, exc)
+        with self._store_lock:
+            if not path.is_file():
+                return None
             try:
-                path.unlink()
+                table = read_fcmask(path)
+            except (OSError, ValueError) as exc:
+                logger.warning("Mask cache: dropping unreadable %s (%s)", path.name, exc)
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                return None
+            try:
+                os.utime(path, None)
             except OSError:
                 pass
-            return None
-        try:
-            os.utime(path, None)
-        except OSError:
-            pass
         return table
 
     def store(self, key: str, table: HorizonTable, in_use=()) -> Path:

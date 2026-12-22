@@ -155,6 +155,16 @@ def main():
         app.processEvents()
         assert not got and builder.status(22) == "", got
 
+        # E2 final fix (M2): forget_all(wait=False) keeps the builds still running, so a later
+        # forget_all(wait=True) (before the library is closed) still waits for them.
+        Slow.done = False
+        builder.request(23, 12.0, 77.0, 43.0, Slow())
+        time.sleep(0.1)  # let the worker start
+        builder.forget_all(wait=False)
+        assert not Slow.done
+        builder.forget_all()
+        assert Slow.done, "forget_all(wait=True) did not wait for a build forget_all(wait=False) left running"
+
         # The terrain fingerprint (a stat() of every file) is taken once per TerrainLibrary, so a
         # failed marker asked again every tick costs no disk access. The file is deleted after the
         # first call: a second stat() would give -1 for it.

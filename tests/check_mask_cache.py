@@ -71,6 +71,40 @@ def main():
         assert len(files) == mc.MAX_CACHE_FILES, len(files)
         assert not cache.path(f"{0:040x}").exists()  # the oldest went first
 
+        # E2 final fix: load takes the store lock, so it never reads a file a store is os.replace()ing onto
+        # (on Windows the replace then fails with PermissionError). Deterministic: while the lock is held, a
+        # load on another thread must not finish; once released it returns the table.
+        import threading
+        cache.store(k1, table)
+        result = []
+        with cache._store_lock:  # noqa: SLF001 - stands in for a store in progress
+            reader = threading.Thread(target=lambda: result.append(cache.load(k1)))
+            reader.start()
+            reader.join(0.3)
+            assert reader.is_alive() and not result, "load read the file while a store held the lock"
+        reader.join(5)
+        assert result and result[0] is not None and np.array_equal(result[0].angles_deg, table.angles_deg)
+        # And the real race: two threads, one storing over the key, one loading it, never fail.
+        errors, stop = [], threading.Event()
+
+        def hammer_store():
+            try:
+                while not stop.is_set():
+                    cache.store(k1, table)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        writer = threading.Thread(target=hammer_store)
+        writer.start()
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end:
+            if cache.load(k1) is None:
+                errors.append("a load missed a stored table")
+                break
+        stop.set()
+        writer.join(5)
+        assert not errors, errors[:3]
+
     write_fixture()
     print("MASK_CACHE_OK")
 
