@@ -17,6 +17,7 @@
 
 #include <cpl_vsi_virtual.h>
 #include <gdal.h>
+#include <gdal_frmts.h>
 #include <ogr_spatialref.h>
 
 #include "terrain_job.h"
@@ -123,12 +124,13 @@ bool touched(const std::vector<std::string>& seen, const std::string& name) {
     return false;
 }
 
-// True when a file name has an overview, mask or .aux part anywhere after its first character (x.tif.ovr.ovr,
+// True when a file name has an overview, mask, .aux or .rrd part anywhere after its first character (x.tif.ovr.ovr,
 // x.msk.ovr, x.ovr.aux ...).
 bool isSidecarName(const std::string& path) {
     std::string n = fs::path(path).filename().string();
     std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    return n.find(".ovr") != std::string::npos || n.find(".msk") != std::string::npos || n.find(".aux") != std::string::npos;
+    return n.find(".ovr") != std::string::npos || n.find(".msk") != std::string::npos || n.find(".aux") != std::string::npos ||
+           n.find(".rrd") != std::string::npos;
 }
 
 // VRT and MRF text whose only data source is a file on a UNC share; GDAL opening either would reach \\nohost.
@@ -137,6 +139,48 @@ const char* kUncVrt = "<VRTDataset rasterXSize=\"50\" rasterYSize=\"40\"><VRTRas
                       "<SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>";
 const char* kUncMrf = "<MRF_META><Raster><Size x=\"50\" y=\"40\" c=\"1\"/><PageSize x=\"50\" y=\"40\" c=\"1\"/></Raster>"
                       "<CachedSource><Source>\\\\nohost\\share\\y.tif</Source></CachedSource></MRF_META>";
+
+// A GDAL file-system handler for the fake UNC host \\nohost that records every path GDAL tries there and answers
+// "does not exist" WITHOUT forwarding anything, so a test can let GDAL try to follow a planted UNC source and see
+// the attempt with no network lookup at all. Installed by trapUnc for both "\\nohost" and "//nohost".
+struct UncTrap : VSIFilesystemHandler {
+    std::vector<std::string> seen;
+    VSIVirtualHandleUniquePtr Open(const char* f, const char*, bool, CSLConstList) override { seen.push_back(f); return nullptr; }
+    int Stat(const char* f, VSIStatBufL*, int) override { seen.push_back(f); return -1; }
+    char** ReadDirEx(const char* d, int) override { seen.push_back(d); return nullptr; }
+    char** SiblingFiles(const char* f) override { seen.push_back(f); return nullptr; }
+};
+
+// Installs an UncTrap for \\nohost and //nohost while it lives. The constructor REQUIREs that GDAL now routes
+// the planted source path to the trap (a pure lookup, no I/O), so a test can never reach the real network by
+// accident: if the trap were not in front of the path, the test stops before GDAL opens anything.
+struct TrapUnc {
+    std::shared_ptr<UncTrap> trap = std::make_shared<UncTrap>();
+    TrapUnc() {
+        VSIFileManager::InstallHandler("\\\\nohost", trap);
+        VSIFileManager::InstallHandler("//nohost", trap);
+        REQUIRE(VSIFileManager::GetHandler("\\\\nohost\\share\\y.tif") == trap.get());
+        REQUIRE(VSIFileManager::GetHandler("//nohost/share/y.tif") == trap.get());
+    }
+    ~TrapUnc() {
+        VSIFileManager::RemoveHandler("\\\\nohost");
+        VSIFileManager::RemoveHandler("//nohost");
+    }
+};
+
+// The drivers the converter keeps registered (terrain_job.cpp kAllowedDrivers plus MEM).
+const std::vector<std::string> kKeptDrivers = {"GTiff", "SRTMHGT", "AAIGrid", "GRASSASCIIGrid", "HFA", "EHdr", "ENVI",
+                                               "DTED", "USGSDEM", "XYZ", "BT", "GSAG", "GSBG", "GS7BG", "MEM"};
+
+// Plants overview, mask, .aux and .rrd sidecars, plain and nested, for the file `name` (stem = name without its
+// extension) in dir; each holds VRT or MRF text whose only source is \\nohost\share\y.tif.
+void plantUncSidecars(const fs::path& dir, const std::string& name) {
+    std::string stem = fs::path(name).stem().string();
+    int k = 0;
+    for (const std::string& base : {name, stem})
+        for (const char* ext : {".ovr", ".msk", ".aux", ".rrd", ".ovr.ovr", ".ovr.msk", ".msk.ovr", ".ovr.aux"})
+            std::ofstream(dir / (base + ext)) << (k++ % 2 ? kUncMrf : kUncVrt);
+}
 
 }  // namespace
 
@@ -528,4 +572,111 @@ TEST_CASE("a relative path is made absolute before GDAL sees it") {
         INFO(p);
         CHECK(fs::path(p).is_absolute());
     }
+}
+
+TEST_CASE("round 5: the converter registers only plain raster drivers, none that follows a path in a file") {
+    // Something else in the process (the viewer's code, another test) registers every driver again; a converter
+    // entry point must take them away before it opens anything.
+    GDALAllRegister();
+    REQUIRE(GDALGetDriverByName("VRT") != nullptr);
+    nlohmann::json out;
+    CHECK_FALSE(fc3d::inspectFile((tmpDir("lock") / "missing.tif").string(), 10, out));
+    std::vector<std::string> names;
+    for (int i = 0; i < GDALGetDriverCount(); ++i) names.push_back(GDALGetDriverShortName(GDALGetDriver(i)));
+    for (const auto& n : names) {
+        INFO("registered driver " << n);
+        CHECK(std::find(kKeptDrivers.begin(), kKeptDrivers.end(), n) != kKeptDrivers.end());
+    }
+    CHECK(names.size() == kKeptDrivers.size());
+    for (const char* bad : {"VRT", "MRF", "GTI", "GDALG", "DERIVED", "NITF", "RPFTOC", "ECRGTOC", "SAFE", "SENTINEL2",
+                            "DIMAP", "TIL", "KMLSUPEROVERLAY", "MBTiles", "PDF", "OGR_VRT", "WMS", "WCS", "WFS",
+                            "PostGISRaster", "GPSBabel", "ESRI Shapefile"}) {
+        INFO(bad);
+        CHECK(GDALGetDriverByName(bad) == nullptr);
+    }
+}
+
+TEST_CASE("round 5: UNC sidecars planted beside each translate format and ENVI are never followed") {
+    fs::path dir = tmpDir("perdrv");
+    std::string error;
+    // One 1201 x 1201 geographic source (the grid SRTMHGT needs), converted to EHdr, then translated into each format.
+    double g2[6] = {77.0, 1.0 / 1200, 0, 14.0, 0, -1.0 / 1200};
+    writeTif(dir / "h.tif", 1201, 1201, 1, g2, 4326, [](int, int c, int) { return float(100 + c % 50); });
+    REQUIRE(fc3d::convertFile((dir / "h.tif").string(), (dir / "h.flt").string(), 1.0, 0.0, "", error));
+    for (auto fmt : {std::make_pair("GTiff", "x.tif"), std::make_pair("HFA", "x.img"), std::make_pair("AAIGrid", "x.asc"),
+                     std::make_pair("SRTMHGT", "N13E077.hgt"), std::make_pair("EHdr", "x.flt"), std::make_pair("ENVI", "x.dat")}) {
+        INFO("driver " << fmt.first);
+        fs::path sub = dir / fmt.first;
+        fs::create_directories(sub);
+        fs::path j = dir / (std::string(fmt.first) + ".json"), r = dir / (std::string(fmt.first) + "_r.json");
+        std::ofstream(j) << nlohmann::json{{"action", "translate"}, {"src", (dir / "h.flt").string()},
+                                           {"dst", (sub / fmt.second).string()}, {"format", fmt.first}, {"result", r.string()}}.dump();
+        REQUIRE(fc3d::runTerrainJob(j.string()) == 0);
+        REQUIRE(nlohmann::json::parse(std::ifstream(r))["ok"] == true);
+        plantUncSidecars(sub, fmt.second);
+
+        TrapUnc unc;
+        nlohmann::json out;
+        bool inspected = false, converted = false;
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::string> seen = recordAccess(sub, [&] {
+            inspected = fc3d::inspectFile((sub / fmt.second).string(), 100, out);
+            converted = fc3d::convertFile((sub / fmt.second).string(), (dir / (std::string(fmt.first) + "_out.flt")).string(),
+                                          1.0, 0.0, "", error);
+        });
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+        CHECK(inspected);
+        CHECK(converted);
+        CHECK(out["format"] == fmt.first);
+        CHECK(out["max"].get<double>() > 100.0);
+        CHECK(out["max"].get<double>() <= 149.5);
+        CHECK(touched(seen, fmt.second));  // the recorder did watch GDAL read the file itself
+        // Evidence for the report (shown with -s): which sidecar names this driver's open looked at on disk.
+        std::string probed;
+        for (const auto& p : seen)
+            if (isSidecarName(p)) probed += fs::path(p).filename().string() + " ";
+        INFO("sidecar names GDAL looked at: [" << probed << "]");
+        // Whatever it looked at, nothing was followed to \\nohost.
+        CHECK(unc.trap->seen.empty());
+        // The open GDAL's overview search makes on a sidecar it finds (all registered drivers): none reads it.
+        CPLPushErrorHandler(CPLQuietErrorHandler);
+        GDALDatasetH h = GDALOpenEx((sub / (std::string(fmt.second) + ".ovr")).string().c_str(), GDAL_OF_RASTER, nullptr, nullptr, nullptr);
+        CPLPopErrorHandler();
+        CHECK(h == nullptr);
+        if (h) GDALClose(h);
+        CHECK(unc.trap->seen.empty());
+    }
+}
+
+TEST_CASE("round 5 control: the UNC trap sees a registered VRT driver follow a planted sidecar; the converter does not") {
+    // Puts the converter's lockdown back when the case ends, even after a failed REQUIRE.
+    struct Relock { ~Relock() { fc3d::configureJobGdal(); } } relock;
+    fs::path dir = tmpDir("ctl5");
+    copyAs(makeUtm(dir, "src.tif"), "EHdr", dir / "x.flt");
+    plantUncSidecars(dir, "x.flt");  // x.flt.ovr holds the VRT text
+    TrapUnc unc;
+    GDALRegister_VRT();  // what the converter process does not have
+    REQUIRE(GDALGetDriverByName("VRT") != nullptr);
+    // A direct open and read of the planted VRT overview reaches the trap, so an empty trap elsewhere means
+    // "never followed", not "the trap cannot see it".
+    CPLPushErrorHandler(CPLQuietErrorHandler);
+    GDALDatasetH h = GDALOpenEx((dir / "x.flt.ovr").string().c_str(), GDAL_OF_RASTER, nullptr, nullptr, nullptr);
+    float v = 0;
+    // The read fails (the trap says the source does not exist), but only after GDAL asked for it.
+    if (h) CHECK(GDALRasterIO(GDALGetRasterBand(h, 1), GF_Read, 0, 0, 1, 1, &v, 1, 1, GDT_Float32, 0, 0) != CE_None);
+    CPLPopErrorHandler();
+    REQUIRE(h != nullptr);
+    GDALClose(h);
+    REQUIRE_FALSE(unc.trap->seen.empty());
+    CHECK(unc.trap->seen.back().find("nohost") != std::string::npos);
+    size_t before = unc.trap->seen.size();
+    // With VRT still registered, the converter's own inspect and convert of x.flt (EHdr probes x.flt.ovr, .msk and
+    // their nested names on disk) remove VRT first, so nothing reaches \\nohost.
+    REQUIRE(GDALGetDriverByName("VRT") != nullptr);
+    nlohmann::json out;
+    std::string error;
+    CHECK(fc3d::inspectFile((dir / "x.flt").string(), 100, out));
+    CHECK(fc3d::convertFile((dir / "x.flt").string(), (tmpDir("ctl5_out") / "o.flt").string(), 1.0, 0.0, "", error));
+    CHECK(GDALGetDriverByName("VRT") == nullptr);
+    CHECK(unc.trap->seen.size() == before);
 }

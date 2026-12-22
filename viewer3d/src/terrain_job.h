@@ -16,12 +16,15 @@ namespace fc3d {
 // EHdr needs to find its .hdr). Shared by App::configureOffline and runTerrainJob.
 void configureGdalPaths();
 
-// Converter-process-only GDAL lockdown, called before any file is opened: skips every network-only raster driver
-// (GDAL_SKIP), restricts /vsicurl/ to an unmatchable extension, turns off .aux.xml sidecars and registers the
-// drivers. inspectFile/convertFile also make every path absolute, refuse UNC, /vsi* and URL paths, open only a
-// fixed allow-list of plain raster drivers and hand GDAL an explicit sibling list, so overview/mask/.aux
-// sidecars (at any depth) are never discovered or opened. The viewer's own
-// GDAL setup is untouched (it needs VRT for its DTED mosaic).
+// Converter-process-only GDAL lockdown, called before any file is opened: deregisters every driver except the
+// 14 plain raster formats user files may be opened with and MEM, which leaves no driver that follows a path or
+// URL stored in a file (VRT, MRF, GTI ...) or talks to a server; restricts /vsicurl/ to an unmatchable extension
+// and turns off .aux.xml sidecars. Safe to call again: inspectFile, convertFile and gridPoints call it on entry,
+// so drivers re-registered by anything else in the process are removed before a file is opened.
+// inspectFile/convertFile also make every path absolute, refuse UNC, /vsi* and URL paths, open only that
+// allow-list and hand GDAL an explicit sibling list (GTiff and AAIGrid then look for no overview/mask/.aux
+// sidecar; HFA, SRTMHGT, EHdr and ENVI still do), and any sidecar a driver finds can only be read as a plain
+// raster. The viewer's own GDAL setup is untouched (it needs VRT for its DTED mosaic).
 void configureJobGdal();
 
 // Runs the job file at jobPath. Returns the exit code: 0 finished (the result says ok or not),

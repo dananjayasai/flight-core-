@@ -103,11 +103,13 @@ const char* const kCompanionExts[] = {".hdr", ".prj", ".tfw", ".tifw", ".tiffw",
 
 // The sibling-file list handed to GDALOpenEx for a user file (an absolute path): the file's own name plus every
 // existing <stem><ext> and <name><ext> for ext in kCompanionExts (ENVI accepts both x.hdr and x.bsq.hdr).
-// Why: with a sibling list GDAL never probes the disk for sidecars; its overview, mask and .aux lookups
-// (GDALDefaultOverviews, via CPLCheckForFile and CSLFindString) only find names in this list, and the list is
-// passed on to anything they open. So a planted x.tif.ovr, x.tif.msk, x.aux or a nested x.tif.ovr.ovr, which could
-// be VRT/MRF text naming a \\host\share source and leak the user's NTLM credentials, is never discovered at any
-// depth. The fc3d_tests case "nested sidecars are never touched" records GDAL's file access to prove it.
+// Why: for a driver that hands the list on to GDAL's overview, mask and .aux lookups (GDALDefaultOverviews, via
+// CPLCheckForFile and CSLFindString), those lookups only find names in this list and never probe the disk, so a
+// planted x.tif.ovr, x.tif.msk, x.aux or a nested x.tif.ovr.ovr, which could be VRT/MRF text naming a
+// \\host\share source and leak the user's NTLM credentials, is never discovered at any depth. The fc3d_tests case "nested sidecars are never touched" records GDAL's file access to prove it for GTiff
+// (AAIGrid behaves the same). HFA, SRTMHGT, EHdr and ENVI ignore the list for their overview/mask/.aux search and
+// probe the disk anyway; that is made harmless by configureJobGdal, which leaves no driver registered that could
+// follow a path stored in whatever sidecar they find.
 char** siblingList(const fs::path& file) {
     char** list = CSLAddString(nullptr, file.filename().u8string().c_str());
     fs::path stem = file;
@@ -134,6 +136,8 @@ char** siblingList(const fs::path& file) {
 //   HFA                                   Erdas .img (what the test-only translate writes); it joins stored .ige/.rrd
 //                                         names onto the .img's own folder, which absoluteLocalPath makes a local one
 // MRF, GTI, VRT, netCDF, Zarr, MBTiles, NITF and the like are left out because they can name other files.
+// configureJobGdal also deregisters every driver not on this list (MEM aside), so the same set is all GDAL has
+// for any file it opens on its own, such as an overview sidecar.
 const char* const kAllowedDrivers[] = {"GTiff", "SRTMHGT", "AAIGrid", "GRASSASCIIGrid", "HFA", "EHdr", "ENVI", "DTED",
                                        "USGSDEM", "XYZ", "BT", "GSAG", "GSBG", "GS7BG"};
 
@@ -546,29 +550,46 @@ void configureGdalPaths() {
 }
 
 void configureJobGdal() {
-    // Drivers that fetch remote data: never registered in the converter (GDAL_SKIP is read by GDALAllRegister).
-    const char* kNetwork[] = {"WMS", "WMTS", "WCS", "HTTP", "EEDA", "EEDAI", "OGCAPI", "DAAS", "PLMOSAIC", "STACIT", "STACTA", "NGW"};
-    std::string skip;
-    for (const char* d : kNetwork) skip += std::string(skip.empty() ? "" : " ") + d;
-    CPLSetConfigOption("GDAL_SKIP", skip.c_str());
+    // Driver registry allow-list: only the kAllowedDrivers formats and MEM stay registered in the converter.
+    // Why: GDAL opens overview/mask/.aux sidecars (and the sidecars of those) with EVERY registered driver, and
+    // the sibling list openRaster hands GDALOpenEx does not stop every driver from looking: measured in fix round 5,
+    // HFA, SRTMHGT, EHdr and ENVI still stat and open <file>.ovr, <file>.msk, <file>.aux and <stem>.aux on disk
+    // (GTiff and AAIGrid do not), and with VRT registered a planted x.flt.ovr VRT sent GDAL to its \\host source.
+    // The bundled GDAL 3.13.3 registers 213 drivers, and many follow a path or URL written inside a file (VRT,
+    // MRF, GTI, GDALG, DERIVED, NITF/RPFTOC/ECRGTOC, SAFE, SENTINEL2, DIMAP, TIL, KMLSUPEROVERLAY, MBTiles, PDF,
+    // OGR_VRT ...) or talk to a server (WMS, WCS, WFS, OAPIF, PostGISRaster, ODBC, Elasticsearch, GPSBabel ...).
+    // With none of them registered, a planted sidecar can only ever be read as a plain raster by a driver that
+    // never follows a stored path, so no file can make the converter reach a UNC share (NTLM leak) or the network,
+    // whatever sidecar search the opening driver does. MEM is kept because GDAL builds in-memory rasters with it
+    // (it never opens a file by name: MEM::: open strings are off by default since GDAL 3.10).
+    // How: register the drivers if nobody has yet, then deregister and destroy every other driver by hand
+    // (walking the list from the end so indexes stay valid). GDAL_SKIP cannot do this: GDAL reads it only at the
+    // process's first registration, and any later GDALAllRegister() re-registers every driver that is missing.
+    // That is why inspectFile, convertFile and gridPoints call this function (not GDALAllRegister) on entry: if
+    // anything re-registered drivers in between, they are removed again before the converter opens a file. Cheap
+    // when already locked: GTiff is registered, so it only walks the 15 kept drivers.
+    // GDALWarp and GDALTranslate need no VRT driver (they build their internal VRTs as objects): the E2 task 5
+    // fix round 5 report shows byte-identical warp output with and without it.
+    if (!GDALGetDriverByName("GTiff")) GDALAllRegister();
+    for (int i = GDALGetDriverCount() - 1; i >= 0; --i) {
+        GDALDriverH driver = GDALGetDriver(i);
+        const char* name = GDALGetDriverShortName(driver);
+        bool keep = EQUAL(name, "MEM");
+        for (const char* allowed : kAllowedDrivers) keep = keep || EQUAL(name, allowed);
+        if (keep) continue;
+        GDALDeregisterDriver(driver);
+        GDALDestroyDriver(driver);
+    }
     // /vsicurl/ may only read files with an extension no real file has, so even a path that slipped through
     // cannot be fetched; the 1 s HTTP timeout (configureGdalPaths) bounds any attempt anyway.
     CPLSetConfigOption("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".fc3d-never-matches");
     // No .aux.xml sidecars: they can name other files and the converter never needs to write one.
     CPLSetConfigOption("GDAL_PAM_ENABLED", "NO");
     CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
-    GDALAllRegister();
-    // GDAL_SKIP only works before the first registration; if something registered earlier, remove them now.
-    for (const char* d : kNetwork) {
-        if (GDALDriverH h = GDALGetDriverByName(d)) {
-            GDALDeregisterDriver(h);
-            GDALDestroyDriver(h);
-        }
-    }
 }
 
 bool inspectFile(const std::string& path, int samples, nlohmann::json& out) {
-    GDALAllRegister();
+    configureJobGdal();  // re-asserts the driver lockdown before any file is opened
     out = nlohmann::json::object();
     out["file"] = path;
     out["refused"] = nullptr;
@@ -637,7 +658,7 @@ bool inspectFile(const std::string& path, int samples, nlohmann::json& out) {
 
 bool convertFile(const std::string& src, const std::string& dst, double scale, double offset,
                  const std::string& srs, std::string& error) {
-    GDALAllRegister();
+    configureJobGdal();  // re-asserts the driver lockdown before any file is opened
     // The coordinate system text goes to GDAL's SetFromUserInput and -s_srs, which fetch http(s):// definitions
     // and open file paths; refuse anything remote-looking so a job can never trigger a network or UNC access.
     if (!srs.empty() && isRemotePath(srs)) {
@@ -709,7 +730,7 @@ bool convertFile(const std::string& src, const std::string& dst, double scale, d
 
 bool gridPoints(const std::vector<double>& lonLatH, double west, double north, double step, int cols, int rows,
                 const std::string& dst, std::string& error) {
-    GDALAllRegister();
+    configureJobGdal();  // re-asserts the driver lockdown before any file is opened
     if (cols < 1 || rows < 1 || step <= 0) {
         error = "empty grid";
         return false;
