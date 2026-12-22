@@ -20,6 +20,7 @@
 #include <osgEarth/TerrainEngineNode>
 
 #include "dted_index.h"
+#include "earth.h"
 
 namespace fs = std::filesystem;
 
@@ -189,9 +190,9 @@ std::optional<std::array<double, 4>> TerrainLayers::apply(const TerrainMsg& mess
                 spdlog::error("import '{}' skipped: {}", it->id, error);
                 continue;
             }
-            osg::ref_ptr<osgEarth::GDALElevationLayer> layer = new osgEarth::GDALElevationLayer();
-            layer->setName(std::string(kImportPrefix) + it->id);
-            layer->setURL(osgEarth::URI(vrt.string()));
+            // The same one-window tile read as the DTED layer (earth.h), so an edit on top of an import does not
+            // wait for osgEarth's per-post read of the import's tiles either.
+            osg::ref_ptr<MosaicElevationLayer> layer = new MosaicElevationLayer(std::string(kImportPrefix) + it->id, vrt.string());
             map->addLayer(layer.get());
             if (layer->getStatus().isError()) {
                 spdlog::error("import '{}' failed to open: {}", it->id, layer->getStatus().message());

@@ -36,9 +36,10 @@ LIBRARIES = ("PySide6", "numpy", "openpyxl", "cv2", "vlc")
 TILE_FOLDERS = ("tile_cache", "tile_cache_standard", "tile_cache_terrain")
 
 # How long the viewer's own self-test may take (it loads DTED, renders its
-# scenes and, since E2, the terrain-edit checks: about 280 s on this PC with
-# E2's checks, 91 s before them). Twice that, for a slower machine.
-VIEWER_SELFTEST_TIMEOUT_S = 600
+# scenes and, since E2, the terrain-edit checks: 162 s on this PC, 91 s before
+# E2). 1.5 times that, rounded up, so a slower machine still passes; 180 s
+# would leave only 11% headroom.
+VIEWER_SELFTEST_TIMEOUT_S = 250
 
 
 def check_imports(names) -> list:
