@@ -1253,6 +1253,170 @@ bool objectHeight(App& app, const std::string& id, double& out) {
     return true;
 }
 
+// Copies the fixture's edit tile into dir as a tile at (ti, tj) (header rewritten, as timeTerrainLayers does)
+// and returns the JSON tile entry for a terrain message; used for a tile far from the area being watched.
+nlohmann::json copyTileAt(const E2Fixture& f, const std::filesystem::path& dir, int ti, int tj) {
+    namespace fs = std::filesystem;
+    fs::create_directories(dir);
+    std::string hdrText;
+    {
+        std::ifstream in(fs::u8path(f.tileFile()).replace_extension(".hdr"));
+        hdrText.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    fs::path flt = dir / ("far_" + std::to_string(ti) + "_" + std::to_string(tj) + ".flt");
+    fs::copy_file(fs::u8path(f.tileFile()), flt, fs::copy_options::overwrite_existing);
+    std::ofstream hdr(flt.parent_path() / (flt.stem().string() + ".hdr"));
+    std::istringstream lines(hdrText);
+    std::string one;
+    while (std::getline(lines, one)) {
+        if (one.rfind("ULXMAP", 0) == 0) one = "ULXMAP " + std::to_string(tj * 540 / 10800.0);
+        if (one.rfind("ULYMAP", 0) == 0) one = "ULYMAP " + std::to_string((ti * 540 + 539) / 10800.0);
+        hdr << one << "\n";
+    }
+    return {{"file", flt.generic_u8string()}, {"ti", ti}, {"tj", tj}};
+}
+
+// Mean absolute RGB difference (0..255) between two same-size pictures.
+double pictureDiff(const osg::Image* a, const osg::Image* b) {
+    double sum = 0;
+    const long n = static_cast<long>(a->s()) * a->t();
+    for (long i = 0; i < n; ++i) {
+        const unsigned char* pa = a->data() + i * 4;
+        const unsigned char* pb = b->data() + i * 4;
+        sum += std::abs(pa[0] - pb[0]) + std::abs(pa[1] - pb[1]) + std::abs(pa[2] - pb[2]);
+    }
+    return sum / (3.0 * n);
+}
+
+// Draws until the top quarter of the picture has stopped changing: at least minSeconds, then until three
+// 1.5 s windows in a row are within 0.3% of the one before, at most maxSeconds. Late-arriving imagery and
+// finer terrain keep changing the far ground for a varying number of seconds (a 7% step was seen 12 s after
+// a layer was added), and the flash check must start from a picture that is no longer moving.
+void settlePicture(App& app, osg::Image* image, double minSeconds, double maxSeconds) {
+    const double start = nowSeconds();
+    double previous = -1;
+    int stable = 0;
+    while (nowSeconds() - start < maxSeconds) {
+        renderFor(app, 1.5);
+        double mean = 0;
+        for (int i = 0; i < 3; ++i) {
+            app.viewer().frame();
+            mean += topQuarterMean(image) / 3.0;
+        }
+        stable = (previous > 0 && std::fabs(mean - previous) / previous * 100.0 < 0.3) ? stable + 1 : 0;
+        previous = mean;
+        if (stable >= 3 && nowSeconds() - start >= minSeconds) return;
+    }
+}
+
+// Counts hairline cracks in a picture: pixels much darker than the mean of their four neighbours (the clear
+// colour showing through a gap between terrain tiles is about 31 against 100+ around it).
+int crackPixels(const osg::Image* image) {
+    const int cols = image->s(), rows = image->t();
+    auto lum = [&](int s, int t) {
+        const unsigned char* p = image->data(s, t);
+        return (p[0] + p[1] + p[2]) / 3.0;
+    };
+    int count = 0;
+    for (int t = 1; t < rows - 1; ++t)
+        for (int c = 1; c < cols - 1; ++c)
+            if ((lum(c - 1, t) + lum(c + 1, t) + lum(c, t - 1) + lum(c, t + 1)) / 4.0 - lum(c, t) > 40.0) ++count;
+    return count;
+}
+
+// Fix round 1 controls. (1) terrain_read_cost: how long the first and the repeated terrainHeight read take,
+// right after the layer list changes, with the edit layer absent, with it present holding only a far tile and
+// with it holding the hill's tile (INFO). (2) terrain_seam: the heights across the edit tile's west edge
+// (lon 77.60) with the tile and without it (west of the edge nothing may differ, and no step may differ by
+// more than 3 m), plus the same view pictured after the imagery settles without and with the tile.
+void checkSeamAndReads(App& app, Report& report, osg::Image* image, const E2Fixture& f) {
+    namespace fs = std::filesystem;
+    using nlohmann::json;
+    const json hill = f.json["pictures"]["hill"];
+    const std::string none = R"({"type":"terrain","imports":[],"tiles":[],"changed":null})";
+    fs::path dir = fs::temp_directory_path() / ("fc3d-e2-far-" + std::to_string(GetCurrentProcessId()));
+    json farMsg = {{"type", "terrain"}, {"imports", json::array()}, {"tiles", json::array({copyTileAt(f, dir, 290, 1552)})}, {"changed", nullptr}};
+    const std::string tileJson = e2TerrainJson(f, true, false, false);
+    double hillGround = 0;
+    terrainHeight(app.mapNode(), hill[0], hill[1], hillGround);  // DTED here: nothing is on the map yet
+    lookAt(app, hill[0], hill[1], 1500.0, -35.0, hillGround);
+
+    // (1) read cost after each change of the layer list (or of the layer's revision): the first read of the
+    // hill's point, the repeat, the same after 6 s, and the first read of a point not read before (a new
+    // point each time, 1.1 km further north).
+    std::string text;
+    int variant = 0;
+    for (const std::string& message : {none, farMsg.dump(), tileJson, none}) {
+        applyJson(app, message, report, "terrain_read_cost");
+        double h = 0;
+        double t0 = nowSeconds();
+        terrainHeight(app.mapNode(), hill[0], hill[1], h);
+        double first = (nowSeconds() - t0) * 1000.0;
+        t0 = nowSeconds();
+        terrainHeight(app.mapNode(), hill[0], hill[1], h);
+        double second = (nowSeconds() - t0) * 1000.0;
+        t0 = nowSeconds();
+        terrainHeight(app.mapNode(), hill[0].get<double>() + 0.01 * (variant + 1), hill[1].get<double>(), h);
+        double fresh = (nowSeconds() - t0) * 1000.0;
+        renderFor(app, 6.0);
+        t0 = nowSeconds();
+        terrainHeight(app.mapNode(), hill[0], hill[1], h);
+        double settled = (nowSeconds() - t0) * 1000.0;
+        char one[260];
+        std::snprintf(one, sizeof one, "%s: first read %.1f ms, repeat %.1f ms, a new point %.1f ms, after 6 s %.1f ms; ",
+                      variant == 0 ? "layer absent, no change" : variant == 1 ? "far tile, layer just added" : variant == 2 ? "hill tile, same layer" : "layer just removed",
+                      first, second, fresh, settled);
+        text += one;
+        ++variant;
+    }
+    report.info("terrain_read_cost", text);
+
+    // (2) heights across lon 77.60, without and with the tile.
+    applyJson(app, none, report, "terrain_seam");
+    renderFor(app, 4.0);
+    terrainHeight(app.mapNode(), hill[0], hill[1], hillGround);
+    lookAt(app, hill[0], hill[1], 1500.0, -35.0, hillGround);
+    std::vector<double> lats = {13.305, 13.32, 13.335, 13.345}, lons;
+    for (int i = 0; i <= 40; ++i) lons.push_back(77.598 + i * 0.0001);
+    std::vector<double> bare(lats.size() * lons.size(), 0.0), edited(bare.size(), 0.0);
+    int gaps = 0;
+    for (size_t a = 0; a < lats.size(); ++a)
+        for (size_t b = 0; b < lons.size(); ++b)
+            if (!terrainHeight(app.mapNode(), lats[a], lons[b], bare[a * lons.size() + b])) ++gaps;
+    std::string stem = app.options().selftestPng;
+    if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".png") == 0) stem.resize(stem.size() - 4);
+    renderFor(app, 8.0);
+    osg::ref_ptr<osg::Image> noneShot = new osg::Image(*image, osg::CopyOp::DEEP_COPY_ALL);
+    const int cracksNone = crackPixels(image);
+    osgDB::writeImageFile(*image, stem + "_e2_ctl_none.png");
+    applyJson(app, tileJson, report, "terrain_seam");
+    renderFor(app, 10.0);
+    for (size_t a = 0; a < lats.size(); ++a)
+        for (size_t b = 0; b < lons.size(); ++b)
+            if (!terrainHeight(app.mapNode(), lats[a], lons[b], edited[a * lons.size() + b])) ++gaps;
+    const int cracksTiles = crackPixels(image);
+    osgDB::writeImageFile(*image, stem + "_e2_ctl_tiles.png");
+    double westDiff = 0, stepDiff = 0, insideDiff = 0;
+    for (size_t a = 0; a < lats.size(); ++a) {
+        for (size_t b = 0; b < lons.size(); ++b) {
+            size_t k = a * lons.size() + b;
+            double d = std::fabs(edited[k] - bare[k]);
+            if (lons[b] < 77.5999) westDiff = std::max(westDiff, d); else insideDiff = std::max(insideDiff, d);
+            if (b > 0) stepDiff = std::max(stepDiff, std::fabs((edited[k] - edited[k - 1]) - (bare[k] - bare[k - 1])));
+        }
+    }
+    char detail[400];
+    std::snprintf(detail, sizeof detail,
+                  "%zu x %zu points across lon 77.60: west of the edge the tile changes nothing (largest %.3f m, limit 0.1), inside it changes at most %.1f m, "
+                  "largest step difference between neighbours %.2f m (limit 3), %d without data; pictures %s_e2_ctl_none.png and _tiles.png differ by %.2f of 255 on average; hairline cracks %d without the tile, %d with it (limit: no more than without + 1)",
+                  lats.size(), lons.size(), westDiff, insideDiff, stepDiff, gaps, stem.c_str(), pictureDiff(noneShot.get(), image), cracksNone, cracksTiles);
+    report.add(westDiff <= 0.1 && stepDiff <= 3.0 && gaps == 0 && cracksTiles <= cracksNone + 1, "terrain_seam", detail);
+    applyJson(app, none, report, "terrain_seam");
+    renderFor(app, 1.0);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // The edit layers on the globe, one named line per check (see the E2 plan, Task 4): terrain_apply (the tile
 // sent as a message shows in the elevation within 1 m; reports the pool's ms and the drawn mesh's ms),
 // terrain_heights (200 posts within 1 m of Python), terrain_no_flash (risk 13.1: ground far from the change
@@ -1302,8 +1466,13 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
     lookAt(app, 13.30, 77.62, 4000.0, -35.0, southH, 180.0);
     // The first terrain message adds the layers (a whole-globe rebuild); send it empty and let that settle, so
     // the timed apply below is the partial redraw (invalidateRegion) the user's edits will use.
-    applyJson(app, R"({"type":"terrain","imports":[],"tiles":[],"changed":null})", report, "terrain_apply");
-    renderFor(app, 8.0);
+    // The edit layer is on the map only while it has tiles, so the baseline holds one far from everything
+    // watched here (the layer's first appearance is a whole-globe redraw and not what is being timed).
+    const std::filesystem::path baseDir = std::filesystem::temp_directory_path() / ("fc3d-e2-first-" + std::to_string(GetCurrentProcessId()));
+    applyJson(app, nlohmann::json({{"type", "terrain"}, {"imports", json::array()},
+                                    {"tiles", json::array({copyTileAt(f, baseDir, 290, 1552)})}, {"changed", nullptr}}).dump(),
+              report, "terrain_apply");
+    settlePicture(app, image, 16.0, 45.0);
     const double flashLat = 13.29, flashLon = 77.59;  // 3 km outside the tile
     double flashBase = 0;
     bool haveFlash = terrainHeight(app.mapNode(), flashLat, flashLon, flashBase);
@@ -1408,7 +1577,7 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
     // terrain is only as fine as the camera range makes it, and an object sits on the drawn terrain, so
     // look at it from 150 m first.
     lookAt(app, hill[0], hill[1], 150.0, -35.0, hillBefore + 60.0);
-    renderFor(app, 4.0);
+    renderFor(app, 8.0);
     {
         double ground = 0, top = 0;
         bool haveG = terrainHeight(app.mapNode(), hill[0], hill[1], ground);
@@ -1424,7 +1593,7 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
         std::string text;
         for (double range : {500.0, 2000.0, 8000.0}) {
             lookAt(app, berm[0], berm[1], range, -35.0, bermBefore);
-            renderFor(app, 2.0);
+            renderFor(app, 4.0);
             double drawn = 0, pool = 0;
             bool got = drawnHeight(app, berm[0], berm[1], bermBefore + 8.0, drawn);
             terrainHeight(app.mapNode(), berm[0], berm[1], pool);
@@ -1447,7 +1616,8 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
             renderFor(app, 3.0);
             std::string path = stem + "_e2_" + it.key() + ".png";
             bool wrote = osgDB::writeImageFile(*image, path);
-            report.add(wrote, "terrain_picture_" + it.key(), path);
+            const int cracks = crackPixels(image);
+            report.add(wrote && cracks <= 2, "terrain_picture_" + it.key(), path + " (hairline cracks: " + std::to_string(cracks) + ", limit 2)");
         }
     }
 
@@ -1456,15 +1626,27 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
     // layer instead of calling invalidateRegion. Each starts from "no edit tiles" and ends back there.
     {
         const std::string none = R"({"type":"terrain","imports":[],"tiles":[],"changed":null})";
+        // The baseline keeps the edit layer on the map (a far tile) so the change under test is a tile edit,
+        // not the layer's first appearance; its directory is removed at the end of the block.
+        namespace fs = std::filesystem;
+        fs::path farDir = fs::temp_directory_path() / ("fc3d-e2-base-" + std::to_string(GetCurrentProcessId()));
+        const std::string baseline = nlohmann::json({{"type", "terrain"}, {"imports", nlohmann::json::array()},
+                                                      {"tiles", nlohmann::json::array({copyTileAt(f, farDir, 290, 1552)})},
+                                                      {"changed", nullptr}}).dump();
         const std::string tileJson = e2TerrainJson(f, true, false, true);
         nlohmann::json smallBox = nlohmann::json::parse(tileJson);
         smallBox["changed"] = {77.6075, 13.3325, 77.6125, 13.3375};
         lookAt(app, 13.30, 77.62, 4000.0, -35.0, southH, 180.0);
         std::string text;
         for (int variant = 0; variant < 3; ++variant) {
-            applyJson(app, none, report, "terrain_apply");
+            applyJson(app, baseline, report, "terrain_apply");
             renderFor(app, 6.0);
             app.terrain().setFallbackRedraw(variant == 2);
+            {  // warm the pool's read before timing, so the comparison is not mixed with cold-read noise
+                double warm = 0;
+                terrainHeight(app.mapNode(), bestLat, bestLon, warm);
+                terrainHeight(app.mapNode(), bestLat, bestLon, warm);
+            }
             haveFlash = terrainHeight(app.mapNode(), flashLat, flashLon, flashBase);
             topBase = 0;
             for (int i = 0; i < 5; ++i) {
@@ -1482,7 +1664,11 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
         report.info("terrain_redraw", text);
         applyJson(app, none, report, "terrain_apply");
         renderFor(app, 2.0);
+        std::error_code rmEc;
+        fs::remove_all(farDir, rmEc);
     }
+
+    checkSeamAndReads(app, report, image, f);
 
     // An import: shows at its posts, and the DTED comes through its void square. No edit tile this time.
     applyJson(app, e2TerrainJson(f, false, true, false), report, "terrain_import");
@@ -1506,6 +1692,8 @@ void checkTerrainEdits(App& app, Report& report, osg::Image* image) {
     // Clean up: no imports, no tiles.
     applyJson(app, R"({"type":"terrain","imports":[],"tiles":[],"changed":null})", report, "terrain_apply");
     renderFor(app, 1.0);
+    std::error_code firstEc;
+    std::filesystem::remove_all(baseDir, firstEc);
 }
 
 // The cost of the layers (target: +1 ms or less per frame): the median frame time of the performance scene

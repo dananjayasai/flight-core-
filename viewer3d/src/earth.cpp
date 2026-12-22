@@ -41,7 +41,12 @@ osg::ref_ptr<osgEarth::MapNode> buildEarth(const std::string& dtedDir, const std
             spdlog::error("DTED mosaic failed: {}", error);
         }
     }
-    return new osgEarth::MapNode(map.get());
+    // Skirts: each terrain tile hangs a short skirt (2% of its size) below its edge, so the hairline gaps
+    // that open between neighbouring tiles of different detail (seen along the edges of an edit tile, where
+    // the height changes sharply from one level of detail to the next) show terrain and not the sky behind.
+    osgEarth::MapNode::Options mapOptions;
+    mapOptions.terrain().mutable_value().heightFieldSkirtRatio() = 0.02f;
+    return new osgEarth::MapNode(map.get(), mapOptions);
 }
 
 // The layer named name, or nullptr.

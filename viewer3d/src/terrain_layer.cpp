@@ -199,13 +199,31 @@ std::optional<std::array<double, 4>> TerrainLayers::apply(const TerrainMsg& mess
         }
         imports_ = message.imports;
         edit_->setTiles(tiles);
-        map->addLayer(edit_.get());
+        // The edit layer is on the map only while there are tiles: a layer that spans the globe (its data
+        // extent) with nothing in it would still make the elevation pool sample every tile finely, and "no
+        // edit tiles" must mean the map is exactly what it was without the layer.
+        if (!tiles.empty()) map->addLayer(edit_.get());
         spdlog::info("terrain: {} imports, {} edit tiles", imports_.size(), tiles.size());
         edit_->dirty();
         return std::nullopt;
     }
 
+    // Last tile gone: take the layer off the map (this redraws the whole globe by itself). First tile
+    // arriving: put it on (the same whole redraw). Only with the layer staying on does the partial
+    // invalidateRegion below apply.
+    osgEarth::LayerVector present;
+    map->getLayers(present);
+    const bool onMap = std::find(present.begin(), present.end(), edit_) != present.end();
     edit_->setTiles(tiles);
+    if (tiles.empty()) {
+        if (onMap) map->removeLayer(edit_.get());
+        return std::nullopt;
+    }
+    if (!onMap) {
+        map->addLayer(edit_.get());
+        edit_->dirty();
+        return std::nullopt;
+    }
     // A new revision makes the elevation pool drop what it cached from this layer, so picks and placed
     // objects read the new ground.
     edit_->dirty();
