@@ -10,7 +10,8 @@ While a marker has no table, MainWindow uses the exact straight-line check for i
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as wait_for_futures
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -95,16 +96,20 @@ class MaskBuilder(QObject):
         self._status.pop(marker_id, None)
         self._files.pop(marker_id, None)
 
-    def forget_all(self) -> None:
+    def forget_all(self, wait: bool = True) -> None:
         """forget() for every marker (terrain changed, so every table is stale). Also cancels queued
-        builds and BLOCKS until a running build has finished (its result is dropped), so the caller
-        can close the terrain library safely afterwards: a build still running would re-open the
-        files. Terrain reload is rare, so the short wait is acceptable."""
+        builds. With wait (the default, used before the terrain library is closed) it
+        BLOCKS until a running build has finished (its result is dropped), so the caller can close the
+        library safely afterwards: a build still running would re-open the files. Terrain reload is
+        rare, so the short wait is acceptable. With wait=False (an edit changed the
+        terrain, nothing is closed) it returns at once; a running build's result is still dropped,
+        because its marker is no longer wanted."""
         for marker_id in list(self._wanted):
             self.forget(marker_id)
         for f in self._futures:
             f.cancel()
-        wait(self._futures)
+        if wait:
+            wait_for_futures(self._futures)
         self._futures = []
 
     def shutdown(self) -> None:

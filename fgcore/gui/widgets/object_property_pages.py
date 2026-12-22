@@ -100,6 +100,7 @@ class EmitterBinding(EditBinding):
         self._marker = marker
         self._on_apply = on_apply
         self._viewshed = viewshed
+        self._terrain_refreshers: list[Callable[[], None]] = []
         form.set_from_marker(marker)
         form.changed.connect(lambda: self.set_dirty(True))
         if viewshed is not None:
@@ -110,6 +111,16 @@ class EmitterBinding(EditBinding):
     def marker(self) -> MapMarker:
         """The marker as last applied (its name feeds the window title)."""
         return self._marker
+
+    def add_terrain_refresher(self, refresh: Callable[[], None]) -> None:
+        """Registers a page's redraw to run when the terrain changes (see refresh_terrain)."""
+        self._terrain_refreshers.append(refresh)
+
+    def refresh_terrain(self) -> None:
+        """The terrain changed (an import or an edit): runs every registered refresher so the ground
+        height lines and the AzElMask chart show the new ground. Touches no field and not the dirty flag."""
+        for refresh in self._terrain_refreshers:
+            refresh()
 
     def update_position(self, marker: MapMarker) -> None:
         """The marker was moved or turned elsewhere (the 3D View): shows its
@@ -183,6 +194,7 @@ def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWid
     form.changed.connect(update)
     update()
     body.ground_label = ground_label
+    body.refresh = update  # re-reads the terrain (EmitterBinding.refresh_terrain calls it)
     body.antenna_label = antenna_label
     return body
 
@@ -218,8 +230,11 @@ def build_emitter_properties_window(
         # the chart when the page is on screen. The page and binding both
         # belong to the window, so the connection cannot outlive the page.
         binding.changed.connect(lambda: mask_page.isVisible() and not binding.is_dirty() and mask_page.refresh())
+        position_body = _position_body(form, get_terrain)
+        binding.add_terrain_refresher(position_body.refresh)
+        binding.add_terrain_refresher(lambda: mask_page.isVisible() and mask_page.refresh())
         pages = [
-            PropertyPage(("Basic", "Position"), _position_body(form, get_terrain), binding),
+            PropertyPage(("Basic", "Position"), position_body, binding),
             PropertyPage(("Basic", "AzElMask"), mask_page),
         ]
     pages += [

@@ -149,6 +149,7 @@ from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
 from fgcore.los.elevation_grid import DEFAULT_ELEVATION_GRID_PATH, ElevationGrid
 from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_straight_line
+from fgcore.los.layered_terrain import LayeredTerrain
 from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
@@ -207,11 +208,12 @@ from fgcore.settings_store import (
     DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID, DEFAULT_SUT_RCS_PRESET_ID, AppSettingsStore,
 )
 from fgcore.los.body_mask import body_mask_to_dict
+from fgcore.gui.terrain_edit_controller import TerrainEditController
 from fgcore.view3d.beams import beam_shapes
 from fgcore.view3d.controller import View3DController
 from fgcore.view3d.models import resolve_model, sut_model
 from fgcore.view3d.scene_feed import (KIND_NAMES, SceneInputs, StateInputs, SutState, access_entries, build_masks,
-                                      build_scene, build_state, route_points, sut_route_alt_m, validate_edit)
+                                      build_scene, build_state, build_terrain, route_points, sut_route_alt_m, validate_edit)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -1212,6 +1214,16 @@ class MainWindow(QMainWindow):
         self._body_mask_bits_cache: dict[int, tuple] = {}  # id(BodyMask) -> (mask, encoded bits), see _body_mask_bits
         self._mask_builder = MaskBuilder(MaskCache(self._db_path.parent / "mask_cache"), parent=self)
         self._mask_builder.mask_ready.connect(self._on_mask_ready)
+        # Terrain imports and elevation edits (E2). _get_elevation_grid asks it to layer them over the
+        # DTED library; a change drops every mask and holds new mask requests for 1 s (_mask_hold_until)
+        # so a drag of several edits doesn't start a rebuild per step.
+        self._terrain = TerrainEditController(self._db_path.parent / "terrain_user", self)
+        self._mask_hold_until = 0.0
+        self._terrain.terrain_changed.connect(self._on_terrain_changed)
+        self._terrain.scenario_modified.connect(lambda: self._set_scenario_modified(True))
+        self._terrain.status_changed.connect(lambda text: self.statusBar().showMessage(text))
+        if self._terrain.problem:
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Terrain", self._terrain.problem))
         self._sut_detection_by_marker_id: dict[int, float | None] = {}
         self._sut_rwr_by_marker_id: dict[int, bool] = {}
         self._emitter_rwr_by_marker_id: dict[int, bool] = {}
@@ -3696,7 +3708,7 @@ class MainWindow(QMainWindow):
             self._waypoint_queue.append((lat, lon, name, marker.id, altitude_ft, speed_kt))
         return marker.id
 
-    def _get_elevation_grid(self) -> TerrainLibrary | None:
+    def _get_elevation_grid(self) -> TerrainLibrary | LayeredTerrain | None:
         """Builds the terrain source every line-of-sight check reads: all
         DTED tiles under DEFAULT_DTED_FOLDER (terrain_data/dted), plus the
         bundled Delhi .npz grid as a fallback where no DTED tile covers a
@@ -3704,7 +3716,9 @@ class MainWindow(QMainWindow):
         session (self._elevation_grid_load_attempted), so a broken file
         isn't re-read on every tick. Building only reads each tile's
         80-byte header; heights are paged in on demand (see
-        fgcore/los/dted.py). _reload_terrain() clears it after an import."""
+        fgcore/los/dted.py). _reload_terrain() clears it after an import.
+        Imports and edits are layered on top by the terrain controller; with
+        none on, the plain library comes back unchanged."""
         if self._elevation_grid is None and not self._elevation_grid_load_attempted:
             self._elevation_grid_load_attempted = True
             grids = []
@@ -3715,7 +3729,31 @@ class MainWindow(QMainWindow):
             self._elevation_grid = TerrainLibrary([DEFAULT_DTED_FOLDER], grids)
             for path, reason in self._elevation_grid.skipped:
                 logger.warning("Skipped DTED file %s: %s", path, reason)
-        return self._elevation_grid
+        if self._elevation_grid is None:
+            return None
+        return self._terrain.compose(self._elevation_grid)
+
+    def _on_terrain_changed(self, bounds) -> None:
+        """New terrain (an import or an edit) is in use: every horizon table was built on the old
+        ground, so the builder forgets them (without waiting: nothing is closed) and new requests
+        are held for 1 s, during which line of sight uses the exact straight-line check. Then what
+        shows a ground height is refreshed (the selected emitter's Position and AzElMask pages, the
+        2D map) and the 3D View is told the new tiles."""
+        self._mask_builder.forget_all(wait=False)
+        self._az_el_masks.clear()
+        self._mask_hold_until = time.monotonic() + 1.0
+        if self._selected_object_id is not None:
+            window = self._properties_windows.window(("marker", self._selected_object_id))
+            if window is not None:
+                for binding in window.bindings():
+                    if hasattr(binding, "refresh_terrain"):
+                        binding.refresh_terrain()
+        self._map_panel.map_view._invalidate_static()
+        self._view3d.send_terrain()
+
+    def view3d_terrain(self) -> dict:
+        """The 3D View's terrain message: the enabled imports (top first) and the baked edit tiles."""
+        return build_terrain(self._terrain.enabled_import_files(), self._terrain.tiles_in_use())
 
     def _reload_terrain(self) -> None:
         """Drops the terrain library and everything computed from it, so
@@ -3739,6 +3777,8 @@ class MainWindow(QMainWindow):
         _on_mask_ready stores it."""
         mask = self._az_el_masks.get(marker.id)
         if mask is None:
+            if time.monotonic() < self._mask_hold_until:
+                return None  # terrain just changed: wait for it to settle (the exact check is used meanwhile)
             self._request_mask(marker, elevation_grid)
         return mask
 
@@ -3753,7 +3793,7 @@ class MainWindow(QMainWindow):
         """A table arrived: wrap it and keep it, unless the marker has gone meanwhile."""
         if self._marker_by_id(marker_id) is None:
             return
-        grid = self._elevation_grid
+        grid = self._get_elevation_grid()
         has_terrain = bool(grid is not None and grid.has_coverage(table.lat, table.lon))
         self._az_el_masks[marker_id] = AzElMask.from_table(table, has_terrain)
 
@@ -8387,7 +8427,8 @@ class MainWindow(QMainWindow):
         name = info.name if info is not None else "Untitled"
         meta = scenario_meta_dict(info) if info is not None else None
         sut_attachments = [attachment_to_dict(a) for a in self._attachments_by_owner.get(None, [])]
-        return build_scenario_dict(name, emitters, sut, background, meta=meta, sut_attachments=sut_attachments)
+        return build_scenario_dict(name, emitters, sut, background, meta=meta, sut_attachments=sut_attachments,
+                                   terrain_edits=self._terrain.scenario_edits())
 
     def _read_valid_scenario(self, path: str) -> dict | None:
         """Reads and validates a scenario file before anything on the live
@@ -8453,6 +8494,7 @@ class MainWindow(QMainWindow):
         self._on_coverage_reset_requested()
         self._map_panel.map_view.disarm_all()
         self._properties_windows.close_all()
+        self._terrain.set_scenario_edits([])  # the old scenario's terrain edits go with it
         self._close_link_budget()
         # A proper live teardown of every existing marker first - NOT just the bare
         # DB wipe startup's own self._marker_store.remove_all() does.
@@ -8498,7 +8540,9 @@ class MainWindow(QMainWindow):
         included) and its map background on the live map. The SUT is not
         placed here: _apply_scenario_start places it for every scenario,
         old files included. Returns False after showing a message if
-        anything still failed part-way."""
+        anything still failed part-way. The scenario's terrain edits (version
+        5; none in older files) go to the terrain controller first."""
+        self._terrain.set_scenario_edits(data.get("terrain_edits", []))
         try:
             # Saved platform id -> the id the reloaded platform got, so
             # sensor targets can be re-pointed once every platform exists.
@@ -9039,6 +9083,7 @@ class MainWindow(QMainWindow):
         # frame state, so no viewer outlives FlightCore.
         self._view3d.shutdown()
         self._mask_builder.shutdown()
+        self._terrain.shutdown()
         self._save_workspace_state()
         self._disconnect()
         self._logger.stop()

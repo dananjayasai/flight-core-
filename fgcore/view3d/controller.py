@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QDockWidget, QVBoxLayout, QWidget
 
 from fgcore.view3d.link import ViewerLink
 from fgcore.view3d.panel import NOT_BUILT_TEXT, STANDALONE_TEXT, STARTING_TEXT, View3DPanel, window_root
-from fgcore.view3d.scene_feed import EditRejected, scene_text
+from fgcore.view3d.scene_feed import EditRejected, scene_text, terrain_changed_area, validate_terrain_message
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,7 @@ class View3DController(QObject):
         self._visible: bool | None = None
         self._last_scene: str | None = None
         self._last_masks: str | None = None
+        self._last_terrain: dict | None = None  # the last terrain message sent (without "changed")
         # close() asked the viewer to quit and it has not ended yet; open()
         # during that time sets _restart_pending so the exited signal starts
         # a fresh viewer instead of leaving a dead frame.
@@ -342,6 +343,7 @@ class View3DController(QObject):
         self._visible = None
         self._last_scene = None
         self._last_masks = None
+        self._last_terrain = None  # a restarted viewer needs everything again
         if self._command is None and not VIEWER_EXE.is_file():
             self.panel.show_message(NOT_BUILT_TEXT, restart=True)
             logger.warning("3D View: %s is missing", VIEWER_EXE)
@@ -360,6 +362,7 @@ class View3DController(QObject):
             self._go_standalone(f"window {hwnd} is not a window")
         self._send_scene(force=True)
         self._send_masks(force=True)
+        self.send_terrain()
         if self._camera is not None:
             self.link.send({"type": "camera", "mode": "pose", **self._camera})
         self._update_visible(force=True)
@@ -460,6 +463,24 @@ class View3DController(QObject):
         text = scene_text(masks)
         if (force or text != self._last_masks) and self.link.send(masks):
             self._last_masks = text
+
+    def send_terrain(self) -> None:
+        """Sends the terrain message (MainWindow.view3d_terrain) with "changed" set to the area to redraw
+        (null = everything), unless nothing differs from the last one sent. A message the viewer would
+        refuse is logged and dropped, which FlightCore's own data never produces. Called by MainWindow
+        when the terrain changes and once after the viewer is ready."""
+        if not self.link.is_ready:
+            return
+        message = self._host.view3d_terrain()
+        problems = validate_terrain_message(message)
+        if problems:
+            logger.error("3D View: dropping the terrain message: %s", "; ".join(problems))
+            return
+        area = terrain_changed_area(self._last_terrain, message)
+        if area is False:
+            return
+        if self.link.send({**message, "changed": list(area) if area else None}):
+            self._last_terrain = message
 
     def _send_scene(self, force: bool = False) -> None:
         """Builds the scene from the host and sends it when its text

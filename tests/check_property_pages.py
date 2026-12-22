@@ -135,7 +135,7 @@ assert validate_scenario_dict(build_scenario_dict("S", [base_emitter], None, Non
 assert validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description="notes")], None, None)) == []
 errors = validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description=5)], None, None))
 assert errors == ["emitters[0]: 'description' must be a string if present"], errors
-assert SCHEMA_VERSION == 4, "scenario files stay at version 4"
+assert SCHEMA_VERSION == 5, "scenario files are at version 5 (E2 terrain_edits)"
 assert "description" in database.EDITABLE_MARKER_COLUMNS
 
 
@@ -184,7 +184,7 @@ class _NoTerrain:
 
 
 assert ground_height_lines(_Terrain(), 13.0, 77.5, 15.0) == (
-    "Ground height: 800.0 m (DTED)", "Antenna height: 815.0 m above sea level")
+    "Ground height: 800.0 m (terrain)", "Antenna height: 815.0 m above sea level")
 assert ground_height_lines(None, 13.0, 77.5, 10.0) == (
     "Ground height: no terrain data here (sea level, 0 m, is used)", "Antenna height: 10.0 m above sea level")
 assert ground_height_lines(_Terrain(), 15.0, 77.5, 10.0)[0].startswith("Ground height: no terrain data")
@@ -253,7 +253,7 @@ w.show()
 w.select_page(("Basic",))
 assert w.current_page_path() == ("Basic", "Position"), "Rename's ('Basic',) lands on the name field"
 position_body = w._pages[0]._scroll.widget()
-assert position_body.ground_label.text() == "Ground height: 800.0 m (DTED)"
+assert position_body.ground_label.text() == "Ground height: 800.0 m (terrain)"
 form = w._pages[0].binding._form
 form.lat_spin.setValue(15.0)
 assert position_body.ground_label.text().startswith("Ground height: no terrain data"), "follows unapplied edits"

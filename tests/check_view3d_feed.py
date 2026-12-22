@@ -281,4 +281,36 @@ median_ms = sorted(batch_ms)[len(batch_ms) // 2]
 print(f"state tick: min {best_ms:.3f} ms, median {median_ms:.3f} ms (budget 2 ms on the min)")
 assert best_ms <= 2.0, batch_ms
 
+# --- terrain message (E2): build_terrain, terrain_changed_area, validate_terrain_message ---
+from fgcore.los.layered_terrain import tile_bounds  # noqa: E402
+from fgcore.view3d.scene_feed import build_terrain, terrain_changed_area, validate_terrain_message  # noqa: E402
+
+t_first = build_terrain([], {(5, 9): Path("C:/e/b.flt"), (2, 3): Path("C:/e/a.flt")})
+assert t_first == {"type": "terrain", "imports": [], "tiles": [
+    {"file": str(Path("C:/e/a.flt")), "ti": 2, "tj": 3}, {"file": str(Path("C:/e/b.flt")), "ti": 5, "tj": 9}]}  # sorted
+assert build_terrain([("imp", [Path("C:/i/x.flt"), Path("C:/i/y.flt")])], {})["imports"] == [
+    {"id": "imp", "files": [str(Path("C:/i/x.flt")), str(Path("C:/i/y.flt"))]}]
+assert terrain_changed_area(None, t_first) is None  # the first send redraws everything
+assert terrain_changed_area(t_first, build_terrain([], {(2, 3): Path("C:/e/a.flt"), (5, 9): Path("C:/e/b.flt")})) is False
+t_more = build_terrain([], {(2, 3): Path("C:/e/a.flt"), (5, 9): Path("C:/e/b.flt"), (7, 7): Path("C:/e/c.flt")})
+assert terrain_changed_area(t_first, t_more) == tile_bounds((7, 7))  # one tile added: its bounds
+assert terrain_changed_area(t_more, t_first) == tile_bounds((7, 7))  # one tile removed
+t_rebaked = build_terrain([], {(2, 3): Path("C:/e/a2.flt"), (5, 9): Path("C:/e/b.flt")})
+assert terrain_changed_area(t_first, t_rebaked) == tile_bounds((2, 3))  # same tile, new file
+union = terrain_changed_area(t_first, build_terrain([], {}))
+assert union == (min(tile_bounds((2, 3))[0], tile_bounds((5, 9))[0]), min(tile_bounds((2, 3))[1], tile_bounds((5, 9))[1]),
+                 max(tile_bounds((2, 3))[2], tile_bounds((5, 9))[2]), max(tile_bounds((2, 3))[3], tile_bounds((5, 9))[3]))
+assert terrain_changed_area(t_first, build_terrain([("imp", [Path("C:/i/x.flt")])], {(2, 3): Path("C:/e/a.flt"),
+                                                                                    (5, 9): Path("C:/e/b.flt")})) is None
+assert validate_terrain_message(t_first) == [] and validate_terrain_message({**t_first, "changed": [77.6, 13.3, 77.7, 13.4]}) == []
+bad = {**t_first, "tiles": [{"file": "C:/e/a.flt", "ti": 1.5, "tj": 3}]}
+assert validate_terrain_message(bad) == ["terrain.tiles[0].ti: not an integer"], validate_terrain_message(bad)
+assert validate_terrain_message({**t_first, "tiles": [{"file": "C:/e/a.flt", "ti": 1, "tj": 99999}]}) == [
+    "terrain.tiles[0].tj: out of range"]
+assert validate_terrain_message({**t_first, "imports": [{"id": "a", "files": []}]}) == [
+    "terrain.imports[0].files: not a non-empty array"]
+assert validate_terrain_message({**t_first, "changed": [77.7, 13.3, 77.6, 13.4]}) == [
+    "terrain.changed: west/south must be below east/north"]
+print("terrain message: OK")
+
 print("VIEW3D_FEED_OK")

@@ -30,9 +30,11 @@ from fgcore.mapping.models import MarkerKind
 # `facing_deg`/`sector_width_deg`. Older radar dicts convert to a sector
 # antenna in `attachment_from_dict`. Version 4 (C3a) adds Transmitter and
 # Receiver attachments; a receiver's `link_from` owner is `"sut"` or
-# `"marker:<save_id>"`.
-SCHEMA_VERSION = 4
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4)
+# `"marker:<save_id>"`. Version 5 (E2) adds a top-level `terrain_edits`
+# list: the "This scenario" elevation edits (fgcore/los/terrain_edits.py).
+# Versions 1-4 load with no edits.
+SCHEMA_VERSION = 5
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -59,7 +61,8 @@ def sanitize_scenario_name(name: str) -> str:
 
 
 def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, background: dict | None,
-                        meta: dict | None = None, sut_attachments: list[dict] | None = None) -> dict:
+                        meta: dict | None = None, sut_attachments: list[dict] | None = None,
+                        terrain_edits: list[dict] | None = None) -> dict:
     """emitters is already a list of plain dicts (see this module's own
     docstring for the shape) - building MapMarker-to-dict conversion is
     the caller's (MainWindow's) job, since it needs live app state this
@@ -71,7 +74,8 @@ def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, backg
     omitted when None, so a file without it looks exactly like before.
     sut_attachments is the SUT's own attachment dict list, stored top-level
     (not inside "sut", which is omitted before telemetry arrives); omitted
-    when None."""
+    when None. terrain_edits is the scenario's own elevation edit list
+    (version 5); always written, empty when there are none."""
     data: dict = {"schema_version": SCHEMA_VERSION, "name": name, "emitters": emitters}
     if sut is not None:
         data["sut"] = sut
@@ -81,6 +85,7 @@ def build_scenario_dict(name: str, emitters: list[dict], sut: dict | None, backg
         data["meta"] = meta
     if sut_attachments is not None:
         data["sut_attachments"] = sut_attachments
+    data["terrain_edits"] = list(terrain_edits or [])
     return data
 
 
@@ -139,6 +144,24 @@ def validate_scenario_dict(data: object) -> list[str]:
         else:
             for index, item in enumerate(sut_attachments):
                 errors.extend(validate_attachment_dict(item, f"sut_attachments[{index}]"))
+
+    # Version 5: the scenario's own terrain edits, each checked like a terrain.json edit.
+    terrain_edits = data.get("terrain_edits")
+    if schema_version == 5 and terrain_edits is not None:
+        if not isinstance(terrain_edits, list):
+            errors.append("'terrain_edits' must be a list")
+        else:
+            from fgcore.los.terrain_edits import validate_edit  # lazy: keeps this module's import light
+            seen: set = set()
+            for index, edit in enumerate(terrain_edits):
+                prefix = f"terrain_edits[{index}]"
+                problems = validate_edit(edit, prefix)
+                errors.extend(problems)
+                edit_id = edit.get("id") if isinstance(edit, dict) else None
+                if not problems:  # an entry already refused is not also counted as a duplicate
+                    if edit_id in seen:
+                        errors.append(f"{prefix}: duplicate id {edit_id!r}")
+                    seen.add(edit_id)
     return errors
 
 

@@ -113,6 +113,9 @@ class FakeHost(QMainWindow):
     def view3d_masks(self):
         return {"type": "masks", "emitters": []}
 
+    def view3d_terrain(self):
+        return {"type": "terrain", "imports": [], "tiles": []}
+
     def view3d_select(self, marker_id: int) -> None:
         self.selected.append(marker_id)
 

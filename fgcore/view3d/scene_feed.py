@@ -242,6 +242,85 @@ def build_masks(entries: list[dict]) -> dict:
     return {"type": "masks", "emitters": good}
 
 
+def build_terrain(imports: list, tiles: dict) -> dict:
+    """The terrain message (E2): imports is [(id, [file Path, ...]), ...] top first, tiles is
+    {(ti, tj): baked .flt Path}. Tiles are sorted by (ti, tj) so equal terrain gives equal text; paths
+    are plain strings. The "changed" field is added by View3DController.send_terrain."""
+    return {"type": "terrain",
+            "imports": [{"id": import_id, "files": [str(p) for p in files]} for import_id, files in imports],
+            "tiles": [{"file": str(path), "ti": ti, "tj": tj} for (ti, tj), path in sorted(tiles.items())]}
+
+
+def terrain_changed_area(previous: dict | None, current: dict) -> tuple | None | bool:
+    """What the viewer must redraw going from the terrain message last sent to this one:
+    False when nothing changed; None for everything (nothing sent yet, or the imports differ); else the
+    union (west, south, east, north) of tile_bounds of every tile added, removed or re-baked (the same
+    tile index under a new file name)."""
+    from fgcore.los.layered_terrain import tile_bounds  # lazy: numpy only matters once terrain is used
+    if previous is None or previous["imports"] != current["imports"]:
+        return None
+    old = {(t["ti"], t["tj"], t["file"]) for t in previous["tiles"]}
+    new = {(t["ti"], t["tj"], t["file"]) for t in current["tiles"]}
+    keys = {(ti, tj) for ti, tj, _ in old ^ new}
+    if not keys:
+        return False
+    boxes = [tile_bounds(k) for k in keys]
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def _is_int(value) -> bool:
+    """A real integer (a bool is not)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_terrain_message(message) -> list[str]:
+    """Every reason the viewer would refuse a terrain message (empty = fine), with the viewer's limits
+    (viewer3d/src/messages.cpp parseTerrain) and its wording, e.g. "terrain.tiles[0].ti: out of range"."""
+    if not isinstance(message, dict) or message.get("type") != "terrain":
+        return ["terrain: not a terrain message"]
+    errors: list[str] = []
+    imports = message.get("imports")
+    if not isinstance(imports, list):
+        errors.append("terrain.imports: not an array")
+        imports = []
+    for i, entry in enumerate(imports):
+        where = f"terrain.imports[{i}]"
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            errors.append(f"{where}.id: not a string")
+            continue
+        files = entry.get("files")
+        if not isinstance(files, list) or not files:
+            errors.append(f"{where}.files: not a non-empty array")
+        elif not all(isinstance(f, str) and f for f in files):
+            errors.append(f"{where}.files: not a path")
+    tiles = message.get("tiles")
+    if not isinstance(tiles, list):
+        errors.append("terrain.tiles: not an array")
+        tiles = []
+    for i, tile in enumerate(tiles):
+        where = f"terrain.tiles[{i}]"
+        if not isinstance(tile, dict):
+            errors.append(f"{where}: not an object")
+            continue
+        if not isinstance(tile.get("file"), str) or not tile["file"]:
+            errors.append(f"{where}.file: not a non-empty string")
+        for key, lo, hi in (("ti", -1600, 1600), ("tj", -3600, 3600)):  # 0.05 degree tiles, lat -80..80
+            if not _is_int(tile.get(key)):
+                errors.append(f"{where}.{key}: not an integer")
+            elif not lo <= tile[key] <= hi:
+                errors.append(f"{where}.{key}: out of range")
+    box = message.get("changed")
+    if box is not None:
+        if (not isinstance(box, list) or len(box) != 4
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box)):
+            errors.append("terrain.changed: needs 4 finite numbers")
+        elif box[0] < -180 or box[2] > 180 or box[1] < -90 or box[3] > 90:
+            errors.append("terrain.changed: out of range")
+        elif not (box[0] < box[2] and box[1] < box[3]):
+            errors.append("terrain.changed: west/south must be below east/north")
+    return errors
+
+
 def _number(message: dict, key: str) -> float:
     """message[key] as a finite float; bools and anything else rejected."""
     value = message.get(key)

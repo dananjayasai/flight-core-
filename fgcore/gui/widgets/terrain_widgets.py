@@ -32,7 +32,7 @@ def ground_height_lines(terrain, lat: float, lon: float, mast_height_m: float) -
     does."""
     if terrain is not None and terrain.has_coverage(lat, lon):
         ground_m = terrain.height_m(lat, lon)
-        ground = f"Ground height: {ground_m:.1f} m (DTED)"
+        ground = f"Ground height: {ground_m:.1f} m (terrain)"
     else:
         ground_m = 0.0
         ground = "Ground height: no terrain data here (sea level, 0 m, is used)"
