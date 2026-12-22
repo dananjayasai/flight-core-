@@ -251,14 +251,14 @@ class TerrainEditController(QObject):
         self.selected_id = edit["id"]
         self._change(lists["everywhere"], lists["scenario"])
 
-    def add_stroke(self, stroke: dict) -> None:
+    def add_stroke(self, stroke: dict, name: str = "Brush") -> None:
         """Adds a brush stroke: to the selected brush entry when it is in the save place, else to a new
-        brush entry. Each stroke is its own undo step."""
+        brush entry (called name). Each stroke is its own undo step."""
         found = self.find(self.selected_id) if self.selected_id else None
         if found and found[0] == self.save_to and found[1]["kind"] == "brush":
             self._replace_in_place(found[1]["id"], lambda e: {**e, "strokes": list(e["strokes"]) + [stroke]})
         else:
-            self.add_edit({"kind": "brush", "name": "Brush", "strokes": [stroke]})
+            self.add_edit({"kind": "brush", "name": name, "strokes": [stroke]})
 
     def replace_edit(self, edit_id: str, edit: dict) -> None:
         """Replaces an edit with a validated new one (same id, same place and position)."""

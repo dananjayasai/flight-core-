@@ -19,7 +19,7 @@ selected edit. The overlay only emits signals; MainWindow turns them into edits 
 import math
 
 from PySide6.QtCore import QObject, QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 
 from fgcore.gui.widgets.map_view import _MARKER_HIT_RADIUS_PX
 from fgcore.los.terrain_edits import M_PER_DEG
@@ -64,7 +64,8 @@ class TerrainOverlay(QObject):
         self._press: QPointF | None = None             # where a drawing-tool left press happened
         self._cursor: QPointF | None = None            # the mouse, for the rubber band and brush circle
         self._drag: dict | None = None                 # a handle drag: id, handle px, start px, delta px
-        self._pending_dbl = False                      # a double-click just finished a line; ignore its release
+        self._version = 0               # bumped by set_outlines; part of the outline cache's key
+        self._cache: tuple | None = None   # (key, QPixmap) of the outlines drawn at the last rebuild
 
     # --- state -----------------------------------------------------------------------------------
 
@@ -93,6 +94,11 @@ class TerrainOverlay(QObject):
             self._map.setCursor(Qt.ArrowCursor)
         self._map.update()
 
+    def is_live(self) -> bool:
+        """True when a drawing tool is active and no other placement (route builder, emitter, pattern...) is
+        armed: only then does the overlay own the mouse (left draws, right pans, no context menu)."""
+        return self.drawing_tool() and not self._map._other_armed()
+
     def drawing_tool(self) -> bool:
         """True while a drawing tool (not Select) is active on an open panel; it then owns the left button."""
         return self._active and self._tool != "select"
@@ -109,6 +115,7 @@ class TerrainOverlay(QObject):
         """The outlines to draw: [{"id", "name", "selected", "handle": [lat, lon], "lines": [{"closed",
         "points"}]}]. A bounding box per outline is kept so paint can skip the ones off screen."""
         self._outlines = outlines
+        self._version += 1
         self._boxes = []
         for o in outlines:
             pts = [p for line in o["lines"] for p in line["points"]] or [o["handle"]]
@@ -129,7 +136,6 @@ class TerrainOverlay(QObject):
         self._brush = []
         self._press = None
         self._drag = None
-        self._pending_dbl = False
 
     def _live(self) -> bool:
         """True when this overlay may take events: open, and no other armed placement owns the click."""
@@ -238,7 +244,8 @@ class TerrainOverlay(QObject):
             return False
         if self._gesture() in _MIN_POINTS:
             self._finish()
-        return True
+            return True
+        return self.mouse_press(event)  # a quick second click or stroke is a new press, not a double-click
 
     def key_press(self, event) -> bool:
         """Enter finishes a line or polygon, Backspace removes its last point, Esc drops the points (when
@@ -305,44 +312,84 @@ class TerrainOverlay(QObject):
     # --- painting --------------------------------------------------------------------------------
 
     def paint(self, painter) -> None:
-        """Draws the outlines (thin, white over a dark halo, names at the handles, the selected edit in the
-        highlight colour), then the gesture in progress dashed and the brush circle. Draws nothing when the
-        panel is closed. Edits off screen are skipped by their bounding boxes."""
+        """Draws nothing when the panel is closed. Otherwise: the outlines from a cache (see _outline_layer), the
+        edit being dragged fresh, then the gesture in progress, rubber band and brush circle fresh. The cache
+        means a repaint with an unchanged view (each 10 Hz telemetry update) costs one pixmap draw."""
         if not self._active:
             return
         m = self._map
-        la1, lo1 = m._to_latlon(QPointF(0, 0))
-        la2, lo2 = m._to_latlon(QPointF(m.width(), m.height()))
-        south, north, west, east = min(la1, la2), max(la1, la2), min(lo1, lo2), max(lo1, lo2)
-        px = self._projector()
+        layer, offset = self._outline_layer()
+        painter.drawPixmap(offset, layer)
         painter.save()
+        self._set_font(painter)
+        if self._drag is not None:
+            for o in self._outlines:
+                if o["id"] == self._drag["id"]:
+                    self._draw_outline(painter, o, self._projector(), self._drag["delta"])
+        if self.is_live():
+            self._paint_gesture(painter)
+        painter.restore()
+
+    @staticmethod
+    def _set_font(painter) -> None:
+        """9 pt text, no fill."""
         font = QFont(painter.font())
         font.setPointSizeF(9.0)
         painter.setFont(font)
         painter.setBrush(Qt.NoBrush)
-        # Unselected first, the selected one last so it is on top.
-        order = sorted(range(len(self._outlines)), key=lambda i: self._outlines[i]["selected"])
-        for i in order:
+
+    def _outline_layer(self):
+        """(pixmap, top-left QPointF) holding every outline except the one being dragged. Rebuilt only when the
+        centre, zoom, size, pixel ratio, outlines or dragged edit changed. While the user pans (zoom, size and
+        outlines unchanged) the old pixmap is just shifted, like the map's static layer, and rebuilt after."""
+        m = self._map
+        dpr = m.devicePixelRatioF()
+        drag_id = self._drag["id"] if self._drag else None
+        rest = (m._zoom, m.width(), m.height(), dpr, self._version, drag_id)
+        key = ((m._center_lat, m._center_lon),) + rest
+        if self._cache is not None:
+            old_key, pixmap = self._cache
+            if old_key == key:
+                return pixmap, QPointF(0, 0)
+            if m._drag_anchor_pos is not None and old_key[1:] == rest:
+                ox, oy = web_mercator.lonlat_to_world_px(old_key[0][1], old_key[0][0], m._zoom)
+                cx, cy = m._center_world_px()
+                return pixmap, QPointF(ox - cx, oy - cy)
+        pixmap = QPixmap(int(m.width() * dpr), int(m.height() * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        self._set_font(painter)
+        la1, lo1 = m._to_latlon(QPointF(0, 0))
+        la2, lo2 = m._to_latlon(QPointF(m.width(), m.height()))
+        south, north, west, east = min(la1, la2), max(la1, la2), min(lo1, lo2), max(lo1, lo2)
+        px = self._projector()
+        # Unselected first, the selected one last so it is on top; edits off screen are skipped by their boxes.
+        for i in sorted(range(len(self._outlines)), key=lambda i: self._outlines[i]["selected"]):
             o = self._outlines[i]
-            dragging = self._drag is not None and self._drag["id"] == o["id"]
             s, w, n, e = self._boxes[i]
-            if not dragging and (n < south or s > north or e < west or w > east):
-                continue
-            offset = self._drag["delta"] if dragging else QPointF(0, 0)
-            color = _HIGHLIGHT if o["selected"] else QColor(255, 255, 255)
-            xs, ys = [], []
-            for line in o["lines"]:
-                poly = QPolygonF([px(p[0], p[1]) + offset for p in line["points"]])
-                xs += [p.x() for p in poly]
-                ys += [p.y() for p in poly]
-                self._stroke(painter, poly, line["closed"], color, Qt.SolidLine)
-            handle = px(*o["handle"]) + offset
-            self._dot(painter, handle, color, 3.5 if o["selected"] else 2.5)
-            big = bool(xs) and max(max(xs) - min(xs), max(ys) - min(ys)) >= 12.0
-            if o["selected"] or big:
-                self._label(painter, handle + QPointF(6, -5), o["name"], color)
-        self._paint_gesture(painter)
-        painter.restore()
+            if o["id"] != drag_id and not (n < south or s > north or e < west or w > east):
+                self._draw_outline(painter, o, px, QPointF(0, 0))
+        painter.end()
+        self._cache = (key, pixmap)
+        return pixmap, QPointF(0, 0)
+
+    def _draw_outline(self, painter, o: dict, px, offset: QPointF) -> None:
+        """One edit: its lines (thin, white over a dark halo; amber when selected), its handle dot and, for the
+        selected or a big-enough edit, its name."""
+        color = _HIGHLIGHT if o["selected"] else QColor(255, 255, 255)
+        xs, ys = [], []
+        for line in o["lines"]:
+            poly = QPolygonF([px(p[0], p[1]) + offset for p in line["points"]])
+            xs += [p.x() for p in poly]
+            ys += [p.y() for p in poly]
+            self._stroke(painter, poly, line["closed"], color, Qt.SolidLine)
+        handle = px(*o["handle"]) + offset
+        self._dot(painter, handle, color, 3.5 if o["selected"] else 2.5)
+        big = bool(xs) and max(max(xs) - min(xs), max(ys) - min(ys)) >= 12.0
+        if o["selected"] or big:
+            self._label(painter, handle + QPointF(6, -5), o["name"], color)
 
     def _projector(self):
         """A function (lat, lon) -> QPointF for the map as it is now. The map's centre in world pixels is

@@ -3903,7 +3903,7 @@ class MainWindow(QMainWindow):
                 level = self._ground_height(*points[0]) if values.get("operation") == "flatten" else None
                 self._terrain.add_stroke({"path": points, "radius_m": values["radius_m"],
                                           "operation": values["operation"], "strength": values["strength"],
-                                          "level_m": level})
+                                          "level_m": level}, self._next_edit_name("brush"))
                 return
             if kind == "point":
                 panel.point_height_at(*points[0])  # the new height starts at the ground height there

@@ -736,6 +736,88 @@ def check_map_tools(tmp: Path):
         assert map_.selected_marker_id() is None and len(edits("hill")) == count + 1
         panel.set_tool("select")
 
+        # Fix round 1 (P2): a quick second click or stroke arrives as a double-click event and counts as a press.
+        panel.set_tool("hill")
+        n = len(edits("hill"))
+        click(-200, 200)
+        send(QEvent.MouseButtonDblClick, -200, 200, left, left)
+        send(QEvent.MouseButtonRelease, -200, 200, left, Qt.NoButton)
+        assert len(edits("hill")) == n + 2
+        panel.set_tool("brush")
+        c.select(edits("brush")[0]["id"])  # new strokes join the selected brush entry
+        strokes = len(edits("brush")[0]["strokes"])
+        for first in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            send(first, 0, 180, left, left)
+            for dx in (10, 20, 30):
+                send(QEvent.MouseMove, dx, 180, Qt.NoButton, left)
+            send(QEvent.MouseButtonRelease, 30, 180, left, Qt.NoButton)
+        assert len(edits("brush")[0]["strokes"]) == strokes + 2
+        # P4: every edit gets "Kind N", brush entries too.
+        assert edits("brush")[0]["name"] == "Brush 1"
+        # P5: an edit the validator refuses is not added; its reason reaches the panel's status line.
+        panel.set_tool("hill")
+        good = dict(panel._values["hill"])
+        panel._values["hill"].update(height_m=3000.0, top_width_m=20000.0, slope_deg=5.0)
+        n = len(edits("hill"))
+        click(200, 200)
+        assert len(edits("hill")) == n and "km across" in panel._status_label.text(), panel._status_label.text()
+        panel._values["hill"].update(good)
+        # I1: a drawing tool does not own the mouse while another placement (the route builder) is armed.
+        panel.set_tool("berm")
+        map_.set_armed_route_builder(False)
+        assert not ov.is_live()
+        before = map_.center_latlon()
+        send(QEvent.MouseButtonPress, 0, 0, Qt.RightButton, Qt.RightButton)
+        send(QEvent.MouseMove, 60, 30, Qt.NoButton, Qt.RightButton)
+        send(QEvent.MouseButtonRelease, 60, 30, Qt.RightButton, Qt.NoButton)
+        assert map_.center_latlon() == before
+        from PySide6.QtGui import QContextMenuEvent
+        import fgcore.gui.widgets.map_view as map_view_module
+        from PySide6.QtWidgets import QMenu
+        shown = []
+
+        class RecordingMenu(QMenu):
+            """A QMenu whose exec() records the action texts and returns at once (no modal popup)."""
+            def exec(self, *args):
+                shown.append([a.text() for a in self.actions()])
+                return None
+        real_menu = map_view_module.QMenu
+        map_view_module.QMenu = RecordingMenu
+        try:
+            map_.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, P(0, 0), map_.mapToGlobal(P(0, 0))))
+        finally:
+            map_view_module.QMenu = real_menu
+        assert shown and "Cancel Route" in shown[0], shown
+        map_.set_armed_route_builder(None)
+        assert ov.is_live()
+        panel.set_tool("select")
+        # P1: with 51 visible edits a repaint of an unchanged view comes from the cache and is much cheaper.
+        from PySide6.QtGui import QImage
+        import time as _time
+        from fgcore.los import terrain_edits as te
+        crowd = []
+        for i in range(51):
+            e = {**HILL, "id": f"x{i}", "name": f"Hill {i}", "lat": latlon(0, 0)[0], "lon": latlon(0, 0)[1]}
+            e["lat"], e["lon"] = latlon(-300 + (i % 10) * 60, -150 + (i // 10) * 60)
+            crowd.append({"id": e["id"], "name": e["name"], "selected": False, "handle": te.edit_handle(e),
+                          "lines": te.edit_outline(e)})
+        ov.set_outlines(crowd)
+        image = QImage(map_.size(), QImage.Format_ARGB32)
+
+        def paint_once() -> float:
+            painter = QPainter(image)
+            start = _time.perf_counter()
+            ov.paint(painter)
+            took = _time.perf_counter() - start
+            painter.end()
+            return took
+
+        cold = paint_once()
+        warm = min(paint_once() for _ in range(5))
+        print(f"overlay paint, 51 edits: first {cold * 1000:.2f} ms, unchanged view {warm * 1000:.2f} ms")
+        assert warm * 3 < cold, (cold, warm)
+        main._refresh_terrain_outlines()
+
         # Outlines draw only while the panel is open; closed, clicks behave as before E2.
         def painted() -> int:
             picture = QPicture()

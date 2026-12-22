@@ -1304,7 +1304,7 @@ class MapView(QWidget):
     def mousePressEvent(self, event) -> None:
         if self.terrain_overlay.mouse_press(event):
             return
-        if event.button() == Qt.RightButton and self.terrain_overlay.drawing_tool() and not self._locked:
+        if event.button() == Qt.RightButton and self.terrain_overlay.is_live() and not self._locked:
             # A drawing tool holds the left button, so the right one pans.
             self._drag_anchor_pos = event.position()
             self._drag_anchor_latlon = self._to_latlon(event.position())
@@ -1628,7 +1628,7 @@ class MapView(QWidget):
         return closest
 
     def contextMenuEvent(self, event) -> None:
-        if self.terrain_overlay.drawing_tool():
+        if self.terrain_overlay.is_live():
             return  # a drawing tool is active: the right button pans instead of opening this menu
         lat, lon = self._to_latlon(event.pos())
         marker = self._marker_at(event.pos())
