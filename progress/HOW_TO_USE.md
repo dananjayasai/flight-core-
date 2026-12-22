@@ -2694,8 +2694,9 @@ end shows "Not applied:" and the reason, and the outline goes back.
 Imports are always everywhere. Right-click an edit and choose **Move to the
 other place** to change your mind. One edit is never in both places: if a
 scenario you open holds an edit that is already in Everywhere (you moved it
-there and did not save the scenario), the scenario's copy is left out, and the
-status line says so; an edit that only shares the id but differs gets a new id. Scenario files saved before this feature
+there and did not save the scenario), the scenario's copy is left out and the
+Everywhere edit is used, even if one of them was renamed or changed since; the
+status line says so. Scenario files saved before this feature
 still open (they have no edits); a scenario saved now is schema version 5.
 
 ### Undo and redo

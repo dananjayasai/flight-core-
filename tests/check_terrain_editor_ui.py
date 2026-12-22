@@ -383,21 +383,29 @@ def check_final_fixes(tmp: Path, base):
     assert [e["id"] for e in c.everywhere] == ["h1"] and c.scenario == [], (c.everywhere, c.scenario)
     assert abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 60.0)) < 0.5, c.compose(base).height_m(13.335, 77.61)
     assert "already in Everywhere" in statuses[-1], statuses[-3:]
-    # A different edit carrying an Everywhere id keeps its content under a new id: both apply (60 + 10).
-    c.set_scenario_edits([hill(height_m=10.0)])
-    pump(c)
-    assert len(c.scenario) == 1 and c.scenario[0]["id"] != "h1" and c.scenario[0]["height_m"] == 10.0
-    assert abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 70.0)) < 0.5
-    assert "new id" in statuses[-1], statuses[-1]
+    # The copies differ: the Everywhere one was renamed after the move, or the scenario copy has another
+    # height. The scenario copy is still dropped (Everywhere wins): one copy, the ground rises once (+60 m).
     c.rename("h1", "Renamed")  # the next change clears the one-off note
-    assert "new id" not in statuses[-1] and "already" not in statuses[-1], statuses[-1]
+    assert "already" not in statuses[-1], statuses[-1]
+    pump(c)
+    for reopened in (saved, [hill(height_m=10.0)]):
+        c.set_scenario_edits(reopened)
+        pump(c)
+        ids = [e["id"] for e in c.everywhere + c.scenario]
+        assert ids == ["h1"] and c.everywhere[0]["name"] == "Renamed", (c.everywhere, c.scenario)
+        assert abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 60.0)) < 0.5, c.compose(base).height_m(13.335, 77.61)
+        assert "already in Everywhere" in statuses[-1], statuses[-1]
+    c.add_edit(hill(id="s1", name="Scenario hill", lat=13.5))
+    c.undo()  # undo clears the one-off note too
+    assert "already" not in statuses[-1], statuses[-1]
+    c.set_scenario_edits([hill(id="s2", name="Scenario hill 2", lat=13.5)])
     # Every other path refuses or keeps ids apart: add_edit with a used id, move_to, undo/redo.
     try:
         c.add_edit(hill(name="again"))
         raise AssertionError("a used id was added")
     except ValueError:
         pass
-    c.move_to(c.scenario[0]["id"], "everywhere")
+    c.move_to("s2", "everywhere")
     c.undo()
     c.redo()
     ids = [e["id"] for e in c.everywhere + c.scenario]

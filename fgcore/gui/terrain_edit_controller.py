@@ -16,8 +16,8 @@ whose generation is not the newest, otherwise swaps in a new LayeredTerrain and 
 with the area that changed. A failed bake keeps the old terrain and reports the reason, kept as state
 (bake_error) until a new bake starts, so the panel can show its Retry button.
 
-One edit id is never in both lists: _apply drops a scenario copy of an Everywhere edit (or renumbers a
-different edit that reuses its id), so no edit is baked twice. A removed import's files are closed and
+One edit id is never in both lists: _apply always drops a scenario edit whose id is in Everywhere
+(Everywhere's copy wins), so no edit is baked twice. A removed import's files are closed and
 deleted only once a terrain built without it is in use (_finish_removals), never while something reads them.
 
 compose(base) is what MainWindow's _get_elevation_grid returns: the plain base while nothing is on
@@ -221,37 +221,24 @@ class TerrainEditController(QObject):
         return self.everywhere if place == "everywhere" else self.scenario
 
     @staticmethod
-    def _without_shared_ids(everywhere: list[dict], scenario: list[dict]) -> tuple[list[dict], int, int]:
-        """(scenario, dropped, renamed): the scenario list with no id that is also in everywhere. An edit
-        identical to the Everywhere one with its id is dropped (it is already applied everywhere); a
-        different edit keeping a used id gets a new id. One id in both lists would be baked twice (a 50 m
-        hill read as 100 m), so _apply, which every list change goes through, runs this."""
-        taken = {e["id"]: e for e in everywhere}
-        out, dropped, renamed = [], 0, 0
-        for edit in scenario:
-            same = taken.get(edit["id"])
-            if same is None:
-                out.append(edit)
-            elif same == edit:
-                dropped += 1
-            else:
-                out.append({**edit, "id": te.new_edit_id()})
-                renamed += 1
-        return out, dropped, renamed
+    def _without_shared_ids(everywhere: list[dict], scenario: list[dict]) -> tuple[list[dict], int]:
+        """(scenario, dropped): the scenario list without any edit whose id is also in everywhere. Such an
+        edit is ALWAYS dropped, whatever its fields (a rename, a changed height): Everywhere's copy wins,
+        because moving an edit to Everywhere is the newer intent. One id in both lists would be baked twice
+        (a 60 m hill read as 120 m), so _apply, which every list change goes through, runs this."""
+        taken = {e["id"] for e in everywhere}
+        out = [e for e in scenario if e["id"] not in taken]
+        return out, len(scenario) - len(out)
 
     def _apply(self, everywhere: list[dict], scenario: list[dict]) -> None:
         """Makes these the lists: first removes any scenario id also in everywhere (_without_shared_ids,
         telling the user once through the status line), then saves terrain.json when everywhere changed,
         signals, schedules a bake."""
-        scenario, dropped, renamed = self._without_shared_ids(everywhere, scenario)
-        if dropped or renamed:
-            logger.warning("Terrain edits: %d scenario edit(s) already in Everywhere dropped, %d given a new id",
-                           dropped, renamed)
-            self._notice = " ".join(t for t in (
-                f"{dropped} scenario edit(s) were already in Everywhere, so the scenario copy was left out."
-                if dropped else "",
-                f"{renamed} scenario edit(s) shared an id with an Everywhere edit and got a new id."
-                if renamed else "") if t)
+        scenario, dropped = self._without_shared_ids(everywhere, scenario)
+        if dropped:
+            logger.warning("Terrain edits: %d scenario edit(s) already in Everywhere dropped", dropped)
+            self._notice = (f"{dropped} scenario edit(s) were already in Everywhere, so the scenario copy was "
+                            "left out (the Everywhere edit is used).")
             self._status("")  # shown now, even when nothing below changes (no save, no bake)
         ev_changed, sc_changed = everywhere != self.everywhere, scenario != self.scenario
         self.everywhere, self.scenario = everywhere, scenario
@@ -371,15 +358,17 @@ class TerrainEditController(QObject):
         return bool(self._redo)
 
     def undo(self) -> None:
-        """Restores the lists before the last change."""
+        """Restores the lists before the last change (and clears a one-off notice)."""
         if self._undo:
+            self._notice = None
             self._redo.append((tuple(self.everywhere), tuple(self.scenario)))
             everywhere, scenario = self._undo.pop()
             self._apply(list(everywhere), list(scenario))
 
     def redo(self) -> None:
-        """Re-applies the last undone change."""
+        """Re-applies the last undone change (and clears a one-off notice)."""
         if self._redo:
+            self._notice = None
             self._undo.append((tuple(self.everywhere), tuple(self.scenario)))
             everywhere, scenario = self._redo.pop()
             self._apply(list(everywhere), list(scenario))
@@ -391,7 +380,7 @@ class TerrainEditController(QObject):
         It emits scenario_modified like any change (through _apply), so callers that load a file reset the
         modified flag afterwards. Every edit is validated here and ids must be unique within the list, so no
         caller can skip validation; raises ValueError (nothing changes) otherwise. An id also in Everywhere
-        is handled by _apply (_without_shared_ids): dropped when identical, else given a new id."""
+        is handled by _apply (_without_shared_ids): always dropped, Everywhere's copy wins."""
         seen: set = set()
         for i, edit in enumerate(edits):
             errors = te.validate_edit(edit, f"terrain_edits[{i}]")
