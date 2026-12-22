@@ -28,6 +28,7 @@
 #include "objects.h"
 #include "overlays.h"
 #include "smoothing.h"
+#include "terrain_edit.h"
 #include "terrain_job.h"
 #include "terrain_layer.h"
 #include "viewshed.h"
@@ -204,8 +205,10 @@ bool App::init(std::string& error) {
     // so the key forwarder skips an Esc that cancelled a drag and the
     // EarthManipulator (which always runs after the handlers) ignores a
     // drag that moves an object.
+    terrainEdit_ = new TerrainEditHandler(mapNode_.get(), [this](const std::string& line) { send(line); });
     edit_ = new EditHandler(*objects_, mapNode_.get(), [this](const std::string& line) { send(line); });
     keys_ = new KeyForwarder(*this);
+    viewer_.addEventHandler(terrainEdit_.get());  // first: the terrain tools see every event before E1's
     viewer_.addEventHandler(edit_.get());
     viewer_.addEventHandler(keys_.get());
 
@@ -243,11 +246,14 @@ void App::apply(const Incoming& message, double now_s) {
         layers_ = scene->layers;
         objects_->setLabelsVisible(layers_.labels);
         objects_->setHandlesVisible(layers_.edit);
-        edit_->setEnabled(layers_.edit);
+        updateEditEnabled();
         viewshed_->setEnabled(layers_.viewshed);
     } else if (const auto* terrain = std::get_if<TerrainMsg>(&message)) {
         terrain_->apply(*terrain);
         objects_->reclamp();  // ground objects take their height from the new ground
+    } else if (const auto* ui = std::get_if<TerrainUiMsg>(&message)) {
+        terrainEdit_->apply(*ui);
+        updateEditEnabled();
     } else if (const auto* masks = std::get_if<MasksMsg>(&message)) {
         applyMasks(*masks);
     } else if (const auto* state = std::get_if<StateMsg>(&message)) {
@@ -264,6 +270,11 @@ void App::apply(const Incoming& message, double now_s) {
         spdlog::info("quit received");
         viewer_.setDone(true);
     }
+}
+
+void App::updateEditEnabled() {
+    edit_->setEnabled(layers_.edit && !terrainEdit_->toolLive());
+    edit_->setSelectSuppressed(terrainEdit_->toolLive());
 }
 
 void App::applyMasks(const MasksMsg& masks) {

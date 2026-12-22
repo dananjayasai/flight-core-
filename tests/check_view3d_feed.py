@@ -313,4 +313,72 @@ assert validate_terrain_message({**t_first, "changed": [77.7, 13.3, 77.6, 13.4]}
     "terrain.changed: west/south must be below east/north"]
 print("terrain message: OK")
 
+# --- terrain tools (E2 task 10): build_terrain_ui and validate_terrain_gesture ---
+from fgcore.view3d.scene_feed import (  # noqa: E402
+    EditRejected, build_terrain_ui, validate_terrain_gesture, validate_terrain_move)
+
+for panel_tool, gesture in (("hill", "click"), ("pit", "click"), ("pad", "click"), ("point", "click"), ("ridge", "line"),
+                            ("berm", "line"), ("area", "polygon"), ("brush", "brush"), ("select", "select")):
+    ui = build_terrain_ui(True, panel_tool, 30.0, [])
+    assert ui == {"type": "terrain_ui", "active": True, "tool": {"gesture": gesture, "radius_m": 30.0}, "outlines": []}, ui
+assert build_terrain_ui(False, "select", 0.0, [])["active"] is False
+outline = {"id": "e1", "name": "Hill 1", "selected": True, "handle": (13.3, 77.6),
+           "lines": [{"closed": True, "points": [(13.3, 77.6), (13.31, 77.6), (13.31, 77.61)]}]}
+built = build_terrain_ui(True, "hill", 30.0, [outline])["outlines"]
+assert built == [{"id": "e1", "name": "Hill 1", "selected": True, "handle": [13.3, 77.6],
+                  "lines": [{"closed": True, "points": [[13.3, 77.6], [13.31, 77.6], [13.31, 77.61]]}]}], built
+json.dumps(built)  # plain JSON types only
+# The viewer's limits: 500 outlines, 2000 points per line - a bigger list is thinned, never refused.
+many = build_terrain_ui(True, "hill", 30.0, [{**outline, "id": f"e{i}"} for i in range(600)])["outlines"]
+assert len(many) == 500 and many[0]["id"] == "e0", len(many)
+long_line = {**outline, "lines": [{"closed": False, "points": [(13.0 + i * 1e-5, 77.0) for i in range(5000)]}]}
+thin = build_terrain_ui(True, "hill", 30.0, [long_line])["outlines"][0]["lines"][0]["points"]
+assert 2 <= len(thin) <= 2000 and thin[0] == [13.0, 77.0] and thin[-1] == [13.0 + 4999 * 1e-5, 77.0], len(thin)
+assert build_terrain_ui(True, "hill", 30.0, [{**outline, "lines": [{"closed": False, "points": [(13.0, 77.0)]}]}]
+                        )["outlines"][0]["lines"] == []  # a one-point line cannot be drawn: left out
+
+
+def refused(message, needle):
+    """Asserts validate_terrain_gesture refuses message with a reason naming needle."""
+    try:
+        validate_terrain_gesture(message)
+    except EditRejected as error:
+        assert needle in str(error), (needle, str(error))
+        return
+    raise AssertionError(f"accepted {message!r}")
+
+
+assert validate_terrain_gesture({"tool": "click", "points": [[13.335, 77.61]]}) == ("click", [[13.335, 77.61]])
+assert validate_terrain_gesture({"tool": "line", "points": [[13.0, 77.0], [13.1, 77.1]]})[0] == "line"
+assert validate_terrain_gesture({"tool": "polygon", "points": [[13.0, 77.0], [13.1, 77.1], [13.0, 77.2]]})[0] == "polygon"
+assert validate_terrain_gesture({"tool": "brush", "points": [[13.0, 77.0]]})[0] == "brush"
+refused({"tool": "select", "points": [[13.0, 77.0]]}, "tool")
+refused({"tool": "scribble", "points": [[13.0, 77.0]]}, "tool")
+refused({"points": [[13.0, 77.0]]}, "tool")
+refused({"tool": "click", "points": "13,77"}, "points")
+refused({"tool": "click"}, "points")
+refused({"tool": "brush", "points": [[13.0, 77.0]] * 2001}, "points")
+assert len(validate_terrain_gesture({"tool": "brush", "points": [[13.0, 77.0]] * 2000})[1]) == 2000
+refused({"tool": "click", "points": [[91.0, 77.0]]}, "points[0]")
+refused({"tool": "click", "points": [[13.0, 181.0]]}, "points[0]")
+refused({"tool": "click", "points": [[float("nan"), 77.0]]}, "points[0]")
+refused({"tool": "click", "points": [[13.0]]}, "points[0]")
+refused({"tool": "click", "points": [[True, 77.0]]}, "points[0]")
+refused({"tool": "click", "points": [[13.0, 77.0], [13.1, 77.1]]}, "exactly 1 point")
+refused({"tool": "click", "points": []}, "exactly 1 point")
+refused({"tool": "line", "points": [[13.0, 77.0]]}, "at least 2 points")
+refused({"tool": "polygon", "points": [[13.0, 77.0], [13.1, 77.1]]}, "at least 3 points")
+refused({"tool": "brush", "points": []}, "at least 1 point")
+vid, (d_lat, d_lon) = validate_terrain_move({"id": "e1", "from": [13.3, 77.6], "to": [13.301, 77.602]})
+assert vid == "e1" and abs(d_lat - 0.001) < 1e-9 and abs(d_lon - 0.002) < 1e-9
+for bad, needle in (({"id": 5, "from": [1, 2], "to": [1, 2]}, "id"), ({"id": "e", "from": [1], "to": [1, 2]}, "from"),
+                    ({"id": "e", "from": [1, 2], "to": [95, 2]}, "to")):
+    try:
+        validate_terrain_move(bad)
+    except EditRejected as error:
+        assert needle in str(error), (needle, str(error))
+    else:
+        raise AssertionError(f"accepted {bad!r}")
+print("terrain tools: OK")
+
 print("VIEW3D_FEED_OK")

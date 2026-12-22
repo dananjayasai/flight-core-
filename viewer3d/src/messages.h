@@ -115,11 +115,39 @@ struct TerrainMsg {
     std::optional<std::array<double, 4>> changed;  // west, south, east, north; nothing = redraw everything
 };
 
+// E2 task 10: the Terrain Editor's state for the 3D View ("terrain_ui"). While active the viewer runs the
+// edit gestures and draws the outlines. gesture is "click", "line", "polygon", "brush" or "select";
+// radius_m sizes the brush circle. Each outline is one edit: its id and name, whether it is selected, its
+// move handle and its lines (lat/lon points; closed lines are not repeated at the end).
+using LatLon = std::array<double, 2>;  // lat, lon in degrees
+struct OutlineLine {
+    bool closed = false;
+    std::vector<LatLon> points;
+    bool operator==(const OutlineLine& o) const { return closed == o.closed && points == o.points; }
+};
+struct Outline {
+    std::string id, name;
+    bool selected = false;
+    LatLon handle{0, 0};
+    std::vector<OutlineLine> lines;
+    bool operator==(const Outline& o) const {
+        return id == o.id && name == o.name && selected == o.selected && handle == o.handle && lines == o.lines;
+    }
+};
+struct TerrainUiMsg {
+    bool active = false;
+    std::string gesture = "select";
+    double radius_m = 0;
+    std::vector<Outline> outlines;
+};
+// The most a terrain_ui or terrain_gesture message may carry (spec 8.1); the sender thins to fit.
+constexpr size_t kMaxGesturePoints = 2000, kMaxOutlines = 500, kMaxLinePoints = 2000;
+
 struct VisibleMsg { bool value = true; };
 struct StandaloneMsg {};
 struct QuitMsg {};
 
-using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg, MasksMsg, TerrainMsg>;
+using Incoming = std::variant<SceneMsg, StateMsg, CameraMsg, VisibleMsg, StandaloneMsg, QuitMsg, MasksMsg, TerrainMsg, TerrainUiMsg>;
 
 // Parses one received line. Returns the message, or nothing with error set
 // ("bad JSON: ...", "unknown type 'x'", "scene.objects[2].kind: missing",
@@ -135,6 +163,12 @@ std::string makeSelected(const std::string& id);
 std::string makeEditPosition(const std::string& id, double lat, double lon);
 std::string makeEditFacing(const std::string& id, double facing_deg);
 std::string makeKey(const std::string& key);
+// E2 task 10: the terrain tools' messages to FlightCore. tool is "click", "line", "polygon" or "brush";
+// makeTerrainSelect with no id says "nothing selected" (JSON null); key is "Delete", "Undo" or "Redo".
+std::string makeTerrainGesture(const std::string& tool, const std::vector<LatLon>& points);
+std::string makeTerrainSelect(const std::optional<std::string>& id);
+std::string makeTerrainMove(const std::string& id, const LatLon& from, const LatLon& to);
+std::string makeTerrainKey(const std::string& key);
 std::string makeCameraPose(double lat, double lon, double alt_m, double heading_deg, double pitch_deg, double range_m);
 
 }  // namespace fc3d

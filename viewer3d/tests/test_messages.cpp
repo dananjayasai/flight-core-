@@ -273,3 +273,106 @@ TEST_CASE("terrain refuses bad fields and names them") {
     CHECK_FALSE(fc3d::parseLine(terrainLine(R"([{"id":"a","files":[]}])", tiles, "null"), error).has_value());
     CHECK_THAT(error, ContainsSubstring("terrain.imports[0].files"));
 }
+
+// A terrain_ui message with the given gesture, radius and outlines JSON text spliced in.
+static std::string terrainUiLine(const std::string& gesture, const std::string& radius, const std::string& outlines) {
+    return R"({"type":"terrain_ui","active":true,"tool":{"gesture":")" + gesture + R"(","radius_m":)" + radius +
+           R"(},"outlines":)" + outlines + "}";
+}
+
+TEST_CASE("terrain_ui parses the tool and every outline field") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        terrainUiLine("brush", "120.5",
+                      R"([{"id":"e1","name":"Hill 1","selected":true,"handle":[13.3,77.6],"lines":[)"
+                      R"({"closed":true,"points":[[13.30,77.60],[13.31,77.60],[13.31,77.61]]},)"
+                      R"({"closed":false,"points":[[13.3,77.6],[13.4,77.7]]}]}])"),
+        error);
+    REQUIRE(msg.has_value());
+    const auto& ui = std::get<fc3d::TerrainUiMsg>(*msg);
+    CHECK(ui.active);
+    CHECK(ui.gesture == "brush");
+    CHECK(ui.radius_m == 120.5);
+    REQUIRE(ui.outlines.size() == 1);
+    const auto& o = ui.outlines[0];
+    CHECK(o.id == "e1");
+    CHECK(o.name == "Hill 1");
+    CHECK(o.selected);
+    CHECK(o.handle == fc3d::LatLon{13.3, 77.6});
+    REQUIRE(o.lines.size() == 2);
+    CHECK(o.lines[0].closed);
+    CHECK(o.lines[0].points.size() == 3);
+    CHECK(o.lines[0].points[2] == fc3d::LatLon{13.31, 77.61});
+    CHECK_FALSE(o.lines[1].closed);
+    // The same message parses equal; changing any field makes it differ (the viewer rebuilds only on a change).
+    auto again = fc3d::parseLine(
+        terrainUiLine("brush", "120.5",
+                      R"([{"id":"e1","name":"Hill 1","selected":true,"handle":[13.3,77.6],"lines":[)"
+                      R"({"closed":true,"points":[[13.30,77.60],[13.31,77.60],[13.31,77.61]]},)"
+                      R"({"closed":false,"points":[[13.3,77.6],[13.4,77.7]]}]}])"),
+        error);
+    REQUIRE(again.has_value());
+    CHECK(std::get<fc3d::TerrainUiMsg>(*again).outlines == ui.outlines);
+    auto moved = fc3d::parseLine(terrainUiLine("click", "0", R"([{"id":"e1","name":"Hill 1","selected":false,)"
+                                               R"("handle":[13.3,77.6],"lines":[]}])"), error);
+    REQUIRE(moved.has_value());
+    CHECK_FALSE(std::get<fc3d::TerrainUiMsg>(*moved).outlines == ui.outlines);
+}
+
+TEST_CASE("terrain_ui refuses a bad gesture and every limit") {
+    std::string error;
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("scribble", "0", "[]"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain_ui.tool.gesture"));
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("click", "-1", "[]"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain_ui.tool.radius_m"));
+    // 501 outlines: one over the limit.
+    std::string many = "[";
+    for (int i = 0; i < 501; ++i) {
+        many += std::string(i ? "," : "") + R"({"id":"e)" + std::to_string(i) + R"(","name":"n","selected":false,"handle":[1,2],"lines":[]})";
+    }
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("select", "0", many + "]"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain_ui.outlines"));
+    many.resize(many.rfind(",{"));  // 500 outlines are fine
+    CHECK(fc3d::parseLine(terrainUiLine("select", "0", many + "]"), error).has_value());
+    // 2,001 points in one line: one over the limit; 2,000 are fine.
+    auto lineWith = [](int n) {
+        std::string points = "[";
+        for (int i = 0; i < n; ++i) points += std::string(i ? "," : "") + "[13.3,77.6]";
+        return R"([{"id":"e","name":"n","selected":false,"handle":[1,2],"lines":[{"closed":false,"points":)" + points + "]}]}]";
+    };
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("select", "0", lineWith(2001)), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("lines[0].points"));
+    CHECK(fc3d::parseLine(terrainUiLine("select", "0", lineWith(2000)), error).has_value());
+    // A point off the Earth, and a handle that is not a pair.
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("select", "0", R"([{"id":"e","name":"n","selected":false,"handle":[91,2],"lines":[]}])"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("handle.lat"));
+    CHECK_FALSE(fc3d::parseLine(terrainUiLine("select", "0", R"([{"id":"e","name":"n","selected":false,"handle":[1],"lines":[]}])"), error).has_value());
+    CHECK_THAT(error, ContainsSubstring("handle"));
+    CHECK_FALSE(fc3d::parseLine(R"({"type":"terrain_ui","active":true,"outlines":[]})", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("terrain_ui.tool"));
+}
+
+TEST_CASE("the terrain tool messages use the protocol's field names and round-trip") {
+    using nlohmann::json;
+    json g = json::parse(fc3d::makeTerrainGesture("polygon", {{13.1, 77.2}, {13.2, 77.3}, {13.3, 77.2}}));
+    CHECK(g["type"] == "terrain_gesture");
+    CHECK(g["tool"] == "polygon");
+    REQUIRE(g["points"].size() == 3);
+    CHECK(g["points"][1][0] == 13.2);
+    CHECK(g["points"][1][1] == 77.3);
+    json s = json::parse(fc3d::makeTerrainSelect(std::string("e7")));
+    CHECK(s["type"] == "terrain_select");
+    CHECK(s["id"] == "e7");
+    json none = json::parse(fc3d::makeTerrainSelect(std::nullopt));
+    CHECK(none.contains("id"));
+    CHECK(none["id"].is_null());
+    json m = json::parse(fc3d::makeTerrainMove("e7", {13.3, 77.6}, {13.301, 77.6}));
+    CHECK(m["type"] == "terrain_move");
+    CHECK(m["id"] == "e7");
+    CHECK(m["from"][0] == 13.3);
+    CHECK(m["to"][0] == 13.301);
+    CHECK(m["to"][1] == 77.6);
+    json k = json::parse(fc3d::makeTerrainKey("Undo"));
+    CHECK(k["type"] == "terrain_key");
+    CHECK(k["key"] == "Undo");
+}

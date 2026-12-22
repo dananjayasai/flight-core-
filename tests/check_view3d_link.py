@@ -10,6 +10,7 @@ root:
 Qt runs offscreen with no window. Prints VIEW3D_LINK_OK when every check
 passes and stops at the first failing assert otherwise."""
 
+import logging
 import os
 import socket
 import sys
@@ -21,12 +22,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from fgcore.view3d.link import ViewerLink  # noqa: E402
 
 FAKE = str(ROOT / "tests" / "fake_fc3d.py")
-app = QCoreApplication.instance() or QCoreApplication([])
+app = QApplication.instance() or QApplication([])
 
 
 def wait_until(predicate, timeout_s: float) -> bool:
@@ -232,5 +233,51 @@ assert wait_until(lambda: len(rec.ready) == 2, 8), (rec.ready, exits)
 assert exits == [1] and rec.failed == [] and rec.stopped == []
 link.stop_blocking()
 print("ok exited signal and restart from it")
+
+# 13. E2 task 10: the terrain tools. A real MainWindow (temporary database) with the Terrain Editor "open" and
+#     the Hill tool, a real controller and the fake viewer in terrain mode. The fake sends a click at
+#     13.335, 77.61, selects the new edit, moves it +0.001 degrees, sends Undo and one malformed gesture.
+import json  # noqa: E402
+
+import fgcore.gui.main_window as mw  # noqa: E402
+from fgcore.view3d.controller import View3DController  # noqa: E402
+
+tmp13 = Path(tempfile.mkdtemp(prefix="fc3d_terrain_link_"))
+record13 = tmp13 / "record.txt"
+main13 = mw.MainWindow(db_path=str(tmp13 / "main.sqlite3"))
+control13 = View3DController(main13, main13._settings_store, command=[sys.executable, FAKE],
+                             log_path=tmp13 / "fc3d.log", data_root=ROOT,
+                             env={"FAKE_FC3D_MODE": "terrain", "FAKE_FC3D_RECORD": str(record13)})
+control13.panel.embed = lambda hwnd: True
+control13._check_embed = lambda: None
+main13._view3d = control13  # the host's terrain hooks call this controller
+main13._terrain_panel.set_tool("hill")
+main13.terrain_editing_changed.emit(True)  # the Terrain Editor counts as open
+logged: list[str] = []
+logging.getLogger("fgcore.view3d.controller").addHandler(
+    type("Collect", (logging.Handler,), {"emit": lambda self, record: logged.append(record.getMessage())})())
+control13.open()
+
+
+def sent_types() -> list[str]:
+    """The types of the messages the fake viewer has received so far, in order."""
+    if not record13.exists():
+        return []
+    return [json.loads(line)["type"] for line in record13.read_text(encoding="utf-8").splitlines() if line]
+
+
+assert wait_until(lambda: "Not applied" in control13.panel.status_text(), 15), (
+    control13.panel.status_text(), sent_types())
+assert "points" in control13.panel.status_text(), control13.panel.status_text()  # the reason names the field
+assert any("terrain_gesture refused" in line for line in logged), logged  # the malformed gesture is logged
+edits13 = main13._terrain.everywhere + main13._terrain.scenario
+assert len(edits13) == 1 and edits13[0]["kind"] == "hill", edits13
+assert (edits13[0]["lat"], edits13[0]["lon"]) == (13.335, 77.61), edits13[0]  # the move was undone
+assert main13._terrain.selected_id == edits13[0]["id"]
+types13 = sent_types()
+assert "terrain" in types13 and "terrain_ui" in types13, types13  # received after the fake's ready
+control13.shutdown()
+main13._terrain.shutdown()
+print("ok terrain tools: gesture, select, move, undo, malformed")
 
 print("VIEW3D_LINK_OK")

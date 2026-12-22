@@ -321,6 +321,89 @@ def validate_terrain_message(message) -> list[str]:
     return errors
 
 
+# --- the terrain tools (E2 task 10): FlightCore's terrain_ui and the viewer's terrain_gesture/move ---------
+
+# The gesture each panel tool uses in the viewer (the same table the 2D map's overlay has).
+TOOL_GESTURES = {"select": "select", "hill": "click", "pit": "click", "pad": "click", "point": "click",
+                 "ridge": "line", "berm": "line", "area": "polygon", "brush": "brush"}
+# The viewer's limits (viewer3d/src/messages.h): points in a gesture, outlines, points in one outline line.
+MAX_GESTURE_POINTS = 2000
+MAX_OUTLINES = 500
+MAX_LINE_POINTS = 2000
+# The fewest points each drawn gesture needs, and the words used when a gesture has too few.
+_GESTURE_MIN_POINTS = {"click": 1, "line": 2, "polygon": 3, "brush": 1}
+
+
+def _thin(points: list, limit: int) -> list:
+    """points unchanged when it has at most limit entries; otherwise limit entries picked evenly along it,
+    always keeping the first and the last (the viewer draws a line of at most limit points)."""
+    if len(points) <= limit:
+        return points
+    step = (len(points) - 1) / (limit - 1)
+    return [points[round(i * step)] for i in range(limit)]
+
+
+def build_terrain_ui(active: bool, tool: str, radius_m: float, outlines: list[dict]) -> dict:
+    """The terrain_ui message: whether the Terrain Editor is open, the panel tool as the viewer's gesture
+    ("click", "line", "polygon", "brush" or "select") with the brush radius, and the edits' outlines (the
+    dicts MainWindow._terrain_outlines makes: id, name, selected, handle and lines). Lat/lon pairs become
+    plain lists, a line with fewer than 2 points is left out, a line longer than MAX_LINE_POINTS is
+    thinned and only the first MAX_OUTLINES outlines are sent, so the viewer never refuses it."""
+    sent = []
+    for outline in outlines[:MAX_OUTLINES]:
+        lines = [{"closed": bool(line["closed"]),
+                  "points": [[float(p[0]), float(p[1])] for p in _thin(list(line["points"]), MAX_LINE_POINTS)]}
+                 for line in outline["lines"] if len(line["points"]) >= 2]
+        sent.append({"id": outline["id"], "name": outline["name"], "selected": bool(outline["selected"]),
+                     "handle": [float(outline["handle"][0]), float(outline["handle"][1])], "lines": lines})
+    return {"type": "terrain_ui", "active": bool(active),
+            "tool": {"gesture": TOOL_GESTURES[tool], "radius_m": float(radius_m)}, "outlines": sent}
+
+
+def _lat_lon(value, where: str) -> tuple[float, float]:
+    """value as a (lat, lon) pair of finite numbers on the Earth; EditRejected naming where otherwise."""
+    if (not isinstance(value, (list, tuple)) or len(value) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value)):
+        raise EditRejected(f"{where} is not a finite [lat, lon]: {value!r}")
+    lat, lon = float(value[0]), float(value[1])
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        raise EditRejected(f"{where} is off the Earth: {lat}, {lon}")
+    return lat, lon
+
+
+def validate_terrain_gesture(message: dict) -> tuple[str, list[list[float]]]:
+    """(tool, [[lat, lon], ...]) of a terrain_gesture message. Raises EditRejected, with a reason naming the
+    field, for an unknown tool, points that are not a list, more than MAX_GESTURE_POINTS points, a point
+    that is not a finite lat/lon on the Earth, or too few or too many points for the tool (click exactly
+    1, line 2 or more, polygon 3 or more, brush 1 or more)."""
+    tool = message.get("tool")
+    if tool not in _GESTURE_MIN_POINTS:
+        raise EditRejected(f"tool {tool!r} is not click, line, polygon or brush")
+    points = message.get("points")
+    if not isinstance(points, list):
+        raise EditRejected("points is not a list")
+    if len(points) > MAX_GESTURE_POINTS:
+        raise EditRejected(f"points has {len(points)} entries (at most {MAX_GESTURE_POINTS})")
+    clean = [list(_lat_lon(p, f"points[{i}]")) for i, p in enumerate(points)]
+    wanted = _GESTURE_MIN_POINTS[tool]
+    if tool == "click" and len(clean) != 1:
+        raise EditRejected(f"a click needs exactly 1 point, got {len(clean)}")
+    if len(clean) < wanted:
+        raise EditRejected(f"a {tool} needs at least {wanted} point{'s' if wanted > 1 else ''}, got {len(clean)}")
+    return tool, clean
+
+
+def validate_terrain_move(message: dict) -> tuple[str, tuple[float, float]]:
+    """(edit id, (d_lat, d_lon)) of a terrain_move message: the shift from "from" to "to" in degrees.
+    Raises EditRejected naming the field for a missing id or a from/to that is not a lat/lon pair."""
+    edit_id = message.get("id")
+    if not isinstance(edit_id, str) or not edit_id:
+        raise EditRejected(f"bad edit id {edit_id!r}")
+    from_lat, from_lon = _lat_lon(message.get("from"), "from")
+    to_lat, to_lon = _lat_lon(message.get("to"), "to")
+    return edit_id, (to_lat - from_lat, to_lon - from_lon)
+
+
 def _number(message: dict, key: str) -> float:
     """message[key] as a finite float; bools and anything else rejected."""
     value = message.get(key)

@@ -16,7 +16,10 @@ docs/superpowers/plans/2026-12-16-osgearth-3d-view-e1.md, Task 9):
 
 It acts on what the viewer sends: selected (selects that marker in
 FlightCore), edit (applied like a Properties Apply, or refused with a
-note), key (F11 and Esc), camera_pose (kept and saved).
+note), key (F11 and Esc), camera_pose (kept and saved), and the four
+terrain tool messages (terrain_gesture, terrain_select, terrain_move,
+terrain_key: the same edits as the 2D map, refused with a note when bad).
+The Terrain Editor's state goes the other way as terrain_ui (send_terrain_ui).
 
 The frame state (docked or popped out, full screen, window geometry,
 toggles, last camera) is saved in the settings store whenever the 3D
@@ -44,6 +47,9 @@ SCENE_INTERVAL_MS = 500
 EMBED_CHECK_MS = 1000
 _DEFAULT_WINDOW_SIZE = (1280, 800)
 _CAMERA_KEYS = ("lat", "lon", "alt_m", "heading_deg", "pitch_deg", "range_m")
+# The viewer's terrain tool messages and the host call that applies each.
+_TERRAIN_CALLS = {"terrain_gesture": "view3d_terrain_gesture", "terrain_select": "view3d_terrain_select",
+                  "terrain_move": "view3d_terrain_move", "terrain_key": "view3d_terrain_key"}
 
 
 class _View3DDock(QDockWidget):
@@ -150,6 +156,7 @@ class View3DController(QObject):
         self._last_scene: str | None = None
         self._last_masks: str | None = None
         self._last_terrain: dict | None = None  # the last terrain message sent (without "changed")
+        self._last_terrain_ui: str | None = None  # the text of the last terrain_ui message sent
         # close() asked the viewer to quit and it has not ended yet; open()
         # during that time sets _restart_pending so the exited signal starts
         # a fresh viewer instead of leaving a dead frame.
@@ -344,6 +351,7 @@ class View3DController(QObject):
         self._last_scene = None
         self._last_masks = None
         self._last_terrain = None  # a restarted viewer needs everything again
+        self._last_terrain_ui = None
         if self._command is None and not VIEWER_EXE.is_file():
             self.panel.show_message(NOT_BUILT_TEXT, restart=True)
             logger.warning("3D View: %s is missing", VIEWER_EXE)
@@ -363,6 +371,7 @@ class View3DController(QObject):
         self._send_scene(force=True)
         self._send_masks(force=True)
         self.send_terrain()
+        self.send_terrain_ui(force=True)
         if self._camera is not None:
             self.link.send({"type": "camera", "mode": "pose", **self._camera})
         self._update_visible(force=True)
@@ -453,6 +462,7 @@ class View3DController(QObject):
         if self._visible:
             self._send_scene()
             self._send_masks()
+        self.send_terrain_ui()
 
     def _send_masks(self, force: bool = False) -> None:
         """Sends the masks message (MainWindow.view3d_masks) when its text changed since the last one
@@ -481,6 +491,18 @@ class View3DController(QObject):
             return
         if self.link.send({**message, "changed": list(area) if area else None}):
             self._last_terrain = message
+
+    def send_terrain_ui(self, force: bool = False) -> None:
+        """Sends the terrain_ui message (MainWindow.view3d_terrain_ui: whether the Terrain Editor is open, its
+        tool and the edits' outlines) when its text differs from the last one sent, or always with force.
+        MainWindow calls it right away when the outlines, the tool or the panel's open state change; the 500 ms
+        scene tick calls it too (it catches a changed brush radius), and it is sent once after ready."""
+        if not self.link.is_ready:
+            return
+        message = self._host.view3d_terrain_ui()
+        text = scene_text(message)
+        if (force or text != self._last_terrain_ui) and self.link.send(message):
+            self._last_terrain_ui = text
 
     def _send_scene(self, force: bool = False) -> None:
         """Builds the scene from the host and sends it when its text
@@ -535,7 +557,10 @@ class View3DController(QObject):
     def _on_message(self, message: dict) -> None:
         """Acts on one viewer message by its type: selected (select that
         marker in FlightCore), edit (apply it through the host, show a note
-        if refused, then resend the scene either way), key (F11/Esc, ignored
+        if refused, then resend the scene either way), terrain_gesture,
+        terrain_select, terrain_move and terrain_key (applied through the
+        host like the 2D map's terrain tools, with the same note and an
+        immediate terrain_ui resend), key (F11/Esc, ignored
         while the viewer has its own window), camera_pose (remember it, and
         when the 3D View is already closed write it into the saved state, as
         the viewer's final pose arrives after close() saved); anything else
@@ -556,6 +581,16 @@ class View3DController(QObject):
             # Applied or not, the viewer redraws the object where FlightCore
             # now has it (a refused drag snaps back).
             self._send_scene(force=True)
+        elif kind in _TERRAIN_CALLS:
+            try:
+                getattr(self._host, _TERRAIN_CALLS[kind])(message)
+                self.panel.set_status("")
+            except EditRejected as error:
+                logger.warning("3D View: %s refused: %s", kind, error)
+                self.panel.set_status(f"Not applied: {error}")
+            # Applied or not, the viewer draws the outlines as FlightCore now has them (a refused move
+            # snaps back); the message is resent even when its text did not change.
+            self.send_terrain_ui(force=True)
         elif kind == "key":
             # In standalone mode the viewer's own window handles F11 itself (a
             # window-size handler bound to F11 only; Esc does nothing there),
@@ -565,7 +600,11 @@ class View3DController(QObject):
             if message.get("key") == "F11":
                 self._toggle_full_screen()
             elif message.get("key") == "Esc":
-                self._leave_full_screen()
+                # Esc leaves full screen; otherwise it ends a terrain drawing tool (back to Select).
+                if self._window is not None and self._window.isFullScreen():
+                    self._leave_full_screen()
+                else:
+                    self._host.view3d_escape()
         elif kind == "camera_pose":
             camera = self._valid_camera(message)
             if camera is None:

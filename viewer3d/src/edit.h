@@ -41,6 +41,10 @@ public:
     void setEnabled(bool on);
     bool dragging() const { return mode_ != Mode::None; }
 
+    // While a terrain drawing tool is live a plain click is the tool's, so it must not also select the
+    // emitter under the pointer (E2 task 10; App::updateEditEnabled). Moving and turning are off then too.
+    void setSelectSuppressed(bool on) { selectSuppressed_ = on; }
+
     bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter& aa) override;
 
 private:
@@ -56,6 +60,7 @@ private:
     osgEarth::MapNode* mapNode_;
     std::function<void(const std::string&)> send_;
     bool enabled_ = false;
+    bool selectSuppressed_ = false;  // a terrain tool owns the click: no select-by-click
 
     Mode mode_ = Mode::None;
     std::string id_;                // the object being moved or turned

@@ -56,6 +56,7 @@ add_executable(fc3d WIN32
     src/selftest.cpp
     src/viewshed.cpp
     src/terrain_layer.cpp
+    src/terrain_edit.cpp
     src/fc3d.rc
 )
 target_include_directories(fc3d PRIVATE ${OPENSCENEGRAPH_INCLUDE_DIRS})

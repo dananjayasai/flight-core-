@@ -219,8 +219,10 @@ from fgcore.los import terrain_edits, terrain_import, terrain_text
 from fgcore.view3d.beams import beam_shapes
 from fgcore.view3d.controller import View3DController
 from fgcore.view3d.models import resolve_model, sut_model
-from fgcore.view3d.scene_feed import (KIND_NAMES, SceneInputs, StateInputs, SutState, access_entries, build_masks,
-                                      build_scene, build_state, build_terrain, route_points, sut_route_alt_m, validate_edit)
+from fgcore.view3d.scene_feed import (KIND_NAMES, TOOL_GESTURES, EditRejected, SceneInputs, StateInputs, SutState,
+                                      access_entries, build_masks, build_scene, build_state, build_terrain,
+                                      build_terrain_ui, route_points, sut_route_alt_m, validate_edit,
+                                      validate_terrain_gesture, validate_terrain_move)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -1230,6 +1232,7 @@ class MainWindow(QMainWindow):
         self._terrain = TerrainEditController(self._db_path.parent / "terrain_user", self)
         self._mask_hold_until = 0.0
         self._terrain_panel = None  # the Terrain Editor panel, built with the docks; guarded until then
+        self._terrain_editing = False  # the Terrain Editor dock is open (the 2D map and 3D View draw its tools)
         self._mask_batch: set[int] = set()  # markers asked for a mask since the last terrain change
         self._mask_pending: set[int] = set()  # ... of which are not finished yet (the panel's progress)
         self._terrain.terrain_changed.connect(self._on_terrain_changed)
@@ -3841,6 +3844,7 @@ class MainWindow(QMainWindow):
         panel, controller = self._terrain_panel, self._terrain
         overlay.radius_source = lambda: panel.tool_values().get("radius_m", 0.0)
         panel.tool_changed.connect(lambda tool: overlay.set_tool(tool, panel.tool_values().get("radius_m", 0.0)))
+        panel.tool_changed.connect(lambda _tool: self._send_terrain_ui())
         overlay.tool_reset_requested.connect(lambda: panel.set_tool("select"))
         overlay.gesture_finished.connect(self._on_terrain_gesture)
         overlay.edit_selected.connect(controller.select)
@@ -3851,16 +3855,96 @@ class MainWindow(QMainWindow):
 
     def _on_terrain_editing_changed(self, on: bool) -> None:
         """The panel opened or closed: the overlay starts or stops drawing (and gets the current outlines)."""
+        self._terrain_editing = on
         overlay = self._map_panel.map_view.terrain_overlay
         overlay.set_active(on)
         if on:
             overlay.set_outlines(self._terrain_outlines())
+        self._send_terrain_ui()
 
     def _refresh_terrain_outlines(self) -> None:
         """The edit lists or the selection changed: redraw the outlines (only while the panel is open)."""
         overlay = self._map_panel.map_view.terrain_overlay
         if overlay.is_active():
             overlay.set_outlines(self._terrain_outlines())
+        self._send_terrain_ui()
+
+    def _send_terrain_ui(self) -> None:
+        """Tells the 3D View the Terrain Editor's state now (it sends only when the message changed). Safe
+        before the 3D View exists and while it is closed (nothing is sent)."""
+        view3d = getattr(self, "_view3d", None)
+        if view3d is not None:
+            view3d.send_terrain_ui()
+
+    def view3d_terrain_ui(self) -> dict:
+        """The 3D View's terrain_ui message: whether the Terrain Editor is open, the panel's tool (as a
+        gesture) with its brush radius, and the outlines of every enabled edit. Closed, it is the cheap
+        inactive message with no outlines."""
+        panel = self._terrain_panel
+        if panel is None or not self._terrain_editing:
+            return build_terrain_ui(False, "select", 0.0, [])
+        return build_terrain_ui(True, panel.tool(), panel.tool_values().get("radius_m", 0.0),
+                                self._terrain_outlines())
+
+    def _require_terrain_editing(self) -> None:
+        """Raises EditRejected unless the Terrain Editor is open (the viewer only sends while it is, but a
+        message can arrive just after the panel closed)."""
+        if self._terrain_panel is None or not self._terrain_editing:
+            raise EditRejected("the Terrain Editor is closed")
+
+    def view3d_terrain_gesture(self, message: dict) -> None:
+        """A finished gesture in the 3D View: checked by validate_terrain_gesture, then made an edit by the
+        same code as the 2D map (_on_terrain_gesture), which shows a refused edit's reason in the panel.
+        EditRejected for a bad message, a closed panel, or a gesture that is not the panel's current tool's
+        (the tool changed while the viewer was drawing)."""
+        tool, points = validate_terrain_gesture(message)
+        self._require_terrain_editing()
+        if TOOL_GESTURES[self._terrain_panel.tool()] != tool:
+            raise EditRejected("the tool changed")
+        self._on_terrain_gesture(tool, points)
+
+    def view3d_terrain_select(self, message: dict) -> None:
+        """An outline clicked in the 3D View (or empty ground, id null): selects that edit like a click in
+        the panel's tree. EditRejected for an id that is not a string or null, or not an edit."""
+        self._require_terrain_editing()
+        edit_id = message.get("id")
+        if edit_id is not None and (not isinstance(edit_id, str) or self._terrain.find(edit_id) is None):
+            raise EditRejected(f"no terrain edit {edit_id!r}")
+        self._terrain.select(edit_id)
+
+    def view3d_terrain_move(self, message: dict) -> None:
+        """A handle dragged in the 3D View: moves that edit by the shift from "from" to "to", through the
+        controller's validation. EditRejected for a bad message, an unknown edit or a move it refuses."""
+        self._require_terrain_editing()
+        edit_id, (d_lat, d_lon) = validate_terrain_move(message)
+        if self._terrain.find(edit_id) is None:
+            raise EditRejected(f"no terrain edit {edit_id!r}")
+        try:
+            self._terrain.move_edit(edit_id, d_lat, d_lon)
+        except ValueError as error:
+            raise EditRejected(str(error)) from error
+
+    def view3d_terrain_key(self, message: dict) -> None:
+        """Delete, Undo or Redo pressed in the 3D View: deletes the selected edit or steps the terrain
+        history. EditRejected for another key, or Delete with nothing selected."""
+        self._require_terrain_editing()
+        key = message.get("key")
+        if key == "Undo":
+            self._terrain.undo()
+        elif key == "Redo":
+            self._terrain.redo()
+        elif key == "Delete":
+            if self._terrain.selected_id is None:
+                raise EditRejected("no edit is selected")
+            self._terrain.delete_edit(self._terrain.selected_id)
+        else:
+            raise EditRejected(f"unknown key {key!r}")
+
+    def view3d_escape(self) -> None:
+        """Esc pressed in the 3D View with nothing for the viewer to cancel: ends a terrain drawing tool (back
+        to Select), like Esc on the 2D map."""
+        if self._terrain_editing and self._terrain_panel.tool() != "select":
+            self._terrain_panel.set_tool("select")
 
     def _terrain_outlines(self) -> list[dict]:
         """[{"id", "name", "selected", "handle", "lines"}] for every enabled edit, both lists; the 2D map

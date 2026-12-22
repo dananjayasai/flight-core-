@@ -12,6 +12,9 @@ FAKE_FC3D_MODE picks its behaviour:
     ignorequit  send ready, then ignore quit (FlightCore must kill it)
     chatty      send ready, then one of each viewer message, one bad line
                 and one unknown type, then behave like ok
+    terrain     send ready, then a terrain click at 13.335, 77.61 right away; once a terrain_ui
+                with one outline has arrived, select that outline, move it by +0.001 degrees
+                of latitude, send Undo, then one malformed gesture; then behave like ok
 FAKE_FC3D_RECORD, when set, is a file each received line is appended to.
 Exits 4 when FlightCore closes the connection (as fc3d.exe does)."""
 
@@ -53,12 +56,25 @@ def main() -> int:
                     "pitch_deg": -40.0, "range_m": 5000.0})
         sock.sendall(b"this is not json\n")
         send(sock, {"type": "mystery"})
+    if mode == "terrain":
+        send(sock, {"type": "terrain_gesture", "tool": "click", "points": [[13.335, 77.61]]})
+    terrain_done = False
     sock.settimeout(None)
     for line in sock.makefile("r", encoding="utf-8"):
         if record:
             with open(record, "a", encoding="utf-8") as f:
                 f.write(line)
         message = json.loads(line)
+        if mode == "terrain" and not terrain_done and message.get("type") == "terrain_ui" \
+                and len(message.get("outlines", [])) == 1:
+            # The new edit's id and handle come from the outlines FlightCore sent (the fake knows nothing else).
+            terrain_done = True
+            outline = message["outlines"][0]
+            lat, lon = outline["handle"]
+            send(sock, {"type": "terrain_select", "id": outline["id"]})
+            send(sock, {"type": "terrain_move", "id": outline["id"], "from": [lat, lon], "to": [lat + 0.001, lon]})
+            send(sock, {"type": "terrain_key", "key": "Undo"})
+            send(sock, {"type": "terrain_gesture", "tool": "line", "points": "not a list"})
         if message.get("type") == "quit" and mode != "ignorequit":
             return 0
     if mode == "ignorequit":

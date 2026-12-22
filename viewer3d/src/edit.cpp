@@ -136,6 +136,11 @@ bool EditHandler::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapt
     // is handled exactly like PUSH.
     case GEA::DOUBLECLICK:
     case GEA::PUSH: {
+        // A press an earlier handler (the terrain tools) already used is not ours.
+        if (ea.getHandled()) {
+            pressed_ = false;
+            return false;
+        }
         // While a gesture is active (or being swallowed) only its own left
         // button counts: another button's press is swallowed and must not
         // reset the gesture's state.
@@ -216,7 +221,7 @@ bool EditHandler::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapt
             }
             return true;
         }
-        if (wasClick) {
+        if (wasClick && !selectSuppressed_) {
             double x, y;
             windowPixel(ea, camera, x, y);
             Pick pick = pickAt(camera, objects_.pickRoot(), x, y);

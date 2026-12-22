@@ -316,6 +316,59 @@ TerrainMsg parseTerrain(const json& j) {
     return terrain;
 }
 
+// A [lat, lon] pair at where, finite and on the Earth.
+LatLon latLon(const json& v, const std::string& where) {
+    if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) {
+        throw FieldError(where + ": needs [lat, lon]");
+    }
+    LatLon p{v[0].get<double>(), v[1].get<double>()};
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1])) throw FieldError(where + ": not finite");
+    if (p[0] < -90.0 || p[0] > 90.0) throw FieldError(where + ".lat: out of range");
+    if (p[1] < -180.0 || p[1] > 180.0) throw FieldError(where + ".lon: out of range");
+    return p;
+}
+
+// The "terrain_ui" message (E2 task 10): the panel's tool and the edits' outlines. Refuses an unknown
+// gesture name, a negative radius, more than kMaxOutlines outlines or kMaxLinePoints points in a line.
+TerrainUiMsg parseTerrainUi(const json& j) {
+    TerrainUiMsg ui;
+    ui.active = boolean(j, "active", "terrain_ui");
+    const json& tool = field(j, "tool", "terrain_ui");
+    if (!tool.is_object()) throw FieldError("terrain_ui.tool: not an object");
+    ui.gesture = str(tool, "gesture", "terrain_ui.tool");
+    if (ui.gesture != "click" && ui.gesture != "line" && ui.gesture != "polygon" && ui.gesture != "brush" &&
+        ui.gesture != "select") {
+        throw FieldError("terrain_ui.tool.gesture: unknown '" + ui.gesture + "'");
+    }
+    ui.radius_m = num(tool, "radius_m", "terrain_ui.tool");
+    if (ui.radius_m < 0.0) throw FieldError("terrain_ui.tool.radius_m: out of range");
+    const json& outlines = array(j, "outlines", "terrain_ui");
+    if (outlines.size() > kMaxOutlines) throw FieldError("terrain_ui.outlines: too many");
+    for (size_t i = 0; i < outlines.size(); ++i) {
+        std::string where = "terrain_ui.outlines[" + std::to_string(i) + "]";
+        const json& o = outlines[i];
+        Outline outline;
+        outline.id = str(o, "id", where);
+        outline.name = str(o, "name", where);
+        outline.selected = boolean(o, "selected", where);
+        outline.handle = latLon(field(o, "handle", where), where + ".handle");
+        const json& lines = array(o, "lines", where);
+        for (size_t k = 0; k < lines.size(); ++k) {
+            std::string lw = where + ".lines[" + std::to_string(k) + "]";
+            OutlineLine line;
+            line.closed = boolean(lines[k], "closed", lw);
+            const json& points = array(lines[k], "points", lw);
+            if (points.size() > kMaxLinePoints) throw FieldError(lw + ".points: too many");
+            for (size_t m = 0; m < points.size(); ++m) {
+                line.points.push_back(latLon(points[m], lw + ".points[" + std::to_string(m) + "]"));
+            }
+            outline.lines.push_back(std::move(line));
+        }
+        ui.outlines.push_back(std::move(outline));
+    }
+    return ui;
+}
+
 // The "camera" message; which fields are needed depends on the mode.
 CameraMsg parseCamera(const json& j) {
     CameraMsg camera;
@@ -353,6 +406,7 @@ std::optional<Incoming> parseLine(const std::string& line, std::string& error) {
         if (type == "state") return Incoming{parseState(j)};
         if (type == "camera") return Incoming{parseCamera(j)};
         if (type == "terrain") return Incoming{parseTerrain(j)};
+        if (type == "terrain_ui") return Incoming{parseTerrainUi(j)};
         if (type == "masks") return Incoming{parseMasks(j)};
         if (type == "visible") return Incoming{VisibleMsg{boolean(j, "value", "visible")}};
         if (type == "standalone") return Incoming{StandaloneMsg{}};
@@ -388,6 +442,23 @@ std::string makeEditFacing(const std::string& id, double facing_deg) {
 }
 
 std::string makeKey(const std::string& key) { return json{{"type", "key"}, {"key", key}}.dump(); }
+
+std::string makeTerrainGesture(const std::string& tool, const std::vector<LatLon>& points) {
+    json list = json::array();
+    for (const LatLon& p : points) list.push_back(json::array({p[0], p[1]}));
+    return json{{"type", "terrain_gesture"}, {"tool", tool}, {"points", list}}.dump();
+}
+
+std::string makeTerrainSelect(const std::optional<std::string>& id) {
+    return json{{"type", "terrain_select"}, {"id", id ? json(*id) : json(nullptr)}}.dump();
+}
+
+std::string makeTerrainMove(const std::string& id, const LatLon& from, const LatLon& to) {
+    return json{{"type", "terrain_move"}, {"id", id}, {"from", json::array({from[0], from[1]})},
+                {"to", json::array({to[0], to[1]})}}.dump();
+}
+
+std::string makeTerrainKey(const std::string& key) { return json{{"type", "terrain_key"}, {"key", key}}.dump(); }
 
 std::string makeCameraPose(double lat, double lon, double alt_m, double heading_deg, double pitch_deg, double range_m) {
     return json{{"type", "camera_pose"}, {"lat", lat}, {"lon", lon}, {"alt_m", alt_m},

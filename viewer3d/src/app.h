@@ -27,6 +27,7 @@ class ObjectSet;
 class CameraControl;
 class Overlays;
 class EditHandler;
+class TerrainEditHandler;
 class Viewshed;
 class TerrainLayers;
 
@@ -97,6 +98,7 @@ public:
     CameraControl& cameraControl() { return *camera_; }
     Overlays& overlays() { return *overlays_; }
     EditHandler& edit() { return *edit_; }
+    TerrainEditHandler& terrainTools() { return *terrainEdit_; }
     Viewshed& viewshed() { return *viewshed_; }
     TerrainLayers& terrain() { return *terrain_; }
     // The loaded horizon tables by emitter id (from the masks message).
@@ -120,6 +122,10 @@ private:
     // SUT has no position: there is no altitude to compare with, and 0 would tint for a sea-level target.
     void chooseViewsheds();
 
+    // E1's drag-to-edit is on when the toolbar's Edit toggle is on and no terrain drawing tool is live (the
+    // terrain tools own the left button then).
+    void updateEditEnabled();
+
     // standalone: gives the window back its title bar and borders, takes
     // it out of any parent and shows it as a normal top-level window.
     void showStandalone();
@@ -132,6 +138,7 @@ private:
     osg::ref_ptr<osgEarth::Util::EarthManipulator> manipulator_;
     osg::ref_ptr<osgGA::GUIEventHandler> keys_;
     osg::ref_ptr<EditHandler> edit_;
+    osg::ref_ptr<TerrainEditHandler> terrainEdit_;  // E2: the terrain tools, ahead of edit_ in the handler list
     std::unique_ptr<ObjectSet> objects_;
     std::unique_ptr<CameraControl> camera_;
     std::unique_ptr<Overlays> overlays_;

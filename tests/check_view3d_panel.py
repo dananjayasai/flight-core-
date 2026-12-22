@@ -116,6 +116,12 @@ class FakeHost(QMainWindow):
     def view3d_terrain(self):
         return {"type": "terrain", "imports": [], "tiles": []}
 
+    def view3d_terrain_ui(self):
+        return {"type": "terrain_ui", "active": False, "tool": {"gesture": "select", "radius_m": 0.0}, "outlines": []}
+
+    def view3d_escape(self):
+        pass
+
     def view3d_select(self, marker_id: int) -> None:
         self.selected.append(marker_id)
 
