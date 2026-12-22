@@ -340,13 +340,18 @@ class PropertiesWindow(QDialog):
         for binding in self._bindings:
             if binding.is_dirty():
                 binding.apply()
-        if self._title_for is not None:
-            self.setWindowTitle(self._title_for())
+        self.refresh_title()
         self._update_apply_button()
         # A binding whose commit was refused (AttachmentBinding.apply when
         # MainWindow._apply_attachment returns False) stays dirty: report
         # failure so OK keeps the window open.
         return not self.is_dirty()
+
+    def refresh_title(self) -> None:
+        """Rebuilds the window title from title_for (when the window has
+        one), e.g. after Apply or after the object was renamed elsewhere."""
+        if self._title_for is not None:
+            self.setWindowTitle(self._title_for())
 
     def accept(self) -> None:
         if self.apply():

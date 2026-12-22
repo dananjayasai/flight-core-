@@ -3005,6 +3005,7 @@ class MainWindow(QMainWindow):
 
     def _on_stop_time_extend(self) -> None:
         self._scenario_info = replace(self._scenario_info, stop_utc=self._scenario_info.stop_utc + timedelta(hours=1))
+        self._refresh_scenario_window()
         self._set_scenario_modified(True)
         # Offline there is no FlightGear to resume, and the clocks must
         # stay stopped (ruling 24).
@@ -9335,7 +9336,23 @@ class MainWindow(QMainWindow):
             path += ".json"
         self._scenario_info = replace(self._scenario_info, name=Path(path).stem, folder=os.path.dirname(path))
         self._scenario_path = path
+        self._refresh_scenario_window()
         return self._write_scenario(path)
+
+    def _refresh_scenario_window(self) -> None:
+        """The scenario info changed outside an open Scenario Properties
+        window (Extend 1 h, Save As): the window rebuilds its title, and
+        each page the user hasn't edited refills from the scenario (revert()
+        on a clean binding re-reads it). A page with unapplied edits keeps
+        them; its Apply writes only the fields edited there, so the outside
+        change survives either way."""
+        window = self._properties_windows.window("scenario")
+        if window is None:
+            return
+        for binding in window.bindings():
+            if not binding.is_dirty():
+                binding.revert()
+        window.refresh_title()
 
     def close_scenario(self) -> bool:
         """File > Close Scenario: offers to save, clears the scenario,
