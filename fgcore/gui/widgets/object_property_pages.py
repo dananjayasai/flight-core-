@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from fgcore.gui.widgets.emitter_form import DEFAULT_EMITTER_MAST_HEIGHT_M, EmitterForm
+from fgcore.gui.widgets.emitter_form import EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
@@ -92,7 +92,15 @@ class ViewshedForm(QGroupBox):
 
 class EmitterBinding(EditBinding):
     """Commits an EmitterForm to one marker. Keeps the last applied values
-    so Cancel can put them back. viewshed (optional ViewshedForm) is committed with it."""
+    so Cancel can put them back. viewshed (optional ViewshedForm) is committed with it.
+
+    _baseline is the form's own reading (spin rounding included) of the
+    marker as last loaded, applied or moved. Apply writes only the fields
+    whose form value differs from it, or whose spin the user edited
+    (EmitterForm.touched), so an untouched field keeps its stored value
+    exactly: a map-click latitude with more decimals than the spin shows,
+    a 3D turn's 123.4567 heading, or an unset (None) heading or mast
+    height that the form shows as 0 degrees / the default mast."""
 
     def __init__(self, form: EmitterForm, marker: MapMarker, on_apply: ApplyFields, parent=None, viewshed=None):
         super().__init__(parent)
@@ -102,6 +110,7 @@ class EmitterBinding(EditBinding):
         self._viewshed = viewshed
         self._terrain_refreshers: list[Callable[[], None]] = []
         form.set_from_marker(marker)
+        self._baseline = form.marker_fields()
         form.changed.connect(lambda: self.set_dirty(True))
         if viewshed is not None:
             viewshed.load(marker.viewshed)
@@ -130,6 +139,10 @@ class EmitterBinding(EditBinding):
         form's old position back over the 3D edit."""
         self._form.set_position(marker.lat, marker.lon, marker.facing_deg)
         self._marker = replace(self._marker, lat=marker.lat, lon=marker.lon, facing_deg=marker.facing_deg)
+        # The form's new reading of the moved fields becomes their baseline,
+        # so an Apply leaves the 3D edit's exact values alone.
+        shown = self._form.marker_fields()
+        self._baseline.update({k: shown[k] for k in ("lat", "lon", "facing_deg") if k in shown})
 
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()
@@ -138,25 +151,24 @@ class EmitterBinding(EditBinding):
         self._form.show_errors(errors)
 
     def apply(self) -> None:
-        fields = self._form.marker_fields()
-        # A heading or mast height the marker never had (None: old
-        # database rows, scenario files with null) is shown as 0 degrees /
-        # the default mast. If the spin still shows that stand-in value the
-        # user didn't set one, so the field is left out and stays None
-        # (no heading; flat-earth line of sight) instead of being invented.
-        for key, stand_in in (("facing_deg", 0.0), ("mast_height_agl_m", DEFAULT_EMITTER_MAST_HEIGHT_M)):
-            if getattr(self._marker, key) is None and fields.get(key) == stand_in:
-                del fields[key]
+        shown = self._form.marker_fields()
+        touched = self._form.touched()
+        # Only the keys changed since the baseline, plus any spin the user
+        # touched (a retyped 0 heading on an unset marker equals the baseline).
+        fields = {k: v for k, v in shown.items() if v != self._baseline.get(k) or k in touched}
         if self._viewshed is not None:
             # Off and never set stays None; once set, off is stored as {"on": False, ...}.
             settings = self._viewshed.settings()
             fields["viewshed"] = settings if settings["on"] or self._marker.viewshed is not None else None
         self._on_apply(self._marker.id, fields)
         self._marker = replace(self._marker, **fields)
+        self._baseline = shown
+        self._form.clear_touched()
         self.set_dirty(False)
 
     def revert(self) -> None:
         self._form.set_from_marker(self._marker)
+        self._baseline = self._form.marker_fields()
         if self._viewshed is not None:
             self._viewshed.load(self._marker.viewshed)
         self._form.show_errors({})

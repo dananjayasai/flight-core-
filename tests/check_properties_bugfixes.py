@@ -2,9 +2,15 @@
 
 A  an open Scenario window's Apply no longer undoes "Extend 1 h";
 B  ... nor a Save As rename (and Save As refreshes the window's title);
+   A and B are also checked with the window already edited (dirty) when
+   the Extend and Save As happen;
 C  a pattern-flown aircraft keeps its name, range ring and mast height
    through a scenario save and reload;
-D  an emitter Apply doesn't invent heading 0 / mast 10 m for unset fields;
+D  an emitter Apply doesn't invent heading 0 / mast 10 m for unset fields,
+   but stores them when the user sets them (by value or by typing);
+D2 a Description-only Apply leaves a map-placed emitter's full-precision
+   latitude/longitude and its heading exactly as stored (no move, no
+   horizon mask rebuild);
 E  a Body Mask preset can be picked again after painting on it;
 F  a bad model path on an untouched Models page doesn't block other edits
    (an edited Models page is still validated);
@@ -66,6 +72,25 @@ form.mast_height_spin.setValue(20.0)
 assert w.apply()
 assert applied[-1]["facing_deg"] == 45.0 and applied[-1]["mast_height_agl_m"] == 20.0, "D: real edits still stored"
 w.reject()
+# An explicit heading 0 (north) / mast 10 m on an unset marker is a real edit and is stored: once by
+# changing the value away and back, once by retyping the shown value (textEdited is the user's typing).
+for retype in (False, True):
+    applied.clear()
+    w = build_emitter_properties_window(site, "", QWidget(), lambda i, f: applied.append(f), noop, noop)
+    form = w._pages[0].binding._form
+    if retype:
+        form.heading_spin.lineEdit().textEdited.emit("0.0")
+        form.mast_height_spin.lineEdit().textEdited.emit("10.0")
+    else:
+        form.heading_spin.setValue(90.0)
+        form.heading_spin.setValue(0.0)
+        form.mast_height_spin.setValue(25.0)
+        form.mast_height_spin.setValue(10.0)
+    assert w.is_dirty(), f"D: explicit edit marks the window dirty (retype={retype})"
+    assert w.apply()
+    assert applied[-1].get("facing_deg") == 0.0 and applied[-1].get("mast_height_agl_m") == 10.0, \
+        f"D: explicit 0 / 10 m stored (retype={retype}): {applied[-1]}"
+    w.reject()
 
 # -- E: re-picking a preset after painting on it ------------------------------
 page = BodyMaskPage("sut", lambda: None)
@@ -143,6 +168,40 @@ form.description_edit.setPlainText("notes 2")
 assert win.apply()
 assert main._scenario_info.name == "Renamed Run", f"B: name went back to {main._scenario_info.name!r}"
 win.reject()
+
+# -- A/B with the window dirty: the user's unapplied edit is merged, not lost -
+main.open_scenario_properties()
+win = main._properties_windows.window("scenario")
+form = win._pages[0].binding._form
+form.description_edit.setPlainText("typed before")
+assert win.is_dirty()
+main._on_stop_time_extend()
+extended = main._scenario_info.stop_utc
+target = str(Path(tmp.name) / "Dirty Run.json")
+assert main.save_scenario_as()
+assert win.apply()
+assert main._scenario_info.stop_utc == extended, f"A dirty: stop went back to {main._scenario_info.stop_utc}"
+assert main._scenario_info.name == "Dirty Run", f"B dirty: name went back to {main._scenario_info.name!r}"
+assert main._scenario_info.description == "typed before", "A/B dirty: the unapplied edit is kept"
+win.reject()
+
+# -- D2: a Description-only Apply doesn't round a map-placed emitter ----------
+main._on_emitter_added(13.123456789123, 77.987654321987, MarkerKind.EMITTER_STATIC, "Click site", 50.0, 10.0,
+                       None, None, 123.4567)
+site = [m for m in main._marker_store.load_all() if m.name == "Click site"][0]
+dropped = []
+main._drop_az_el_mask = lambda marker_id: dropped.append(marker_id)
+main._on_object_properties_requested(site.id)
+w = main._properties_windows.window(("marker", site.id))
+w._pages[0].binding._form.description_edit.setPlainText("just a note")
+assert w.apply()
+after = main._marker_by_id(site.id)
+assert (after.lat, after.lon, after.facing_deg) == (site.lat, site.lon, site.facing_deg) == \
+    (13.123456789123, 77.987654321987, 123.4567), f"D2: {after.lat, after.lon, after.facing_deg}"
+assert after.description == "just a note"
+assert not dropped, "D2: the horizon mask is kept"
+del main._drop_az_el_mask
+w.reject()
 
 # -- C: pattern aircraft name/range/mast through save and reload -------------
 main._on_pattern_start_requested("circle", {"center_lat": 13.0, "center_lon": 77.5, "diameter_km": 10.0,
