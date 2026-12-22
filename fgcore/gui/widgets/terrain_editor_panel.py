@@ -474,6 +474,8 @@ class TerrainEditorPanel(QWidget):
             if key in edit:
                 with QSignalBlocker(spin):
                     spin.setValue(edit[key])
+            spin.setStyleSheet("")  # a field left red by an earlier refusal is fine again
+            spin.setToolTip(spin.property("okTip"))
         if self._width_label is not None:
             self._width_label.setText(f"Base width: {te.base_width_m(edit):.0f} m")
 
@@ -531,7 +533,7 @@ class TerrainEditorPanel(QWidget):
         if kind == "area":
             combo = self._combo(te.AREA_OPERATIONS, edit["operation"])
             combo.currentTextChanged.connect(lambda op: apply(operation=op, **{
-                f.key: edit.get(f.key, f.default) for f in te.FIELDS["area"]}))
+                f.key: self._stored(edit).get(f.key, f.default) for f in te.FIELDS["area"]}))
             form.addRow("Operation", combo)
             fields = [f for f in te.FIELDS["area"] if f.key == "blend_m"
                       or (f.key == "level_m") == (edit["operation"] == "set")]
@@ -543,11 +545,17 @@ class TerrainEditorPanel(QWidget):
         if kind == "area":
             button = QPushButton("Flatten")
             button.setToolTip("Set the level to the average ground height inside the area and flatten to it.")
-            button.clicked.connect(lambda: self._flatten(edit))
+            button.clicked.connect(lambda: self._flatten(self._stored(edit)))
             form.addRow("", button)
         if kind in _SHAPES and kind != "pad":
             self._width_label = QLabel(f"Base width: {te.base_width_m(edit):.0f} m")
             form.addRow("", self._width_label)
+
+    def _stored(self, edit: dict) -> dict:
+        """The controller's current version of an edit (the form is kept between changes, so closures must
+        not use the dict the form was built from); the given dict if the edit is gone."""
+        found = self._c.find(edit["id"])
+        return found[1] if found else edit
 
     @staticmethod
     def _same(new, old, kind: str, key: str) -> bool:

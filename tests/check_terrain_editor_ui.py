@@ -359,7 +359,7 @@ def check_panel(tmp: Path):
     undo/redo buttons and shortcuts, and the status line."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QLabel, QTreeWidget
+    from PySide6.QtWidgets import QComboBox, QLabel, QTreeWidget
     import fgcore.gui.main_window as mw
     mw.DEFAULT_DTED_FOLDER = main_checkout_dted()
     main = mw.MainWindow(db_path=str(tmp / "panel.sqlite3"))
@@ -497,6 +497,47 @@ def check_panel(tmp: Path):
         main._mask_pending.add(9)
         main._reload_terrain()
         assert panel._status_label.text() == "" and not main._mask_pending
+
+        # Area edit on a kept form: later closures must use the stored edit, not the one the form was built from.
+        area = {"id": "a1", "name": "Area 1", "enabled": True, "kind": "area", "operation": "raise",
+                "points": [[13.3, 77.6], [13.3, 77.61], [13.31, 77.61], [13.31, 77.6]],
+                "amount_m": 10.0, "blend_m": 20.0}
+        c.add_edit(area)
+        pump(c)
+        spin = panel._spins["blend_m"]
+        spin.lineEdit().setText("40")
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        assert panel._spins["blend_m"] is spin and c.find("a1")[1]["blend_m"] == 40.0
+        combo = panel.findChild(QComboBox)
+        combo.setCurrentText("set")
+        pump(c)
+        assert c.find("a1")[1]["operation"] == "set" and c.find("a1")[1]["blend_m"] == 40.0
+        spin = panel._spins["level_m"]
+        spin.lineEdit().setText("12")
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        spin = panel._spins["blend_m"]
+        spin.lineEdit().setText("999999")  # refused: red
+        QTest.keyClick(spin, Qt.Key_Return)
+        assert "e05050" in spin.styleSheet()
+        spin.lineEdit().setText("45")  # a good commit clears the red
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        assert spin.styleSheet() == ""
+        from PySide6.QtWidgets import QPushButton
+        spin = panel._spins["level_m"]
+        spin.lineEdit().setText("33")
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Flatten").click()
+        pump(c)
+        stored = c.find("a1")[1]
+        # Flatten built on the stored edit: the blend change made after the form was built survives (a stale
+        # dict would bring back 40). The level is the measured mean, which already includes this edit.
+        assert stored["operation"] == "set" and stored["blend_m"] == 45.0
+        c.delete_edit("a1")
+        pump(c)
 
         # Closing the dock returns to Select and tells the overlays.
         flags = []
