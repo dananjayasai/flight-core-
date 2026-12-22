@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from fgcore.gui.widgets.emitter_form import EmitterForm
+from fgcore.gui.widgets.emitter_form import DEFAULT_EMITTER_MAST_HEIGHT_M, EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
@@ -139,6 +139,14 @@ class EmitterBinding(EditBinding):
 
     def apply(self) -> None:
         fields = self._form.marker_fields()
+        # A heading or mast height the marker never had (None: old
+        # database rows, scenario files with null) is shown as 0 degrees /
+        # the default mast. If the spin still shows that stand-in value the
+        # user didn't set one, so the field is left out and stays None
+        # (no heading; flat-earth line of sight) instead of being invented.
+        for key, stand_in in (("facing_deg", 0.0), ("mast_height_agl_m", DEFAULT_EMITTER_MAST_HEIGHT_M)):
+            if getattr(self._marker, key) is None and fields.get(key) == stand_in:
+                del fields[key]
         if self._viewshed is not None:
             # Off and never set stays None; once set, off is stored as {"on": False, ...}.
             settings = self._viewshed.settings()
