@@ -30,7 +30,10 @@ logger = logging.getLogger(__name__)
 START_TIMEOUT_MS = 15000
 QUIT_GRACE_MS = 3000
 PROTOCOL_VERSION = "1"
-# A line longer than this without a newline is not the protocol: dropped.
+# The longest line either side handles: a received line longer than this
+# without a newline is not the protocol and is dropped, and send() refuses to
+# write a longer one, because the viewer drops it too (kMaxPending, the same
+# 4 MiB, in viewer3d/src/link.cpp Link::readLoop). Keep the two equal.
 _MAX_LINE_BYTES = 4 * 1024 * 1024
 
 
@@ -71,8 +74,10 @@ class ViewerLink(QObject):
         self._start_timeout_ms = start_timeout_ms
         self._quit_grace_ms = quit_grace_ms
         self._env = dict(env or {})
-        # Message types already warned about for holding NaN/infinity (send()).
+        # Message types already warned about for holding NaN/infinity, or for
+        # being longer than _MAX_LINE_BYTES (send()).
         self._warned_non_finite: set[str] = set()
+        self._warned_too_long: set[str] = set()
         self._server: QTcpServer | None = None
         self._process: QProcess | None = None
         self._socket: QTcpSocket | None = None
@@ -143,7 +148,10 @@ class ViewerLink(QObject):
         before ready or after the connection is gone, or when the message
         holds a NaN or infinity: those have no JSON form (the viewer would
         reject the whole line), so it is refused here, logged once per
-        message type, and never raises."""
+        message type, and never raises. A line longer than _MAX_LINE_BYTES
+        is refused the same way (the viewer would drop it unread); callers
+        mark a message as sent only when this returns True, so they try
+        again with the next one."""
         if self._socket is None or not self._is_ready or self._socket.state() != QTcpSocket.ConnectedState:
             return False
         try:
@@ -154,7 +162,15 @@ class ViewerLink(QObject):
                 self._warned_non_finite.add(kind)
                 logger.warning("3D View: not sending a %r message holding NaN or infinity", kind)
             return False
-        self._socket.write(line.encode("utf-8"))
+        data = line.encode("utf-8")
+        if len(data) - 1 > _MAX_LINE_BYTES:  # the newline is not part of the line
+            kind = str(message.get("type"))
+            if kind not in self._warned_too_long:
+                self._warned_too_long.add(kind)
+                logger.warning("3D View: not sending a %r message of %d bytes, over the viewer's %d-byte line limit",
+                               kind, len(data) - 1, _MAX_LINE_BYTES)
+            return False
+        self._socket.write(data)
         return True
 
     def stop(self) -> None:
@@ -333,6 +349,16 @@ class ViewerLink(QObject):
         self._kill_timer.stop()
         self._start_timer.stop()
         was_ready, asked, already_failed = self._is_ready, self._stopping, self._failed
+        if self._socket is not None:
+            # The viewer sends its final camera_pose right before it exits, and
+            # Qt often reports the exit before that line's readyRead (during
+            # stop_blocking no event loop runs at all). So wait briefly for
+            # what the socket still holds, read it and emit its lines before
+            # the socket is closed.
+            self._socket.waitForReadyRead(100)
+            if self._socket is not None:
+                self._buffer += bytes(self._socket.readAll())
+                self._drain_lines()
         self._close_network()
         if self._process is not None:
             self._process.deleteLater()
@@ -349,16 +375,6 @@ class ViewerLink(QObject):
         # have been handled, so a slot may call start() from here.
         self.exited.emit()
 
-        if self._socket is not None:
-            # The viewer sends its final camera_pose right before it exits, and
-            # Qt often reports the exit before that line's readyRead (during
-            # stop_blocking no event loop runs at all). So wait briefly for
-            # what the socket still holds, read it and emit its lines before
-            # the socket is closed.
-            self._socket.waitForReadyRead(100)
-            if self._socket is not None:
-                self._buffer += bytes(self._socket.readAll())
-                self._drain_lines()
     def _close_network(self) -> None:
         """Closes the server, the accepted connection and any held one."""
         for sock in list(self._pending):

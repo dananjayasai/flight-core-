@@ -129,6 +129,7 @@ The strengths of this design, and its costs and limits as the code stands at mas
 **Cons and limits**
 
 - `validate_edit` lets a digit-only id like `"²"` or a huge integer for `lat` or `lon` raise `ValueError` or `OverflowError`, which the controller's `except EditRejected` would not catch; this needs a hostile viewer (deferred).
+- The `build_terrain_ui` budget thins outlines evenly, so a big brush edit's 3D outline is coarser than its 2D one; each line keeps at least 2 points, so more than 25,000 lines can still pass the budget (then `ViewerLink.send` refuses the line, logged, rather than the viewer dropping it).
 - `facing_deg % 360.0` can return exactly `360.0` for a tiny negative value; the viewer's rounding makes this not occur in practice.
 - `build_scene` does not check marker positions, facings or ranges for NaN or infinity, so one bad marker makes `send` refuse the whole scene (warned once per type) and the viewer keeps its last scene.
 - `_valid_beam` does not check the `colour` list, and `facing_deg` and `heading_deg` are not wrapped to 0..360.
@@ -145,5 +146,5 @@ E2 tasks 6 and 10. New in `fgcore/view3d/scene_feed.py` (162 lines):
 - `build_terrain(imports, tiles)`: the `terrain` message, imports as `{id, files}` (top first) and tiles as `{file, ti, tj}` (grid indices, which give the bounds without float drift).
 - `terrain_changed_area(last, message)`: the area to redraw (`None` for everything, `False` for no change); a tile re-baked under a new file name counts as changed.
 - `validate_terrain_message(message)`: the same limits as the viewer's parser (`ti` within +/-1600, `tj` within +/-3600, `changed` four finite numbers with west < east and south < north), so FlightCore drops a message the viewer would refuse.
-- `build_terrain_ui(...)`, `validate_terrain_gesture`, `validate_terrain_move`: the `terrain_ui` message (open state, gesture, outlines; outlines past 500 are dropped) and the checks on the viewer's replies, which raise `EditRejected` with the reason.
+- `build_terrain_ui(...)` (line 351), `validate_terrain_gesture`, `validate_terrain_move`: the `terrain_ui` message (open state, gesture, outlines; outlines past 500 are dropped, and a line past 2000 points is thinned). When the lines together hold more than `MAX_TOTAL_POINTS` (50,000, line 337; about 2 MiB of JSON) every line is thinned by the same factor, keeping its first and last point and at least 2 (bug-hunt fix, 2026-12-22: a brush edit draws one line per stroke, and about 62 long strokes made a line over the viewer's 4 MiB limit, which it dropped unread, freezing the 3D terrain tools; `tests/check_view3d_bugfixes.py` check 3 sends a 400,000-point brush edit in 1.65 MiB) and the checks on the viewer's replies, which raise `EditRejected` with the reason.
 - **Checks.** `tests/check_view3d_feed.py` (`VIEW3D_FEED_OK`).

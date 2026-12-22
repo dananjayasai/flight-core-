@@ -14,7 +14,7 @@
 
 ### 2.1 Module level (`link.py` lines 1-44)
 
-Constants: `START_TIMEOUT_MS = 15000` (time from `start()` to a valid ready line), `QUIT_GRACE_MS = 3000` (time a viewer gets to end after `quit` before it is killed), `PROTOCOL_VERSION = "1"`, `_MAX_LINE_BYTES = 4 MiB` (a line longer than this without a newline is not the protocol). The 4 MiB cap matches the viewer's own cap on the C++ side.
+Constants: `START_TIMEOUT_MS = 15000` (time from `start()` to a valid ready line), `QUIT_GRACE_MS = 3000` (time a viewer gets to end after `quit` before it is killed), `PROTOCOL_VERSION = "1"`, `_MAX_LINE_BYTES = 4 MiB` (line 37: a received line longer than this without a newline is not the protocol, and `send` refuses to write a longer one). The 4 MiB cap is the viewer's own `kMaxPending` in `viewer3d/src/link.cpp` `Link::readLoop`, which drops a longer line unread; the comment says to keep the two equal and `tests/check_view3d_bugfixes.py` asserts the C++ value is still `4u * 1024 * 1024`.
 
 `_disconnect_all(signal)` (line 37) disconnects every slot from a Qt signal. PySide6 raises `RuntimeError` or `TypeError` (or warns, depending on version) when a signal has no slots; both are caught, so calling it on a signal with none is safe.
 
@@ -30,9 +30,9 @@ Stores the command (`[fc3d.exe]` in production, `[python, fake_fc3d.py]` in the 
 
 Raises `RuntimeError` if a process object already exists (a programming error; `View3DController._start` checks `running` first). Otherwise it resets the flags and buffer, creates a `QTcpServer` and listens on `127.0.0.1` with port 0 (the OS picks). If listening fails it emits `failed("could not listen on 127.0.0.1: …")` and returns; nothing raises. It then makes the token (`secrets.token_hex(16)`, 128 bits), creates the `QProcess`, copies the system environment and inserts the extra variables (the class only overrides variables; it does not clear any), sends the process's standard output and error to the null device, and connects `finished` and `errorOccurred`. The command line is `command[1:] + ["--port", <port>, "--token", <token>] + extra_args`. It starts the process and the 15 s start timer. The port and token are on the command line, so any local user who can list processes can read them; the token only keeps a stray program from being taken for the viewer (see section 3).
 
-### 2.5 `send(message)` (line 141)
+### 2.5 `send(message)` (line 146)
 
-Returns False, sending nothing, when there is no accepted socket, the link is not ready, or the socket is not connected. Otherwise it serialises with `json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"`. `allow_nan=False` makes Python raise `ValueError` for NaN or infinity, which have no JSON form (the viewer would reject the whole line and the picture would stop updating). The error is caught, a warning naming the message `type` is logged once per type (`_warned_non_finite`), and `send` returns False. Never raises. Otherwise the line is written as UTF-8 and `send` returns True. The write is queued by Qt and flushed on the event loop.
+Returns False, sending nothing, when there is no accepted socket, the link is not ready, or the socket is not connected. Otherwise it serialises with `json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"`. `allow_nan=False` makes Python raise `ValueError` for NaN or infinity, which have no JSON form (the viewer would reject the whole line and the picture would stop updating). The error is caught, a warning naming the message `type` is logged once per type (`_warned_non_finite`), and `send` returns False. Never raises. The line is then encoded as UTF-8; when it is longer than `_MAX_LINE_BYTES` without its newline (line 166), a warning naming the type and the size is logged once per type (`_warned_too_long`) and `send` returns False, because the viewer would drop the line unread. The controller marks a message as sent (`_last_scene`, `_last_masks`, `_last_terrain`, `_last_terrain_ui`) only when `send` returns True, so a refused one is built and tried again on the next change or tick (bug-hunt fix, 2026-12-22; before, the line was written, the viewer dropped it, and FlightCore never resent it). Otherwise the line is written and `send` returns True. The write is queued by Qt and flushed on the event loop.
 
 ### 2.6 `stop()` (line 160)
 
@@ -138,6 +138,7 @@ The strengths of this design, and its costs and limits as the code stands at mas
 - `ViewerLink` is the one class that knows the viewer as a process and a network peer, and it decides in one place whether an end was asked for, a failed start or a surprise, reported through five signals (`ready`, `message`, `failed`, `stopped`, `exited`).
 - The listener is on `127.0.0.1` at an OS-picked port with a 128-bit token (`secrets.token_hex(16)`), and a connection is accepted only if its first line is `ready` with the right token and an integer `hwnd` that is not a bool; then the server stops accepting, so nothing else can connect.
 - `send` serialises with `allow_nan=False` and catches the `ValueError`: a message holding NaN or infinity is not sent and one warning per message type is logged, so a bad value never reaches the viewer as a line it would reject.
+- `send` refuses a line over the viewer's 4 MiB limit and returns False, so the controller retries it instead of counting a line the viewer dropped as sent; `_on_finished` reads what the socket still holds, so the viewer's final `camera_pose` is saved on close and on quit.
 - A viewer that ignores `quit` is killed after 3 s by its own PID, and `stop_blocking` has bounded waits (about 0.5 s, 3 s or 2 s, then a 2 s kill wait), so FlightCore's shutdown cannot hang on the viewer.
 - A 15 s start time-out turns a viewer that never connects into a `failed` signal with a reason, with a hint when a wrong-token connection was refused.
 - `tests/fake_fc3d.py` has nine modes (`ok`, `silent`, `badtoken`, `crash`, `userclose`, `ignorequit`, `chatty`, E2's `terrain`, and `finalpose`), so the thirteen checks in `check_view3d_link.py` run with no GPU and no built viewer.
@@ -149,6 +150,8 @@ The strengths of this design, and its costs and limits as the code stands at mas
 - The token and port are visible on the process command line to other local users; the check stops a stray local program connecting first, not a hostile local user.
 - `_drain_lines` copies the buffer once per line, which is quadratic for a buffer of very many short lines (bounded by the 4 MiB cap), and `json.loads` raising `RecursionError` on deeply nested input is not caught.
 - `stop()` called twice re-sends `quit` and restarts the kill timer, and refused connections stay parented to the server object until it is deleted.
-- No check sends a line over 4 MiB, and the fake writes its lines with default `json.dumps`, so it never exercises `allow_nan=False` on its side.
+- No check sends the link a received line over 4 MiB, and the fake writes its lines with default `json.dumps`, so it never exercises `allow_nan=False` on its side.
+- `_on_finished` waits up to 100 ms for the socket on every exit, including a crash with nothing left to read; the 4 MiB limit is a copy of the C++ constant, kept equal by a comment and a check, not by a shared definition.
+- A message over 4 MiB is refused every time it is built (the scene every 500 ms), with one warning per type; nothing shrinks it, so the viewer keeps its last copy until the message gets smaller.
 - The checks start the fake with `sys.executable`, which on some Windows installs is a launcher stub; `check_view3d_link.py` check 9 has an odd `else 1` port fallback and the file's docstring does not list checks 9 to 13.
 - The link is tied to `QProcess` and `QTcpServer`, so it can run only inside a Qt application.
