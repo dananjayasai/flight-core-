@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <chrono>
 #include <random>
 #include <vector>
 
@@ -68,6 +69,9 @@ fs::path makeUtm(const fs::path& dir, const char* name, int epsg = 32643, int ba
     writeTif(p, 100, 80, bands, gt, epsg, [](int b, int c, int) { return b == 2 ? 800.0f : 500.0f + c; }, false, 0, band2);
     return p;
 }
+
+// Locks GDAL down as the converter process does, once before any test runs.
+struct JobSetup { JobSetup() { fc3d::configureJobGdal(); } } g_jobSetup;
 
 double rng01(std::mt19937& g) { return std::uniform_real_distribution<double>(0.0, 1.0)(g); }
 
@@ -255,4 +259,22 @@ TEST_CASE("runTerrainJob writes its result and exit codes") {
     CHECK(nlohmann::json::parse(std::ifstream(res2))["ok"] == false);
 
     CHECK(fc3d::runTerrainJob((dir / "missing.json").string()) == 2);
+}
+
+TEST_CASE("remote and network-reaching inputs are refused fast, with no network attempt") {
+    fs::path dir = tmpDir("remote");
+    { std::ofstream(dir / "r.vrt") << "<VRTDataset rasterXSize=\"10\" rasterYSize=\"10\"><VRTRasterBand dataType=\"Float32\" band=\"1\">"
+        "<SimpleSource><SourceFilename relativeToVRT=\"0\">http://127.0.0.1:9/x.tif</SourceFilename><SourceBand>1</SourceBand>"
+        "</SimpleSource></VRTRasterBand></VRTDataset>"; }
+    std::string error;
+    for (std::string p : {(dir / "r.vrt").string(), std::string("\\\\nohost\\share\\x.tif"), std::string("//nohost/share/x.tif"),
+                          std::string("/vsicurl/http://127.0.0.1:9/x.tif"), std::string("http://127.0.0.1:9/x.tif")}) {
+        auto t0 = std::chrono::steady_clock::now();
+        nlohmann::json out;
+        CHECK_FALSE(fc3d::inspectFile(p, 100, out));
+        CHECK(out["refused"] == "not readable");
+        CHECK_FALSE(fc3d::convertFile(p, (dir / "o.flt").string(), 1.0, 0.0, "", error));
+        CHECK(error == "not readable");
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    }
 }

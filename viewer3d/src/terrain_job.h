@@ -16,6 +16,12 @@ namespace fc3d {
 // EHdr needs to find its .hdr). Shared by App::configureOffline and runTerrainJob.
 void configureGdalPaths();
 
+// Converter-process-only GDAL lockdown, called before any file is opened: skips every network-only raster driver
+// (GDAL_SKIP), restricts /vsicurl/ to an unmatchable extension, turns off .aux.xml sidecars and registers the
+// drivers. inspectFile/convertFile also refuse UNC, /vsi* and URL paths and never open a VRT. The viewer's own
+// GDAL setup is untouched (it needs VRT for its DTED mosaic).
+void configureJobGdal();
+
 // Runs the job file at jobPath. Returns the exit code: 0 finished (the result says ok or not),
 // 2 unreadable job or no "result" path, 1 an exception was caught (the result says ok:false).
 int runTerrainJob(const std::string& jobPath);

@@ -18,6 +18,7 @@
 
 #include <cpl_conv.h>
 #include <cpl_error.h>
+#include <cpl_string.h>
 #include <gdal.h>
 #include <gdal_alg.h>
 #include <gdal_priv.h>
@@ -70,12 +71,28 @@ struct DatasetCloser {
 };
 using DatasetPtr = std::unique_ptr<void, DatasetCloser>;
 
-// Opens a raster read-only (or update) with errors silenced: a bad file just returns null.
+// True for a path that could make GDAL leave the local disk: a UNC share (\\\\host or //host, which on Windows
+// would also send the user's NTLM credentials), any GDAL virtual file system (/vsicurl/, /vsis3/ ...) or a URL.
+bool isRemotePath(const std::string& path) {
+    std::string p = lower(path);
+    return p.rfind("\\\\", 0) == 0 || p.rfind("//", 0) == 0 || p.rfind("/vsi", 0) == 0 || p.find("://") != std::string::npos;
+}
+
+// Opens a raster read-only (or update) with errors silenced: a bad file, a remote-looking path or a VRT
+// (which names other files, possibly remote ones) just returns null. VRT is left out of the allowed drivers
+// of this open only; the VRT driver stays registered because GDALWarp builds warped VRTs internally.
 GDALDatasetH openRaster(const std::string& path, bool update = false) {
+    if (isRemotePath(path)) return nullptr;
+    char** allowed = nullptr;
+    for (int i = 0; i < GDALGetDriverCount(); ++i) {
+        const char* name = GDALGetDriverShortName(GDALGetDriver(i));
+        if (name && std::string(name) != "VRT") allowed = CSLAddString(allowed, name);
+    }
     CPLPushErrorHandler(CPLQuietErrorHandler);
     GDALDatasetH ds = GDALOpenEx(path.c_str(), GDAL_OF_RASTER | (update ? GDAL_OF_UPDATE : GDAL_OF_READONLY),
-                                 nullptr, nullptr, nullptr);
+                                 allowed, nullptr, nullptr);
     CPLPopErrorHandler();
+    CSLDestroy(allowed);
     return ds;
 }
 
@@ -462,6 +479,28 @@ void configureGdalPaths() {
     CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
 }
 
+void configureJobGdal() {
+    // Drivers that fetch remote data: never registered in the converter (GDAL_SKIP is read by GDALAllRegister).
+    const char* kNetwork[] = {"WMS", "WMTS", "WCS", "HTTP", "EEDA", "EEDAI", "OGCAPI", "DAAS", "PLMOSAIC", "STACIT", "STACTA", "NGW"};
+    std::string skip;
+    for (const char* d : kNetwork) skip += std::string(skip.empty() ? "" : " ") + d;
+    CPLSetConfigOption("GDAL_SKIP", skip.c_str());
+    // /vsicurl/ may only read files with an extension no real file has, so even a path that slipped through
+    // cannot be fetched; the 1 s HTTP timeout (configureGdalPaths) bounds any attempt anyway.
+    CPLSetConfigOption("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".fc3d-never-matches");
+    // No .aux.xml sidecars: they can name other files and the converter never needs to write one.
+    CPLSetConfigOption("GDAL_PAM_ENABLED", "NO");
+    CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
+    GDALAllRegister();
+    // GDAL_SKIP only works before the first registration; if something registered earlier, remove them now.
+    for (const char* d : kNetwork) {
+        if (GDALDriverH h = GDALGetDriverByName(d)) {
+            GDALDeregisterDriver(h);
+            GDALDestroyDriver(h);
+        }
+    }
+}
+
 bool inspectFile(const std::string& path, int samples, nlohmann::json& out) {
     GDALAllRegister();
     out = nlohmann::json::object();
@@ -634,7 +673,7 @@ int runTerrainJob(const std::string& jobPath) {
     nlohmann::json res;
     try {
         configureGdalPaths();
-        GDALAllRegister();
+        configureJobGdal();
         res = doJob(job);
     } catch (const std::exception& ex) {
         res = {{"ok", false}, {"error", std::string("crash guard: ") + ex.what()}};
