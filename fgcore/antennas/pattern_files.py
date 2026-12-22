@@ -11,7 +11,9 @@ docs/superpowers/specs/2026-12-11-antenna-patterns-c2-design.md, section
   from the horizon downward (90 = straight down).
 - CSV: a header line, then "az_deg,el_deg,gain_dbi" rows forming a
   complete regular grid, or "az_deg,gain_dbi" rows (azimuth only).
-  Azimuth -180 to 360 (stored as -180 to 180), elevation -90 to 90.
+  Azimuth -180 to 360 (stored as -180 to 180), elevation -90 to 90. A
+  file may list both ends of the wrap (0 and 360, or -180 and 180) when
+  their gains are equal; the repeat is dropped.
 
 Both readers return the dict that AntennaSettings.pattern stores and
 fgcore.antennas.patterns evaluates, and raise only PatternFileError,
@@ -132,9 +134,14 @@ def read_msi(path: str) -> dict:
 def read_csv(path: str) -> dict:
     """Reads a CSV pattern into {"format": "csv", "name", "peak_dbi",
     "az", "el", "gain"}: az and el sorted ascending (el None for an
-    azimuth-only file), gain[i][j] for az[i], el[j] (or gain[i])."""
+    azimuth-only file), gain[i][j] for az[i], el[j] (or gain[i]).
+    Azimuths are folded into [-180, 180), so a closed-circle file that
+    lists both ends of the wrap (0 and 360, or -180 and 180) gives the
+    same azimuth twice: the second row is dropped when its gain equals
+    the first's (_wrap_duplicate), and is an error when it differs."""
     lines = _read_lines(path)
-    rows: list[tuple[int, list[float]]] = []
+    # (line number, [az folded, (el,) gain], az as written in the file)
+    rows: list[tuple[int, list[float], float]] = []
     columns = None
     first_line = True
     for index, raw in enumerate(lines):
@@ -160,8 +167,9 @@ def read_csv(path: str) -> dict:
             raise PatternFileError(f"Line {line_number}: azimuth must be between -180 and 360 degrees.")
         if columns == 3 and not -90.0 <= values[1] <= 90.0:
             raise PatternFileError(f"Line {line_number}: elevation must be between -90 and 90 degrees.")
+        raw_az = values[0]
         values[0] = ((values[0] + 180.0) % 360.0) - 180.0
-        rows.append((line_number, values))
+        rows.append((line_number, values, raw_az))
         if len(rows) > MAX_PATTERN_POINTS:
             raise PatternFileError(f"Line {line_number}: more than {MAX_PATTERN_POINTS} points.")
     if not rows:
@@ -169,19 +177,25 @@ def read_csv(path: str) -> dict:
     name = os.path.splitext(os.path.basename(path))[0]
     if columns == 2:
         by_az: dict[float, float] = {}
-        for line_number, (az, gain) in rows:
+        raw_by_az: dict[float, float] = {}
+        for line_number, (az, gain), raw_az in rows:
             if az in by_az:
+                if _wrap_duplicate(raw_by_az[az], raw_az, by_az[az], gain):
+                    continue
                 raise PatternFileError(f"Line {line_number}: azimuth {az:g} appears twice.")
-            by_az[az] = gain
+            by_az[az], raw_by_az[az] = gain, raw_az
         az_values = sorted(by_az)
         gains = [by_az[az] for az in az_values]
         return {"format": "csv", "name": name, "peak_dbi": _checked_peak(max(gains)), "az": az_values, "el": None,
                 "gain": gains}
     grid: dict[tuple[float, float], float] = {}
-    for line_number, (az, el, gain) in rows:
+    raw_grid: dict[tuple[float, float], float] = {}
+    for line_number, (az, el, gain), raw_az in rows:
         if (az, el) in grid:
+            if _wrap_duplicate(raw_grid[(az, el)], raw_az, grid[(az, el)], gain):
+                continue
             raise PatternFileError(f"Line {line_number}: azimuth {az:g}, elevation {el:g} appears twice.")
-        grid[(az, el)] = gain
+        grid[(az, el)], raw_grid[(az, el)] = gain, raw_az
     az_values = sorted({az for az, _el in grid})
     el_values = sorted({el for _az, el in grid})
     if len(grid) != len(az_values) * len(el_values):
@@ -193,6 +207,14 @@ def read_csv(path: str) -> dict:
     gains = [[grid[(az, el)] for el in el_values] for az in az_values]
     return {"format": "csv", "name": name, "peak_dbi": _checked_peak(max(max(row) for row in gains)),
             "az": az_values, "el": el_values, "gain": gains}
+
+
+def _wrap_duplicate(first_raw_az: float, raw_az: float, first_gain: float, gain: float) -> bool:
+    """True when a row that folds onto an azimuth already read is the
+    other end of the azimuth wrap with the same gain: the two azimuths as
+    written are 360 degrees apart (0 and 360, -180 and 180) and the gains
+    are equal, so the row repeats the first and can be dropped."""
+    return abs(raw_az - first_raw_az) == 360.0 and gain == first_gain
 
 
 def _checked_peak(peak_dbi: float) -> float:
