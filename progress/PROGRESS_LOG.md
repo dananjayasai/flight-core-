@@ -7,6 +7,61 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-22 (session 122) - Bug hunt: Properties windows, attachments, 3D View link
+
+The user asked for a bug check of the current code before the STK-style
+"everything editable" work starts. Three reviewers went through the Properties
+windows, the attachment (radar/antenna/transmitter/receiver/ESM/sensor) forms
+and RF maths, and the 3D View link; each reported only bugs it reproduced with
+a probe. 22 were confirmed and all 22 are fixed, each with an assert in one of
+three new checks: tests/check_properties_bugfixes.py,
+tests/check_attachment_bugfixes.py and tests/check_view3d_bugfixes.py.
+
+Properties windows:
+- An open Scenario Properties window no longer undoes "Extend 1 h" or a Save As
+  rename on its next Apply, and an unrelated SUT Apply no longer rounds the
+  stored start position: the window now writes back only fields the user changed.
+- Pattern-flown aircraft keep their name, range ring and mast height through a
+  save and reload.
+- An emitter Apply no longer stores heading 0 and mast 10 m for fields that were
+  never set.
+- Apply checks only pages the user edited, so a moved Platform Library model file
+  no longer blocks a Description edit.
+- A painted body-mask preset can be picked again; a terrain change refreshes every
+  open emitter window; the Model page follows a Platform Library change.
+
+Attachments and RF:
+- A platform whose every ESM receiver fails to evaluate now falls back to the RWR
+  model (as esm.py documented) instead of hearing nothing.
+- Transmitters, receivers and ESM receivers linked to an Antenna use that
+  Antenna's body mask; deleting an Antenna, Save to Library and paste keep the
+  mask the attachment was using.
+- The radar and receiver Antenna pages show the gain at the frequency the maths
+  uses (they were 10-20 dB off); opening a radar no longer overwrites its stored
+  RF antenna gain; the Performance page clears while the form is invalid.
+- Pattern CSVs listing both 0 and 360 (or -180 and 180) with equal gains import.
+- Spin boxes as wide as the validator: loading and applying no longer rewrites a
+  valid stored value (an azimuth of 400 now shows as the same direction, 40).
+
+3D View link:
+- Each start-up message is sent on its own, so one failing no longer skips the
+  terrain or the saved camera; the viewer is always told it is visible.
+- The viewer's last camera position is read before the link closes, so it is
+  kept on close and quit.
+- FlightCore never sends a line longer than the viewer's 4 MiB limit (it warns
+  instead), and big terrain brush edits are thinned to fit.
+- A name-only Apply after a 3D drag no longer moves the object by about 4 cm.
+
+Also: the terrain_perf viewer self-test keeps the best of three medians (it
+failed now and then on a busy PC), and docs/stk_reference/stk_property_pages.md
+records the user's 20 STK 11 screenshots for the coming design.
+
+Not changed, for the user to decide: the dish beamwidth uses 58.9 lambda/D
+whatever the efficiency (1 m at 14.5 GHz gives 1.22 deg); STK derives it from
+the gain and shows 1.597 deg. Changing it would move existing detection results.
+
+---
+
 ## 2026-12-22 (session 121) - FlightGear in its own tab
 
 The centre of the window is now a QTabWidget: **Map** (always the start tab)

@@ -2110,6 +2110,9 @@ names the line.
 - **CSV** (`.csv`): an optional header line, then `az_deg,el_deg,gain_dbi` rows
   forming a complete grid (every azimuth at every elevation), or `az_deg,gain_dbi`
   rows for an azimuth-only pattern. Azimuth -180 to 360, elevation -90 to 90.
+  A file may list both ends of the circle (0 and 360, or -180 and 180) when the
+  two rows have the same gain; the repeat is dropped. Different gains at the
+  two ends are refused.
 - **Limits:** 1 MiB and 100 000 points; the peak must be between -10 and 60 dBi.
   A gap in the grid, a repeated angle, a non-number or a wrong column count is
   reported with its line number ("Line 12: ...").
@@ -2307,7 +2310,9 @@ frequency range and lists what it hears.
   ESM receiver takes its RWR from them (any one hearing a radar = heard).
   **SUT RWR**, **Emitter RWR**, the RWR scope and the RWR blips on the map all
   follow the ESM instead of the old intercept ranges. Without an ESM receiver
-  nothing changes.
+  nothing changes. If every ESM receiver on a platform fails to evaluate (its
+  maths raised an error, logged in flightcore.log), that platform's RWR falls
+  back to the old intercept-range model instead of hearing nothing.
 - **Expect long ranges.** A default ESM hears the radar presets' main beams
   far beyond the old intercept ranges, usually out to the radio horizon (for
   example a Long-range search radar at 650 km arrives at about -26 dBm). That
@@ -2473,7 +2478,10 @@ hear a radar whose mask hides the receiver; a communication link through a
 blocked direction is Down; and an ESM receiver does not hear an emitter whose
 mask (or its own) hides the other end. Terrain is checked first: when both
 apply, the Reason says terrain. A radar that uses a linked Antenna object
-takes that Antenna's mask when it has one. A ground platform's mask turns
+takes that Antenna's mask when it has one; so does a transmitter, receiver or
+ESM receiver linked to an Antenna. Deleting that Antenna (or saving the
+attachment to the library, or pasting it) keeps the mask the attachment was
+using, on its own embedded antenna. A ground platform's mask turns
 with its Facing; an aircraft's turns with heading, pitch and roll (the SUT's
 from FlightGear telemetry).
 
