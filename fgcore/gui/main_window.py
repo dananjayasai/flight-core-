@@ -4,6 +4,8 @@ import json
 import logging
 import math
 import os
+import shutil
+import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -209,6 +212,8 @@ from fgcore.settings_store import (
 )
 from fgcore.los.body_mask import body_mask_to_dict
 from fgcore.gui.terrain_edit_controller import TerrainEditController
+from fgcore.gui.terrain_import_dialog import TerrainImportDialog
+from fgcore.los import terrain_import, terrain_text
 from fgcore.view3d.beams import beam_shapes
 from fgcore.view3d.controller import View3DController
 from fgcore.view3d.models import resolve_model, sut_model
@@ -1889,8 +1894,11 @@ class MainWindow(QMainWindow):
         tools.setToolTipsVisible(True)
         self._stop_flightgear_action.triggered.connect(self._flightgear_launcher.stop)
         terrain = tools.addMenu("Terrain")
+        editor_action = terrain.addAction("Terrain Editor")
+        editor_action.setEnabled(False)
+        editor_action.setToolTip("Arrives in the next task")
+        terrain.addAction("Import Terrain...").triggered.connect(self._on_import_terrain_requested)
         terrain.addAction("Download Region Scenery...").triggered.connect(self._on_download_scenery_requested)
-        terrain.addAction("Import DTED...").triggered.connect(self._on_import_dted_requested)
         terrain.addAction("Terrain Status...").triggered.connect(self._on_terrain_status_requested)
         tools.addSeparator()
         tools.addAction("Property Tree").triggered.connect(lambda: self._show_dock("propertyTreeDock"))
@@ -7859,15 +7867,15 @@ class MainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
 
-    def _on_import_dted_requested(self) -> None:
-        """Tools > Terrain > Import DTED...: copies the chosen .dt0/.dt1/.dt2
-        files into terrain_data/dted/imported (see import_dted_files), then
-        rebuilds the terrain library so line-of-sight uses them at once.
-        The library is closed before copying, because Windows won't replace
-        a file that's still memory-mapped."""
-        paths, _filter = QFileDialog.getOpenFileNames(
-            self, "Import DTED", "", "DTED files (*.dt0 *.dt1 *.dt2 *.DT0 *.DT1 *.DT2)"
-        )
+    def _on_import_dted_requested(self, paths=None) -> None:
+        """Imports DTED files: copies the given .dt0/.dt1/.dt2 files (or, called with no list, the ones the
+        user picks) into terrain_data/dted/imported (see import_dted_files), then rebuilds the terrain
+        library so line-of-sight uses them at once. The library is closed before copying, because Windows
+        won't replace a file that's still memory-mapped. Import Terrain hands its DTED picks to this."""
+        if not isinstance(paths, (list, tuple)):  # a menu click passes a bool, a direct call nothing
+            paths, _filter = QFileDialog.getOpenFileNames(
+                self, "Import DTED", "", "DTED files (*.dt0 *.dt1 *.dt2 *.DT0 *.DT1 *.DT2)"
+            )
         if not paths:
             return
         self._reload_terrain()
@@ -7878,6 +7886,99 @@ class MainWindow(QMainWindow):
             lines += [f"  {path.name}: {reason}" for path, reason in skipped]
         lines.append("Line-of-sight, detection, RWR and coverage now use the imported terrain.")
         (QMessageBox.warning if skipped else QMessageBox.information)(self, "Import DTED", "\n".join(lines))
+
+    def _run_with_progress(self, label: str, work):
+        """Runs work(progress, cancelled) on a helper thread under a cancellable progress dialog and a wait
+        cursor, keeping the window alive meanwhile. Returns work's result; re-raises what it raised
+        (ImportCancelled when the user pressed Cancel)."""
+        outcome: dict = {}
+        state = {"fraction": 0.0, "text": label, "cancel": False}
+
+        def target():
+            """Thread body: stores the result or the exception."""
+            try:
+                outcome["value"] = work(lambda f, t: state.update(fraction=f, text=t),
+                                        lambda: state["cancel"])
+            except BaseException as exc:
+                outcome["error"] = exc
+
+        dialog = QProgressDialog(label, "Cancel", 0, 1000, self)
+        dialog.setWindowTitle("Import Terrain")
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(lambda: state.update(cancel=True))  # a plain flag the helper thread can read
+        thread = threading.Thread(target=target, daemon=True)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            thread.start()
+            while thread.is_alive():
+                dialog.setValue(int(state["fraction"] * 1000))
+                dialog.setLabelText(state["text"])
+                QApplication.processEvents()
+                thread.join(0.05)
+        finally:
+            QApplication.restoreOverrideCursor()
+            dialog.close()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
+
+    def _on_import_terrain_requested(self) -> None:
+        """Tools > Terrain > Import Terrain...: the user picks files; DTED files go to the DTED import,
+        the rest are inspected by the converter and shown in the import dialog; one import per dialog (a
+        text file is its own import). On accept the import is added to the terrain controller."""
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "Import Terrain", "",
+            "Terrain files (*.tif *.tiff *.img *.asc *.hgt *.dem *.flt *.bil *.vrt *.csv *.txt *.xyz *.tsv "
+            "*.dt0 *.dt1 *.dt2);;All files (*)")
+        if not paths:
+            return
+        dted = [p for p in paths if Path(p).suffix.lower() in (".dt0", ".dt1", ".dt2")]
+        text_files = [p for p in paths if Path(p).suffix.lower() in (".csv", ".txt", ".xyz", ".tsv")]
+        rasters = [p for p in paths if p not in dted and p not in text_files]
+        if dted:
+            self._on_import_dted_requested(dted)
+        folder = self._terrain.folder
+        try:
+            if rasters:
+                work = folder / "imports" / ".inspect"
+                entries = self._run_with_progress(
+                    "Reading the files...", lambda progress, cancelled: terrain_import.inspect_files(
+                        rasters, work, progress, cancelled))
+                shutil.rmtree(work, ignore_errors=True)
+                self._show_import_dialog(entries)
+            for path in text_files:
+                try:
+                    table = terrain_text.sniff_text(path)
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(self, "Import Terrain", f"{Path(path).name}: {exc}")
+                    continue
+                self._show_import_dialog([{"file": path, "format": "Text points", "refused": None,
+                                           "text": table, "unit": "m"}])
+        except terrain_import.ConverterMissing:
+            QMessageBox.warning(
+                self, "Import Terrain",
+                "Importing terrain needs the 3D viewer program (viewer3d/bin/fc3d.exe), which is missing. "
+                "Editing terrain on the 2D map still works.")
+        except terrain_import.ImportCancelled:
+            self.statusBar().showMessage("Import cancelled", 5000)
+        except (RuntimeError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import Terrain", f"The files could not be read: {exc}")
+
+    def _show_import_dialog(self, entries: list[dict]) -> None:
+        """Shows the Import Terrain dialog for the inspected entries (with the height-reference check against
+        the DTED library) and adds the finished import to the terrain controller."""
+        self._get_elevation_grid()  # makes sure the DTED library exists
+        unit = "ft" if entries and entries[0].get("unit") == "ft" else "m"
+        reference = terrain_import.reference_for(entries, unit, self._elevation_grid)
+        dialog = TerrainImportDialog(entries, reference, self, user_folder=self._terrain.folder)
+        if dialog.exec() == QDialog.Accepted and dialog.result_entry() is not None:
+            try:
+                self._terrain.add_import(dialog.result_entry())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Import Terrain", f"The import could not be added: {exc}")
+                return
+            self.statusBar().showMessage(f"Imported terrain '{dialog.result_entry()['name']}'", 8000)
 
     def _on_terrain_status_requested(self) -> None:
         """Tools > Terrain > Terrain Status...: which DTED tiles the
@@ -7890,7 +7991,7 @@ class MainWindow(QMainWindow):
             text = (
                 f"No DTED tiles found in {DEFAULT_DTED_FOLDER}.\n\n"
                 "Line-of-sight treats the ground as sea level everywhere except the bundled Delhi patch. "
-                "Use Tools > Terrain > Import DTED... to add tiles."
+                "Use Tools > Terrain > Import Terrain... to add tiles."
             )
         else:
             by_level: dict[str, int] = {}
@@ -7904,6 +8005,18 @@ class MainWindow(QMainWindow):
                 "(whole-degree tiles, gaps possible).\nOutside DTED, the bundled Delhi patch is used, "
                 "otherwise sea level."
             )
+        terrain = self._terrain
+        if terrain.imports or terrain.everywhere or terrain.scenario:
+            lines = ["", "Imported terrain (top wins):"]
+            for entry in terrain.imports:
+                state = "missing files" if terrain.import_missing(entry["id"]) else (
+                    "on" if entry.get("enabled", True) else "off")
+                lines.append(f"  {entry['name']}: {state}")
+            if not terrain.imports:
+                lines.append("  none")
+            lines.append(f"Elevation edits: {len(terrain.everywhere)} saved everywhere, "
+                         f"{len(terrain.scenario)} in this scenario")
+            text += "\n".join(lines)
         box = QMessageBox(QMessageBox.Information, "Terrain Status", text, QMessageBox.Ok, self)
         if tiles or (library is not None and library.skipped):
             box.setDetailedText("\n".join(
@@ -7943,7 +8056,7 @@ class MainWindow(QMainWindow):
             self._platform_profile_store.list_profiles(), self._apply_platform_profiles,
             self._environment_panel, [self._flightgear_launcher_panel, self._emitters_panel.setup_widget()],
             self._hosted_widget_holder, self,
-            terrain=(self._get_elevation_grid, self._reload_terrain, self._on_import_dted_requested,
+            terrain=(self._get_elevation_grid, self._reload_terrain, self._on_import_terrain_requested,
                      self._on_download_scenery_requested),
             map_toggles=self._map_panel.display_toggles() + [
                 ("Sensor coverage (radar sectors and sensor fields of view)", self._show_coverage_action),
