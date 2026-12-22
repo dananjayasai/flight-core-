@@ -58,6 +58,11 @@ SPEED_OF_LIGHT_M_S = 299792458.0
 _GRAPH_SAMPLES = 120
 
 
+# The upper limit of the SensorForm spins whose values sensor_field_errors
+# leaves unbounded (spin rate in degrees/s, minimum and maximum range in km).
+_SENSOR_SPIN_LIMIT = 1_000_000.0
+
+
 def make_spin(minimum: float, maximum: float, decimals: int, value: float, tooltip: str) -> QDoubleSpinBox:
     """A QDoubleSpinBox limited to minimum..maximum with the given number
     of decimals, starting at value, with a tooltip."""
@@ -640,13 +645,18 @@ class SensorForm(QObject):
         az_tip = "relative to the aircraft's nose (0 = ahead)" if airborne else "compass bearing, 0 = north"
         self.fixed_az_spin = make_spin(0.0, 359.9, 1, 0.0, f"Boresight azimuth, {az_tip}.")
         self.fixed_el_spin = make_spin(-90.0, 90.0, 1, 0.0, "Boresight elevation above the horizon.")
-        self.spin_rate_spin = make_spin(-720.0, 720.0, 1, 36.0, "Turn rate about the vertical, degrees per second "
+        # sensor_field_errors accepts any finite spin rate and any range at
+        # or above 0 km, so these spins reach _SENSOR_SPIN_LIMIT (a finite
+        # stand-in for "no limit" that a spin box needs): opening a stored
+        # sensor and pressing Apply then never clamps a valid value.
+        self.spin_rate_spin = make_spin(-_SENSOR_SPIN_LIMIT, _SENSOR_SPIN_LIMIT, 1, 36.0,
+                                        "Turn rate about the vertical, degrees per second "
                                         "(negative = anticlockwise). Turns with scenario time.")
         self.spin_el_spin = make_spin(-90.0, 90.0, 1, 0.0, "Boresight elevation while spinning.")
 
-        self.min_range_spin = make_spin(0.0, 5000.0, 2, 0.0, "Nothing closer than this is detected, km.")
+        self.min_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 0.0, "Nothing closer than this is detected, km.")
         self.max_range_check = QCheckBox("Limit maximum range")
-        self.max_range_spin = make_spin(0.01, 5000.0, 2, 50.0, "Nothing farther than this is detected, km.")
+        self.max_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 50.0, "Nothing farther than this is detected, km.")
         self._max_range_error = make_error_label()
 
         self.detection_combo = QComboBox()
@@ -1246,7 +1256,12 @@ class AntennaForm(QObject):
                     value = value if value is not None else _PEAK_GAIN_DEFAULT_DBI
                 spin.setValue(value)
             select_data(self.scan_combo, settings.scan)
-            self.az_spin.setValue(settings.az_deg)
+            # antenna_field_errors accepts any finite azimuth; one outside
+            # the spin's -180..360 is shown folded into 0..360 (the same
+            # direction, as SensorForm does for fixed_az_deg) instead of
+            # being clamped to the end of the range, which would turn it.
+            az = settings.az_deg
+            self.az_spin.setValue(az if self.az_spin.minimum() <= az <= self.az_spin.maximum() else az % 360.0)
             self.el_spin.setValue(settings.el_deg)
             self.period_spin.setValue(settings.scan_period_s)
             self.scan_width_spin.setValue(settings.scan_width_deg)
