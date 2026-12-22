@@ -176,6 +176,59 @@ def check_main_window(tmp: Path):
         main._terrain.shutdown()
 
 
+def remove_during_bake(folder: Path, base, force_close: bool) -> list:
+    """Runs the I2 scenario (see check_fix_round_1) and returns the errors the held bake hit. With
+    force_close the controller is made to believe nothing is in flight, which restores the old
+    close-always behaviour of remove_import (used to prove the check discriminates)."""
+    import threading
+    import numpy as np
+    from fgcore.gui.terrain_edit_controller import TerrainEditController
+    from fgcore.los.height_raster import HeightRaster, write_height_raster
+
+    c = TerrainEditController(folder)
+    statuses, errors = [], []
+    c.status_changed.connect(statuses.append)
+    c.compose(base)
+    (folder / "imports" / "imp1").mkdir(parents=True)
+    write_height_raster(folder / "imports" / "imp1" / "a.flt", np.full((100, 100), 5.0, dtype=np.float32),
+                        77.59, 13.35, 1 / 3600)
+    c.add_import({"id": "imp1", "name": "I", "enabled": True, "files": ["a.flt"], "sources": [], "unit": "m",
+                  "offset_m": 0.0})
+    c.add_edit(hill())
+    pump(c)  # bake 1 reads the import, so its file is mapped now
+    entered, release = threading.Event(), threading.Event()
+    original = HeightRaster.grid_heights
+
+    def held(self, lats, lons):
+        """Blocks the worker just before it reads, records any error the read raises."""
+        entered.set()
+        release.wait(10)
+        try:
+            return original(self, lats, lons)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+            raise
+
+    HeightRaster.grid_heights = held
+    try:
+        c.add_edit(hill(id="h2", name="Hill 2", lat=13.336, height_m=10.0))  # bake 2, held in the worker
+        assert entered.wait(10), "the bake never reached the import"
+        if force_close:
+            real_inflight = c._inflight  # noqa: SLF001
+            c._inflight = 0  # noqa: SLF001 - old behaviour: close the cached rasters regardless
+        c.remove_import("imp1")
+        if force_close:
+            c._inflight = real_inflight + 1  # noqa: SLF001 - undo the pretence (remove_import queued one bake)
+        release.set()
+        pump(c)
+    finally:
+        HeightRaster.grid_heights = original
+        release.set()
+    assert not any("failed" in t.lower() for t in statuses if not force_close), statuses
+    c.shutdown()
+    return errors
+
+
 def check_fix_round_1(tmp: Path, base):
     """Fix round 1: save failures stay visible (I1), remove_import during a bake (I2), switching the last
     layer off tells consumers even when the bake fails (I3), unsafe import ids (I4), unvalidated scenario
@@ -198,20 +251,12 @@ def check_fix_round_1(tmp: Path, base):
     assert "Could not save terrain.json" in statuses[-1], statuses
     c.shutdown()
 
-    # I2: remove an import while a bake is in flight: no exception, no error status.
-    folder = tmp / "i2"
-    c = TerrainEditController(folder)
-    statuses = []
-    c.status_changed.connect(statuses.append)
-    c.compose(base)
-    (folder / "imports" / "imp1").mkdir(parents=True)
-    write_height_raster(folder / "imports" / "imp1" / "a.flt", np.full((20, 20), 5.0, dtype=np.float32), 77.6, 13.34, 1 / 3600)
-    c.add_import({"id": "imp1", "name": "I", "enabled": True, "files": ["a.flt"], "sources": [], "unit": "m", "offset_m": 0.0})
-    c.add_edit(hill())  # bake in flight
-    c.remove_import("imp1")
-    pump(c)
-    assert not any("failed" in t.lower() for t in statuses), statuses
-    c.shutdown()
+    # I2: removing an import while a bake is blocked mid-read must not break that bake. Deterministic: a
+    # first bake maps the import file, then a second bake is held on an Event pair just before it reads
+    # the import, remove_import runs, and the Event is released. The old close-always behaviour closed the
+    # map, so the folder could be deleted and the held bake then failed to reopen the file.
+    assert remove_during_bake(tmp / "i2", base, force_close=False) == []
+    assert remove_during_bake(tmp / "i2b", base, force_close=True), "the check must fail on close-always"
 
     # I3: disabling the only layer tells consumers at once, even when the bake then fails.
     c = TerrainEditController(tmp / "i3")
