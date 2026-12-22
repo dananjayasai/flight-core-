@@ -1,8 +1,10 @@
 """Builds horizon tables off the GUI thread (E3 spec 3.6). MainWindow owns one MaskBuilder and calls
 request() whenever a ground emitter needs a table: on first use, after a move, mast change or Apply,
 and after terrain changes. The request's cache key decides everything:
-- the work (cache load, else build + store) runs on one worker thread (a single-worker executor),
-  building chunk by chunk with time.sleep(0) between chunks so the GUI thread gets the GIL;
+- the work (cache load, else build + store) runs on BUILD_WORKERS worker threads (an executor),
+  building chunk by chunk with time.sleep(0) between chunks so the GUI thread gets the GIL. numpy
+  releases the GIL inside its large array operations, so two builds at once take about 0.7 of the time
+  of one after the other (E2: a change to the terrain rebuilds all 64 tables, spec 10 allows 6 s);
 - the finished table comes back through a Qt signal, which Qt queues onto the GUI thread;
 - a newer request for the same marker replaces the older one: a result whose key is no longer the
   marker's wanted key is dropped, so a stale table never wins.
@@ -21,6 +23,10 @@ from fgcore.los.terrain_mask import build_horizon_table
 
 logger = logging.getLogger(__name__)
 
+# Worker threads building tables at once. Measured with 64 emitters on real DTED (E2 task 11 fix): one worker
+# 5.7 s, two 4.0 s, three 3.9 s (the rest of a build holds the GIL), so two.
+BUILD_WORKERS = 2
+
 
 class MaskBuilder(QObject):
     """See the module docstring. mask_ready(marker_id, HorizonTable); mask_failed(marker_id, reason)."""
@@ -32,7 +38,7 @@ class MaskBuilder(QObject):
     def __init__(self, cache: MaskCache, parent=None):
         super().__init__(parent)
         self._cache = cache
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mask-builder")
+        self._pool = ThreadPoolExecutor(max_workers=BUILD_WORKERS, thread_name_prefix="mask-builder")
         self._wanted: dict[int, str] = {}
         self._status: dict[int, str] = {}
         self._files: dict[int, Path] = {}
@@ -99,7 +105,7 @@ class MaskBuilder(QObject):
     def forget_all(self, wait: bool = True) -> None:
         """forget() for every marker (terrain changed, so every table is stale). Also cancels queued
         builds. With wait (the default, used before the terrain library is closed) it
-        BLOCKS until a running build has finished (its result is dropped), so the caller can close the
+        BLOCKS until the running builds have finished (their results are dropped), so the caller can close the
         library safely afterwards: a build still running would re-open the files. Terrain reload is
         rare, so the short wait is acceptable. With wait=False (an edit changed the
         terrain, nothing is closed) it returns at once; a running build's result is still dropped,

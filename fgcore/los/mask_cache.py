@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import struct
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -75,10 +76,13 @@ def terrain_fingerprint(terrain) -> str:
 
 
 class MaskCache:
-    """The folder of cached tables (created on first store)."""
+    """The folder of cached tables (created on first store). store() holds a lock while it writes and trims,
+    because MaskBuilder runs more than one worker thread: two stores at once could otherwise write the same
+    temporary file (two emitters on one spot share a key) or trim the folder under each other."""
 
     def __init__(self, folder):
         self.folder = Path(folder)
+        self._store_lock = threading.Lock()
 
     def key(self, lat: float, lon: float, height_m: float, fingerprint: str) -> str:
         """SHA-1 hex of the inputs that decide a table (see the module docstring)."""
@@ -112,13 +116,15 @@ class MaskCache:
 
     def store(self, key: str, table: HorizonTable, in_use=()) -> Path:
         """Writes the table atomically (temporary file, then os.replace) and trims the folder to
-        MAX_CACHE_FILES, keeping the files of the keys in in_use. Returns the file's path."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.path(key)
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        write_fcmask(tmp, table)
-        os.replace(tmp, path)
-        self._prune({path, *map(self.path, in_use)})
+        MAX_CACHE_FILES, keeping the files of the keys in in_use. Returns the file's path. One store at a time
+        (the lock; see the class docstring)."""
+        with self._store_lock:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            path = self.path(key)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            write_fcmask(tmp, table)
+            os.replace(tmp, path)
+            self._prune({path, *map(self.path, in_use)})
         return path
 
     def _prune(self, keep: set[Path]) -> None:

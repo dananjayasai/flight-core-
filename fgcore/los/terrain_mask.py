@@ -107,12 +107,25 @@ def _range_bearing(lat, lon, lats, lons):
     return ranges, (np.degrees(np.arctan2(x, y)) + 360.0) % 360.0
 
 
+def _written_within(lat, lon, terrain, range_m) -> bool:
+    """True when some edit tile's written box (terrain.written_boxes) comes within range_m of lat/lon, measured
+    to the box point nearest in latitude and longitude. edit_horizon_samples skips its 7 m near grid when this
+    is False with a 100 m allowance: every grid sample is then far from any written post, so it would read
+    only voids and add nothing."""
+    boxes = terrain.written_boxes()
+    if not boxes.size:
+        return False
+    r = _range_bearing(lat, lon, np.clip(lat, boxes[:, 1], boxes[:, 3]), np.clip(lon, boxes[:, 0], boxes[:, 2]))[0]
+    return bool((r <= range_m).any())
+
+
 def edit_horizon_samples(lat, lon, height_m, ranges, terrain):
     """(bearing index, sample index, elevation angle) arrays for the edited ground around an antenna, or
     None when terrain has no edit tiles. Near the antenna (closer than NEAR_RANGE_M) edited posts are read
     every NEAR_STEP_M along all 720 bearings; farther out each edited tile is reduced to blocks no larger
     than half a bearing cell at the tile's nearest point, each block giving its highest post. A post at
-    range r goes to the first sample at or beyond r and to its nearest bearing."""
+    range r goes to the first sample at or beyond r and to its nearest bearing. The near grid is skipped when no
+    written post lies within reach of it (_written_within), since it would then read only voids."""
     tiles = getattr(terrain, "edit_tiles", None)
     if not tiles:
         return None
@@ -137,7 +150,7 @@ def edit_horizon_samples(lat, lon, height_m, ranges, terrain):
     keep = (r <= max_r) & (r >= (NEAR_RANGE_M if near else 1.0))
     r, az, h = r[keep], az[keep], h[keep]
     az_idx = np.rint(az / AZ_STEP_DEG).astype(np.int64) % N_AZ
-    if near:
+    if near and _written_within(lat, lon, terrain, NEAR_RANGE_M + 100.0):
         steps = np.arange(NEAR_STEP_M, min(NEAR_RANGE_M, max_r), NEAR_STEP_M)
         bearings = np.arange(N_AZ) * AZ_STEP_DEG
         g_lat, g_lon = destination_points(lat, lon, bearings, steps)

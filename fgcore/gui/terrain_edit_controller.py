@@ -34,7 +34,7 @@ from PySide6.QtCore import QObject, Signal
 
 from fgcore.los import terrain_edits as te
 from fgcore.los.height_raster import HeightRaster
-from fgcore.los.layered_terrain import STEP_DEG, LayeredTerrain
+from fgcore.los.layered_terrain import STEP_DEG, LayeredTerrain, written_info
 from fgcore.los.terrain_store import ID_PATTERN, TerrainStore, validate_import
 
 logger = logging.getLogger(__name__)
@@ -482,12 +482,16 @@ class TerrainEditController(QObject):
         self._pool.submit(self._work, self._gen, below, edits, fingerprint, self._baked_folder)
 
     def _work(self, gen: int, below, edits: list[dict], fingerprint: str, folder: Path) -> None:
-        """Worker thread: bakes the edits over `below` and opens the tiles; always ends by emitting _baked."""
+        """Worker thread: bakes the edits over `below`, opens the tiles and reads each one's written box
+        (layered_terrain.written_info, kept by file, so the GUI thread's line-of-sight checks find it ready);
+        always ends by emitting _baked."""
         if gen != self._gen:  # a newer job is already queued: skip the work
             self._baked.emit(gen, None, None)
             return
         try:
             tiles = te.open_tiles(te.bake_edits(edits, below.below_edits_grid, fingerprint, folder))
+            for raster in tiles.values():  # reads each new tile's written box here, off the GUI thread
+                written_info(raster)
             self._baked.emit(gen, tiles, None)
         except Exception as exc:  # noqa: BLE001 - any failure is shown to the user, never lost
             logger.exception("Terrain bake failed")

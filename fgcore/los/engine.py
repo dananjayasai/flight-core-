@@ -16,6 +16,7 @@ import numpy as np
 
 from fgcore.los import terrain_mask
 from fgcore.los.elevation_grid import ElevationGrid
+from fgcore.los.layered_terrain import LayeredTerrain
 from fgcore.mapping.geo import haversine_distance_km, initial_bearing_deg
 
 # The Earth model (4/3 effective radius, curvature drop, elevation angle) lives in
@@ -32,22 +33,42 @@ EDIT_STEP_M = 7.0
 
 def first_edit_block(lat1, lon1, height1_m, lat2, lon2, height2_m, terrain, range_m):
     """(t, lat, lon, height) of the first 7 m sample of edited ground that rises above the straight
-    curvature-corrected line from point 1 to point 2, or None. Only parts of the path inside edited tiles
-    are sampled (terrain.edit_spans), each in one vectorised read of edited posts only."""
-    spans = terrain.edit_spans(lat1, lon1, lat2, lon2) if hasattr(terrain, "edit_spans") else []
+    curvature-corrected line from point 1 to point 2, or None. A path that misses every edit tile's written box
+    (terrain.crosses_written) returns None at once. Otherwise only parts of the path inside edited tiles
+    are sampled (terrain.edit_spans), every span's samples (np.linspace over the span) joined into one
+    vectorised read of edited posts only. Spans come in path order, so the first hit in the joined samples is
+    the nearest one."""
+    if not hasattr(terrain, "edit_spans") or not terrain.crosses_written(lat1, lon1, lat2, lon2):
+        return None  # no edit wrote a post anywhere near the path, so no sample can have an edited height
+    spans = terrain.edit_spans(lat1, lon1, lat2, lon2)
+    if not spans:
+        return None
     flat2 = height2_m - curvature_drop_m(range_m)
-    for t0, t1 in spans:
-        n = max(2, int(math.ceil((t1 - t0) * range_m / EDIT_STEP_M)) + 1)
-        ts = np.linspace(t0, t1, n)
-        la, lo = lat1 + (lat2 - lat1) * ts, lon1 + (lon2 - lon1) * ts
-        h = terrain.edit_heights_m(la, lo)
-        d = range_m * ts
-        above = (h - d**2 / (2.0 * EFFECTIVE_EARTH_RADIUS_M)) > height1_m + (flat2 - height1_m) * ts
-        hit = np.flatnonzero(above & (ts > 0) & (ts < 1))
-        if hit.size:
-            i = hit[0]
-            return float(ts[i]), float(la[i]), float(lo[i]), float(h[i])
+    ts = np.concatenate([np.linspace(t0, t1, max(2, int(math.ceil((t1 - t0) * range_m / EDIT_STEP_M)) + 1))
+                         for t0, t1 in spans])
+    la, lo = lat1 + (lat2 - lat1) * ts, lon1 + (lon2 - lon1) * ts
+    h = terrain.edit_heights_m(la, lo)
+    d = range_m * ts
+    above = (h - d**2 / (2.0 * EFFECTIVE_EARTH_RADIUS_M)) > height1_m + (flat2 - height1_m) * ts
+    hit = np.flatnonzero(above & (ts > 0) & (ts < 1))
+    if hit.size:
+        i = hit[0]
+        return float(ts[i]), float(la[i]), float(lo[i]), float(h[i])
     return None
+
+
+def _layered_candidates(lat1, lon1, height1_m, lat2, lon2, flattened_height2, range_m, steps, terrain):
+    """(sample indices, heights) for check_access_straight_line over a LayeredTerrain. heights[i - 1] is the
+    terrain height at sample i (t = i / steps), all read in one vectorised terrain.heights_m call; it gives
+    what has_coverage-then-height_m gives point by point (the top layer's height, the base's 0 m where nothing
+    covers). The indices, in ascending order, are the samples whose flattened height comes within 1 um of the
+    line by numpy's arithmetic. The caller re-checks each with the scalar formula, so a rounding difference
+    between numpy and Python (far below 1 um) can never change which sample blocks first."""
+    ts = np.arange(1, steps) / steps
+    heights = terrain.heights_m(lat1 + (lat2 - lat1) * ts, lon1 + (lon2 - lon1) * ts)
+    flattened = heights - (range_m * ts) ** 2 / (2 * EFFECTIVE_EARTH_RADIUS_M)
+    line = height1_m + (flattened_height2 - height1_m) * ts
+    return (np.flatnonzero(flattened > line - 1e-6) + 1).tolist(), heights
 
 
 @dataclass
@@ -192,13 +213,22 @@ def check_access_straight_line(
     flattened_height2 = height2_m - curvature_drop_m(range_m)
     edit_hit = first_edit_block(lat1, lon1, height1_m, lat2, lon2, height2_m, elevation_grid, range_m)  # E2
     steps = max(2, int(range_km / RANGE_STEP_KM))
-    for i in range(1, steps):
+    # E2: over a LayeredTerrain, a point-by-point read costs about 30 us a sample, so every sample's height is
+    # read in one heights_m call and only the samples that may rise above the line are walked below.
+    heights = None
+    candidates = range(1, steps)
+    if isinstance(elevation_grid, LayeredTerrain):
+        candidates, heights = _layered_candidates(lat1, lon1, height1_m, lat2, lon2, flattened_height2, range_m,
+                                                  steps, elevation_grid)
+    for i in candidates:
         t = i / steps
         if edit_hit is not None and t > edit_hit[0]: break  # E2: the edited sample is nearer
         sample_lat = lat1 + (lat2 - lat1) * t
         sample_lon = lon1 + (lon2 - lon1) * t
         d_m = range_m * t
-        if elevation_grid.has_coverage(sample_lat, sample_lon):
+        if heights is not None:  # E2: the height read for sample i in the batch (heights_m = height_m per point)
+            terrain_height_m = float(heights[i - 1])
+        elif elevation_grid.has_coverage(sample_lat, sample_lon):
             terrain_height_m = elevation_grid.height_m(sample_lat, sample_lon)
         else:
             terrain_height_m = 0.0
