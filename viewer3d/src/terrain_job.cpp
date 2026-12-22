@@ -78,11 +78,35 @@ bool isRemotePath(const std::string& path) {
     return p.rfind("\\\\", 0) == 0 || p.rfind("//", 0) == 0 || p.rfind("/vsi", 0) == 0 || p.find("://") != std::string::npos;
 }
 
-// Opens a raster read-only (or update) with errors silenced: a bad file, a remote-looking path or a VRT
+// True when a neighbouring overview or mask file (x.tif.ovr, x.ovr, x.tif.msk, x.msk) of `path` exists and is VRT
+// text. GDAL opens those sidecars on its own with every driver allowed, and a planted VRT there could name a
+// \\host\share source (an SMB access that leaks the user's NTLM credentials). Looks for "<vrtdataset" in the
+// first 2 KB, case-insensitively, so a BOM, whitespace or an XML header before it make no difference; a real
+// GTiff overview is binary and passes.
+bool hasVrtSidecar(const std::string& path) {
+    fs::path p(path);
+    fs::path stem = p;
+    stem.replace_extension("");
+    for (const fs::path& base : {p, stem}) {
+        for (const char* ext : {".ovr", ".msk"}) {
+            std::string side = base.string() + ext;
+            std::error_code ec;
+            if (!fs::is_regular_file(side, ec)) continue;
+            std::ifstream f(side, std::ios::binary);
+            std::string head(2048, '\0');
+            f.read(head.data(), std::streamsize(head.size()));
+            head.resize(size_t(f.gcount()));
+            if (lower(head).find("<vrtdataset") != std::string::npos) return true;
+        }
+    }
+    return false;
+}
+
+// Opens a raster read-only (or update) with errors silenced: a bad file, a remote-looking path, a VRT sidecar or a VRT
 // (which names other files, possibly remote ones) just returns null. VRT is left out of the allowed drivers
 // of this open only; the VRT driver stays registered because GDALWarp builds warped VRTs internally.
 GDALDatasetH openRaster(const std::string& path, bool update = false) {
-    if (isRemotePath(path)) return nullptr;
+    if (isRemotePath(path) || hasVrtSidecar(path)) return nullptr;
     char** allowed = nullptr;
     for (int i = 0; i < GDALGetDriverCount(); ++i) {
         const char* name = GDALGetDriverShortName(GDALGetDriver(i));
@@ -123,7 +147,10 @@ struct Geo {
 // False with error when there is no usable georeferencing.
 bool describeGeo(GDALDatasetH ds, const std::string& srsOverride, Geo& geo, std::string& error) {
     if (!srsOverride.empty()) {
-        if (geo.srs.SetFromUserInput(srsOverride.c_str()) != OGRERR_NONE) {
+        // Only EPSG codes, WKT and PROJ strings: the limitations list sets ALLOW_NETWORK_ACCESS=NO and
+        // ALLOW_FILE_ACCESS=NO, so URLs and file paths are refused; the path check is a second guard.
+        if (isRemotePath(srsOverride) ||
+            geo.srs.SetFromUserInput(srsOverride.c_str(), OGRSpatialReference::SET_FROM_USER_INPUT_LIMITATIONS_get()) != OGRERR_NONE) {
             error = "cannot read the coordinate system " + srsOverride;
             return false;
         }
@@ -572,6 +599,12 @@ bool inspectFile(const std::string& path, int samples, nlohmann::json& out) {
 bool convertFile(const std::string& src, const std::string& dst, double scale, double offset,
                  const std::string& srs, std::string& error) {
     GDALAllRegister();
+    // The coordinate system text goes to GDAL's SetFromUserInput and -s_srs, which fetch http(s):// definitions
+    // and open file paths; refuse anything remote-looking so a job can never trigger a network or UNC access.
+    if (!srs.empty() && isRemotePath(srs)) {
+        error = "coordinate system must not be a URL or network path";
+        return false;
+    }
     DatasetPtr ds(openRaster(src));
     if (!ds) {
         error = "not readable";
@@ -597,7 +630,14 @@ bool convertFile(const std::string& src, const std::string& dst, double scale, d
     std::snprintf(sy, sizeof sy, "%.17g", trY);
     std::vector<std::string> args = {"-t_srs", "EPSG:4326", "-of", "EHdr", "-ot", "Float32", "-dstnodata", "-32768",
                                      "-novshift", "-r", finer ? "average" : "bilinear", "-tr", sx, sy, "-overwrite"};
-    if (!srs.empty()) { args.push_back("-s_srs"); args.push_back(srs); }
+    if (!srs.empty()) {
+        // Hand GDALWarp the WKT of the SRS validated above, never the raw user string (which it would parse itself).
+        char* srsWkt = nullptr;
+        geo.srs.exportToWkt(&srsWkt);
+        args.push_back("-s_srs");
+        args.push_back(srsWkt ? srsWkt : "");
+        CPLFree(srsWkt);
+    }
     if (GDALGetRasterCount(ds.get()) > 1) { args.push_back("-srcband"); args.push_back(std::to_string(bandNo)); }
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());

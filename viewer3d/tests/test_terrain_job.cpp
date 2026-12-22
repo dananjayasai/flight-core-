@@ -278,3 +278,47 @@ TEST_CASE("remote and network-reaching inputs are refused fast, with no network 
         CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
     }
 }
+
+TEST_CASE("a VRT planted as an overview sidecar is refused, a real overview is accepted") {
+    fs::path dir = tmpDir("sidecar");
+    std::string error;
+    fs::path bad = makeUtm(dir, "bad.tif");
+    { std::ofstream(dir / "bad.tif.ovr") << "\xEF\xBB\xBF \n<VRTDataset rasterXSize=\"10\" rasterYSize=\"10\"><VRTRasterBand dataType=\"Float32\" band=\"1\">"
+        "<SimpleSource><SourceFilename relativeToVRT=\"0\">\\\\nohost\\share\\y.tif</SourceFilename><SourceBand>1</SourceBand>"
+        "</SimpleSource></VRTRasterBand></VRTDataset>"; }
+    auto t0 = std::chrono::steady_clock::now();
+    nlohmann::json out;
+    CHECK_FALSE(fc3d::inspectFile(bad.string(), 100, out));
+    CHECK(out["refused"] == "not readable");
+    CHECK_FALSE(fc3d::convertFile(bad.string(), (dir / "o.flt").string(), 1.0, 0.0, "", error));
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    // The same kind of file with a genuine GTiff overview next to it still reads.
+    fs::path good = makeUtm(dir, "good.tif");
+    double gt[6] = {0, 1, 0, 0, 0, -1};
+    writeTif(dir / "good.tif.ovr", 50, 40, 1, gt, 0, [](int, int, int) { return 1.0f; });
+    REQUIRE(fc3d::inspectFile(good.string(), 100, out));
+    CHECK(out["max"].get<double>() == 599.0);
+}
+
+TEST_CASE("a URL as the source coordinate system is refused without a fetch") {
+    fs::path dir = tmpDir("srsurl");
+    std::string error;
+    auto t0 = std::chrono::steady_clock::now();
+    CHECK_FALSE(fc3d::convertFile(makeUtm(dir, "n.tif", 0).string(), (dir / "x.flt").string(), 1.0, 0.0,
+                                  "http://127.0.0.1:9/x.prj", error));
+    CHECK(error.find("URL or network path") != std::string::npos);
+    CHECK_FALSE(fc3d::convertFile(makeUtm(dir, "n2.tif", 0).string(), (dir / "x2.flt").string(), 1.0, 0.0,
+                                  "\\\\nohost\\share\\a.prj", error));
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+}
+
+TEST_CASE("a local file path as the source coordinate system is refused") {
+    fs::path dir = tmpDir("srsfile");
+    std::string error;
+    fs::path prj = dir / "utm.prj";
+    { OGRSpatialReference s; s.importFromEPSG(32643); char* w = nullptr; s.exportToWkt(&w); std::ofstream(prj) << w; CPLFree(w); }
+    CHECK_FALSE(fc3d::convertFile(makeUtm(dir, "n.tif", 0).string(), (dir / "x.flt").string(), 1.0, 0.0, prj.string(), error));
+    CHECK(error.find("coordinate system") != std::string::npos);
+    // EPSG codes still work.
+    CHECK(fc3d::convertFile(makeUtm(dir, "n2.tif", 0).string(), (dir / "y.flt").string(), 1.0, 0.0, "EPSG:32643", error));
+}
