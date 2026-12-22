@@ -625,6 +625,11 @@ class MapView(QWidget):
         self._static_render_center = (self._center_lat, self._center_lon)
         self._static_render_zoom = self._zoom
 
+        # The Terrain Editor's tools and outlines (E2): it gets every mouse/key event first and paints after the
+        # static layer. Imported here, not at the top, because it reads this module's _MARKER_HIT_RADIUS_PX.
+        from fgcore.gui.widgets.terrain_overlay import TerrainOverlay
+        self.terrain_overlay = TerrainOverlay(self)
+
     # -- public API -------------------------------------------------------------
 
     def set_background_image(self, image_path: str, bounds: dict) -> None:
@@ -711,6 +716,11 @@ class MapView(QWidget):
             return None, None
         labels = self._label_tile_cache_dir if self._active_layer == "satellite" else None
         return self._layer_tile_dirs.get(self._active_layer), labels
+
+    def redraw_static(self) -> None:
+        """Public form of _invalidate_static: the static layer (tiles, markers) is rebuilt on the next paint.
+        MainWindow calls it when terrain changes."""
+        self._invalidate_static()
 
     def _invalidate_static(self) -> None:
         self._static_dirty = True
@@ -1292,6 +1302,13 @@ class MapView(QWidget):
         self._invalidate_static()
 
     def mousePressEvent(self, event) -> None:
+        if self.terrain_overlay.mouse_press(event):
+            return
+        if event.button() == Qt.RightButton and self.terrain_overlay.drawing_tool() and not self._locked:
+            # A drawing tool holds the left button, so the right one pans.
+            self._drag_anchor_pos = event.position()
+            self._drag_anchor_latlon = self._to_latlon(event.position())
+            return
         if event.button() == Qt.LeftButton and self._armed_standoff_orbit is not None:
             marker = self._marker_at(event.position())
             if marker is None or marker.id is None or not marker.kind.is_emitter:
@@ -1356,10 +1373,12 @@ class MapView(QWidget):
                 self._drag_anchor_latlon = self._to_latlon(event.position())
 
     def mouseMoveEvent(self, event) -> None:
+        if self.terrain_overlay.mouse_move(event):
+            return
         lat, lon = self._to_latlon(event.position())
         self.hover_position_changed.emit(lat, lon)
 
-        if self._drag_anchor_pos is not None and (event.buttons() & Qt.LeftButton):
+        if self._drag_anchor_pos is not None and (event.buttons() & (Qt.LeftButton | Qt.RightButton)):
             anchor_lat, anchor_lon = self._drag_anchor_latlon
             self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
             # Scale is unchanged during a pan, so paintEvent can cheaply
@@ -1369,13 +1388,26 @@ class MapView(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
+        if self.terrain_overlay.mouse_release(event):
+            return
+        if event.button() in (Qt.LeftButton, Qt.RightButton):
             if self._drag_anchor_pos is not None:
                 self._invalidate_static()
             self._drag_anchor_pos = None
             self._drag_anchor_latlon = None
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self.terrain_overlay.mouse_double_click(event):
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.terrain_overlay.cursor_left()
+        super().leaveEvent(event)
+
     def keyPressEvent(self, event) -> None:
+        if self.terrain_overlay.key_press(event):
+            return
         if event.key() == Qt.Key_Escape:
             if self._any_armed():
                 # Escape cancels an armed click-to-place without also
@@ -1400,9 +1432,16 @@ class MapView(QWidget):
         self.set_armed_standoff_orbit(None)
         self.set_armed_straight_line_run(None)
         self.set_armed_route_builder(None)
+        self.terrain_overlay.cancel()
         self.armed_kind_consumed.emit()
 
     def _any_armed(self) -> bool:
+        """True while any click-to-place is armed or a Terrain Editor drawing tool is active."""
+        return self._other_armed() or self.terrain_overlay.drawing_tool()
+
+    def _other_armed(self) -> bool:
+        """True while an emitter kind, pattern, standoff orbit, straight-line run or the route builder is armed
+        (everything except the terrain tools, which step aside for these)."""
         return (
             self._armed_emitter_kind is not None
             or self._armed_pattern is not None
@@ -1589,6 +1628,8 @@ class MapView(QWidget):
         return closest
 
     def contextMenuEvent(self, event) -> None:
+        if self.terrain_overlay.drawing_tool():
+            return  # a drawing tool is active: the right button pans instead of opening this menu
         lat, lon = self._to_latlon(event.pos())
         marker = self._marker_at(event.pos())
 
@@ -1760,6 +1801,7 @@ class MapView(QWidget):
             self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_selection(painter)
+        self.terrain_overlay.paint(painter)
         self._paint_scale_bar(painter)
         self._paint_compass(painter)
         if self._show_legend:

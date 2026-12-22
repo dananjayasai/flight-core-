@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -214,7 +215,7 @@ from fgcore.los.body_mask import body_mask_to_dict
 from fgcore.gui.terrain_edit_controller import TerrainEditController
 from fgcore.gui.widgets.terrain_editor_panel import TerrainEditorPanel
 from fgcore.gui.terrain_import_dialog import TerrainImportDialog
-from fgcore.los import terrain_import, terrain_text
+from fgcore.los import terrain_edits, terrain_import, terrain_text
 from fgcore.view3d.beams import beam_shapes
 from fgcore.view3d.controller import View3DController
 from fgcore.view3d.models import resolve_model, sut_model
@@ -1725,6 +1726,7 @@ class MainWindow(QMainWindow):
         self._add_dock("terrainEditorDock", "Terrain Editor", self._terrain_panel, right, False, scroll=True)
         right_keys.append("terrainEditorDock")
         self._docks["terrainEditorDock"].visibilityChanged.connect(self._on_terrain_dock_visibility)
+        self._connect_terrain_overlay()
         bottom_keys = []
         for key, title, widget, scroll, visible in (
             ("timelineDock", "Timeline", self._timeline_panel, False, True),
@@ -3768,7 +3770,7 @@ class MainWindow(QMainWindow):
                 for binding in window.bindings():
                     if hasattr(binding, "refresh_terrain"):
                         binding.refresh_terrain()
-        self._map_panel.map_view._invalidate_static()
+        self._map_panel.map_view.redraw_static()
         self._view3d.send_terrain()
 
     def view3d_terrain(self) -> dict:
@@ -3830,6 +3832,87 @@ class MainWindow(QMainWindow):
             self._terrain_panel.set_mask_progress(total - len(self._mask_pending), total)
         if not self._mask_pending:
             self._reset_mask_progress()
+
+    def _connect_terrain_overlay(self) -> None:
+        """Wires the Terrain Editor panel, the 2D map's terrain overlay and the controller together: the
+        panel's tool and brush radius reach the overlay, the overlay's gestures become edits, a selection,
+        a move or a delete go to the controller, and the controller's lists redraw the outlines."""
+        overlay = self._map_panel.map_view.terrain_overlay
+        panel, controller = self._terrain_panel, self._terrain
+        overlay.radius_source = lambda: panel.tool_values().get("radius_m", 0.0)
+        panel.tool_changed.connect(lambda tool: overlay.set_tool(tool, panel.tool_values().get("radius_m", 0.0)))
+        overlay.tool_reset_requested.connect(lambda: panel.set_tool("select"))
+        overlay.gesture_finished.connect(self._on_terrain_gesture)
+        overlay.edit_selected.connect(controller.select)
+        overlay.edit_moved.connect(self._on_terrain_edit_moved)
+        overlay.edit_delete_requested.connect(controller.delete_edit)
+        controller.lists_changed.connect(self._refresh_terrain_outlines)
+        self.terrain_editing_changed.connect(self._on_terrain_editing_changed)
+
+    def _on_terrain_editing_changed(self, on: bool) -> None:
+        """The panel opened or closed: the overlay starts or stops drawing (and gets the current outlines)."""
+        overlay = self._map_panel.map_view.terrain_overlay
+        overlay.set_active(on)
+        if on:
+            overlay.set_outlines(self._terrain_outlines())
+
+    def _refresh_terrain_outlines(self) -> None:
+        """The edit lists or the selection changed: redraw the outlines (only while the panel is open)."""
+        overlay = self._map_panel.map_view.terrain_overlay
+        if overlay.is_active():
+            overlay.set_outlines(self._terrain_outlines())
+
+    def _terrain_outlines(self) -> list[dict]:
+        """[{"id", "name", "selected", "handle", "lines"}] for every enabled edit, both lists; the 2D map
+        draws them and the 3D View will too."""
+        outlines = []
+        for edit in self._terrain.everywhere + self._terrain.scenario:
+            if edit["enabled"]:
+                outlines.append({"id": edit["id"], "name": edit["name"],
+                                 "selected": edit["id"] == self._terrain.selected_id,
+                                 "handle": terrain_edits.edit_handle(edit), "lines": terrain_edits.edit_outline(edit)})
+        return outlines
+
+    def _on_terrain_edit_moved(self, edit_id: str, d_lat: float, d_lon: float) -> None:
+        """A handle drag ended: moves the edit; a refused move (out of range) shows its reason."""
+        try:
+            self._terrain.move_edit(edit_id, d_lat, d_lon)
+        except ValueError as error:
+            self._terrain.status_changed.emit(str(error))
+
+    def _ground_height(self, lat: float, lon: float) -> float:
+        """The composed terrain's height at a point (0 where there is no terrain)."""
+        grid = self._get_elevation_grid()
+        return float(grid.height_m(lat, lon)) if grid is not None and grid.has_coverage(lat, lon) else 0.0
+
+    def _next_edit_name(self, kind: str) -> str:
+        """The kind's name with a number one higher than any existing edit of that kind ("Hill 3")."""
+        base = terrain_edits.KIND_NAMES[kind]
+        numbers = [int(m.group(1)) for e in self._terrain.everywhere + self._terrain.scenario if e["kind"] == kind
+                   for m in [re.fullmatch(re.escape(base) + r" (\d+)", e["name"])] if m]
+        return f"{base} {max(numbers, default=0) + 1}"
+
+    def _on_terrain_gesture(self, gesture: str, points: list) -> None:
+        """A finished map gesture (click, line, polygon or brush) becomes an edit of the panel's tool, with the
+        panel's values, added through the controller (which validates). A refused edit (too large, say) is
+        not added; its reason shows in the panel's status line. Shared by the 2D map and the 3D View."""
+        panel = self._terrain_panel
+        kind, values = panel.tool(), panel.tool_values()
+        try:
+            if gesture == "brush":
+                level = self._ground_height(*points[0]) if values.get("operation") == "flatten" else None
+                self._terrain.add_stroke({"path": points, "radius_m": values["radius_m"],
+                                          "operation": values["operation"], "strength": values["strength"],
+                                          "level_m": level})
+                return
+            if kind == "point":
+                panel.point_height_at(*points[0])  # the new height starts at the ground height there
+                values = panel.tool_values()
+            geometry = {"lat": points[0][0], "lon": points[0][1]} if gesture == "click" else {"points": points}
+            self._terrain.add_edit({"id": terrain_edits.new_edit_id(), "name": self._next_edit_name(kind),
+                                    "enabled": True, "kind": kind, **values, **geometry})
+        except ValueError as error:
+            self._terrain.status_changed.emit(str(error))
 
     def _on_terrain_dock_visibility(self, visible: bool) -> None:
         """The Terrain Editor dock opened or closed: tells the overlays; closing returns to the Select tool."""

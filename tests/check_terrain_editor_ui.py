@@ -565,6 +565,202 @@ def check_panel(tmp: Path):
         main._terrain.shutdown()
 
 
+def check_map_tools(tmp: Path):
+    """Task 9: the terrain tools and outlines on the 2D map, driven with Qt-synthesised mouse and key events
+    on the MapView inside the offscreen app (never OS input)."""
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent, QPainter, QPicture
+    from PySide6.QtTest import QTest
+    import fgcore.gui.main_window as mw
+    from fgcore.mapping.models import MapMarker, MarkerKind
+    mw.DEFAULT_DTED_FOLDER = main_checkout_dted()
+    (tmp / "maptools").mkdir()  # its own folder: terrain_user/ sits beside the database
+    main = mw.MainWindow(db_path=str(tmp / "maptools" / "db.sqlite3"))
+    try:
+        c, panel, dock = main._terrain, main._terrain_panel, main._docks["terrainEditorDock"]
+        map_ = main._map_panel.map_view
+        ov = map_.terrain_overlay
+        main.show()
+        dock.show()
+        APP.processEvents()
+        assert ov.is_active()
+        map_._zoom = 14.0
+        map_.center_on(13.335, 77.61)
+        APP.processEvents()
+        cx, cy = map_.width() // 2, map_.height() // 2
+        left = Qt.LeftButton
+
+        def P(dx, dy):
+            return QPoint(cx + dx, cy + dy)
+
+        def click(dx, dy):
+            QTest.mouseClick(map_, left, Qt.NoModifier, P(dx, dy))
+
+        def latlon(dx, dy):
+            return map_._to_latlon(QPointF(cx + dx, cy + dy))
+
+        def send(kind, dx, dy, button, buttons):
+            """A synthesised mouse event (the right-button drags QTest cannot express)."""
+            pos = QPointF(cx + dx, cy + dy)
+            QApplication.sendEvent(map_, QMouseEvent(kind, pos, map_.mapToGlobal(pos), button, buttons, Qt.NoModifier))
+
+        def edits(kind):
+            return [e for e in c.everywhere + c.scenario if e["kind"] == kind]
+
+        # Hill: one click adds one hill at the clicked pixel.
+        panel.set_tool("hill")
+        click(0, 0)
+        (hill_edit,) = edits("hill")
+        lat, lon = latlon(0, 0)
+        assert abs(hill_edit["lat"] - lat) < 1e-9 and abs(hill_edit["lon"] - lon) < 1e-9
+        assert hill_edit["name"] == "Hill 1" and c.selected_id == hill_edit["id"]
+        assert len(ov._outlines) == 1 and ov._outlines[0]["selected"]
+
+        # Berm: three clicks, Backspace drops the last, one more click, Enter -> three points.
+        panel.set_tool("berm")
+        for dx in (-100, -60, -20):
+            click(dx, -100)
+        QTest.keyClick(map_, Qt.Key_Backspace)
+        click(20, -100)
+        assert not edits("berm")
+        QTest.keyClick(map_, Qt.Key_Return)
+        (berm,) = edits("berm")
+        assert len(berm["points"]) == 3
+        got = [tuple(p) for p in berm["points"]]
+        want = [latlon(-100, -100), latlon(-60, -100), latlon(20, -100)]
+        assert all(abs(a[0] - b[0]) < 1e-9 and abs(a[1] - b[1]) < 1e-9 for a, b in zip(got, want))
+        # A double-click finishes too (its first click adds the last point).
+        click(-100, -140)
+        click(-60, -140)
+        # The sequence a real double-click delivers: press, release, double-click, release (QTest's own
+        # mouseDClick sends a lone double-click event).
+        click(-20, -140)
+        send(QEvent.MouseButtonDblClick, -20, -140, left, left)
+        send(QEvent.MouseButtonRelease, -20, -140, left, Qt.NoButton)
+        assert len(edits("berm")) == 2 and len(edits("berm")[1]["points"]) == 3, (len(edits("berm")), ov._points, edits("berm")[-1]["points"])
+        # A click on the previous point is the double-click guard's case: ignored.
+        click(-100, -170)
+        click(-95, -170)
+        assert len(ov._points) == 1
+        QTest.keyClick(map_, Qt.Key_Escape)
+        assert not ov._points
+
+        # Area: three points needed; Enter with two does nothing.
+        panel.set_tool("area")
+        click(-100, 60)
+        click(-60, 60)
+        QTest.keyClick(map_, Qt.Key_Return)
+        assert not edits("area") and len(ov._points) == 2
+        click(-80, 100)
+        QTest.keyClick(map_, Qt.Key_Return)
+        assert len(edits("area")) == 1 and len(edits("area")[0]["points"]) == 3
+
+        # Esc: drops the points and keeps the tool; a second Esc returns to Select.
+        panel.set_tool("berm")
+        click(100, -100)
+        click(140, -100)
+        assert len(ov._points) == 2
+        QTest.keyClick(map_, Qt.Key_Escape)
+        assert not ov._points and panel.tool() == "berm"
+        QTest.keyClick(map_, Qt.Key_Escape)
+        assert panel.tool() == "select" and not ov.drawing_tool()
+        assert len(edits("berm")) == 2
+
+        # Brush: press, three moves, release = one entry with one stroke of >= 4 points and the panel's radius.
+        panel.set_tool("brush")
+        QTest.mousePress(map_, left, Qt.NoModifier, P(0, 120))
+        for dx in (10, 20, 30):
+            QTest.mouseMove(map_, P(dx, 120))
+        QTest.mouseRelease(map_, left, Qt.NoModifier, P(30, 120))
+        (brush,) = edits("brush")
+        assert len(brush["strokes"]) == 1 and len(brush["strokes"][0]["path"]) >= 4
+        assert brush["strokes"][0]["radius_m"] == panel.tool_values()["radius_m"]
+        assert brush["strokes"][0]["level_m"] is None
+        QTest.mousePress(map_, left, Qt.NoModifier, P(0, 150))
+        for dx in (10, 20, 30):
+            QTest.mouseMove(map_, P(dx, 150))
+        QTest.mouseRelease(map_, left, Qt.NoModifier, P(30, 150))
+        (brush,) = edits("brush")
+        assert len(brush["strokes"]) == 2
+        assert ov._radius_px(QPointF(cx, cy)) > 5  # the circle's size follows the radius in metres
+
+        # Point: the new height starts at the ground height there (the user edits the number afterwards).
+        panel.set_tool("point")
+        click(0, -200)
+        (point,) = edits("point")
+        grid = main._get_elevation_grid()
+        plat, plon = latlon(0, -200)
+        assert abs(point["height_m"] - round(float(grid.height_m(plat, plon)), 1)) < 0.2, point
+
+        # Select: a click on an outline selects; dragging its handle 50 px moves it; Delete removes it.
+        panel.set_tool("select")
+        c.select(None)
+        vertex = map_._to_pixel(*next(o for o in ov._outlines if o["id"] == hill_edit["id"])["lines"][0]["points"][0])
+        QTest.mouseClick(map_, left, Qt.NoModifier, vertex.toPoint())
+        assert c.selected_id == hill_edit["id"]
+        QTest.mousePress(map_, left, Qt.NoModifier, P(0, 0))
+        for dx in (10, 25, 40, 50):
+            QTest.mouseMove(map_, P(dx, 0))
+        QTest.mouseRelease(map_, left, Qt.NoModifier, P(50, 0))
+        moved = c.find(hill_edit["id"])[1]
+        lat, lon = latlon(50, 0)
+        assert abs(moved["lat"] - lat) < 1e-6 and abs(moved["lon"] - lon) < 1e-6, (moved, lat, lon)
+        QTest.keyClick(map_, Qt.Key_Delete)
+        assert c.find(hill_edit["id"]) is None and not edits("hill")
+
+        # Panning: a right drag with a drawing tool, and a left drag on empty map with Select, both pan.
+        panel.set_tool("berm")
+        before = map_.center_latlon()
+        send(QEvent.MouseButtonPress, 0, 0, Qt.RightButton, Qt.RightButton)
+        send(QEvent.MouseMove, 60, 30, Qt.NoButton, Qt.RightButton)
+        send(QEvent.MouseButtonRelease, 60, 30, Qt.RightButton, Qt.NoButton)
+        assert map_.center_latlon() != before and not ov._points
+        panel.set_tool("select")
+        before = map_.center_latlon()
+        send(QEvent.MouseButtonPress, 0, 250, left, left)
+        send(QEvent.MouseMove, 40, 250, Qt.NoButton, left)
+        send(QEvent.MouseButtonRelease, 40, 250, left, Qt.NoButton)
+        assert map_.center_latlon() != before
+        map_.center_on(13.335, 77.61)
+        APP.processEvents()
+
+        # Emitters: Select clicks one as before; a drawing tool does not (it draws instead).
+        map_.set_markers([MapMarker(kind=MarkerKind.EMITTER_STATIC, name="E1", lat=latlon(0, 250)[0],
+                                    lon=latlon(0, 250)[1], id=4242)])
+        click(0, 250)
+        assert map_.selected_marker_id() == 4242
+        map_.set_selected_marker(None)
+        panel.set_tool("hill")
+        count = len(edits("hill"))
+        click(0, 250)
+        assert map_.selected_marker_id() is None and len(edits("hill")) == count + 1
+        panel.set_tool("select")
+
+        # Outlines draw only while the panel is open; closed, clicks behave as before E2.
+        def painted() -> int:
+            picture = QPicture()
+            painter = QPainter(picture)
+            ov.paint(painter)
+            painter.end()
+            return picture.size()
+
+        open_size = painted()
+        assert open_size > 0
+        dock.hide()
+        APP.processEvents()
+        assert not ov.is_active() and painted() < open_size and panel.tool() == "select"
+        selected = c.selected_id
+        outline = map_._to_pixel(*ov._outlines[0]["lines"][0]["points"][0]).toPoint()
+        QTest.mouseClick(map_, left, Qt.NoModifier, outline)
+        assert c.selected_id == selected
+        click(0, 250)
+        assert map_.selected_marker_id() == 4242
+    finally:
+        main._view3d.shutdown()
+        main._mask_builder.shutdown()
+        main._terrain.shutdown()
+
+
 if __name__ == "__main__":
     dted = main_checkout_dted()
     assert dted.is_dir(), dted
@@ -577,4 +773,5 @@ if __name__ == "__main__":
         check_main_window(tmp)
         check_fix_round_1(tmp, base)
         check_panel(tmp)
+        check_map_tools(tmp)
     print("TERRAIN_EDITOR_UI_OK")
