@@ -346,22 +346,41 @@ def check_import() -> None:
 
 # --- 6 and spec 11: the tree before E2 ---------------------------------------------------------------------------
 
+SPARSE_PATTERNS = ("/*", "!/fgcore/data/tile_cache/", "!/fgcore/data/label_tile_cache/",
+                   "!/fgcore/data/tile_cache_standard/", "!/fgcore/data/tile_cache_terrain/")
+
+
+def shared_git_config() -> str:
+    """The repository's shared (common-dir) `config` file as text, so pre_e2_tree can prove it left no trace."""
+    common = Path(subprocess.check_output(["git", "rev-parse", "--git-common-dir"], cwd=REPO, text=True).strip())
+    return (common if common.is_absolute() else REPO / common).joinpath("config").read_text(encoding="utf-8")
+
+
 @contextlib.contextmanager
 def pre_e2_tree():
     """A temporary detached worktree of `git merge-base HEAD master` (made in a system temp folder) with the
-    probe copied in (sparse: no map tiles); yields its path. Always removed afterwards: `git worktree remove --force`, then prune."""
+    probe copied in; yields its path. Always removed afterwards: `git worktree remove --force`, then prune.
+
+    The tree holds 328 000 tracked map-tile files (2.5 GB) the probe never reads, so they are left out with a
+    sparse checkout (a full checkout and removal take about 5 minutes each on this PC). The sparse patterns are
+    written to the temporary worktree's own git dir (`info/sparse-checkout`) and switched on only for the one
+    checkout command (`git -c core.sparseCheckout=true`), so no config file changes: `git sparse-checkout set`
+    turned on `extensions.worktreeConfig` in the repository's SHARED config, which is the user's. The shared
+    config is compared before and after, and a change fails the check."""
+    config_before = shared_git_config()
     tmp = Path(tempfile.mkdtemp(prefix="fc-pre-e2-"))
     tree = tmp / "tree"
     base = subprocess.check_output(["git", "merge-base", "HEAD", "master"], cwd=REPO, text=True).strip()
     try:
-        # The tree holds 328 000 tracked map-tile files (2.5 GB) the probe never reads, so they are left out
-        # with a sparse checkout (a full checkout and removal take about 5 minutes each on this PC).
         subprocess.run(["git", "worktree", "add", "--detach", "--no-checkout", str(tree), base], cwd=REPO,
                        check=True, capture_output=True)
-        subprocess.run(["git", "sparse-checkout", "set", "--no-cone", "/*", "!/fgcore/data/tile_cache/",
-                        "!/fgcore/data/label_tile_cache/", "!/fgcore/data/tile_cache_standard/",
-                        "!/fgcore/data/tile_cache_terrain/"], cwd=tree, check=True, capture_output=True)
-        subprocess.run(["git", "checkout", "-f", "HEAD"], cwd=tree, check=True, capture_output=True)
+        git_dir = Path(subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=tree, text=True).strip())
+        (git_dir / "info").mkdir(exist_ok=True)
+        (git_dir / "info" / "sparse-checkout").write_text("\n".join(SPARSE_PATTERNS) + "\n", encoding="utf-8")
+        subprocess.run(["git", "-c", "core.sparseCheckout=true", "checkout", "-f", "HEAD"], cwd=tree, check=True,
+                       capture_output=True)
+        assert (tree / "fgcore" / "los").is_dir() and not (tree / "fgcore" / "data" / "tile_cache").exists(), \
+            f"the sparse checkout of {tree} did not come out as expected"
         shutil.copy(REPO / "tests" / "e2_regression_probe.py", tree / "tests" / "e2_regression_probe.py")
         print(f"  pre-E2 tree: {base[:8]}")
         yield tree
@@ -369,6 +388,8 @@ def pre_e2_tree():
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=REPO, capture_output=True)
         subprocess.run(["git", "worktree", "prune"], cwd=REPO, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
+    assert shared_git_config() == config_before, "the pre-E2 tree changed the repository's shared git config"
+    print("  shared git config unchanged by the pre-E2 tree")
 
 
 def run_probe(root: Path, *args: str) -> str:
