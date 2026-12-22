@@ -141,6 +141,10 @@ class TerrainEditController(QObject):
             text = f"{text} {self._save_error}" if text else self._save_error
         self.status_changed.emit(text)
 
+    def save_problem(self) -> str:
+        """The last terrain.json save failure, or "" (a panel built later seeds its status line from it)."""
+        return self._save_error or ""
+
     def _save(self) -> None:
         """Writes terrain.json; a failure is logged, kept in _save_error and shown (never raised: the
         lists stay in memory). A later successful save clears it."""

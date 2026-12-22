@@ -249,6 +249,19 @@ def check_fix_round_1(tmp: Path, base):
     c.add_edit(hill())
     pump(c)
     assert "Could not save terrain.json" in statuses[-1], statuses
+
+    # Panel status keeps the save failure through bake statuses, clears after a good save, and is seeded.
+    from fgcore.gui.widgets.terrain_editor_panel import TerrainEditorPanel
+    panel = TerrainEditorPanel(c, lambda: base)
+    assert "Could not save terrain.json" in panel._status_label.text()  # failure from before the panel existed
+    c.add_edit(hill(id="h9", name="Hill 9", lat=13.5))  # save fails again, then "Updating terrain..."
+    assert "Updating terrain..." in panel._status_label.text() and "Could not save" in panel._status_label.text()
+    pump(c)
+    assert "Could not save terrain.json" in panel._status_label.text()
+    (folder / "terrain.json").rmdir()
+    c.delete_edit("h9")  # the next save works
+    pump(c)
+    assert panel._status_label.text() == ""
     c.shutdown()
 
     # I2: removing an import while a bake is blocked mid-read must not break that bake. Deterministic: a
@@ -399,6 +412,20 @@ def check_panel(tmp: Path):
         QTest.keyClick(spin, Qt.Key_Return)
         pump(c)
         assert c.find("h1")[1]["height_m"] == 75.0
+        # Focus-out without a change adds no undo step; a real change keeps the form (same widgets).
+        undo_n, can_redo = len(c._undo), c.can_redo()
+        slope = panel._spins["slope_deg"]
+        panel._spins["height_m"].editingFinished.emit()
+        slope.editingFinished.emit()
+        assert len(c._undo) == undo_n and c.can_redo() == can_redo
+        panel._spins["height_m"].lineEdit().setText("80")
+        QTest.keyClick(panel._spins["height_m"], Qt.Key_Return)
+        pump(c)
+        assert c.find("h1")[1]["height_m"] == 80.0 and len(c._undo) == undo_n + 1
+        assert panel._spins["slope_deg"] is slope and panel._spins["height_m"].value() == 80.0
+        panel._spins["height_m"].lineEdit().setText("75")
+        QTest.keyClick(panel._spins["height_m"], Qt.Key_Return)
+        pump(c)
         # 95 degrees is refused: red, message in the tooltip, the controller keeps 25.
         spin = panel._spins["slope_deg"]
         spin.lineEdit().setText("95")
@@ -406,6 +433,13 @@ def check_panel(tmp: Path):
         assert c.find("h1")[1]["slope_deg"] == 25.0
         assert "e05050" in spin.styleSheet() and "slope_deg" in spin.toolTip() and "89" in spin.toolTip()
         assert panel._spins["slope_deg"] is spin  # the form was not rebuilt over the red field
+        spin.lineEdit().setText("30")  # a second change on the kept form must not undo the first
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        assert c.find("h1")[1]["slope_deg"] == 30.0 and c.find("h1")[1]["height_m"] == 75.0
+        spin.lineEdit().setText("25")
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
 
         # Context menu: the six actions; Move to Everywhere moves the row.
         menu = panel.context_menu_for(groups()["This scenario"].child(0))
@@ -451,6 +485,18 @@ def check_panel(tmp: Path):
         assert panel._status_label.text() == "Masks rebuilding (2 of 5)"
         panel.set_mask_progress(0, 0)
         assert panel._status_label.text() == ""
+
+        # Mask progress never sticks: a terrain reload and a finished marker both clear it.
+        main._mask_batch.update({7, 8})
+        main._mask_pending.update({7, 8})
+        main._mask_progress(7)
+        assert panel._status_label.text() == "Masks rebuilding (1 of 2)"
+        main._mask_progress(8)
+        assert panel._status_label.text() == "" and not main._mask_batch
+        main._mask_batch.add(9)
+        main._mask_pending.add(9)
+        main._reload_terrain()
+        assert panel._status_label.text() == "" and not main._mask_pending
 
         # Closing the dock returns to Select and tells the overlays.
         flags = []

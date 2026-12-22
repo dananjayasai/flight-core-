@@ -13,7 +13,7 @@ Qt only; no network."""
 
 import json
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
                                QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QRadioButton, QStyle,
@@ -57,7 +57,9 @@ class TerrainEditorPanel(QWidget):
         self._form_key = None  # what the Settings form was built for; an equal key keeps the form
         self._spins: dict[str, QDoubleSpinBox] = {}  # the Settings form's number fields by key
         self._ground_here: float | None = None  # the Point tool's last click height
-        self._status_text = ""
+        self._status_text = controller.save_problem()  # a save failure from before this panel existed
+        self._own_commit = False  # True while a Settings field applies its own change (the form is kept)
+        self._width_label: QLabel | None = None
         self._mask_text = ""
         self._import_info: dict[str, tuple] = {}  # import id -> (files, bounds, spacing m) read from headers
 
@@ -115,6 +117,7 @@ class TerrainEditorPanel(QWidget):
         controller.lists_changed.connect(self._on_lists_changed)
         controller.status_changed.connect(self._on_status)
         self._rebuild(refresh_tiles=False)
+        self._show_status()
 
     # --- construction helpers -----------------------------------------------------------------------
 
@@ -440,12 +443,17 @@ class TerrainEditorPanel(QWidget):
             key = ("tool", self._tool, json.dumps(self._values.get(self._tool, {}), sort_keys=True))
         if key == self._form_key and not force:
             return
-        self._form_key = key
+        previous, self._form_key = self._form_key, key
+        if (self._own_commit and previous and previous[0] == key[0] == "edit" and found is not None
+                and json.loads(previous[1])["id"] == found[1]["id"]):
+            self._refresh_in_place(found[1])  # the user's own field change: keep the widgets (and focus)
+            return
         old = self._settings_host.findChild(QWidget, "settingsForm")
         if old is not None:
             old.setParent(None)
             old.deleteLater()
         self._spins = {}
+        self._width_label = None
         form_widget = QWidget(self._settings_host)
         form_widget.setObjectName("settingsForm")
         form = QFormLayout(form_widget)
@@ -458,6 +466,16 @@ class TerrainEditorPanel(QWidget):
         else:
             self._fill_tool(form)
         self._settings_layout.addWidget(form_widget)
+
+    def _refresh_in_place(self, edit: dict) -> None:
+        """Shows the stored values of an edit in the existing Settings fields (no rebuild, so focus and
+        the other fields' widgets stay), refreshing the base width line too."""
+        for key, spin in self._spins.items():
+            if key in edit:
+                with QSignalBlocker(spin):
+                    spin.setValue(edit[key])
+        if self._width_label is not None:
+            self._width_label.setText(f"Base width: {te.base_width_m(edit):.0f} m")
 
     def _spin(self, form: QFormLayout, field: te.Field, value: float, commit) -> QDoubleSpinBox:
         """One number field: a spin box with the field's label, unit and decimals. Its range is wide on
@@ -490,11 +508,21 @@ class TerrainEditorPanel(QWidget):
 
         def apply(**changes) -> str:
             """Validates the edit with these changes; applies it, or returns the first message."""
-            new = {**edit, **changes}
+            current = c.find(edit["id"])
+            if current is None:
+                return ""
+            edit_now = current[1]  # the form is kept between changes, so read the stored edit afresh
+            new = {**edit_now, **changes}
+            if all(self._same(new[k], edit_now.get(k), kind, k) for k in changes):
+                return ""  # nothing changed at the field's precision: no undo step, no bake
             errors = te.validate_edit(new, "edit")
             if errors:
                 return errors[0].split(": ", 1)[-1]
-            c.replace_edit(edit["id"], new)
+            self._own_commit = "operation" not in changes  # an operation change swaps the fields: rebuild
+            try:
+                c.replace_edit(edit["id"], new)
+            finally:
+                self._own_commit = False
             return ""
 
         if kind == "brush":
@@ -518,7 +546,17 @@ class TerrainEditorPanel(QWidget):
             button.clicked.connect(lambda: self._flatten(edit))
             form.addRow("", button)
         if kind in _SHAPES and kind != "pad":
-            form.addRow("", QLabel(f"Base width: {te.base_width_m(edit):.0f} m"))
+            self._width_label = QLabel(f"Base width: {te.base_width_m(edit):.0f} m")
+            form.addRow("", self._width_label)
+
+    @staticmethod
+    def _same(new, old, kind: str, key: str) -> bool:
+        """True when a field's new value equals the stored one at the decimals the field shows."""
+        if isinstance(new, str) or old is None:
+            return new == old
+        field = next((f for f in te.FIELDS.get(kind, ()) if f.key == key), None)
+        digits = field.decimals if field else 6
+        return round(float(new), digits) == round(float(old), digits)
 
     def _flatten(self, edit: dict) -> None:
         """Area Flatten: operation "set" at the mean ground height inside the polygon."""

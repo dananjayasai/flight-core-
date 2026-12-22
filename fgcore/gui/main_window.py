@@ -1228,6 +1228,7 @@ class MainWindow(QMainWindow):
         # so a drag of several edits doesn't start a rebuild per step.
         self._terrain = TerrainEditController(self._db_path.parent / "terrain_user", self)
         self._mask_hold_until = 0.0
+        self._terrain_panel = None  # the Terrain Editor panel, built with the docks; guarded until then
         self._mask_batch: set[int] = set()  # markers asked for a mask since the last terrain change
         self._mask_pending: set[int] = set()  # ... of which are not finished yet (the panel's progress)
         self._terrain.terrain_changed.connect(self._on_terrain_changed)
@@ -3759,9 +3760,7 @@ class MainWindow(QMainWindow):
         2D map) and the 3D View is told the new tiles."""
         self._mask_builder.forget_all(wait=False)
         self._az_el_masks.clear()
-        self._mask_batch.clear()
-        self._mask_pending.clear()
-        self._terrain_panel.set_mask_progress(0, 0)
+        self._reset_mask_progress()
         self._mask_hold_until = time.monotonic() + 1.0
         if self._selected_object_id is not None:
             window = self._properties_windows.window(("marker", self._selected_object_id))
@@ -3790,6 +3789,7 @@ class MainWindow(QMainWindow):
         self._elevation_grid = None
         self._elevation_grid_load_attempted = False
         self._az_el_masks.clear()
+        self._reset_mask_progress()
 
     def _get_az_el_mask(self, marker: MapMarker, elevation_grid) -> AzElMask | None:
         """The marker's finished mask, or None while it is being built. The first call for a marker
@@ -3814,15 +3814,22 @@ class MainWindow(QMainWindow):
             self._mask_progress(None)
         self._mask_builder.request(marker.id, pos[0], pos[1], pos[2], elevation_grid)
 
+    def _reset_mask_progress(self) -> None:
+        """Forgets every pending mask (the builder dropped them all) and clears the panel's progress line."""
+        self._mask_batch.clear()
+        self._mask_pending.clear()
+        if self._terrain_panel is not None:
+            self._terrain_panel.set_mask_progress(0, 0)
+
     def _mask_progress(self, finished_id: int | None) -> None:
         """Updates the Terrain Editor's "Masks rebuilding (done of total)" line: marker finished_id (if any)
         leaves the pending set; when none are pending the batch ends and the line clears (0 of 0)."""
         self._mask_pending.discard(finished_id)
         total = len(self._mask_batch)
-        self._terrain_panel.set_mask_progress(total - len(self._mask_pending), total)
+        if self._terrain_panel is not None:
+            self._terrain_panel.set_mask_progress(total - len(self._mask_pending), total)
         if not self._mask_pending:
-            self._mask_batch.clear()
-            self._terrain_panel.set_mask_progress(0, 0)
+            self._reset_mask_progress()
 
     def _on_terrain_dock_visibility(self, visible: bool) -> None:
         """The Terrain Editor dock opened or closed: tells the overlays; closing returns to the Select tool."""
@@ -3832,12 +3839,12 @@ class MainWindow(QMainWindow):
 
     def _on_mask_ready(self, marker_id: int, table) -> None:
         """A table arrived: wrap it and keep it, unless the marker has gone meanwhile."""
+        self._mask_progress(marker_id)  # whatever happens below, this marker is no longer pending
         if self._marker_by_id(marker_id) is None:
             return
         grid = self._get_elevation_grid()
         has_terrain = bool(grid is not None and grid.has_coverage(table.lat, table.lon))
         self._az_el_masks[marker_id] = AzElMask.from_table(table, has_terrain)
-        self._mask_progress(marker_id)
 
     def _drop_az_el_mask(self, marker_id: int) -> None:
         """Forgets a marker's mask and any build for it (it moved, was edited or deleted); the next
