@@ -35,6 +35,7 @@ add_library(fc3dcore STATIC
     src/smoothing.cpp
     src/masks.cpp
     src/terrain_tiles.cpp
+    src/terrain_job.cpp
 )
 target_include_directories(fc3dcore PUBLIC src)
 target_link_libraries(fc3dcore PUBLIC nlohmann_json::nlohmann_json spdlog::spdlog GDAL::GDAL ws2_32)
@@ -68,6 +69,7 @@ add_executable(fc3d_tests
     tests/test_smoothing.cpp
     tests/test_masks.cpp
     tests/test_terrain_tiles.cpp
+    tests/test_terrain_job.cpp
 )
 target_link_libraries(fc3d_tests PRIVATE fc3dcore Catch2::Catch2WithMain)
 # The folder of shared test fixtures (tests/data/mask_fixture.fcmask and .json, e2_fixture/ and .json, written by Python).

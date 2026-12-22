@@ -48,6 +48,7 @@ struct Options {
     std::string selftestPng;      // --selftest: run the self-test, write this PNG
     int selftestEmitters = 64;    // --emitters: emitters in the self-test's performance scene
     std::string loadModel;        // --load-model: only check that this model file loads
+    std::string terrainJob;       // --terrain-job: run this E2 converter job file (no window), then exit
 };
 
 class App {

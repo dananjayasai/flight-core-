@@ -28,6 +28,7 @@
 #include "objects.h"
 #include "overlays.h"
 #include "smoothing.h"
+#include "terrain_job.h"
 #include "terrain_layer.h"
 #include "viewshed.h"
 #include "window.h"
@@ -116,10 +117,8 @@ App::App(const Options& options) : options_(options) {
 void App::configureOffline() {
     fs::path dir = exeDir();
     std::error_code ec;
-    // Bundled data (installed copy and viewer3d/bin); a bare build-tree
-    // run keeps MSYS2's own defaults.
-    if (fs::is_directory(dir / "share" / "gdal", ec)) _putenv_s("GDAL_DATA", (dir / "share" / "gdal").string().c_str());
-    if (fs::is_directory(dir / "share" / "proj", ec)) _putenv_s("PROJ_DATA", (dir / "share" / "proj").string().c_str());
+    // GDAL/PROJ data folders, driver path, sidecar probing and HTTP timeout: shared with the terrain converter.
+    configureGdalPaths();
     // No disk cache and nothing that could reach a server.
     _putenv_s("OSGEARTH_CACHE_PATH", "");
     // Turns off the rex terrain engine's geometry pool. With it on, a camera
@@ -128,11 +127,6 @@ void App::configureOffline() {
     // terrain draw. Found by the self-test's "close" step; with the pool off
     // it passes with full terrain detail and the same frame time.
     _putenv_s("OSGEARTH_REX_NO_POOL", "1");
-    _putenv_s("GDAL_DRIVER_PATH", "");
-    // TRUE (no directory listings, but GDAL still probes for named sidecar files): E2 imports are .flt files
-    // whose .hdr GDAL's EHdr driver finds only by probing; "EMPTY_DIR" hid it and the import failed to open.
-    CPLSetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "TRUE");
-    CPLSetConfigOption("GDAL_HTTP_TIMEOUT", "1");
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (entry.is_directory() && entry.path().filename().string().rfind("osgPlugins-", 0) == 0) {
             osgDB::Registry::instance()->getLibraryFilePathList().push_front(entry.path().string());

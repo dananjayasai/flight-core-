@@ -6,7 +6,9 @@
 //   fc3d.exe --selftest OUT.png [--emitters N] --data-root DIR [--dted-dir DIR]
 //       renders a fixed scene off-screen and prints SELFTEST_OK/FAILED;
 //   fc3d.exe --load-model FILE
-//       only checks that a model file loads.
+//       only checks that a model file loads;
+//   fc3d.exe --terrain-job JOB.json [--log PATH]
+//       the E2 terrain converter (inspect/convert/grid), no window (see terrain_job.h).
 // Exit codes: 0 success, 1 self-test or model check failed, 2 bad command
 // line, 3 start-up failed or FlightCore unreachable, 4 FlightCore closed the link.
 #include <cstdio>
@@ -20,6 +22,7 @@
 #include "app.h"
 #include "log.h"
 #include "selftest.h"
+#include "terrain_job.h"
 
 namespace {
 
@@ -41,6 +44,7 @@ bool parseArgs(int argc, char** argv, fc3d::Options& options, std::string& error
         else if (flag == "--selftest") options.selftestPng = value;
         else if (flag == "--emitters") options.selftestEmitters = std::atoi(value.c_str());
         else if (flag == "--load-model") options.loadModel = value;
+        else if (flag == "--terrain-job") options.terrainJob = value;
         else {
             error = "unknown option " + flag;
             return false;
@@ -60,6 +64,8 @@ int main(int argc, char** argv) {
     }
     fc3d::openLog(options.logPath);
     if (!options.loadModel.empty()) return fc3d::loadModelCheck(options.loadModel);
+    // E2 converter: runs before any App exists, so no window or GL context is ever made.
+    if (!options.terrainJob.empty()) fc3d::exitProcess(fc3d::runTerrainJob(options.terrainJob));
 
     fc3d::App app(options);
     if (!app.init(error)) {
