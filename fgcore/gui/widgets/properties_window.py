@@ -414,6 +414,11 @@ class PropertiesWindowManager(QObject):
     def window(self, key: Hashable) -> PropertiesWindow | None:
         return self._windows.get(key)
 
+    def windows(self) -> list[PropertiesWindow]:
+        """Every open window (a copy of the list, so a window closing while
+        the caller loops doesn't disturb it)."""
+        return list(self._windows.values())
+
     def close(self, key: Hashable) -> None:
         """Closes key's window without applying (the object was deleted or
         the scenario closed)."""

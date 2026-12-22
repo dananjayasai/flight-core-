@@ -3760,18 +3760,17 @@ class MainWindow(QMainWindow):
         """New terrain (an import or an edit) is in use: every horizon table was built on the old
         ground, so the builder forgets them (without waiting: nothing is closed) and new requests
         are held for 1 s, during which line of sight uses the exact straight-line check. Then what
-        shows a ground height is refreshed (the selected emitter's Position and AzElMask pages, the
-        2D map) and the 3D View is told the new tiles."""
+        shows a ground height is refreshed (the Position and AzElMask pages of every open emitter
+        Properties window, selected or not, and the 2D map) and the 3D View is told the new tiles."""
         self._mask_builder.forget_all(wait=False)
         self._az_el_masks.clear()
         self._reset_mask_progress()
         self._mask_hold_until = time.monotonic() + 1.0
-        if self._selected_object_id is not None:
-            window = self._properties_windows.window(("marker", self._selected_object_id))
-            if window is not None:
-                for binding in window.bindings():
-                    if hasattr(binding, "refresh_terrain"):
-                        binding.refresh_terrain()
+        # Only an emitter's EmitterBinding has refresh_terrain; other windows' bindings are skipped.
+        for window in self._properties_windows.windows():
+            for binding in window.bindings():
+                if hasattr(binding, "refresh_terrain"):
+                    binding.refresh_terrain()
         self._map_panel.map_view.redraw_static()
         self._view3d.send_terrain()
 
