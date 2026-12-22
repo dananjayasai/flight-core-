@@ -311,7 +311,15 @@ class TerrainEditorPanel(QWidget):
         if self._busy:
             return
         row = self._row(self._tree.currentItem()) if self._tree.selectedItems() else None
+        # Deferred (row read now, by value): the controller's select() rebuilds the tree, and clear() must not
+        # run while the view is still inside its own click handling. Queued clicks apply in order: last wins.
+        QTimer.singleShot(0, self, lambda: self._apply_selection(row))
+
+    def _apply_selection(self, row) -> None:
+        """Applies a row picked by the user: an edit becomes the controller's selection, an import the panel's."""
         if row is not None and row[0] == "edit":
+            if self._c.find(row[1]) is None:
+                return  # deleted between the click and now
             self._selected_import = None
             self._c.select(row[1])
             return
@@ -330,7 +338,15 @@ class TerrainEditorPanel(QWidget):
         apply = self._c.set_import_enabled if row[0] == "import" else self._c.set_enabled
         # Deferred: the controller's change rebuilds the tree (clear() deletes every item). Doing that now
         # would free this item while Qt is still inside its setCheckState/itemChanged call (a native crash).
-        QTimer.singleShot(0, self, lambda: apply(row[1], on))
+        QTimer.singleShot(0, self, lambda: self._apply_enabled(apply, row[1], on))
+
+    @staticmethod
+    def _apply_enabled(apply, ident: str, on: bool) -> None:
+        """Runs the deferred on/off change; an edit or import deleted since the tick is quietly skipped."""
+        try:
+            apply(ident, on)
+        except KeyError:
+            pass
 
     # --- context menu -------------------------------------------------------------------------------
 
@@ -365,6 +381,7 @@ class TerrainEditorPanel(QWidget):
         menu = self.context_menu_for(self._tree.itemAt(pos))
         if menu is not None:
             menu.exec(self._tree.viewport().mapToGlobal(pos))
+            menu.deleteLater()  # one menu per right-click: do not let them pile up under the panel
 
     def _rename(self, kind: str, ident: str) -> None:
         """Asks for a new name and applies it."""
