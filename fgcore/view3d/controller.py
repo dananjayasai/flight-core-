@@ -363,7 +363,10 @@ class View3DController(QObject):
     def _on_ready(self, hwnd: int) -> None:
         """The viewer is up: embed its window (or let it show its own),
         send the scene and the visibility, restore the saved camera and
-        start the feed."""
+        start the feed. The viewer sends ready paused and draws nothing until
+        the visible message sent here (or by _go_standalone), so embedding
+        never waits for a frame it is drawing, and its first frame already
+        holds the scene."""
         if self.panel.embed(hwnd):
             QTimer.singleShot(EMBED_CHECK_MS, self._check_embed)
         else:

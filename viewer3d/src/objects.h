@@ -22,6 +22,7 @@
 // "fc3d_rotate". In a separate group under the MapNode: an osgEarth
 // LabelNode with the object's name, kept at the object's position.
 #pragma once
+#include <future>
 #include <map>
 #include <optional>
 #include <set>
@@ -75,7 +76,7 @@ struct ObjectNode {
     // sea level for moving kinds (sut, aircraft).
     Pose pose;
     bool placed = false;                             // has a position to draw
-    bool markerOnly = false;                         // the model was missing
+    bool markerOnly = false;                         // the model is missing, or still being read (async)
     double scale = 1.0;                              // the scaler's current factor
     double handleInner = kHandleInner;               // handle radii, metres before scaling
     double handleOuter = kHandleInner * kHandleWidthRatio;
@@ -112,9 +113,23 @@ public:
     // that aren't moving objects in the current scene are ignored.
     void applyState(const StateMsg& state, double now_s);
 
-    // Once per frame: moves the moving objects to their smoothed pose at
+    // Once per frame: swaps in models whose background read finished
+    // (setAsyncModels), moves the moving objects to their smoothed pose at
     // draw_t, and rescales every object for the camera's distance.
     void update(double draw_t, const osg::Camera* camera);
+
+    // Off (the default, used by the self-test): a model file is read the
+    // moment a scene names it, so applyScene returns with it drawn. On (the
+    // interactive viewer): a model not read yet is read on a worker thread
+    // (std::async) and the object draws its kind's marker meanwhile; update()
+    // swaps the model in when the read is done. A large aircraft model
+    // (FlightGear's Jaguar .ac, 9 MB) takes about 1.7 s to read, which
+    // otherwise froze the window and held back everything after it in the
+    // same scene message (imagery, labels, the terrain message) on every open.
+    void setAsyncModels(bool on) { asyncModels_ = on; }
+
+    // True while a background model read is still running.
+    bool modelsPending() const { return !pending_.empty(); }
 
     // Places every ground object again, so each takes its height above the ground as it is now (after a
     // terrain message changed the elevation under it).
@@ -141,6 +156,12 @@ private:
     void placeGround(ObjectNode& node);
     void removeNode(ObjectNode& node);
     osg::ref_ptr<osg::Node> loadModel(const std::optional<ModelRef>& ref, const std::string& kind, bool& marker);
+    // Stores a read model in the cache (after running the shader generator on it) or, for nullptr, warns once
+    // that the file is missing.
+    void finishModel(const std::string& path, osg::ref_ptr<osg::Node> node);
+    // Takes every finished background read (finishModel) and re-runs setModel on the objects showing a marker
+    // for a model that loaded (a failed read is warned once and its objects stay markers, as before).
+    void collectModels();
 
     osgEarth::MapNode* mapNode_;
     const osgEarth::SpatialReference* geoSrs_;
@@ -148,6 +169,8 @@ private:
     std::map<std::string, ObjectNode> objects_;
     std::map<std::string, osg::ref_ptr<osg::Node>> modelCache_;  // by file path
     std::set<std::string> warnedModels_;                         // one warning per missing file
+    std::map<std::string, std::future<osg::ref_ptr<osg::Node>>> pending_;  // background reads by file path
+    bool asyncModels_ = false;
     bool handlesVisible_ = false;
 };
 

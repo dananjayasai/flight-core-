@@ -69,3 +69,10 @@ Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame Eas
 - Self-test `edit move`, `edit rotate`, `select` use `pickAt`, `projectToWindow`, `frame`, `worldCenter` and the handle radii.
 - Self-test camera: `lookAt` helpers in the test set viewpoints directly; `CameraControl::apply` and `poseLine` have no C++ check of their own.
 - Unit tests do not cover this unit (it needs OSG and a GL context).
+
+## Open-time changes (after E2: background model reads)
+
+- **`setAsyncModels(on)`** (off by default; `App::run` turns it on, the self-test leaves it off except in `models_async`). With it on, `loadModel` for a path not cached and not already being read starts one `std::async` read (`osgDB::readRefNodeFile`) per path in `pending_` and returns the kind's marker (`marker = true`, so `markerOnly` is true while loading).
+- **`finishModel(path, node)`** runs `shaderGenerator().run` on the main thread (a few milliseconds even for the Jaguar), caches the node and logs "model loaded", or warns once for a missing file. The synchronous path uses it too.
+- **`collectModels()`**, called at the top of `update` while `pending_` is not empty, takes every finished read and re-runs `setModel` on each object still showing a marker for a path that loaded (a failed read is warned once and its objects stay markers; a later model change retries the file, as before) (so the rotate handle is resized to the model). `modelsPending()` reports whether reads are still running.
+- **Pros:** a large model (FlightGear's 9 MB Jaguar, 1.7 s to read) no longer freezes the window or holds back the imagery, labels and terrain messages behind the scene. **Cons:** the SUT is drawn as a marker for about 2 s after the 3D View opens; a model whose file changes on disk while being read is read once (as before, the cache is never emptied); the process exits with `TerminateProcess`, so a read still running at exit is simply dropped.

@@ -137,8 +137,10 @@ void App::configureOffline() {
 }
 
 bool App::init(std::string& error) {
+    const double t0 = nowSeconds();
     configureOffline();
-    osgEarth::initialize();
+    osgEarth::initialize();  // also creates a GL context of its own to read the GPU's capabilities
+    const double tEarthLib = nowSeconds();
     osgEarth::Registry::instance()->setDefaultCachePolicy(osgEarth::CachePolicy::NO_CACHE);
 
     const bool selftest = !options_.selftestPng.empty();
@@ -172,11 +174,13 @@ bool App::init(std::string& error) {
     // osgdb_stbdxt plugin (texture compression) was missing from the bundle;
     // bundle.sh now copies it, so none should appear.
     viewer_.setRealizeOperation(new osgEarth::GL3RealizeOperation());
+    const double tWindow = nowSeconds();
 
     // One folder per viewer process, so two viewers never write the same
     // dted.vrt; removed again at exit (exitProcess).
     g_tempDir = fs::temp_directory_path() / ("fc3d-" + std::to_string(GetCurrentProcessId()));
     mapNode_ = buildEarth(options_.dtedDir, g_tempDir.string());
+    const double tMap = nowSeconds();
     root_ = new osg::Group();
     root_->addChild(mapNode_.get());
     viewer_.setSceneData(root_.get());
@@ -213,7 +217,13 @@ bool App::init(std::string& error) {
     viewer_.addEventHandler(keys_.get());
 
     viewer_.realize();
+    const double tEnd = nowSeconds();
+    // Where start-up time went, one line: osgEarth's initialize (on this PC about 1.5 s, mostly loading the GL
+    // driver for its capability context), this window and its GL context, building the map, everything else.
     spdlog::info("window {:#x} ready, {}x{}", reinterpret_cast<std::uintptr_t>(hwnd_), width, height);
+    spdlog::info("start-up: {:.0f} ms (osgEarth {:.0f}, window and GL {:.0f}, map {:.0f}, rest {:.0f})",
+                 (tEnd - t0) * 1000.0, (tEarthLib - t0) * 1000.0, (tWindow - tEarthLib) * 1000.0,
+                 (tMap - tWindow) * 1000.0, (tEnd - tMap) * 1000.0);
     return true;
 }
 
@@ -354,8 +364,18 @@ int App::run() {
         return 3;
     }
     setSender([&link](const std::string& line) { link.send(line); });
+    // Models named by a scene are read on a worker thread here (see ObjectSet::setAsyncModels).
+    objects_->setAsyncModels(true);
+    // Start paused: nothing is drawn until FlightCore's first visible message, which it sends right after
+    // embedding the window, the scene and the terrain (View3DController._on_ready). FlightCore's embedding
+    // calls (SetParent, SetWindowPos, SetFocus) wait for this thread to answer the messages they send it;
+    // drawing a first frame meanwhile (about 0.3 s, the first one compiles the shaders) blocked FlightCore's
+    // window for that long and only drew the empty globe before the scene arrived.
+    visible_ = false;
     send(makeReady(options_.token, reinterpret_cast<std::uintptr_t>(hwnd_), "1"));
     spdlog::info("ready sent");
+    const double readyAt = nowSeconds();  // for the one "first frame" log line
+    bool firstFrame = true;
 
     std::vector<double> frameMs;
     double lastStats = nowSeconds();
@@ -370,19 +390,26 @@ int App::run() {
             break;
         }
         if (!visible_) {
-            // Paused: keep the window responsive, draw nothing.
+            // Paused: keep the window responsive, draw nothing. Waits up to 50 ms for the next window message
+            // instead of a plain Sleep, so a message another thread sends this window (FlightCore embedding
+            // it) is answered at once rather than after up to 50 ms each.
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            Sleep(50);
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
             continue;
         }
         double start = nowSeconds();
         updateScene(start);
         viewer_.frame();
         frameMs.push_back((nowSeconds() - start) * 1000.0);
+        if (firstFrame) {
+            firstFrame = false;
+            spdlog::info("first frame: {:.0f} ms after ready, drawn in {:.0f} ms", (nowSeconds() - readyAt) * 1000.0,
+                         frameMs.back());
+        }
         std::string pose = camera_->poseLineIfMoved(start);
         if (!pose.empty()) send(pose);
         if (start - lastStats >= 60.0 && !frameMs.empty()) {

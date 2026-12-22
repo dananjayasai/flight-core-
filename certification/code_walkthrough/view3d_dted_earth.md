@@ -60,3 +60,8 @@ E2 task 11 fix round 2, in `viewer3d/src/earth.{h,cpp}` (about 170 lines added).
 - **Failed first attempt (kept for the record).** osgEarth's `setUseVRT(true)` was also fast but rounded every height to the metre and blended the -32767 void value into valid posts at coverage edges (down to -255 m), turning the globe white; it was abandoned.
 - **Also changed in `earth.cpp`.** The `MapNode` is built with `heightFieldSkirtRatio = 0.02` (task 4 fix) to close hairline cracks between neighbouring terrain tiles of different detail.
 - **Limit.** Edits on DTED-edge or void tiles still pay osgEarth's 0.2 to 0.9 s first read (a `ponytail:` comment records it).
+
+## Open-time changes (after E2: imagery loaded once)
+
+- **`setImagery`** now keeps the basemap layer when its folder is the one already shown on this map (or the last call found no tiles there), and only swaps the labels layer when only the labels folder changed. When the basemap changes both layers are removed, the basemap is added and the labels are added after it (on top). Labels are still only added over a basemap.
+- **Pros:** the default basemap `App::init` shows is no longer thrown away and reloaded when FlightCore's first scene names the same basemap with the labels folder (it was on every open). **Cons:** the labels layer is appended at the end of the map's layer list rather than re-inserted in place; it is still the last image layer, so the draw order is the same.

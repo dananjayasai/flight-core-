@@ -7,6 +7,37 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-22 (session 120, follow-up) - Slow 3D View open, and the order-dependent embed check
+
+**Why.** `tests/check_view3d_embed.py` failed once when run straight after `tests/check_installer_selfcheck.py` (it passed when run alone, and on the second try), and the user reported that the 3D View "takes really long time to open". Both were looked at before pushing E2.
+
+**Measured, on a real MainWindow over a copy of the real database (open = View > 3D View, ms after it):**
+
+| Phase | Before (E2 `d24a01a2`) | E3 viewer, same way | After |
+|---|---|---|---|
+| Process start to viewer `main` (DLLs loaded) | 140 to 590 | 140 to 550 | 120 to 160 |
+| `osgEarth::initialize` (loads the GL driver for its own capability context) | 1460 to 1480 | not logged | 1410 to 1710 |
+| Viewer window and GL context | 430 to 460 | not logged | 420 to 440 |
+| Map with the DTED mosaic (VRT 23 to 63 ms, layer open 9 to 14 ms) | 40 to 110 | not logged | 40 to 60 |
+| Open to ready received in FlightCore | 2790 to 3450 | 2740 to 3940 | 2250 to 2640 (3470 and 3740 in an earlier run where `osgEarth::initialize` alone took 2020 and 2580) |
+| FlightCore window blocked inside `embed` | 440 to 520 | 480 to 630 | 17 to 21 |
+| Scene, labels and terrain message applied, after ready | 2230 to 2280 | 2350 to 3330 | 77 to 137 |
+| First frame, after ready | 300 to 340 (empty globe, before the scene) | - | 380 to 460 (with the scene) |
+| Jaguar SUT model read | 1720 to 1760, blocking the window | 1860 to 2670, blocking | in the background; swapped in 1950 to 2220 after ready |
+
+So E2 did not slow the open: the E3 viewer measured the same way is as slow. The time the user felt came from three things, all fixed in the viewer:
+- **The SUT's model was read on the render thread** (FlightGear's 9 MB Jaguar `.ac`, 1.7 s): the window froze on an empty globe and the imagery, labels and terrain messages behind the scene waited. `ObjectSet::setAsyncModels` (on in the interactive viewer, off in the self-test) reads a model not yet cached on a worker thread (`std::async`) and draws the kind's marker until `ObjectSet::update` swaps the model in. New self-test line `models_async`.
+- **The viewer drew its first frame while FlightCore embedded it.** `SetParent`/`SetWindowPos`/`SetFocus` from FlightCore wait for the viewer's thread, which was busy in a 0.3 s first frame, so FlightCore's window hung for 0.5 s on every open. The viewer now sends ready paused and draws from FlightCore's first visible message (sent right after embedding, the scene and the terrain), and its paused loop waits with `MsgWaitForMultipleObjects` so such messages are answered at once.
+- **The imagery was loaded twice.** Init shows the default basemap with no labels; FlightCore's first scene names the same basemap plus the labels folder, and `setImagery` removed and re-added both layers. It now swaps only the labels layer when only the labels changed.
+
+**What is left.** About 2.1 to 2.4 s of viewer start-up, nearly all of it creating GL contexts (osgEarth's capability context with the first driver load, then the viewer's own): unchanged since E1. Starting the viewer in the background when FlightCore starts would hide it, at the cost of a GL process running when the 3D View is never opened; not done (a product decision).
+
+**The embed check.** Not reproduced deterministically: after the full installer check it passed with the old build (262 s run) and the direct self-test-then-embed sequence passed too. One run did fail: the viewer crashed with an access violation (exit `-1073741819`) about 0.8 s after ready, twice in a row, in a run where the installer's self-test had timed out (250 s) while the user's own FlightCore was running; Windows Error Reporting kept no report, so there is no stack. In that run FlightCore's `embed` took 3.5 s, i.e. the viewer was still inside a slow first frame when it was re-parented, resized and focused. The paused start above removes exactly that overlap (no frame is drawn until embedding is done), but the crash itself was not caught, so this is a likely cause, not a proven one.
+
+**Logs added (kept).** `fc3d.log` now has a `start-up: N ms (osgEarth, window and GL, map, rest)` line and a `first frame: N ms after ready` line.
+
+---
+
 ## 2026-12-22 (session 120) - Terrain import and elevation editing (sub-project E2 of E)
 
 Branch `feature/terrain-e2` (base `8f2c1487`; spec `docs/superpowers/specs/2026-12-21-terrain-import-editing-e2-design.md` (commit `e4b3f58b`), plan `docs/superpowers/plans/2026-12-22-terrain-import-editing-e2.md` (commit `8f2c1487`)), built task by task with a review after each, 12 tasks. **The live checklist has not been done and the branch is not merged or pushed** (merging and pushing need the user's OK). Everything below was proven on the build PC with the offscreen checks, the viewer's own self-test and the Catch2 tests.

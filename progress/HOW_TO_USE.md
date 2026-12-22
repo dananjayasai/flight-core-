@@ -2735,7 +2735,13 @@ detection result.
 
 View > 3D View. It always opens (it never toggles). "Starting 3D View..." shows
 until the viewer program (`viewer3d\bin\fc3d.exe`) answers, usually in 2 to 3
-seconds. It reads the DTED folder (`terrain_data/dted`) for terrain and the 2D map's own
+seconds (most of that is the graphics driver and osgEarth starting; the first
+open after switching the PC on can take a few seconds more while Windows reads
+the program's files from disk). The globe then appears with your scenario
+already on it, and the terrain and imagery fill in within about a second.
+A large aircraft model is read in the background: the SUT shows as a small
+marker until its model is in (FlightGear's 9 MB Jaguar takes about 2 seconds).
+It reads the DTED folder (`terrain_data/dted`) for terrain and the 2D map's own
 tile folders for imagery, so the picture matches the map you have set (the
 place-names overlay appears only when the map is on the satellite layer).
 

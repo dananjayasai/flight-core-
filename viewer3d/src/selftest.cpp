@@ -2110,6 +2110,47 @@ void timeTerrainLayers(App& app, Report& report) {
 
 }  // namespace
 
+// The background model read (ObjectSet::setAsyncModels, the interactive viewer's mode): a facility whose
+// model is not cached yet draws its marker straight after the scene and gets the model once the read is
+// done, with frames drawn meanwhile; a missing model file ends its read as a marker. The radar model is
+// named under a second spelling of its path ("/./"), which the cache (keyed by path) has not seen.
+void checkAsyncModels(App& app, Report& report) {
+    namespace fs = std::filesystem;
+    std::string root = fs::path(app.options().dataRoot).generic_string();
+    std::string radar = root + "/fgcore/platform_models/assets/./static_emitter_ground_radar.ac";
+    std::string missing = root + "/fgcore/platform_models/assets/no_such_model.ac";
+    auto facility = [](const std::string& id, const std::string& lon, const std::string& path) {
+        return R"({"id":")" + id + R"(","kind":"facility","name":"Async","lat":13.3702,"lon":)" + lon +
+               R"(,"alt_m":null,"mast_height_m":10,"facing_deg":0,"range_m":null,"model":{"path":")" + path +
+               R"(","x_m":0,"y_m":0,"z_m":0,"heading_deg":0,"pitch_deg":0,"roll_deg":0},"editable":false})";
+    };
+    std::string scene = R"({"type":"scene","objects":[)" + facility("a1", "77.70", radar) + "," +
+                        facility("a2", "77.71", missing) + R"(],"routes":[],"basemap":")" + root +
+                        R"(/fgcore/data/tile_cache","labels_dir":null,"layers":{"beams":false,"access":false,)"
+                        R"("rings":"off","trails":false,"routes":false,"labels":false,"edit":false},"trail_seconds":300})";
+    app.objects().setAsyncModels(true);
+    bool applied = applyJson(app, scene, report, "models_async");
+    const ObjectNode* a1 = app.objects().find("a1");
+    const bool markerFirst = applied && a1 && a1->markerOnly && app.objects().modelsPending();
+    const double start = nowSeconds();
+    int frames = 0;
+    while (app.objects().modelsPending() && nowSeconds() - start < 30.0) {
+        app.updateScene(nowSeconds());  // ObjectSet::update swaps finished reads in
+        app.viewer().frame();
+        ++frames;
+    }
+    const double ms = (nowSeconds() - start) * 1000.0;
+    app.objects().setAsyncModels(false);
+    a1 = app.objects().find("a1");
+    const ObjectNode* a2 = app.objects().find("a2");
+    const bool passed = markerFirst && !app.objects().modelsPending() && a1 && !a1->markerOnly && a2 &&
+                        a2->markerOnly && frames > 0;
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "marker first %s, model in after %.0f ms over %d frames, missing file %s",
+                  markerFirst ? "yes" : "NO", ms, frames, a2 && a2->markerOnly ? "a marker" : "NOT a marker");
+    report.add(passed, "models_async", detail);
+}
+
 int runSelftest(App& app) {
     Report report;
     osg::ref_ptr<osg::Image> image = new osg::Image();
@@ -2167,6 +2208,9 @@ int runSelftest(App& app) {
     checkWindowRead(app, report);
     checkTerrainEdits(app, report, image.get());
     timeTerrainLayers(app, report);
+
+    // The interactive viewer's background model read (the performance scene below replaces its objects).
+    checkAsyncModels(app, report);
 
     // Frame time with the performance scene (n emitters, every layer on).
     double median = timePerformanceScene(app, report);

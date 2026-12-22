@@ -66,8 +66,10 @@ public:
     // failure.
     bool init(std::string& error);
 
-    // The interactive mode: connects to 127.0.0.1:port, sends ready with
-    // the window handle, then loops: apply received messages, update and
+    // The interactive mode: connects to 127.0.0.1:port, turns on background
+    // model reads, sends ready with the window handle and starts paused (it
+    // draws from FlightCore's first visible message on), then loops: apply
+    // received messages, update and
     // draw a frame (or, while not visible, only keep the window's messages
     // flowing), report the camera pose every 2 s while it moves, log the
     // median frame time once a minute. Returns 0 on quit or when the user

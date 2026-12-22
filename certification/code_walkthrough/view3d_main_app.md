@@ -126,3 +126,10 @@ E2 tasks 4, 5 and 10, in `viewer3d/src/app.{h,cpp}` and `main.cpp`.
 - **Global setting changed.** `configureOffline` now shares `configureGdalPaths` with the converter and sets `GDAL_DISABLE_READDIR_ON_OPEN` to `TRUE` (it was `EMPTY_DIR`): the EHdr driver finds an import's `.hdr` only by probing for the named sidecar. DTED is unaffected (the `terrain` self-test line still passes).
 - The `Options` struct has `terrainJob`.
 - **Checks.** The viewer self-test (`terrain_*` lines) and `viewer3d/tests/test_terrain_job.cpp`.
+
+## Open-time changes (after E2: faster 3D View open)
+
+- **`App::init`** logs `start-up: N ms (osgEarth A, window and GL B, map C, rest D)`: the time from entry to `realize`, split at `osgEarth::initialize` (which also creates osgEarth's own GL capability context, the first driver load), the window and GL context, `buildEarth`, and the rest.
+- **`App::run`** turns on background model reads (`objects_->setAsyncModels(true)`), then sets `visible_ = false` **before** sending ready, so the viewer is paused until FlightCore's first `visible` message (sent by `View3DController._on_ready` after embedding, the scene, masks and terrain). It logs `first frame: N ms after ready, drawn in M ms` once.
+- **Paused loop:** after pumping the queue it waits with `MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT)` instead of `Sleep(50)`: it still wakes at least every 50 ms to drain the link, but a message sent to the window by another thread (FlightCore's `SetParent`, `SetWindowPos`, `SetFocus`) is answered at once.
+- **Pros:** FlightCore's window no longer hangs while embedding (measured 440 to 520 ms before, 17 to 21 ms after); the first frame already shows the scene; no frame is being drawn while FlightCore re-parents and resizes the window. **Cons:** a FlightCore that never sends `visible` would leave the viewer paused (FlightCore always sends it in `_on_ready` and `_go_standalone`); the first frame comes about 0.1 s later than before (it waits for the scene instead of drawing an empty globe).

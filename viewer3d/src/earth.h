@@ -64,7 +64,8 @@ osg::ref_ptr<osgEarth::MapNode> buildEarth(const std::string& dtedDir, const std
 // of {z}/{x}/{y}.jpg tiles (zoom 4 to 12, upsampled beyond), and labelsDir,
 // when not empty, as a second transparent layer of .png tiles (zoom 8 to
 // 12). An empty or missing basemapDir leaves the plain grey globe. Calling
-// it again with the same folders does nothing.
+// it again with the same folders does nothing; with only labelsDir changed
+// it swaps the labels layer and keeps the basemap layer and its loaded tiles.
 void setImagery(osgEarth::MapNode* mapNode, const std::string& basemapDir, const std::string& labelsDir);
 
 // The DTED height (metres above MSL) at lat/lon, read straight from the

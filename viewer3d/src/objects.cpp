@@ -2,6 +2,7 @@
 #include "objects.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include <osg/BlendFunc>
@@ -151,29 +152,59 @@ ObjectSet::ObjectSet(osgEarth::MapNode* mapNode)
     mapNode_->addChild(labelsRoot_.get());
 }
 
-// Returns the cached model for ref->path, loading it once; a missing or
-// unreadable file (warned once) gives the kind's marker sphere and marker=true.
+// Returns the cached model for ref->path. Not cached yet: reads it now, or with async models on starts a
+// background read (one at a time per path) and gives the marker for now. A missing or unreadable file (warned once)
+// gives the kind's marker sphere. marker is true whenever the marker is returned.
 osg::ref_ptr<osg::Node> ObjectSet::loadModel(const std::optional<ModelRef>& ref, const std::string& kind,
                                              bool& marker) {
     marker = false;
     if (ref && !ref->path.empty()) {
-        auto cached = modelCache_.find(ref->path);
+        const std::string& path = ref->path;
+        auto cached = modelCache_.find(path);
         if (cached != modelCache_.end()) return cached->second;
-        osg::ref_ptr<osg::Node> node = osgDB::readRefNodeFile(ref->path);
-        if (node) {
-            // Turns the model's fixed-function state (textures, materials)
-            // into osgEarth shaders so it draws and is lit like the terrain.
-            osgEarth::Registry::shaderGenerator().run(node.get());
-            modelCache_[ref->path] = node;
-            spdlog::info("model loaded: {}", ref->path);
-            return node;
-        }
-        if (warnedModels_.insert(ref->path).second) {
-            spdlog::warn("model missing or unreadable: {} - drawing a marker", ref->path);
+        if (!asyncModels_) {
+            finishModel(path, osgDB::readRefNodeFile(path));
+            cached = modelCache_.find(path);
+            if (cached != modelCache_.end()) return cached->second;
+        } else if (!pending_.count(path)) {
+            // osgDB's readers are safe to run off the main thread (OSG's own database pager does); the node
+            // is not in the scene until collectModels hands it out on the main thread.
+            pending_[path] = std::async(std::launch::async, [path] { return osgDB::readRefNodeFile(path); });
         }
     }
     marker = true;
     return makeMarker(kind);
+}
+
+void ObjectSet::finishModel(const std::string& path, osg::ref_ptr<osg::Node> node) {
+    if (node) {
+        // Turns the model's fixed-function state (textures, materials)
+        // into osgEarth shaders so it draws and is lit like the terrain.
+        // A few milliseconds even for the Jaguar, so it stays on the main thread.
+        osgEarth::Registry::shaderGenerator().run(node.get());
+        modelCache_[path] = node;
+        spdlog::info("model loaded: {}", path);
+    } else if (warnedModels_.insert(path).second) {
+        spdlog::warn("model missing or unreadable: {} - drawing a marker", path);
+    }
+}
+
+void ObjectSet::collectModels() {
+    std::set<std::string> done;
+    for (auto it = pending_.begin(); it != pending_.end();) {
+        if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        finishModel(it->first, it->second.get());
+        if (modelCache_.count(it->first)) done.insert(it->first);  // a failed read leaves its objects as markers
+        it = pending_.erase(it);
+    }
+    if (done.empty()) return;
+    for (auto& entry : objects_) {
+        ObjectNode& node = entry.second;
+        if (node.markerOnly && node.info.model && done.count(node.info.model->path)) setModel(node, node.info);
+    }
 }
 
 // (Re)fills the offsets node with the model and sets the XML offset matrix,
@@ -306,6 +337,7 @@ void ObjectSet::applyState(const StateMsg& state, double now_s) {
 // Moves moving objects to their smoothed pose and sets every object's
 // scaler from its distance to the eye and the viewport's pixel size.
 void ObjectSet::update(double draw_t, const osg::Camera* camera) {
+    if (!pending_.empty()) collectModels();
     // Metres one pixel covers per metre of distance from the eye.
     double fovy = 30.0, aspect = 1.0, znear = 1.0, zfar = 1.0;
     camera->getProjectionMatrixAsPerspective(fovy, aspect, znear, zfar);
