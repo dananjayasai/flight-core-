@@ -35,7 +35,7 @@ from PySide6.QtCore import QObject, Signal
 from fgcore.los import terrain_edits as te
 from fgcore.los.height_raster import HeightRaster
 from fgcore.los.layered_terrain import STEP_DEG, LayeredTerrain
-from fgcore.los.terrain_store import TerrainStore, validate_import
+from fgcore.los.terrain_store import ID_PATTERN, TerrainStore, validate_import
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ class TerrainEditController(QObject):
         self._applied = (self._import_sig(), {})  # import signature and {edit id: (index, json)} in use
         self._applied_base = None
         self._first_done = False
+        self._save_error: str | None = None  # the last terrain.json save failure, until a save works
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terrain-bake")
         self._baked.connect(self._on_baked)
         self._finish_deletions()
@@ -133,24 +134,43 @@ class TerrainEditController(QObject):
         """True when an import or an edit is on, so compose must layer."""
         return bool(self._usable_imports()) or bool(self._enabled(self.everywhere + self.scenario))
 
+    def _status(self, text: str) -> None:
+        """Emits a status line; while the last terrain.json save failed, that failure is appended so it
+        stays the last thing shown after every bake status, until a later save succeeds."""
+        if self._save_error:
+            text = f"{text} {self._save_error}" if text else self._save_error
+        self.status_changed.emit(text)
+
     def _save(self) -> None:
-        """Writes terrain.json; a failure is logged and shown, never raised (the lists stay in memory)."""
+        """Writes terrain.json; a failure is logged, kept in _save_error and shown (never raised: the
+        lists stay in memory). A later successful save clears it."""
         try:
             self._store.save(self.imports, self.everywhere)
+            self._save_error = None
         except OSError as exc:
             logger.warning("Could not save terrain.json: %s", exc)
-            self.status_changed.emit(f"Could not save terrain.json: {exc}")
+            self._save_error = f"Could not save terrain.json: {exc}"
+        self._status("")
+
+    def _import_dir(self, import_id: str) -> Path:
+        """imports/<id> as a resolved path; raises ValueError unless it lies strictly inside imports/
+        (the only folder this controller ever deletes)."""
+        root = (self.folder / "imports").resolve()
+        target = (root / import_id).resolve()
+        if not ID_PATTERN.fullmatch(import_id) or target.parent != root:
+            raise ValueError(f"{import_id!r} is not an import folder")
+        return target
 
     def _finish_deletions(self) -> None:
         """Start-up: deletes import folders an earlier remove_import could not delete (a file was mapped)."""
         left = []
         for rel in self._store.delete_later:
             parts = Path(rel).parts
-            if len(parts) != 2 or parts[0] != "imports" or ".." in parts:
+            if len(parts) != 2 or parts[0] != "imports" or not ID_PATTERN.fullmatch(parts[1]):
                 continue  # only imports/<id> is ever deleted
             try:
-                shutil.rmtree(self.folder / rel)
-            except FileNotFoundError:
+                shutil.rmtree(self._import_dir(parts[1]))
+            except (FileNotFoundError, ValueError):
                 pass
             except OSError:
                 left.append(rel)
@@ -313,7 +333,16 @@ class TerrainEditController(QObject):
 
     def set_scenario_edits(self, edits: list[dict]) -> None:
         """A scenario was loaded or started: these are its edits. Clears undo and redo; does not mark the
-        scenario modified (it was just loaded)."""
+        scenario modified (it was just loaded). Every edit is validated here and ids must be unique, so no
+        caller can skip validation; raises ValueError (nothing changes) otherwise."""
+        seen: set = set()
+        for i, edit in enumerate(edits):
+            errors = te.validate_edit(edit, f"terrain_edits[{i}]")
+            if not errors and edit["id"] in seen:
+                errors = [f"terrain_edits[{i}]: duplicate id {edit['id']!r}"]
+            if errors:
+                raise ValueError("; ".join(errors))
+            seen.add(edit["id"])
         self._undo.clear()
         self._redo.clear()
         self._apply(list(self.everywhere), [dict(e) for e in edits])
@@ -345,11 +374,11 @@ class TerrainEditController(QObject):
             return
         self.imports = [i for i in self.imports if i["id"] != import_id]
         cached = self._import_cache.pop(import_id, None)
-        if cached:
+        if cached and self._inflight == 0:  # a running bake may still read them: then just drop the reference
             for raster in cached[1]:
                 raster.close()
         try:
-            shutil.rmtree(self.folder / "imports" / import_id)
+            shutil.rmtree(self._import_dir(import_id))
         except FileNotFoundError:
             pass
         except OSError:
@@ -429,6 +458,13 @@ class TerrainEditController(QObject):
         queues the work on the pool under a new generation number."""
         if self._base is None:
             return
+        if not self._has_layers() and self._applied != ((), {}):
+            # The last layer was just switched off: compose() already hands out the plain base, so the
+            # consumers must hear about it now (masks built on the old ground are stale), not only when
+            # the (possibly failing) bake of the empty terrain comes back.
+            self._layered = None
+            self._applied, self._applied_base = ((), {}), self._base
+            self.terrain_changed.emit(None)
         sig = self._signature()
         if not force and sig == self._requested_sig:
             return
@@ -438,7 +474,7 @@ class TerrainEditController(QObject):
         fingerprint = hashlib.sha1(repr(below.fingerprint_items()).encode("utf-8")).hexdigest()
         edits = list(self.everywhere) + list(self.scenario)
         self._inflight += 1
-        self.status_changed.emit("Updating terrain...")
+        self._status("Updating terrain...")
         self._pool.submit(self._work, self._gen, below, edits, fingerprint, self._baked_folder)
 
     def _work(self, gen: int, below, edits: list[dict], fingerprint: str, folder: Path) -> None:
@@ -463,12 +499,12 @@ class TerrainEditController(QObject):
             return
         if error is not None:
             self._requested_sig = None  # the next change (or retry) tries again
-            self.status_changed.emit(f"Terrain update failed: {error}. Retry")
+            self._status(f"Terrain update failed: {error}. Retry")
             return
         usable = self._usable_imports()
         self._layered = LayeredTerrain(self._base, [r for _, r in usable], tiles)
         bounds = self._changed_bounds()
-        self.status_changed.emit("")
+        self._status("")
         self.terrain_changed.emit(bounds)
         self._prune()
 

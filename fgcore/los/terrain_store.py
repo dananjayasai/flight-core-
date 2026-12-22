@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import re
 from pathlib import Path
 
 from fgcore.los.terrain_edits import validate_edit
@@ -18,6 +19,9 @@ from fgcore.los.terrain_edits import validate_edit
 logger = logging.getLogger(__name__)
 
 STORE_VERSION = 1
+# An import id is also a folder name under imports/, so only a plain name is accepted ("." ".." and
+# anything with a separator are not).
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def _is_number(value) -> bool:
@@ -33,8 +37,8 @@ def validate_import(entry, prefix: str) -> list[str]:
     if not isinstance(entry, dict):
         return [f"{prefix} is not an object"]
     errors = []
-    if not isinstance(entry.get("id"), str) or not 0 < len(entry["id"]) <= 64 or any(c in entry["id"] for c in "/\\:"):
-        errors.append(f"{prefix}: 'id' must be a plain non-empty string of at most 64 characters")
+    if not isinstance(entry.get("id"), str) or not ID_PATTERN.fullmatch(entry["id"]):
+        errors.append(f"{prefix}: 'id' must be 1 to 64 letters, digits, '_' or '-'")
     if not isinstance(entry.get("name"), str) or len(entry["name"]) > 100:
         errors.append(f"{prefix}: 'name' must be a string of at most 100 characters")
     if not isinstance(entry.get("enabled"), bool):

@@ -15,6 +15,7 @@ has).
 """
 
 import json
+import os
 import math
 import re
 from datetime import datetime
@@ -147,7 +148,7 @@ def validate_scenario_dict(data: object) -> list[str]:
 
     # Version 5: the scenario's own terrain edits, each checked like a terrain.json edit.
     terrain_edits = data.get("terrain_edits")
-    if schema_version == 5 and terrain_edits is not None:
+    if terrain_edits is not None:  # checked whatever the version: a stray key must not reach the bake unchecked
         if not isinstance(terrain_edits, list):
             errors.append("'terrain_edits' must be a list")
         else:
@@ -400,8 +401,19 @@ def _validate_meta(meta: object) -> list[str]:
 
 
 def save_scenario_file(path: str, data: dict) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    """Writes the scenario to <path>.tmp and swaps it in with os.replace, so a failure part-way leaves
+    the old file intact (a scenario now holds user-authored terrain edits) and no .tmp behind."""
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_scenario_file(path: str) -> dict:

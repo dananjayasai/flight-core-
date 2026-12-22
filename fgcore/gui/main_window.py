@@ -8542,7 +8542,8 @@ class MainWindow(QMainWindow):
         old files included. Returns False after showing a message if
         anything still failed part-way. The scenario's terrain edits (version
         5; none in older files) go to the terrain controller first."""
-        self._terrain.set_scenario_edits(data.get("terrain_edits", []))
+        # Only version 5 files carry edits; a stray key in an older file is ignored.
+        self._terrain.set_scenario_edits(data.get("terrain_edits", []) if data.get("schema_version", 0) >= 5 else [])
         try:
             # Saved platform id -> the id the reloaded platform got, so
             # sensor targets can be re-pointed once every platform exists.

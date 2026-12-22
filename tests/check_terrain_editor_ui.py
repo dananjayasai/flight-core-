@@ -176,6 +176,126 @@ def check_main_window(tmp: Path):
         main._terrain.shutdown()
 
 
+def check_fix_round_1(tmp: Path, base):
+    """Fix round 1: save failures stay visible (I1), remove_import during a bake (I2), switching the last
+    layer off tells consumers even when the bake fails (I3), unsafe import ids (I4), unvalidated scenario
+    edits (I5) and the atomic scenario write (I6)."""
+    import numpy as np
+    from fgcore.gui.terrain_edit_controller import TerrainEditController
+    from fgcore.los.height_raster import write_height_raster
+    from fgcore.mapping import scenario as sc
+
+    # I1: terrain.json is a directory, so every save fails; the last status still names it.
+    folder = tmp / "i1"
+    (folder / "terrain.json").mkdir(parents=True)
+    c = TerrainEditController(folder)
+    statuses = []
+    c.status_changed.connect(statuses.append)
+    c.compose(base)
+    c.save_to = "everywhere"
+    c.add_edit(hill())
+    pump(c)
+    assert "Could not save terrain.json" in statuses[-1], statuses
+    c.shutdown()
+
+    # I2: remove an import while a bake is in flight: no exception, no error status.
+    folder = tmp / "i2"
+    c = TerrainEditController(folder)
+    statuses = []
+    c.status_changed.connect(statuses.append)
+    c.compose(base)
+    (folder / "imports" / "imp1").mkdir(parents=True)
+    write_height_raster(folder / "imports" / "imp1" / "a.flt", np.full((20, 20), 5.0, dtype=np.float32), 77.6, 13.34, 1 / 3600)
+    c.add_import({"id": "imp1", "name": "I", "enabled": True, "files": ["a.flt"], "sources": [], "unit": "m", "offset_m": 0.0})
+    c.add_edit(hill())  # bake in flight
+    c.remove_import("imp1")
+    pump(c)
+    assert not any("failed" in t.lower() for t in statuses), statuses
+    c.shutdown()
+
+    # I3: disabling the only layer tells consumers at once, even when the bake then fails.
+    c = TerrainEditController(tmp / "i3")
+    changes = []
+    c.terrain_changed.connect(changes.append)
+    c.compose(base)
+    c.add_edit(hill())
+    pump(c)
+    assert isinstance(c.compose(base), LayeredTerrain)
+    blocker = tmp / "i3-blocker"
+    blocker.write_text("x", encoding="utf-8")
+    c._baked_folder = blocker / "baked"  # noqa: SLF001 - make the next bake fail
+    before = len(changes)
+    c.set_enabled("h1", False)
+    assert len(changes) == before + 1 and changes[-1] is None and c.compose(base) is base
+    statuses = []
+    c.status_changed.connect(statuses.append)
+    pump(c)
+    assert any("failed" in t.lower() for t in statuses) and c.compose(base) is base
+    c.shutdown()
+
+    # I4: unsafe import ids are refused at load and never deleted.
+    folder = tmp / "i4"
+    (folder / "imports" / "keep").mkdir(parents=True)
+    entry = {"name": "x", "enabled": True, "files": ["a.flt"], "sources": [], "unit": "m", "offset_m": 0.0}
+    ids = ["..", ".", "a/b", "C:\\x", "ok_1"]
+    TerrainStore(folder).save([{**entry, "id": i} for i in ids], [])
+    c = TerrainEditController(folder)
+    assert [i["id"] for i in c.imports] == ["ok_1"]
+    for bad in ids[:4]:
+        try:
+            c._import_dir(bad)  # noqa: SLF001
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+        c.imports = [{**entry, "id": bad}]  # even if one got in, remove_import refuses to delete
+        try:
+            c.remove_import(bad)
+        except ValueError:
+            pass
+    assert (folder / "imports" / "keep").is_dir() and folder.is_dir()
+    c.shutdown()
+
+    # I5: stray terrain_edits in a v4 file are reported, and a valid one loads as no edits.
+    v4 = sc.build_scenario_dict("t", [], None, None, terrain_edits=[hill(slope_deg=95.0)])
+    v4["schema_version"] = 4
+    assert sc.validate_scenario_dict(v4) == ["terrain_edits[0]: 'slope_deg' must be > 0 and <= 89"]
+    c = TerrainEditController(tmp / "i5")
+    for bad in ([hill(slope_deg=95.0)], [hill(), hill()]):
+        try:
+            c.set_scenario_edits(bad)
+            raise AssertionError("accepted")
+        except ValueError:
+            pass
+    assert c.scenario_edits() == []
+    c.shutdown()
+    import fgcore.gui.main_window as mw
+    mw.DEFAULT_DTED_FOLDER = main_checkout_dted()
+    main = mw.MainWindow(db_path=str(tmp / "i5.sqlite3"))
+    try:
+        v4_ok = sc.build_scenario_dict("t", [], None, None, terrain_edits=[hill()])
+        v4_ok["schema_version"] = 4
+        main._populate_scenario(v4_ok)
+        assert main._terrain.scenario_edits() == []
+    finally:
+        main._view3d.shutdown()
+        main._mask_builder.shutdown()
+        main._terrain.shutdown()
+
+    # I6: the scenario save is atomic.
+    import json as _json
+    from unittest import mock
+    target = tmp / "s6.fcscenario.json"
+    sc.save_scenario_file(str(target), {"a": 1})
+    assert _json.loads(target.read_text(encoding="utf-8")) == {"a": 1} and not Path(str(target) + ".tmp").exists()
+    with mock.patch.object(sc.json, "dump", side_effect=RuntimeError("disk full")):
+        try:
+            sc.save_scenario_file(str(target), {"a": 2})
+            raise AssertionError("no error")
+        except RuntimeError:
+            pass
+    assert _json.loads(target.read_text(encoding="utf-8")) == {"a": 1} and not Path(str(target) + ".tmp").exists()
+
+
 if __name__ == "__main__":
     dted = main_checkout_dted()
     assert dted.is_dir(), dted
@@ -186,4 +306,5 @@ if __name__ == "__main__":
         check_controller(tmp, base)
         check_scenario_versions()
         check_main_window(tmp)
+        check_fix_round_1(tmp, base)
     print("TERRAIN_EDITOR_UI_OK")
