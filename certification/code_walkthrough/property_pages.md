@@ -55,7 +55,7 @@ The SUT tree is a rename only: Basic > Start Position and Basic > Route. `MainWi
 - The AzElMask chart shows the applied position only; the page says so.
 - Group headers have no page of their own (STK shows an empty page there).
 - Only pages backed by existing data were built (spec section 8 lists what was left out: Units, Constraints, Attitude, RF Environment and others).
-- Pattern-flown aircraft still lose their saved name on load (existing behaviour, unchanged here); their description is kept.
+- ~~Pattern-flown aircraft still lose their saved name on load~~: fixed in the bug-fix update below (name, range ring and mast height are restored).
 
 ## 4. Verification
 
@@ -66,9 +66,21 @@ The SUT tree is a rename only: Basic > Start Position and Basic > Route. `MainWi
 Counted as E3 additions in the `INDEX.md` row: `terrain_widgets.py` +25, `object_property_pages.py` +68, `models.py` +2, `database.py` +58, `marker_store.py` +15, `scenario.py` +9.
 
 - **AzElMask page (`terrain_widgets.py` line 130, `refresh` line 167)** shows the background builder's status line and a "building" placeholder; the chart note now says the mask runs to the radio horizon of a 20 km target (about 600 km) instead of 50 km. `horizon_profile()` is now 720 points. Detail in `gui_body_mask_page.md` 2.6.
-- **3D viewshed box (`object_property_pages.py`, `ViewshedForm` line 45)** on ground and sea emitters, committed by `EmitterBinding` (line 93); `AzElMaskPage` is built with the form (line 215). Detail in `gui_body_mask_page.md` 2.7.
+- **3D viewshed box (`object_property_pages.py`, `ViewshedForm` line 45)** on ground and sea emitters, committed by `EmitterBinding` (line 93); `AzElMaskPage` is built with the form (line 249). Detail in `gui_body_mask_page.md` 2.7.
 - **Storage.** `MapMarker.viewshed` (`models.py` line 82); `map_markers.viewshed TEXT` (`database.py` line 282, JSON text, NULL = off) read and written by `marker_store.py` (lines 49, 59, 77) and validated in scenario files (`scenario.py` line 199: `on` bool, `mode` sut/msl/agl, `height_m` 0 to 30000). `attachments.body_mask TEXT` is described in `los_body_mask.md` 2.11.
 - **Findings:** the viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (deferred note). `check_body_mask.py` opens a pre-E3 database, also from two threads at once.
+
+## Bug-fix update (Properties windows bug hunt A-I, branch fix/bugs-a)
+
+Nine confirmed bugs fixed; regressions in `tests/check_properties_bugfixes.py` (`PROPERTIES_BUGFIXES_OK`, offscreen, temporary database).
+
+- **Scenario/SUT Basic Apply writes only what was changed in the window (A, B, G; `scenario_property_pages.py`).** `_InfoFormBinding._load()` fills the form and keeps `form.apply_to(info)` as a baseline (it carries the form's rounding). `_result()` = `_merge_changes(get_info(), baseline, form.apply_to(baseline))`: a field (and, inside `StartPosition`, a sub-field) is taken from the form only where it differs from the baseline, so Extend 1 h's stop time, a Save As name and a start point stored with more precision than the form shows are kept. A field the scenario has as `None` (an airborne start with no point) still takes the form's filled-in value, as before. Validation checks the same merged result; Apply and Cancel refill the form from the stored scenario. `MainWindow._refresh_scenario_window()` (called by `_on_stop_time_extend` and `save_scenario_as`) refills the open Scenario window's clean pages and rebuilds its title via the new `PropertiesWindow.refresh_title()`.
+- **Apply validates only edited pages (F; `properties_window.py` `apply`).** A clean binding isn't committed, so it isn't validated either (its messages are cleared). A model file moved away on an untouched Models page no longer blocks a Description edit; an edited Models page is still checked in full.
+- **Emitter Apply writes only what was changed in the window (D and review I1/I2; `object_property_pages.py` `EmitterBinding`, `emitter_form.py` `EmitterForm`).** `EmitterBinding` keeps `_baseline = form.marker_fields()`, the form's own (rounded) reading of the marker, taken in `__init__`, `apply` and `revert`; `update_position` replaces the baseline's `lat`/`lon`/`facing_deg` with the form's reading of the moved marker. `apply` writes a key only when its form value differs from the baseline or its spin is in `EmitterForm.touched()`. `EmitterForm` adds a spin's `marker_fields` key to `_touched` when its value changes outside loading (`valueChanged`) or when the user types in it (`lineEdit().textEdited`, which fires even if the typed value equals the shown one); `set_from_marker` and `clear_touched` (called by `apply`) empty it, and `set_position` drops `lat`/`lon`/`facing_deg` from it. So an untouched field keeps its stored value exactly: a map-click latitude/longitude with more decimals than the 6-decimal spins, a 3D turn's 123.4567 heading on the 1-decimal spin, and an unset (`None`) heading or mast height that the form shows as 0 degrees / `DEFAULT_EMITTER_MAST_HEIGHT_M`. A Description-only Apply therefore no longer moves the emitter or drops its horizon mask (`_apply_marker_fields` compares exact values). A deliberate edit to heading 0 or mast 10 m on an unset marker (changed away and back, or retyped) is touched, so it is stored.
+- **Pattern-flown aircraft keep their name, range ring and mast height (C; `main_window.py` `_populate_scenario`).** The pattern branch writes the saved `name`, `range_km` and `mast_height_agl_m` onto the marker `_on_pattern_start_requested` creates, then refreshes the markers.
+- **Body Mask preset can be picked again after painting (E; `body_mask_page.py` `_on_painted`).** See `gui_body_mask_page.md` 2.4.
+- **Terrain change refreshes every open emitter window (H; `main_window.py` `_on_terrain_changed`).** It loops over the new `PropertiesWindowManager.windows()` instead of only the selected marker's window.
+- **Model page follows a Platform Library Apply (I).** `build_emitter_properties_window` accepts `model_path` as a string or a function; the window's `refresh_model_text()` re-reads it into the 3D Graphics > Model label. `MainWindow` passes `lambda: self._emitter_model_path(kind)` and `_apply_platform_profiles` calls `refresh_model_text()` on every open window that has it.
 
 ## 5. Pros and cons
 
@@ -83,13 +95,14 @@ The strengths of the Properties pages design, and its costs and limits as the co
 - `ground_height_lines` uses the same rule as `MainWindow._get_az_el_mask` (library height where `has_coverage` is true, else 0 m), and `horizon_profile()` reads the mask line of sight already builds, so the pages cannot disagree with detection and no detection maths changes.
 - The marker description is backward compatible: `_migrate` adds a nullable column, `MarkerStore.load_all` reads NULL as `""`, scenario files carry `"description"` only when it is not empty, and the schema stays at version 4.
 - The Terrain page lists every tile with level, corners and spacing, and lists skipped files with their reason, so a user can see what the terrain library actually loaded.
+- The Scenario and SUT Basic bindings write back only fields changed in the window, so an open window can't undo Extend 1 h or a Save As rename, nor round untouched start values; Apply validates only edited pages, so a stale value on another page doesn't block an edit.
 
 **Cons and limits**
 
 - The AzElMask chart shows the applied position only, not unapplied edits; the page says so.
 - Group headers have no page of their own (STK shows an empty page there), and a click on one works by selecting its first visible child through a re-entrant call of the page-changed handler.
 - Only pages backed by existing data were built; Units, Constraints, Attitude, RF Environment and others from STK are left out (spec section 8).
-- Pattern-flown aircraft still lose their saved name on load (existing behaviour); their description is kept.
+- An edited Scenario/SUT field is still written at the form's precision (5-decimal latitude, whole feet); only untouched fields keep extra precision.
 - A new marker field touches many files (`models.py`, `database.py`, `marker_store.py`, `scenario.py`, `main_window.py`), so adding another one means edits in every layer.
 - The E3 viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (a deferred note).
 - The tests run offscreen with temporary databases, so the real look and keyboard feel of the pages are not covered by them.

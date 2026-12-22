@@ -192,8 +192,13 @@ def build_radar_properties_window(
     performance = RadarPerformancePanel()
 
     def update_performance() -> None:
+        # Valid form: the figures from its current values (None type: the
+        # rows blank). Invalid form: every row reads "--" (show_invalid)
+        # so nothing from an earlier valid state stays up.
         settings = form.settings()
-        if settings is not None and not form.validation_errors():
+        if form.validation_errors():
+            performance.show_invalid(settings)
+        else:
             performance.update_from(settings, target_rcs_m2, target_label, form.resolved_antenna())
 
     form.changed.connect(update_performance)

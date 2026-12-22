@@ -17,12 +17,15 @@ Route Manager, live), Signature (SutSignatureForm, live), Attachments.
 Live pages host panels MainWindow owns (HostedWidgetPage) whose changes
 already take effect immediately; they have nothing to Apply. The two Basic
 bindings build their result from the scenario as it is at Apply time
-(get_info()) and change only their own fields, so the Scenario and SUT
-windows never undo each other's changes (ruling 22 of the workspace
-plan). A changed start position or start time is used the next time the
+(get_info()) and change only the fields the user changed in that window
+(_merge_changes), so the Scenario and SUT windows never undo each
+other's changes (ruling 22 of the workspace plan), nor a change made
+elsewhere while the window was open (Extend 1 h, a Save As rename), and
+an untouched value is never rounded to the form's precision. A changed start position or start time is used the next time the
 scenario starts or is reset to its start; it doesn't move the aircraft
 now."""
 
+from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -47,6 +50,25 @@ _START_ERROR_KEYS = ("airport", "start_point", "altitude_ft", "speed_kt", "headi
 _LIVE_NOTE = "Changes on this page take effect immediately."
 
 
+def _merge_changes(current, baseline, edited):
+    """current with every field where edited differs from baseline taken
+    from edited; the other fields keep current's value. A nested dataclass
+    (the StartPosition) is merged field by field the same way, so changing
+    the altitude doesn't round the stored latitude. A field current has as
+    None (an airborne start with no point yet) takes the form's value even
+    when unchanged: the form filled it in (from the airport) and would
+    otherwise apply nothing there. Works on frozen and plain dataclasses."""
+    changes = {}
+    for item in fields(edited):
+        new, old, now = (getattr(obj, item.name) for obj in (edited, baseline, current))
+        if new == old and now is not None:
+            continue
+        if is_dataclass(new) and now is not None:
+            new = _merge_changes(now, old, new)
+        changes[item.name] = new
+    return replace(current, **changes) if changes else current
+
+
 class _InfoFormBinding(EditBinding):
     """Applies one of the two scenario forms (both have set_values,
     apply_to, show_errors and changed) to the current ScenarioInfo."""
@@ -63,9 +85,27 @@ class _InfoFormBinding(EditBinding):
         # True once Apply has shown errors: from then on every edit
         # re-validates, so a fixed field loses its red border at once.
         self._errors_shown = False
-        form.set_values(get_info())
+        self._load()
         form.changed.connect(lambda: self.set_dirty(True))
         form.changed.connect(self._refresh_shown_errors)
+
+    def _load(self) -> None:
+        """Fills the form from the scenario as it is now and keeps the
+        form's own reading of it (apply_to straight after set_values) as
+        the baseline. The baseline already carries the form's rounding
+        (5-decimal latitude, whole feet, ...), so comparing the form to it
+        later tells exactly which fields the user changed in this window."""
+        info = self._get_info()
+        self._form.set_values(info)
+        self._baseline = self._form.apply_to(info)
+
+    def _result(self) -> ScenarioInfo:
+        """What Apply stores: the scenario as it is now (get_info()) with
+        only the fields the user changed in this window replaced. A field
+        changed elsewhere since the form was filled (Extend 1 h moves the
+        stop time, Save As renames) or stored with more precision than the
+        form shows keeps its current value."""
+        return _merge_changes(self._get_info(), self._baseline, self._form.apply_to(self._baseline))
 
     def _refresh_shown_errors(self) -> None:
         """After a failed Apply, re-validates on every edit so a corrected
@@ -75,7 +115,7 @@ class _InfoFormBinding(EditBinding):
             self._form.show_errors(self.validation_errors())
 
     def validation_errors(self) -> dict[str, str]:
-        errors = validate_scenario_info(self._form.apply_to(self._get_info()))
+        errors = validate_scenario_info(self._result())
         return {key: message for key, message in errors.items() if key in self._error_keys}
 
     def error_page(self, errors: dict[str, str]) -> tuple[str, ...] | None:
@@ -92,12 +132,15 @@ class _InfoFormBinding(EditBinding):
         self._form.show_errors(errors)
 
     def apply(self) -> None:
-        self._on_apply(self._form.apply_to(self._get_info()))
+        self._on_apply(self._result())
+        # Refill from the stored result so the form shows outside changes
+        # too and the next Apply compares against what is stored now.
+        self._load()
         self._errors_shown = False
         self.set_dirty(False)
 
     def revert(self) -> None:
-        self._form.set_values(self._get_info())
+        self._load()
         self._errors_shown = False
         self._form.show_errors({})
         self.set_dirty(False)

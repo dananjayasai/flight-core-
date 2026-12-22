@@ -330,6 +330,11 @@ TOOL_GESTURES = {"select": "select", "hill": "click", "pit": "click", "pad": "cl
 MAX_GESTURE_POINTS = 2000
 MAX_OUTLINES = 500
 MAX_LINE_POINTS = 2000
+# The most points one terrain_ui message carries across all its outlines. One point is at most about 42 bytes
+# of JSON ("[-12.345678901234567,-123.45678901234568],"), so 50,000 points come to about 2 MiB, well under the
+# viewer's 4 MiB line limit (link._MAX_LINE_BYTES). A big brush edit (one line per stroke, up to 2000 strokes
+# of 2000 points) would otherwise make a line the viewer drops unread.
+MAX_TOTAL_POINTS = 50000
 # The fewest points each drawn gesture needs, and the words used when a gesture has too few.
 _GESTURE_MIN_POINTS = {"click": 1, "line": 2, "polygon": 3, "brush": 1}
 
@@ -348,11 +353,20 @@ def build_terrain_ui(active: bool, tool: str, radius_m: float, outlines: list[di
     ("click", "line", "polygon", "brush" or "select") with the brush radius, and the edits' outlines (the
     dicts MainWindow._terrain_outlines makes: id, name, selected, handle and lines). Lat/lon pairs become
     plain lists, a line with fewer than 2 points is left out, a line longer than MAX_LINE_POINTS is
-    thinned and only the first MAX_OUTLINES outlines are sent, so the viewer never refuses it."""
+    thinned and only the first MAX_OUTLINES outlines are sent, so the viewer never refuses it. When the lines
+    together hold more than MAX_TOTAL_POINTS points, every line is thinned by the same factor (each keeps its
+    first and last point, and at least 2), so the message stays far below the viewer's line limit."""
+    kept = outlines[:MAX_OUTLINES]
+    total = sum(min(len(line["points"]), MAX_LINE_POINTS)
+                for outline in kept for line in outline["lines"] if len(line["points"]) >= 2)
+    # Known limit: the 2-point floor per line means more than MAX_TOTAL_POINTS / 2 lines (25,000 strokes) can still
+    # pass the budget; ViewerLink.send then refuses the line (logged) rather than the viewer dropping it unread.
+    scale = min(1.0, MAX_TOTAL_POINTS / total) if total else 1.0
     sent = []
-    for outline in outlines[:MAX_OUTLINES]:
+    for outline in kept:
         lines = [{"closed": bool(line["closed"]),
-                  "points": [[float(p[0]), float(p[1])] for p in _thin(list(line["points"]), MAX_LINE_POINTS)]}
+                  "points": [[float(p[0]), float(p[1])] for p in _thin(
+                      list(line["points"]), max(2, int(min(len(line["points"]), MAX_LINE_POINTS) * scale)))]}
                  for line in outline["lines"] if len(line["points"]) >= 2]
         sent.append({"id": outline["id"], "name": outline["name"], "selected": bool(outline["selected"]),
                      "handle": [float(outline["handle"][0]), float(outline["handle"][1])], "lines": lines})
@@ -431,7 +445,9 @@ def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[i
         lat, lon = _number(message, "lat"), _number(message, "lon")
         if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
             raise EditRejected(f"position {lat}, {lon} is off the Earth")
-        return marker.id, {"lat": lat, "lon": lon}
+        # Rounded to the 6 decimals (about 0.1 m) the Properties form keeps, so a later Apply of any other
+        # field writes back the same position instead of moving the object and dropping its horizon mask.
+        return marker.id, {"lat": round(lat, 6), "lon": round(lon, 6)}
     raise EditRejected("the edit changes nothing")
 
 

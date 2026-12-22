@@ -321,13 +321,17 @@ class PropertiesWindow(QDialog):
         )
 
     def apply(self) -> bool:
-        """Validates every binding (showing each message under its field),
-        and commits the changed ones only if all are valid. Returns False,
-        showing the first page with a problem, or when a commit was refused
-        (the binding stays dirty); otherwise True."""
+        """Validates every changed (dirty) binding, showing each message
+        under its field, and commits them only if all are valid. A clean
+        binding is not committed, so it is not validated either: its
+        messages are cleared, and a stale value on a page the user didn't
+        touch (a model file moved away since) never blocks an edit on
+        another page. Returns False, showing the first page with a problem,
+        or when a commit was refused (the binding stays dirty); otherwise
+        True."""
         first_invalid = None
         for binding in self._bindings:
-            errors = binding.validation_errors()
+            errors = binding.validation_errors() if binding.is_dirty() else {}
             binding.show_errors(errors)
             if errors and first_invalid is None:
                 first_invalid = binding
@@ -340,13 +344,18 @@ class PropertiesWindow(QDialog):
         for binding in self._bindings:
             if binding.is_dirty():
                 binding.apply()
-        if self._title_for is not None:
-            self.setWindowTitle(self._title_for())
+        self.refresh_title()
         self._update_apply_button()
         # A binding whose commit was refused (AttachmentBinding.apply when
         # MainWindow._apply_attachment returns False) stays dirty: report
         # failure so OK keeps the window open.
         return not self.is_dirty()
+
+    def refresh_title(self) -> None:
+        """Rebuilds the window title from title_for (when the window has
+        one), e.g. after Apply or after the object was renamed elsewhere."""
+        if self._title_for is not None:
+            self.setWindowTitle(self._title_for())
 
     def accept(self) -> None:
         if self.apply():
@@ -404,6 +413,11 @@ class PropertiesWindowManager(QObject):
 
     def window(self, key: Hashable) -> PropertiesWindow | None:
         return self._windows.get(key)
+
+    def windows(self) -> list[PropertiesWindow]:
+        """Every open window (a copy of the list, so a window closing while
+        the caller loops doesn't disturb it)."""
+        return list(self._windows.values())
 
     def close(self, key: Hashable) -> None:
         """Closes key's window without applying (the object was deleted or

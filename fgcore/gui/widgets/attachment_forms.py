@@ -58,6 +58,11 @@ SPEED_OF_LIGHT_M_S = 299792458.0
 _GRAPH_SAMPLES = 120
 
 
+# The upper limit of the SensorForm spins whose values sensor_field_errors
+# leaves unbounded (spin rate in degrees/s, minimum and maximum range in km).
+_SENSOR_SPIN_LIMIT = 1_000_000.0
+
+
 def make_spin(minimum: float, maximum: float, decimals: int, value: float, tooltip: str) -> QDoubleSpinBox:
     """A QDoubleSpinBox limited to minimum..maximum with the given number
     of decimals, starting at value, with a tooltip."""
@@ -167,6 +172,14 @@ class RadarForm(QObject):
             "receiver_bandwidth_mhz": self.receiver_bandwidth_spin, "noise_figure_db": self.noise_figure_spin,
             "system_losses_db": self.system_losses_spin,
         }
+        # The RF antenna gain the user typed (or the preset / a loaded rf
+        # dict filled in). While a pattern antenna drives the gain spin
+        # (_gain_from_antenna, set by _sync_antenna_gain) the spin shows the
+        # antenna's derived peak instead, and rf_params still returns this
+        # value, so opening a radar never rewrites the stored gain.
+        self._rf_gain_dbi = self.antenna_gain_spin.value()
+        self._gain_from_antenna = False
+        self.antenna_gain_spin.valueChanged.connect(self._remember_rf_gain)
         # Each RF spin's own description, kept so _on_rf_enabled_toggled
         # can add (and later drop) the reason it is greyed out.
         self._rf_tooltips = {spin: spin.toolTip() for spin in self._rf_spins.values()}
@@ -338,11 +351,14 @@ class RadarForm(QObject):
         frequency = self.antenna_form.effective_frequency()
         if link is not None:
             linked = self._resolve_antenna_name(link)
+            # The linked antenna is shown at the frequency detection uses
+            # for it (_antenna_frequency), not the embedded form's.
+            linked_frequency = self._antenna_frequency(linked) if linked is not None else frequency
             self.linked_label.setText(
-                antenna_summary_text(linked, frequency) if linked is not None
+                antenna_summary_text(linked, linked_frequency) if linked is not None
                 else f"The antenna '{link}' no longer exists."
             )
-            self.linked_plot.set_antenna(linked, frequency)
+            self.linked_plot.set_antenna(linked, linked_frequency)
         self.embedded_plot.set_antenna(self.antenna_form.settings(), frequency)
         self._sync_antenna_gain()
 
@@ -390,20 +406,42 @@ class RadarForm(QObject):
             self._loading = False
         self.links_refreshed.emit()
 
+    def _antenna_frequency(self, antenna: AntennaSettings) -> float | None:
+        """The frequency detection evaluates this radar's antenna at
+        (attachment_detection.antenna_frequency_mhz, plan ruling 11): the
+        radar's RF frequency while Use real RF values is on, else the
+        antenna's own frequency_mhz. For the embedded antenna this equals
+        antenna_form.effective_frequency(); a linked antenna has its own."""
+        return self.frequency_spin.value() if self.enable_rf_checkbox.isChecked() else antenna.frequency_mhz
+
+    def _remember_rf_gain(self, value: float) -> None:
+        """Every change of the gain spin while it shows the RF antenna gain
+        itself (not a pattern antenna's derived peak) is kept as
+        _rf_gain_dbi: user edits, the preset's value and a loaded rf dict."""
+        if not self._gain_from_antenna:
+            self._rf_gain_dbi = value
+
     def _sync_antenna_gain(self) -> None:
         """Spec 1.3: for every antenna model except sector, the Transmitter
         page's Antenna gain is read-only and shows the antenna's derived
-        peak (the radar's detection uses the antenna, not this field). For
-        a sector antenna it is editable while Use real RF values is on."""
+        peak at the frequency detection uses (the radar's detection uses
+        the antenna, not this field); the stored RF gain is kept aside in
+        _rf_gain_dbi and still saved. For a sector antenna (or no antenna)
+        the spin shows that stored gain again and is editable while Use
+        real RF values is on."""
         if self.antenna_form is None:
             return
         antenna = self.resolved_antenna()
         if antenna is None or antenna.model == MODEL_SECTOR:
+            if self._gain_from_antenna:
+                self._gain_from_antenna = False
+                self.antenna_gain_spin.setValue(self._rf_gain_dbi)
             self.antenna_gain_spin.setEnabled(self.enable_rf_checkbox.isChecked())
             return
         self.antenna_gain_spin.setEnabled(False)
+        self._gain_from_antenna = True
         try:
-            self.antenna_gain_spin.setValue(peak_gain_dbi(antenna, self.antenna_form.effective_frequency()))
+            self.antenna_gain_spin.setValue(peak_gain_dbi(antenna, self._antenna_frequency(antenna)))
             self.antenna_gain_spin.setToolTip("Set by the antenna: its peak gain.")
         except (ValueError, OverflowError, ZeroDivisionError):
             self.antenna_gain_spin.setToolTip("Set by the antenna, which can't be evaluated yet.")
@@ -430,6 +468,7 @@ class RadarForm(QObject):
         preset = RADAR_PRESETS[selected if selected is not None else FALLBACK_RF_PRESET_NAME]
         for field_name, spin in self._rf_spins.items():
             spin.setValue(getattr(preset, field_name))
+        self._rf_gain_dbi = preset.antenna_gain_dbi
         self._update_derived_labels()
         self._sync_antenna_gain()
 
@@ -473,10 +512,15 @@ class RadarForm(QObject):
 
     def rf_params(self) -> dict | None:
         """All 8 RF values as one dict, or None while "Use real RF values"
-        is off - all or nothing, as the dBm link-budget design requires."""
+        is off - all or nothing, as the dBm link-budget design requires.
+        While a pattern antenna drives the gain spin, antenna_gain_dbi is
+        the stored / user-entered gain (_rf_gain_dbi), not the shown peak."""
         if not self.enable_rf_checkbox.isChecked():
             return None
-        return {field_name: spin.value() for field_name, spin in self._rf_spins.items()}
+        params = {field_name: spin.value() for field_name, spin in self._rf_spins.items()}
+        if self._gain_from_antenna:
+            params["antenna_gain_dbi"] = self._rf_gain_dbi
+        return params
 
     def settings(self) -> RadarSettings | None:
         """The form as RadarSettings, or None for the "None" type. A
@@ -508,6 +552,7 @@ class RadarForm(QObject):
             if rf is not None:
                 for field_name, spin in self._rf_spins.items():
                     spin.setValue(rf[field_name])
+                self._rf_gain_dbi = rf["antenna_gain_dbi"]
             if self.antenna_form is not None:
                 self._fill_source_combo(settings.antenna_link if settings is not None else None)
                 embedded = settings.antenna if settings is not None and settings.antenna is not None else None
@@ -600,13 +645,18 @@ class SensorForm(QObject):
         az_tip = "relative to the aircraft's nose (0 = ahead)" if airborne else "compass bearing, 0 = north"
         self.fixed_az_spin = make_spin(0.0, 359.9, 1, 0.0, f"Boresight azimuth, {az_tip}.")
         self.fixed_el_spin = make_spin(-90.0, 90.0, 1, 0.0, "Boresight elevation above the horizon.")
-        self.spin_rate_spin = make_spin(-720.0, 720.0, 1, 36.0, "Turn rate about the vertical, degrees per second "
+        # sensor_field_errors accepts any finite spin rate and any range at
+        # or above 0 km, so these spins reach _SENSOR_SPIN_LIMIT (a finite
+        # stand-in for "no limit" that a spin box needs): opening a stored
+        # sensor and pressing Apply then never clamps a valid value.
+        self.spin_rate_spin = make_spin(-_SENSOR_SPIN_LIMIT, _SENSOR_SPIN_LIMIT, 1, 36.0,
+                                        "Turn rate about the vertical, degrees per second "
                                         "(negative = anticlockwise). Turns with scenario time.")
         self.spin_el_spin = make_spin(-90.0, 90.0, 1, 0.0, "Boresight elevation while spinning.")
 
-        self.min_range_spin = make_spin(0.0, 5000.0, 2, 0.0, "Nothing closer than this is detected, km.")
+        self.min_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 0.0, "Nothing closer than this is detected, km.")
         self.max_range_check = QCheckBox("Limit maximum range")
-        self.max_range_spin = make_spin(0.01, 5000.0, 2, 50.0, "Nothing farther than this is detected, km.")
+        self.max_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 50.0, "Nothing farther than this is detected, km.")
         self._max_range_error = make_error_label()
 
         self.detection_combo = QComboBox()
@@ -1206,7 +1256,12 @@ class AntennaForm(QObject):
                     value = value if value is not None else _PEAK_GAIN_DEFAULT_DBI
                 spin.setValue(value)
             select_data(self.scan_combo, settings.scan)
-            self.az_spin.setValue(settings.az_deg)
+            # antenna_field_errors accepts any finite azimuth; one outside
+            # the spin's -180..360 is shown folded into 0..360 (the same
+            # direction, as SensorForm does for fixed_az_deg) instead of
+            # being clamped to the end of the range, which would turn it.
+            az = settings.az_deg
+            self.az_spin.setValue(az if self.az_spin.minimum() <= az <= self.az_spin.maximum() else az % 360.0)
             self.el_spin.setValue(settings.el_deg)
             self.period_spin.setValue(settings.scan_period_s)
             self.scan_width_spin.setValue(settings.scan_width_deg)
@@ -1446,6 +1501,18 @@ class RadarPerformancePanel(QWidget):
         except (ZeroDivisionError, ValueError):
             for key in self._RF_ONLY:
                 self._set(key, "--")
+
+    def show_invalid(self, settings: RadarSettings | None) -> None:
+        """While the form has validation errors: every row that would be
+        shown reads "--" (the RF-only rows only when settings has real RF
+        values, else they stay hidden) and the graph is emptied, so no
+        figure from an earlier, valid state stays on the page."""
+        rf_text = "--" if settings is not None and settings.rf is not None else ""
+        for key in self._RF_ONLY:
+            self._set(key, rf_text)
+        self._set("range_pd50", "--")
+        self._set("range_pd90", "--")
+        self._graph.set_curve([], [])
 
     def update_from(self, settings: RadarSettings | None, target_rcs_m2: float, target_label: str,
                     antenna: AntennaSettings | None = None) -> None:

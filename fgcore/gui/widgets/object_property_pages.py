@@ -92,7 +92,15 @@ class ViewshedForm(QGroupBox):
 
 class EmitterBinding(EditBinding):
     """Commits an EmitterForm to one marker. Keeps the last applied values
-    so Cancel can put them back. viewshed (optional ViewshedForm) is committed with it."""
+    so Cancel can put them back. viewshed (optional ViewshedForm) is committed with it.
+
+    _baseline is the form's own reading (spin rounding included) of the
+    marker as last loaded, applied or moved. Apply writes only the fields
+    whose form value differs from it, or whose spin the user edited
+    (EmitterForm.touched), so an untouched field keeps its stored value
+    exactly: a map-click latitude with more decimals than the spin shows,
+    a 3D turn's 123.4567 heading, or an unset (None) heading or mast
+    height that the form shows as 0 degrees / the default mast."""
 
     def __init__(self, form: EmitterForm, marker: MapMarker, on_apply: ApplyFields, parent=None, viewshed=None):
         super().__init__(parent)
@@ -102,6 +110,7 @@ class EmitterBinding(EditBinding):
         self._viewshed = viewshed
         self._terrain_refreshers: list[Callable[[], None]] = []
         form.set_from_marker(marker)
+        self._baseline = form.marker_fields()
         form.changed.connect(lambda: self.set_dirty(True))
         if viewshed is not None:
             viewshed.load(marker.viewshed)
@@ -130,6 +139,10 @@ class EmitterBinding(EditBinding):
         form's old position back over the 3D edit."""
         self._form.set_position(marker.lat, marker.lon, marker.facing_deg)
         self._marker = replace(self._marker, lat=marker.lat, lon=marker.lon, facing_deg=marker.facing_deg)
+        # The form's new reading of the moved fields becomes their baseline,
+        # so an Apply leaves the 3D edit's exact values alone.
+        shown = self._form.marker_fields()
+        self._baseline.update({k: shown[k] for k in ("lat", "lon", "facing_deg") if k in shown})
 
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()
@@ -138,17 +151,24 @@ class EmitterBinding(EditBinding):
         self._form.show_errors(errors)
 
     def apply(self) -> None:
-        fields = self._form.marker_fields()
+        shown = self._form.marker_fields()
+        touched = self._form.touched()
+        # Only the keys changed since the baseline, plus any spin the user
+        # touched (a retyped 0 heading on an unset marker equals the baseline).
+        fields = {k: v for k, v in shown.items() if v != self._baseline.get(k) or k in touched}
         if self._viewshed is not None:
             # Off and never set stays None; once set, off is stored as {"on": False, ...}.
             settings = self._viewshed.settings()
             fields["viewshed"] = settings if settings["on"] or self._marker.viewshed is not None else None
         self._on_apply(self._marker.id, fields)
         self._marker = replace(self._marker, **fields)
+        self._baseline = shown
+        self._form.clear_touched()
         self.set_dirty(False)
 
     def revert(self) -> None:
         self._form.set_from_marker(self._marker)
+        self._baseline = self._form.marker_fields()
         if self._viewshed is not None:
             self._viewshed.load(self._marker.viewshed)
         self._form.show_errors({})
@@ -167,6 +187,7 @@ def _button_page_body(text: str, button_text: str, on_click: Callable[[], None])
     layout.addWidget(label)
     layout.addWidget(button)
     layout.addStretch(1)
+    body.label = label  # so a page whose text can go stale can set it again
     return body
 
 
@@ -200,7 +221,7 @@ def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWid
 
 
 def build_emitter_properties_window(
-    marker: MapMarker, model_path: str, attachments_page: QWidget, on_apply: ApplyFields,
+    marker: MapMarker, model_path: str | Callable[[], str], attachments_page: QWidget, on_apply: ApplyFields,
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
     get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
     get_status: Callable[[], str] = lambda: "",
@@ -208,7 +229,10 @@ def build_emitter_properties_window(
     """get_terrain returns the line-of-sight terrain library (or None)
     for the Position page's height lines; get_mask returns the platform's
     applied AzElMask for the AzElMask page. Both are only used for a
-    Facility, Ship or Marine craft (an aircraft has no fixed site)."""
+    Facility, Ship or Marine craft (an aircraft has no fixed site).
+    model_path is the 3D Graphics > Model page's path, or a function
+    returning it; with a function, window.refresh_model_text() re-reads it
+    into the page (MainWindow calls it after a Platform Library Apply)."""
     form = EmitterForm(marker.kind, show_position=True)
     airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
     viewshed = None if airborne else ViewshedForm()
@@ -243,21 +267,22 @@ def build_emitter_properties_window(
                      "Add and Remove take effect at once; each one has its own Properties window."),
         PropertyPage(("2D Graphics", "Range"), form.group("range"), binding),
     ]
-    model_text = model_path or "(none - this kind is shown on the map only)"
-    pages.append(PropertyPage(
-        ("3D Graphics", "Model"),
-        _button_page_body(
-            f"FlightGear model for every {marker.kind.display_name}:\n{model_text}\n\n"
-            "Models are assigned per kind in the Platform Library.",
-            "Open Platform Library...", on_open_platform_library,
-        ),
-    ))
+    get_model_path = model_path if callable(model_path) else lambda: model_path
+
+    def model_text() -> str:
+        path = get_model_path() or "(none - this kind is shown on the map only)"
+        return (f"FlightGear model for every {marker.kind.display_name}:\n{path}\n\n"
+                "Models are assigned per kind in the Platform Library.")
+
+    model_body = _button_page_body(model_text(), "Open Platform Library...", on_open_platform_library)
+    pages.append(PropertyPage(("3D Graphics", "Model"), model_body))
     window = PropertiesWindow(
         f"{marker.name} - {marker.kind.display_name} Properties", pages, parent,
         title_for=lambda: f"{binding.marker.name} - {marker.kind.display_name} Properties",
     )
     binding.setParent(window)
     form.setParent(window)
+    window.refresh_model_text = lambda: model_body.label.setText(model_text())
     return window
 
 

@@ -30,6 +30,7 @@ The page edits a **copy**. `mask()` returns a copy (so the stored attachment nev
 - `import_text(text, source)` decides by content: text starting with `stk.v.` is `.bmsk`, else CSV boxes. On a `BodyMaskImportError` it shows the message (which names the line), returns it and leaves the working copy unchanged. `_on_import` opens a file dialog, reads the file (latin-1) and reports an unreadable file on the page.
 - `_on_generate` starts a daemon thread that runs `model_triangles_body` and `generate_from_triangles` with a progress callback; `_poll_generate` updates the progress bar and, when done, drops the result if the page was cancelled or reset meanwhile, shows an error on failure, else sets the mask and emits `changed`.
 - Clear sets the mask to `None`.
+- `_on_painted` (each stroke) calls `_sync_widgets`, so the preset combo is cleared (index -1) once `bm.paint` has made the mask `custom`. Picking the preset that was painted over is then a real index change and restores it (bug-fix update E; before, the combo kept showing the old preset and re-picking it did nothing).
 
 ### 2.5 `AttachmentBinding` (`attachment_property_pages.py`, line 49)
 

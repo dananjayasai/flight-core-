@@ -124,10 +124,19 @@ class EmitterForm(QObject):
         self.name_edit.textChanged.connect(self._emit_changed)
         self.description_edit.textChanged.connect(self._emit_changed)
         self.eoir_sensor_combo.currentIndexChanged.connect(self._emit_changed)
-        spins = [self.range_spin, self.mast_height_spin]
-        spins += [s for s in (self.lat_spin, self.lon_spin, self.heading_spin) if s is not None]
-        for spin in spins:
-            spin.valueChanged.connect(self._emit_changed)
+        # Each spin, keyed by its marker_fields() key. A user edit of a spin
+        # (a new value while not loading, or typing in it even when the
+        # value ends up the same) adds its key to _touched, which
+        # set_from_marker clears; EmitterBinding.apply writes a touched key
+        # even when its value equals the window's baseline, so typing 0 into
+        # an unset heading (shown as 0) stores heading 0.
+        self._touched: set[str] = set()
+        spins = {"range_km": self.range_spin, "mast_height_agl_m": self.mast_height_spin,
+                 "lat": self.lat_spin, "lon": self.lon_spin, "facing_deg": self.heading_spin}
+        for key, spin in spins.items():
+            if spin is not None:
+                spin.valueChanged.connect(lambda *_a, k=key: self._spin_edited(k, by_typing=False))
+                spin.lineEdit().textEdited.connect(lambda *_a, k=key: self._spin_edited(k, by_typing=True))
 
         # Platform Profile defaults for this kind. A radar type that is not
         # a known preset (or None) selects "None".
@@ -177,6 +186,24 @@ class EmitterForm(QObject):
         if not self._loading:
             self.changed.emit()
 
+    def _spin_edited(self, key: str, by_typing: bool) -> None:
+        """A spin's value changed or the user typed in it: unless the form
+        is loading, records the key as touched and reports a change.
+        textEdited only fires for the user's own typing, so by_typing marks
+        the key even if the typed value equals the old one."""
+        if by_typing or not self._loading:
+            self._touched.add(key)
+            self.changed.emit()
+
+    def touched(self) -> set[str]:
+        """The marker_fields() keys of the spins the user edited since the
+        last set_from_marker or clear_touched."""
+        return set(self._touched)
+
+    def clear_touched(self) -> None:
+        """Forgets which spins the user edited (after an Apply)."""
+        self._touched.clear()
+
     # -- values ------------------------------------------------------------------
 
     def name(self) -> str:
@@ -222,7 +249,8 @@ class EmitterForm(QObject):
         name, latitude/longitude, heading, range ring, mast height and
         description. The
         radar and EOIR fields are not touched; they belong to the
-        platform's attachments."""
+        platform's attachments. Forgets which spins the user edited."""
+        self._touched.clear()
         self._loading = True
         try:
             self.name_edit.setText(marker.name)
@@ -242,7 +270,10 @@ class EmitterForm(QObject):
     def set_position(self, lat: float, lon: float, facing_deg: float | None) -> None:
         """Shows a new latitude, longitude and heading without touching any
         other field or reporting a user change (the same _loading guard
-        set_from_marker uses). Fields the form does not have are skipped."""
+        set_from_marker uses). Fields the form does not have are skipped.
+        An earlier user edit of these three spins is overwritten on screen,
+        so their keys are dropped from the touched set."""
+        self._touched -= {"lat", "lon", "facing_deg"}
         self._loading = True
         try:
             if self.lat_spin is not None:

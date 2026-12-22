@@ -210,7 +210,10 @@ class BodyMaskPage(QWidget):
         self._sync_widgets()
 
     def _on_painted(self) -> None:
-        self.source_label.setText(f"Source: {self._mask.source}")
+        """A stroke changed the mask (bm.paint makes it "custom"). _sync_widgets clears the preset combo
+        (index -1 for a non-preset source) and the source line, so picking the preset that was painted
+        over is a real index change again and _on_preset restores it."""
+        self._sync_widgets()
         self.changed.emit()
 
     def import_text(self, text: str, source: str) -> str:
