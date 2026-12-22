@@ -78,57 +78,81 @@ bool isRemotePath(const std::string& path) {
     return p.rfind("\\\\", 0) == 0 || p.rfind("//", 0) == 0 || p.rfind("/vsi", 0) == 0 || p.find("://") != std::string::npos;
 }
 
-// True when `path` has a neighbouring file GDAL would open on its own with every driver allowed, and that file is
-// not plainly safe. Checked names: <path>.ovr, <path>.msk, <stem>.ovr, <stem>.msk (accepted only when the first
-// 4 bytes are a TIFF or BigTIFF magic: II*\0, MM\0*, II+\0, MM\0+, so a planted VRT/MRF/GTI text file that names a
-// \\host\share source, which would leak the user's NTLM credentials, is refused) and <path>.aux, <stem>.aux
-// (an HFA-style overview file, refused whenever it exists). A real GTiff overview or mask passes.
-bool hasUnsafeSidecar(const std::string& path) {
-    fs::path p(path);
-    fs::path stem = p;
+// The absolute, normalised UTF-8 form of a user path, or "" when the path is remote-looking (before or after
+// being made absolute) or cannot be converted. How: fs::absolute against the current folder, then
+// lexically_normal (collapses "." / ".." and turns every separator into '\'). Why: GDAL builds companion names
+// from the folder of the path it was given (HFA joins a stored .ige/.rrd name onto it), and for a bare relative
+// "x.img" that folder is empty, so a stored "\\host\share\..." name would be used as-is. With an absolute path the
+// stored name always lands under a local drive folder. The remote check runs on both forms: the raw one catches
+// "/vsicurl/http://..." (which absolute() would mangle into a harmless-looking local path), the absolute one
+// catches a relative path resolved against a current folder that is itself a UNC share.
+std::string absoluteLocalPath(const std::string& path) {
+    if (path.empty() || isRemotePath(path)) return "";
+    try {
+        std::string abs = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+        return isRemotePath(abs) ? "" : abs;
+    } catch (const std::exception&) {  // invalid UTF-8 or no current folder
+        return "";
+    }
+}
+
+// Companion files a format in kAllowedDrivers reads by a fixed same-stem name: .hdr (EHdr, ENVI), .prj (EHdr,
+// AAIGrid, BT), .tfw/.tifw/.tiffw/.wld (GeoTIFF world files), .ige (HFA spill file), .stx/.clr (EHdr statistics
+// and colours). Overviews (.ovr, .rrd), masks (.msk) and .aux files are deliberately NOT here.
+const char* const kCompanionExts[] = {".hdr", ".prj", ".tfw", ".tifw", ".tiffw", ".wld", ".ige", ".stx", ".clr"};
+
+// The sibling-file list handed to GDALOpenEx for a user file (an absolute path): the file's own name plus every
+// existing <stem><ext> and <name><ext> for ext in kCompanionExts (ENVI accepts both x.hdr and x.bsq.hdr).
+// Why: with a sibling list GDAL never probes the disk for sidecars; its overview, mask and .aux lookups
+// (GDALDefaultOverviews, via CPLCheckForFile and CSLFindString) only find names in this list, and the list is
+// passed on to anything they open. So a planted x.tif.ovr, x.tif.msk, x.aux or a nested x.tif.ovr.ovr, which could
+// be VRT/MRF text naming a \\host\share source and leak the user's NTLM credentials, is never discovered at any
+// depth. The fc3d_tests case "nested sidecars are never touched" records GDAL's file access to prove it.
+char** siblingList(const fs::path& file) {
+    char** list = CSLAddString(nullptr, file.filename().u8string().c_str());
+    fs::path stem = file;
     stem.replace_extension("");
-    for (const fs::path& base : {p, stem}) {
-        std::error_code ec;
-        if (fs::exists(base.string() + ".aux", ec)) return true;
-        for (const char* ext : {".ovr", ".msk"}) {
-            std::string side = base.string() + ext;
-            if (!fs::exists(side, ec)) continue;
-            unsigned char m[4] = {0, 0, 0, 0};
-            std::ifstream f(side, std::ios::binary);
-            f.read(reinterpret_cast<char*>(m), 4);
-            bool tiff = f.gcount() == 4 &&
-                        ((m[0] == 'I' && m[1] == 'I' && ((m[2] == '*' && m[3] == 0) || (m[2] == '+' && m[3] == 0))) ||
-                         (m[0] == 'M' && m[1] == 'M' && ((m[2] == 0 && m[3] == '*') || (m[2] == 0 && m[3] == '+'))));
-            if (!tiff) return true;
+    std::error_code ec;
+    for (const char* ext : kCompanionExts) {
+        for (const fs::path& base : {stem, file}) {
+            fs::path side = base;
+            side += ext;
+            std::string name = side.filename().u8string();
+            if (fs::is_regular_file(side, ec) && CSLFindString(list, name.c_str()) < 0) list = CSLAddString(list, name.c_str());
         }
     }
-    return false;
+    return list;
 }
 
 // The only drivers a user file may be opened with (an ALLOW-list: deny-lists kept leaking). All are plain raster
 // formats that read one file plus fixed-name sidecars and never follow a path stored inside the file:
-//   GTiff (also reads COG files)          one TIFF; its .ovr/.msk sidecars are vetted by hasUnsafeSidecar
+//   GTiff (also reads COG files)          one TIFF (+ world file); .ovr/.msk sidecars are hidden by siblingList
 //   SRTMHGT, DTED, USGSDEM, BT            single-file elevation formats (.hgt, .dt*, .dem, .bt)
 //   AAIGrid, GRASSASCIIGrid, XYZ          single-file ASCII grids (a .prj beside AAIGrid is only read as text)
 //   GSAG, GSBG, GS7BG                     single-file Golden Software grids
 //   EHdr, ENVI                            a raw file plus its same-stem .hdr/.prj
-//   HFA                                   Erdas .img (what the test-only translate writes); one file, no path-following
-//                                         driver code apart from rarely-used dependent .rrd overview names
+//   HFA                                   Erdas .img (what the test-only translate writes); it joins stored .ige/.rrd
+//                                         names onto the .img's own folder, which absoluteLocalPath makes a local one
 // MRF, GTI, VRT, netCDF, Zarr, MBTiles, NITF and the like are left out because they can name other files.
 const char* const kAllowedDrivers[] = {"GTiff", "SRTMHGT", "AAIGrid", "GRASSASCIIGrid", "HFA", "EHdr", "ENVI", "DTED",
                                        "USGSDEM", "XYZ", "BT", "GSAG", "GSBG", "GS7BG"};
 
-// Opens a raster read-only (or update) with errors silenced: a remote-looking path, an unsafe sidecar, a file that
-// is not in kAllowedDrivers, or a bad file all just return null.
+// Opens a raster read-only (or update) with errors silenced. How: the path is made absolute and checked by
+// absoluteLocalPath, then GDALOpenEx gets only kAllowedDrivers and the siblingList of that path. A remote-looking
+// path, a file no allowed driver reads, or a bad file all just return null; overview/mask/.aux sidecars beside the
+// file are ignored (never opened), so a genuine one does not stop a good file from opening either.
 GDALDatasetH openRaster(const std::string& path, bool update = false) {
-    if (isRemotePath(path) || hasUnsafeSidecar(path)) return nullptr;
+    std::string abs = absoluteLocalPath(path);
+    if (abs.empty()) return nullptr;
     char** allowed = nullptr;
     for (const char* name : kAllowedDrivers)
         if (GDALGetDriverByName(name)) allowed = CSLAddString(allowed, name);
+    char** siblings = siblingList(fs::u8path(abs));
     CPLPushErrorHandler(CPLQuietErrorHandler);
-    GDALDatasetH ds = GDALOpenEx(path.c_str(), GDAL_OF_RASTER | (update ? GDAL_OF_UPDATE : GDAL_OF_READONLY),
-                                 allowed, nullptr, nullptr);
+    GDALDatasetH ds = GDALOpenEx(abs.c_str(), GDAL_OF_RASTER | (update ? GDAL_OF_UPDATE : GDAL_OF_READONLY),
+                                 allowed, nullptr, siblings);
     CPLPopErrorHandler();
+    CSLDestroy(siblings);
     CSLDestroy(allowed);
     return ds;
 }

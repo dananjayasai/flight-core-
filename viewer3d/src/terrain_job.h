@@ -18,7 +18,9 @@ void configureGdalPaths();
 
 // Converter-process-only GDAL lockdown, called before any file is opened: skips every network-only raster driver
 // (GDAL_SKIP), restricts /vsicurl/ to an unmatchable extension, turns off .aux.xml sidecars and registers the
-// drivers. inspectFile/convertFile also refuse UNC, /vsi* and URL paths and never open a VRT. The viewer's own
+// drivers. inspectFile/convertFile also make every path absolute, refuse UNC, /vsi* and URL paths, open only a
+// fixed allow-list of plain raster drivers and hand GDAL an explicit sibling list, so overview/mask/.aux
+// sidecars (at any depth) are never discovered or opened. The viewer's own
 // GDAL setup is untouched (it needs VRT for its DTED mosaic).
 void configureJobGdal();
 

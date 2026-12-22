@@ -4,15 +4,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <algorithm>
 #include <chrono>
 #include <random>
 #include <vector>
 
+#include <cpl_vsi_virtual.h>
 #include <gdal.h>
 #include <ogr_spatialref.h>
 
@@ -31,14 +34,14 @@ fs::path tmpDir(const std::string& name) {
     return p;
 }
 
-// Writes a GeoTIFF: nb Float32 bands, value f(band, col, row), geotransform gt, EPSG epsg (0 = none), and an
-// optional description for band 2 (for the height-band choice).
+// Writes a GeoTIFF: nb Float32 bands, value f(band, col, row), geotransform gt (nullptr = none), EPSG epsg
+// (0 = none), and an optional description for band 2 (for the height-band choice).
 void writeTif(const fs::path& path, int cols, int rows, int nb, const double gt[6], int epsg,
               const std::function<float(int, int, int)>& f, bool hasNd = false, double nd = 0,
               const char* band2 = nullptr) {
     GDALAllRegister();
     GDALDatasetH mem = GDALCreate(GDALGetDriverByName("MEM"), "", cols, rows, nb, GDT_Float32, nullptr);
-    GDALSetGeoTransform(mem, const_cast<double*>(gt));
+    if (gt) GDALSetGeoTransform(mem, const_cast<double*>(gt));
     if (epsg) {
         OGRSpatialReference s;
         s.importFromEPSG(epsg);
@@ -74,6 +77,66 @@ fs::path makeUtm(const fs::path& dir, const char* name, int epsg = 32643, int ba
 struct JobSetup { JobSetup() { fc3d::configureJobGdal(); } } g_jobSetup;
 
 double rng01(std::mt19937& g) { return std::uniform_real_distribution<double>(0.0, 1.0)(g); }
+
+// Copies a raster into another GDAL format (test side, plain GDALOpen, not the converter's guarded open).
+void copyAs(const fs::path& src, const char* driver, const fs::path& dst) {
+    GDALDatasetH s = GDALOpen(src.string().c_str(), GA_ReadOnly);
+    REQUIRE(s != nullptr);
+    GDALDatasetH d = GDALCreateCopy(GDALGetDriverByName(driver), dst.string().c_str(), s, FALSE, nullptr, nullptr, nullptr);
+    REQUIRE(d != nullptr);
+    GDALClose(d);
+    GDALClose(s);
+}
+
+// A GDAL file-system handler that records every path GDAL stats, opens, lists or asks siblings for, then hands
+// the call on to GDAL's normal local-disk handler. Installed for one folder's path prefix (recordAccess), every
+// file access GDAL makes in that folder goes through it: GDAL cannot look at a file there, not even to see
+// whether it exists, without a Stat or Open call landing here. That makes "never touched" provable.
+struct RecordingFs : VSIFilesystemHandler {
+    VSIFilesystemHandler* base = VSIFileManager::GetHandler("");  // the default (local disk) handler
+    std::vector<std::string> seen;
+    VSIVirtualHandleUniquePtr Open(const char* f, const char* a, bool e, CSLConstList o) override {
+        seen.push_back(f);
+        return base->Open(f, a, e, o);
+    }
+    int Stat(const char* f, VSIStatBufL* b, int n) override { seen.push_back(f); return base->Stat(f, b, n); }
+    char** ReadDirEx(const char* d, int n) override { seen.push_back(d); return base->ReadDirEx(d, n); }
+    char** SiblingFiles(const char* f) override { seen.push_back(f); return base->SiblingFiles(f); }
+    int IsCaseSensitive(const char* f) override { return base->IsCaseSensitive(f); }
+};
+
+// Runs fn with a RecordingFs installed for every path that starts with dir (as the converter spells it: absolute,
+// backslashes) and returns the paths GDAL touched there. The handler is removed again even if fn throws.
+std::vector<std::string> recordAccess(const fs::path& dir, const std::function<void()>& fn) {
+    auto rec = std::make_shared<RecordingFs>();
+    std::string prefix = fs::absolute(dir).lexically_normal().string();
+    VSIFileManager::InstallHandler(prefix, rec);
+    struct Remove { std::string p; ~Remove() { VSIFileManager::RemoveHandler(p); } } remove{prefix};
+    fn();
+    return rec->seen;
+}
+
+// True when GDAL touched a file with this name (case-insensitive) in the recorded folder.
+bool touched(const std::vector<std::string>& seen, const std::string& name) {
+    for (const auto& p : seen)
+        if (EQUAL(fs::path(p).filename().string().c_str(), name.c_str())) return true;
+    return false;
+}
+
+// True when a file name has an overview, mask or .aux part anywhere after its first character (x.tif.ovr.ovr,
+// x.msk.ovr, x.ovr.aux ...).
+bool isSidecarName(const std::string& path) {
+    std::string n = fs::path(path).filename().string();
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return n.find(".ovr") != std::string::npos || n.find(".msk") != std::string::npos || n.find(".aux") != std::string::npos;
+}
+
+// VRT and MRF text whose only data source is a file on a UNC share; GDAL opening either would reach \\nohost.
+const char* kUncVrt = "<VRTDataset rasterXSize=\"50\" rasterYSize=\"40\"><VRTRasterBand dataType=\"Float32\" band=\"1\">"
+                      "<SimpleSource><SourceFilename relativeToVRT=\"0\">\\\\nohost\\share\\y.tif</SourceFilename>"
+                      "<SourceBand>1</SourceBand></SimpleSource></VRTRasterBand></VRTDataset>";
+const char* kUncMrf = "<MRF_META><Raster><Size x=\"50\" y=\"40\" c=\"1\"/><PageSize x=\"50\" y=\"40\" c=\"1\"/></Raster>"
+                      "<CachedSource><Source>\\\\nohost\\share\\y.tif</Source></CachedSource></MRF_META>";
 
 }  // namespace
 
@@ -279,20 +342,21 @@ TEST_CASE("remote and network-reaching inputs are refused fast, with no network 
     }
 }
 
-TEST_CASE("a VRT planted as an overview sidecar is refused, a real overview is accepted") {
-    fs::path dir = tmpDir("sidecar");
+TEST_CASE("a VRT planted as an overview sidecar is never opened, a real overview does not block the file") {
+    fs::path dir = tmpDir("sidecar"), outDir = tmpDir("out_sidecar");
     std::string error;
     fs::path bad = makeUtm(dir, "bad.tif");
-    { std::ofstream(dir / "bad.tif.ovr") << "\xEF\xBB\xBF \n<VRTDataset rasterXSize=\"10\" rasterYSize=\"10\"><VRTRasterBand dataType=\"Float32\" band=\"1\">"
-        "<SimpleSource><SourceFilename relativeToVRT=\"0\">\\\\nohost\\share\\y.tif</SourceFilename><SourceBand>1</SourceBand>"
-        "</SimpleSource></VRTRasterBand></VRTDataset>"; }
+    { std::ofstream(dir / "bad.tif.ovr") << "\xEF\xBB\xBF \n" << kUncVrt; }
     auto t0 = std::chrono::steady_clock::now();
     nlohmann::json out;
-    CHECK_FALSE(fc3d::inspectFile(bad.string(), 100, out));
-    CHECK(out["refused"] == "not readable");
-    CHECK_FALSE(fc3d::convertFile(bad.string(), (dir / "o.flt").string(), 1.0, 0.0, "", error));
+    std::vector<std::string> seen = recordAccess(dir, [&] {
+        CHECK(fc3d::inspectFile(bad.string(), 100, out));
+        CHECK(fc3d::convertFile(bad.string(), (outDir / "o.flt").string(), 1.0, 0.0, "", error));
+    });
     CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
-    // The same kind of file with a genuine GTiff overview next to it still reads.
+    CHECK(touched(seen, "bad.tif"));
+    CHECK_FALSE(touched(seen, "bad.tif.ovr"));
+    // The same kind of file with a genuine GTiff overview next to it still reads (the overview is just unused).
     fs::path good = makeUtm(dir, "good.tif");
     double gt[6] = {0, 1, 0, 0, 0, -1};
     writeTif(dir / "good.tif.ovr", 50, 40, 1, gt, 0, [](int, int, int) { return 1.0f; });
@@ -323,7 +387,7 @@ TEST_CASE("a local file path as the source coordinate system is refused") {
     CHECK(fc3d::convertFile(makeUtm(dir, "n2.tif", 0).string(), (dir / "y.flt").string(), 1.0, 0.0, "EPSG:32643", error));
 }
 
-TEST_CASE("round 3: allow-list drivers, TIFF-only sidecars") {
+TEST_CASE("round 3: allow-list drivers; sidecars ignored") {
     fs::path dir = tmpDir("allow");
     std::string error;
     nlohmann::json out;
@@ -337,15 +401,14 @@ TEST_CASE("round 3: allow-list drivers, TIFF-only sidecars") {
         CHECK_FALSE(fc3d::inspectFile((dir / f).string(), 10, out));
         CHECK(out["refused"] == "not readable");
     }
-    // A non-TIFF .msk sidecar and an .aux file refuse their raster.
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    // Round 4: a non-TIFF .msk sidecar and an .aux file are ignored now (never opened), so their raster reads.
     fs::path a = makeUtm(dir, "a.tif");
     { std::ofstream(dir / "a.tif.msk") << "not a tiff at all"; }
-    CHECK_FALSE(fc3d::inspectFile(a.string(), 10, out));
-    CHECK(out["refused"] == "not readable");
+    CHECK(fc3d::inspectFile(a.string(), 10, out));
     fs::path b = makeUtm(dir, "b.tif");
     { std::ofstream(dir / "b.aux") << "x"; }
-    CHECK_FALSE(fc3d::inspectFile(b.string(), 10, out));
-    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    CHECK(fc3d::inspectFile(b.string(), 10, out));
     // Real GTiff .ovr and .msk are still accepted.
     fs::path g = makeUtm(dir, "g.tif");
     double gt[6] = {0, 1, 0, 0, 0, -1};
@@ -372,4 +435,97 @@ TEST_CASE("round 3: allow-list drivers, TIFF-only sidecars") {
     // The translated files read back through the allow-list.
     CHECK(fc3d::inspectFile((dir / "o.img").string(), 10, out));
     CHECK(fc3d::inspectFile((dir / "o.asc").string(), 10, out));
+}
+
+TEST_CASE("nested sidecars are never touched: the sibling list hides them at any depth") {
+    double gt[6] = {0, 1, 0, 0, 0, -1};
+    auto ones = [](int, int, int) { return 1.0f; };
+    // Control, proving the recorder sees nested discovery when it happens: a plain GDAL open (no sibling list)
+    // of c.tif finds c.tif.ovr and, through that overview's own overview scan, c.tif.ovr.ovr (both real TIFFs).
+    fs::path ctl = tmpDir("nestctl");
+    fs::path c = makeUtm(ctl, "c.tif");
+    writeTif(ctl / "c.tif.ovr", 50, 40, 1, gt, 0, ones);
+    writeTif(ctl / "c.tif.ovr.ovr", 25, 20, 1, gt, 0, ones);
+    std::vector<std::string> ctlSeen = recordAccess(ctl, [&] {
+        const char* gtiff[] = {"GTiff", nullptr};
+        GDALDatasetH h = GDALOpenEx(c.string().c_str(), GDAL_OF_RASTER, gtiff, nullptr, nullptr);
+        REQUIRE(h != nullptr);
+        CHECK(GDALGetOverviewCount(GDALGetRasterBand(h, 1)) == 2);
+        GDALClose(h);
+    });
+    CHECK(touched(ctlSeen, "c.tif.ovr"));
+    CHECK(touched(ctlSeen, "c.tif.ovr.ovr"));
+
+    // The attack: a real TIFF x.tif.ovr (so GDAL, if it looked, would open it and scan for ITS overview) plus
+    // nested and cross-named sidecars that are VRT or MRF text naming \\nohost\share\y.tif.
+    fs::path dir = tmpDir("nest"), outDir = tmpDir("out_nest");
+    fs::path x = makeUtm(dir, "x.tif");
+    writeTif(dir / "x.tif.ovr", 50, 40, 1, gt, 0, ones);
+    int k = 0;
+    for (const char* name : {"x.tif.ovr.ovr", "x.tif.msk", "x.tif.ovr.msk", "x.tif.msk.ovr", "x.tif.ovr.aux", "x.tif.aux",
+                             "x.ovr", "x.msk", "x.aux", "x.ovr.ovr", "x.ovr.msk", "x.msk.ovr", "x.ovr.aux"})
+        std::ofstream(dir / name) << (k++ % 2 ? kUncMrf : kUncVrt);
+    std::string error;
+    nlohmann::json out;
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::string> seen = recordAccess(dir, [&] {
+        CHECK(fc3d::inspectFile(x.string(), 100, out));
+        CHECK(fc3d::convertFile(x.string(), (outDir / "x.flt").string(), 1.0, 0.0, "", error));
+    });
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
+    CHECK(out["max"].get<double>() == 599.0);
+    // The recorder did see GDAL at work in the folder (it read x.tif itself) ...
+    CHECK(touched(seen, "x.tif"));
+    // ... and not one stat or open of any overview, mask or .aux name.
+    for (const auto& p : seen) {
+        INFO("GDAL touched " << p);
+        CHECK_FALSE(isSidecarName(p));
+    }
+}
+
+TEST_CASE("companion files still open through the sibling list: EHdr .hdr, ENVI .hdr, GeoTIFF .tfw") {
+    fs::path dir = tmpDir("comp");
+    fs::path src = makeUtm(dir, "src.tif");
+    copyAs(src, "EHdr", dir / "e.flt");
+    copyAs(src, "ENVI", dir / "v.dat");
+    REQUIRE(fs::exists(dir / "e.hdr"));
+    REQUIRE(fs::exists(dir / "v.hdr"));
+    nlohmann::json out;
+    for (auto f : {std::make_pair("e.flt", "EHdr"), std::make_pair("v.dat", "ENVI")}) {
+        INFO(f.first);
+        REQUIRE(fc3d::inspectFile((dir / f.first).string(), 10, out));
+        CHECK(out["format"] == f.second);
+        CHECK(out["max"].get<double>() == 599.0);
+        CHECK(out["geographic"] == false);
+    }
+    // A GeoTIFF with no internal geotransform: its position comes only from w.tfw.
+    writeTif(dir / "w.tif", 10, 10, 1, nullptr, 4326, [](int, int, int) { return 100.0f; });
+    { std::ofstream(dir / "w.tfw") << "0.001\n0\n0\n-0.001\n77.0005\n12.9995\n"; }
+    REQUIRE(fc3d::inspectFile((dir / "w.tif").string(), 10, out));
+    CHECK(std::fabs(out["west"].get<double>() - 77.0) < 1e-9);
+    CHECK(std::fabs(out["north"].get<double>() - 13.0) < 1e-9);
+}
+
+TEST_CASE("a relative path is made absolute before GDAL sees it") {
+    fs::path dir = tmpDir("rel");
+    copyAs(makeUtm(dir, "r.tif"), "HFA", dir / "r.img");
+    fs::path old = fs::current_path();
+    fs::current_path(dir);
+    nlohmann::json out1, out2;
+    bool ok1 = false, ok2 = false;
+    // The recorder is keyed on the folder's ABSOLUTE path, so it only sees r.img if GDAL got the absolute name.
+    std::vector<std::string> seen = recordAccess(dir, [&] {
+        ok1 = fc3d::inspectFile("r.img", 10, out1);
+        ok2 = fc3d::inspectFile(".\\sub\\..\\r.img", 10, out2);
+    });
+    fs::current_path(old);
+    CHECK(ok1);
+    CHECK(ok2);
+    CHECK(out1["format"] == "HFA");
+    CHECK(out1["max"].get<double>() == 599.0);
+    CHECK(touched(seen, "r.img"));
+    for (const auto& p : seen) {
+        INFO(p);
+        CHECK(fs::path(p).is_absolute());
+    }
 }
