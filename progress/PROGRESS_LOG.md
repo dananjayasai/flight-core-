@@ -23,8 +23,10 @@ Properties windows:
   stored start position: the window now writes back only fields the user changed.
 - Pattern-flown aircraft keep their name, range ring and mast height through a
   save and reload.
-- An emitter Apply no longer stores heading 0 and mast 10 m for fields that were
-  never set.
+- An emitter Apply writes back only fields the user changed: it no longer stores
+  heading 0 and mast 10 m for fields that were never set (a typed 0 / 10 m is
+  stored), and no longer rounds an untouched map-click position or 3D heading
+  (which moved the emitter and rebuilt its horizon mask).
 - Apply checks only pages the user edited, so a moved Platform Library model file
   no longer blocks a Description edit.
 - A painted body-mask preset can be picked again; a terrain change refreshes every
@@ -39,7 +41,8 @@ Attachments and RF:
 - The radar and receiver Antenna pages show the gain at the frequency the maths
   uses (they were 10-20 dB off); opening a radar no longer overwrites its stored
   RF antenna gain; the Performance page clears while the form is invalid.
-- Pattern CSVs listing both 0 and 360 (or -180 and 180) with equal gains import.
+- Pattern CSVs listing both 0 and 360 (or -180 and 180) with equal gains (to
+  within 0.01 dB) import.
 - Spin boxes as wide as the validator: loading and applying no longer rewrites a
   valid stored value (an azimuth of 400 now shows as the same direction, 40).
 
