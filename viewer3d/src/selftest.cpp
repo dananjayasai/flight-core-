@@ -868,7 +868,7 @@ void timeMaskOverlays(App& app, Report& report) {
     std::snprintf(detail, sizeof detail, "%d emitters: fences %zu, beams cut %zu", n, fences, cut);
     report.add(fences == size_t(n) && cut == size_t(n), "mask_overlays", detail);
     std::snprintf(detail, sizeof detail,
-                  "%d emitters: best median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off", n,
+                  "%d emitters: median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off", n,
                   median[0][1], median[0][0], median[0][1] - median[0][0], mean[0][1], mean[0][0]);
     report.info("mask_perf", detail);
     std::snprintf(detail, sizeof detail,

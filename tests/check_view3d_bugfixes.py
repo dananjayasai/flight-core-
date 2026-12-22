@@ -150,6 +150,10 @@ for how in ("stop_blocking", "stop"):
     if how == "stop_blocking":
         link.stop_blocking()  # no event loop runs, as during FlightCore's own shutdown
     else:
+        # With the event loop running, readyRead can deliver the pose before the process's finished
+        # signal, so this variant passes with or without the fix: it checks the normal path still works.
+        # Only stop_blocking above is the deterministic regression test. The wait is on a condition
+        # (link.running turning False), not a fixed sleep, so it doesn't depend on timing.
         link.stop()
         assert wait_until(lambda: not link.running, 5), "the fake viewer did not exit"
     app.processEvents()
