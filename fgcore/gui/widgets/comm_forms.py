@@ -545,8 +545,9 @@ class ReceiverForm(_CommForm):
     temperature and line loss, or the system temperature), "link" (Link
     from, Auto centre frequency, bandwidth, target BER, Marginal below)
     and "antenna". transmitter_choices() gives (label "Owner / Name",
-    owner reference, transmitter name) for every comm transmitter on
-    every owner. Basic also holds the role (communication or ESM); an ESM
+    owner reference, transmitter name[, frequency MHz]) for every comm
+    transmitter on every owner; the optional frequency is what the
+    antenna is shown at for a named link. Basic also holds the role (communication or ESM); an ESM
     receiver shows its sensitivity, frequency range and, Simple, its
     gain in place of G/T (Complex: its antenna and line loss)."""
 
@@ -555,6 +556,9 @@ class ReceiverForm(_CommForm):
         super().__init__("Listening", "Off: this receiver hears nothing.", airborne, targets,
                          antenna_choices, resolve_antenna_name, parent)
         self._transmitter_choices = transmitter_choices
+        # Link from combo data -> that transmitter's frequency in MHz (None
+        # when transmitter_choices gave none), filled by _fill_link_combo.
+        self._link_frequencies: dict[str, float | None] = {}
         r = RECEIVER_FIELD_RANGES
         self.role_combo = _combo(_RECEIVER_ROLES, "Communication: receives a data link. ESM: listens for every "
                                                   "radar, jammer and transmitter in a frequency range; an owner "
@@ -633,8 +637,11 @@ class ReceiverForm(_CommForm):
         try:
             self.link_combo.clear()
             self.link_combo.addItem(AUTO_LINK_LABEL, None)
-            for label, owner_ref, name in self._transmitter_choices():
-                self.link_combo.addItem(label, link_choice_data(owner_ref, name))
+            self._link_frequencies = {}
+            for label, owner_ref, name, *frequency in self._transmitter_choices():
+                data = link_choice_data(owner_ref, name)
+                self.link_combo.addItem(label, data)
+                self._link_frequencies[data] = frequency[0] if frequency else None
             if selected is not None and self.link_combo.findData(selected) < 0:
                 self.link_combo.addItem(f"{link_from['name']} (missing)", selected)
             select_data(self.link_combo, selected)
@@ -661,7 +668,7 @@ class ReceiverForm(_CommForm):
         range instead of G/T and the noise rows, plus its gain when Simple
         (Complex keeps the line loss). The Auto centre shows only for
         Auto, the bandwidth only for Manual. Pushes the frequency to the
-        antenna."""
+        antenna: _antenna_frequency."""
         is_complex = self.model_combo.currentData() == COMM_COMPLEX
         nf = self.noise_mode_combo.currentData() == NOISE_NF
         esm = self.role() == ROLE_ESM
@@ -677,7 +684,19 @@ class ReceiverForm(_CommForm):
         self._link_form.setRowVisible(self.frequency_spin, self.link_combo.currentData() is None)
         self._link_form.setRowVisible(self.bandwidth_spin, self.bandwidth_mode_combo.currentData() == BANDWIDTH_MANUAL)
         self.antenna_editor.set_complex(is_complex)
-        self.antenna_editor.set_frequency(self.frequency_spin.value())
+        self.antenna_editor.set_frequency(self._antenna_frequency())
+
+    def _antenna_frequency(self) -> float:
+        """The frequency the antenna summary and plot are worked out at,
+        matching the maths: an ESM receiver's band centre (esm_min +
+        esm_max) / 2 (fgcore.comms.esm evaluates it at each emitter's own
+        frequency, so the centre is a representative one); a named link's
+        transmitter frequency (fgcore.comms.links evaluates the hop at it)
+        when transmitter_choices gave one; else the Auto centre."""
+        if self.role() == ROLE_ESM:
+            return (self.esm_min_spin.value() + self.esm_max_spin.value()) / 2.0
+        frequency = self._link_frequencies.get(self.link_combo.currentData())
+        return frequency if frequency is not None else self.frequency_spin.value()
 
     def settings(self) -> ReceiverSettings:
         antenna, link = self.antenna_editor.source()

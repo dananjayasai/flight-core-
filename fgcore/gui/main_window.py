@@ -134,7 +134,7 @@ from fgcore.attachments.model import (
     MODEL_SECTOR, ROLE_COMM, ROLE_JAMMER, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
-from fgcore.comms.esm import esm_owners, evaluate_esm
+from fgcore.comms.esm import evaluate_esm
 from fgcore.comms.links import LinkTick, evaluate_links, jammer_sources, owner_key, owner_ref
 from fgcore.comms.report import link_budget_text
 from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
@@ -211,7 +211,7 @@ from fgcore.network.udp_telemetry import UdpTelemetryReceiver
 from fgcore.settings_store import (
     DEFAULT_SUT_EOIR_SIGNATURE_PRESET_ID, DEFAULT_SUT_RCS_PRESET_ID, AppSettingsStore,
 )
-from fgcore.los.body_mask import body_mask_to_dict
+from fgcore.los.body_mask import BodyMask, body_mask_to_dict
 from fgcore.gui.terrain_edit_controller import TerrainEditController
 from fgcore.gui.widgets.terrain_editor_panel import TerrainEditorPanel
 from fgcore.gui.terrain_import_dialog import TerrainImportDialog
@@ -1257,6 +1257,10 @@ class MainWindow(QMainWindow):
         self._attachment_clipboard: dict | None = None
         # the antenna a copied linked radar resolved to, as antenna_to_dict; None otherwise
         self._attachment_clipboard_antenna: dict | None = None
+        # the body mask a copied linked attachment used then (its Antenna's
+        # mask, else its own: effective_body_mask), deep-copied; a paste that
+        # embeds the antenna keeps it. None when nothing was copied.
+        self._attachment_clipboard_mask: BodyMask | None = None
         # Per-tick results (rebuilt by every _update_los_readings pass):
         # each platform attachment's own readout (attachment id ->
         # AttachmentReadout), "does an SUT attachment detect this
@@ -4974,7 +4978,9 @@ class MainWindow(QMainWindow):
         the maths can't take is skipped (_evaluate_attachment). A receiver
         whose values the maths can't take is logged once (it reads Down:
         invalid values). Returns each owner with an enabled ESM receiver
-        mapped to the ids of the emitters its ESM receivers hear."""
+        mapped to the ids of the emitters its ESM receivers hear; an owner
+        whose every ESM receiver failed (maths raised) is left out, so it
+        uses the RWR model (fgcore.comms.esm.evaluate_esm)."""
         tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
         for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
             self._logged_invalid_link_ids.add(receiver_id)
@@ -4998,11 +5004,16 @@ class MainWindow(QMainWindow):
         self._log_dangling_comm_references()
         self._comm_links_failed = False
         self._link_tick = tick
-        heard: dict = {owner: set() for owner in esm_owners(self._attachments_by_owner) if owner in owners}
+        # tick.esm holds an entry (possibly empty) only for an ESM receiver
+        # that evaluated: one whose maths raised is left out (evaluate_esm).
+        # An owner gets a heard set only when at least one of its ESM
+        # receivers evaluated, so an owner whose every ESM receiver failed
+        # is absent and the radar loop falls back to its RWR model.
+        heard: dict = {}
         for owner, attachments in self._attachments_by_owner.items():
             for attachment in attachments:
-                for hit in tick.esm.get(attachment.id, ()):
-                    heard[owner].add(hit.attachment_id)
+                if owner in owners and attachment.id in tick.esm:
+                    heard.setdefault(owner, set()).update(hit.attachment_id for hit in tick.esm[attachment.id])
         return heard
 
     def _push_comm_lines(self, owners: dict, radar_jam_pairs: set) -> None:
@@ -5411,15 +5422,16 @@ class MainWindow(QMainWindow):
         marker = self._marker_by_id(owner_marker_id)
         return marker.name if marker is not None else f"object {owner_marker_id}"
 
-    def _comm_transmitter_choices(self, receiver_owner: int | None) -> list[tuple[str, str, str]]:
+    def _comm_transmitter_choices(self, receiver_owner: int | None) -> list[tuple[str, str, str, float]]:
         """A Receiver's Link from choices (spec 3.2): (label "Owner /
-        Name", owner reference "sut" or "marker:<id>", transmitter name)
+        Name", owner reference "sut" or "marker:<id>", transmitter name,
+        its frequency in MHz, which the form shows the antenna at)
         for every comm Transmitter on every owner except the receiver's
         own (a link to the same owner would have zero range), the SUT
         first, then the platforms in map order."""
         owners = [None] + [marker.id for marker in self._emitter_markers if marker.id is not None]
         return [
-            (f"{self._owner_label(owner)} / {a.name}", owner_ref(owner), a.name)
+            (f"{self._owner_label(owner)} / {a.name}", owner_ref(owner), a.name, a.transmitter.frequency_mhz)
             for owner in owners if owner != receiver_owner
             for a in self._attachments_by_owner.get(owner, [])
             if a.type is AttachmentType.TRANSMITTER and a.transmitter.role == ROLE_COMM
@@ -5544,6 +5556,17 @@ class MainWindow(QMainWindow):
             return copy.deepcopy(source)
         return default_antenna() if is_radar else comm_antenna()
 
+    @classmethod
+    def _embedded_copy(cls, attachment: Attachment, owner_attachments, source: AntennaSettings | None) -> Attachment:
+        """A copy of a linked radar, transmitter or receiver with its link
+        replaced by an embedded antenna (_embeddable_antenna of source) and
+        with the body mask it used while linked as its own mask:
+        effective_body_mask over owner_attachments gives the linked
+        Antenna's mask when that has one, else the attachment's own. The
+        mask is deep-copied so the copy never shares the Antenna's grid."""
+        mask = copy.deepcopy(effective_body_mask(attachment, owner_attachments))
+        return replace(cls._with_antenna(attachment, cls._embeddable_antenna(attachment, source), None), body_mask=mask)
+
     @staticmethod
     def _aim_sut_antenna_at_first_platform(antenna: AntennaSettings, platform_ids: list[int]) -> None:
         """The antenna version of _aim_sut_sensor_at_first_platform, for an
@@ -5559,6 +5582,7 @@ class MainWindow(QMainWindow):
 
     def _settle_antenna_link(
         self, attachment: Attachment, owner_marker_id: int | None, source_antenna: AntennaSettings | None = None,
+        source_mask: BodyMask | None = None,
     ) -> str | None:
         """C2 spec 1.3 / plan ruling 15, C3 ruling 3: a radar, transmitter
         or receiver linked to an antenna name its new owner has no Antenna
@@ -5567,7 +5591,9 @@ class MainWindow(QMainWindow):
         given, else the type's default). Changes attachment in place and
         returns the status-bar note describing the substitution, or None
         when nothing changed (no antenna link, or the owner has that
-        antenna)."""
+        antenna). With source_antenna given, the embedded attachment also
+        takes source_mask (the body mask the copy used while linked,
+        effective_body_mask at copy time) as its own mask."""
         holder = antenna_settings_holder(attachment)
         if holder is None or holder.antenna_link is None:
             return None
@@ -5576,6 +5602,8 @@ class MainWindow(QMainWindow):
         missing = holder.antenna_link
         holder.antenna = self._embeddable_antenna(attachment, source_antenna)
         holder.antenna_link = None
+        if source_antenna is not None:
+            attachment.body_mask = copy.deepcopy(source_mask)
         # The note names what was really embedded: a copy of the source
         # only when _embeddable_antenna kept it, else the default (a legacy
         # sector source is replaced by the isotropic comm antenna).
@@ -5585,18 +5613,19 @@ class MainWindow(QMainWindow):
 
     def _attach_copy(
         self, object_id: int, attachment: Attachment, source_antenna: AntennaSettings | None = None,
+        source_mask: BodyMask | None = None,
     ) -> Attachment | None:
         """Stores attachment (a fresh copy, e.g. from the clipboard or a
         library file) on object_id's owner after _fit_attachment_to_owner
         and _settle_antenna_link (source_antenna: the antenna a copied
-        linked radar resolved to), then refreshes everything. The status
+        linked radar resolved to, source_mask: the body mask it used), then refreshes everything. The status
         bar names the new attachment and any antenna substitution. None
         when the platform no longer exists."""
         owner = self._owner_for_object(object_id)
         if owner is not None and self._marker_by_id(owner) is None:
             return None
         fitted = self._fit_attachment_to_owner(attachment, owner)
-        note = self._settle_antenna_link(fitted, owner, source_antenna)
+        note = self._settle_antenna_link(fitted, owner, source_antenna, source_mask)
         if note is not None and source_antenna is not None:
             self._fit_antenna_targets(fitted, owner)
         stored = self._marker_store.add_attachment(fitted)
@@ -5617,11 +5646,14 @@ class MainWindow(QMainWindow):
         # antenna it resolves to now, so a paste onto an owner without that
         # antenna can embed it.
         self._attachment_clipboard_antenna = None
+        self._attachment_clipboard_mask = None
         holder = antenna_settings_holder(attachment)
         if holder is not None and holder.antenna_link is not None:
-            source = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
+            owner_attachments = self._attachments_by_owner.get(attachment.owner_marker_id, [])
+            source = resolve_antenna(attachment, owner_attachments)
             if source is not None:
                 self._attachment_clipboard_antenna = antenna_to_dict(source)
+                self._attachment_clipboard_mask = copy.deepcopy(effective_body_mask(attachment, owner_attachments))
         self._object_browser_panel.set_paste_enabled(True)
         self.statusBar().showMessage(f"Copied {attachment.type.display_name.lower()} '{attachment.name}'.", 4000)
 
@@ -5635,7 +5667,7 @@ class MainWindow(QMainWindow):
         source = self._attachment_clipboard_antenna
         self._attach_copy(
             object_id, attachment_from_dict(copy.deepcopy(self._attachment_clipboard)),
-            antenna_from_dict(source) if source is not None else None,
+            antenna_from_dict(source) if source is not None else None, self._attachment_clipboard_mask,
         )
 
     def _library_copy(self, attachment: Attachment) -> Attachment:
@@ -5644,12 +5676,13 @@ class MainWindow(QMainWindow):
         written with its antenna embedded (_embeddable_antenna of the
         antenna it resolves to, or the type's default when the link
         dangles), so the file never depends on an antenna that isn't in
-        it. The stored attachment is not changed."""
+        it; the body mask it used while linked comes along
+        (_embedded_copy). The stored attachment is not changed."""
         holder = antenna_settings_holder(attachment)
         if holder is None or holder.antenna_link is None:
             return attachment
-        resolved = resolve_antenna(attachment, self._attachments_by_owner.get(attachment.owner_marker_id, []))
-        return self._with_antenna(attachment, self._embeddable_antenna(attachment, resolved), None)
+        owner_attachments = self._attachments_by_owner.get(attachment.owner_marker_id, [])
+        return self._embedded_copy(attachment, owner_attachments, resolve_antenna(attachment, owner_attachments))
 
     def _save_attachment_to_library(self, attachment_id: int) -> None:
         """Save to Library...: a save dialog opened in the attachment
@@ -5807,10 +5840,12 @@ class MainWindow(QMainWindow):
         if users:
             # Each linked radar, transmitter or receiver gets its own copy of
             # the antenna (comm_antenna() instead of a legacy sector antenna
-            # for a transmitter or receiver), written in one transaction,
-            # before the antenna itself is deleted.
+            # for a transmitter or receiver) and of the body mask it used
+            # (the antenna's, else its own: _embedded_copy), written in one
+            # transaction, before the antenna itself is deleted.
+            owner_attachments = self._attachments_by_owner.get(attachment.owner_marker_id, [])
             self._marker_store.update_attachments([
-                self._with_antenna(user, self._embeddable_antenna(user, attachment.antenna), None) for user in users
+                self._embedded_copy(user, owner_attachments, attachment.antenna) for user in users
             ])
         self._properties_windows.close(("attachment", attachment_id))
         self._close_link_budget(attachment_id)
@@ -8884,6 +8919,7 @@ class MainWindow(QMainWindow):
         # The copied attachment belongs to the old scenario's session.
         self._attachment_clipboard = None
         self._attachment_clipboard_antenna = None
+        self._attachment_clipboard_mask = None
         self._object_browser_panel.set_paste_enabled(False)
         # Nothing of the old scenario stays selected.
         self._on_object_selection_cleared()
