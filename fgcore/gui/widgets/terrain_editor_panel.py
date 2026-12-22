@@ -13,7 +13,7 @@ Qt only; no network."""
 
 import json
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
                                QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QRadioButton, QStyle,
@@ -327,10 +327,10 @@ class TerrainEditorPanel(QWidget):
         if self._busy or row is None:
             return
         on = item.checkState(0) == Qt.Checked
-        if row[0] == "import":
-            self._c.set_import_enabled(row[1], on)
-        else:
-            self._c.set_enabled(row[1], on)
+        apply = self._c.set_import_enabled if row[0] == "import" else self._c.set_enabled
+        # Deferred: the controller's change rebuilds the tree (clear() deletes every item). Doing that now
+        # would free this item while Qt is still inside its setCheckState/itemChanged call (a native crash).
+        QTimer.singleShot(0, self, lambda: apply(row[1], on))
 
     # --- context menu -------------------------------------------------------------------------------
 
