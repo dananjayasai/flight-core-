@@ -321,13 +321,17 @@ class PropertiesWindow(QDialog):
         )
 
     def apply(self) -> bool:
-        """Validates every binding (showing each message under its field),
-        and commits the changed ones only if all are valid. Returns False,
-        showing the first page with a problem, or when a commit was refused
-        (the binding stays dirty); otherwise True."""
+        """Validates every changed (dirty) binding, showing each message
+        under its field, and commits them only if all are valid. A clean
+        binding is not committed, so it is not validated either: its
+        messages are cleared, and a stale value on a page the user didn't
+        touch (a model file moved away since) never blocks an edit on
+        another page. Returns False, showing the first page with a problem,
+        or when a commit was refused (the binding stays dirty); otherwise
+        True."""
         first_invalid = None
         for binding in self._bindings:
-            errors = binding.validation_errors()
+            errors = binding.validation_errors() if binding.is_dirty() else {}
             binding.show_errors(errors)
             if errors and first_invalid is None:
                 first_invalid = binding
