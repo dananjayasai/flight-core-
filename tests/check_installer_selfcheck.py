@@ -76,6 +76,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
     #    checkout has one) passes with its SELFTEST_OK line.
     name, ok, detail = selfcheck.check_viewer3d(tmp)[0]
     assert name == "3D viewer" and not ok and "fc3d.exe" in detail and "missing" in detail, detail
+    name, ok, detail = selfcheck.check_terrain_import(tmp)[0]
+    assert name == "Terrain import" and not ok and "missing" in detail, detail  # no viewer: fails and says so
     fake_bin = tmp / "fakeapp" / "viewer3d" / "bin"
     fake_bin.mkdir(parents=True)
     (fake_bin / "fc3d.exe").write_bytes(b"not a program")
@@ -101,10 +103,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
                        check=True, capture_output=True)
         name, ok, detail = selfcheck.check_viewer3d(real_app)[0]
         assert ok and "SELFTEST_OK" in detail, detail
+        # 8. The terrain converter: inspect, convert and a 200-point grid job (qhull) through the same viewer.
+        name, ok, detail = selfcheck.check_terrain_import(real_app)[0]
+        assert name == "Terrain import" and ok, detail
+        print("  check_terrain_import passed on the built viewer:", detail)
         for junction in ("terrain_data/dted", "fgcore", "viewer3d", "tests"):
             (real_app / junction).rmdir()  # removes the junction only, never its target
         print("  check_viewer3d passed on the built viewer:", detail)
     else:
-        print("  viewer3d not built in this checkout: the real-viewer part of check 7 was skipped")
+        print("  viewer3d not built in this checkout: the real-viewer parts of checks 7 and 8 were skipped")
 
 print("INSTALLER_SELFCHECK_OK")
