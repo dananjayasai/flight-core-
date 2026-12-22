@@ -416,7 +416,7 @@ assert terrain_page.table.item(1, 1).text() == "Level 1" and terrain_page.table.
 assert "2 DTED tile(s)" in terrain_page.summary.text()
 assert "bad.dt2: not a DTED file" in terrain_page.skipped.text()
 libraries[0] = None
-for button_text, call in (("Reload", "reload"), ("Import DTED...", "import"), ("Download Region Scenery...", "download")):
+for button_text, call in (("Reload", "reload"), ("Import Terrain...", "import"), ("Download Region Scenery...", "download")):
     next(b for b in terrain_page.findChildren(QPushButton) if b.text() == button_text).click()
     assert calls[-1] == call
 assert calls == ["reload", "import", "download"]

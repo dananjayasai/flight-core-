@@ -607,7 +607,27 @@ bool inspectFile(const std::string& path, int samples, nlohmann::json& out) {
     if (bandNo == 0) return refuse(out, "more than one band without a clear height band");
     Geo geo;
     std::string error;
-    if (!describeGeo(h, "", geo, error)) return refuse(out, "no coordinate system");
+    if (!describeGeo(h, "", geo, error)) {
+        // Without a coordinate system the raw geotransform still gives the bounds, so FlightCore can tell whether
+        // the numbers fit latitude/longitude (spec 5.3: then WGS84 is assumed and the user types nothing).
+        // looks_geographic: a real geotransform, bounds within -180..180 / -90..90 and posts under 1 degree.
+        if (error == "no coordinate system") {
+            double gt[6];
+            bool haveGt = GDALGetGeoTransform(h, gt) == CE_None && gt[2] == 0 && gt[4] == 0 && gt[1] != 0 && gt[5] != 0;
+            bool fits = false;
+            if (haveGt) {
+                double x0 = gt[0], x1 = gt[0] + cols * gt[1], y0 = gt[3], y1 = gt[3] + rows * gt[5];
+                out["west"] = std::min(x0, x1); out["east"] = std::max(x0, x1);
+                out["south"] = std::min(y0, y1); out["north"] = std::max(y0, y1);
+                out["step_x"] = std::fabs(gt[1]); out["step_y"] = std::fabs(gt[5]);
+                fits = out["west"].get<double>() >= -180 && out["east"].get<double>() <= 180 &&
+                       out["south"].get<double>() >= -90 && out["north"].get<double>() <= 90 &&
+                       std::fabs(gt[1]) < 1.0 && std::fabs(gt[5]) < 1.0;
+            }
+            out["looks_geographic"] = fits;
+        }
+        return refuse(out, "no coordinate system");
+    }
     GDALRasterBandH band = GDALGetRasterBand(h, bandNo);
     char* wkt = nullptr;
     geo.srs.exportToWkt(&wkt);

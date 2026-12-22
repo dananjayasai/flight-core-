@@ -7929,7 +7929,7 @@ class MainWindow(QMainWindow):
         text file is its own import). On accept the import is added to the terrain controller."""
         paths, _filter = QFileDialog.getOpenFileNames(
             self, "Import Terrain", "",
-            "Terrain files (*.tif *.tiff *.img *.asc *.hgt *.dem *.flt *.bil *.vrt *.csv *.txt *.xyz *.tsv "
+            "Terrain files (*.tif *.tiff *.img *.asc *.hgt *.dem *.flt *.bil *.bt *.grd *.csv *.txt *.xyz *.tsv "
             "*.dt0 *.dt1 *.dt2);;All files (*)")
         if not paths:
             return
@@ -7942,10 +7942,12 @@ class MainWindow(QMainWindow):
         try:
             if rasters:
                 work = folder / "imports" / ".inspect"
-                entries = self._run_with_progress(
-                    "Reading the files...", lambda progress, cancelled: terrain_import.inspect_files(
-                        rasters, work, progress, cancelled))
-                shutil.rmtree(work, ignore_errors=True)
+                try:
+                    entries = self._run_with_progress(
+                        "Reading the files...", lambda progress, cancelled: terrain_import.inspect_files(
+                            rasters, work, progress, cancelled))
+                finally:  # nothing is left behind after a failure or a cancel either
+                    shutil.rmtree(work, ignore_errors=True)
                 self._show_import_dialog(entries)
             for path in text_files:
                 try:
@@ -7969,9 +7971,9 @@ class MainWindow(QMainWindow):
         """Shows the Import Terrain dialog for the inspected entries (with the height-reference check against
         the DTED library) and adds the finished import to the terrain controller."""
         self._get_elevation_grid()  # makes sure the DTED library exists
-        unit = "ft" if entries and entries[0].get("unit") == "ft" else "m"
-        reference = terrain_import.reference_for(entries, unit, self._elevation_grid)
-        dialog = TerrainImportDialog(entries, reference, self, user_folder=self._terrain.folder)
+        base = self._elevation_grid
+        dialog = TerrainImportDialog(entries, lambda u: terrain_import.reference_for(entries, u, base), self,
+                                     user_folder=self._terrain.folder)
         if dialog.exec() == QDialog.Accepted and dialog.result_entry() is not None:
             try:
                 self._terrain.add_import(dialog.result_entry())

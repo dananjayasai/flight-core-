@@ -146,7 +146,7 @@ class TerrainSourcesPage(QWidget):
     """Scenario > Basic > Terrain (spec 4.1): one table row per DTED tile
     the line-of-sight terrain library uses (File, Level, SW/NE corner,
     post spacing in arc-seconds), the files it skipped with their reason,
-    a summary line, and Import DTED... / Download Region Scenery... /
+    a summary line, and Import Terrain... / Download Region Scenery... /
     Reload buttons. get_library() returns the library (None if it can't
     be loaded); reload() makes MainWindow re-scan the folder; on_import
     and on_download are MainWindow's Tools > Terrain handlers. The table
@@ -169,7 +169,7 @@ class TerrainSourcesPage(QWidget):
         self.table.setMinimumHeight(220)
         self.skipped = QLabel()
         self.skipped.setWordWrap(True)
-        import_button = QPushButton("Import DTED...")
+        import_button = QPushButton("Import Terrain...")
         import_button.clicked.connect(lambda: (on_import(), self.refill()))
         download_button = QPushButton("Download Region Scenery...")
         download_button.clicked.connect(on_download)
@@ -213,7 +213,7 @@ class TerrainSourcesPage(QWidget):
         else:
             self.summary.setText(
                 f"No DTED tiles found in {DEFAULT_DTED_FOLDER}: line of sight treats the ground as sea level "
-                "everywhere except the bundled Delhi patch. Use Import DTED... to add tiles."
+                "everywhere except the bundled Delhi patch. Use Import Terrain... to add tiles."
             )
         self.skipped.setText(
             "Skipped:\n" + "\n".join(f"{Path(path).name}: {reason}" for path, reason in skipped) if skipped else ""

@@ -211,10 +211,22 @@ class TerrainImportDialog(QDialog):
                 self.preview.setItem(r, c, QTableWidgetItem(text))
 
     def _setup_reference(self, reference) -> None:
-        """Shows the height-reference warning with its Use offset button when `reference` carries a
-        suggestion: a (median, suggested) pair, or a bare suggested offset. The button only fills the offset
+        """Remembers `reference` (a (median, suggested) pair, a bare suggested offset, or a function of the unit
+        "m"/"ft" returning either) and shows the warning for the current unit. The button only fills the offset
         field when clicked."""
+        self._reference = reference
+        self._suggested = None
+        self.use_offset_button.clicked.connect(
+            lambda: self._suggested is not None and self.offset_spin.setValue(self._suggested))
+        self.unit_combo.currentIndexChanged.connect(self._refresh_reference)
+        self._refresh_reference()
+
+    def _refresh_reference(self, *_args) -> None:
+        """Recomputes the height-reference warning and its button for the chosen height unit (a function
+        reference is asked again, so flipping metres/feet changes the suggested offset)."""
+        reference = self._reference(self.unit_combo.currentData()) if callable(self._reference) else self._reference
         median, suggested = (reference if isinstance(reference, (tuple, list)) else (None, reference))
+        self._suggested = suggested
         self.reference_row.setVisible(suggested is not None)
         if suggested is None:
             return
@@ -224,7 +236,6 @@ class TerrainImportDialog(QDialog):
             "That often means they are measured from the ellipsoid, not from mean sea level.")
         self.reference_label.setStyleSheet("color: #b36b00;")
         self.use_offset_button.setText(f"Use {suggested:+.1f} m offset")
-        self.use_offset_button.clicked.connect(lambda: self.offset_spin.setValue(suggested))
 
     def _text_projected(self) -> bool:
         """True when the text file's chosen columns are easting/northing: its header said so, or a preview
@@ -241,17 +252,19 @@ class TerrainImportDialog(QDialog):
             return False
 
     def needs_srs(self) -> bool:
-        """True when the coordinate-system field is needed: a file has no coordinate system of its own, or a
-        text file's coordinates do not fit latitude/longitude."""
-        return (any(e.get("refused") == "no coordinate system" for e in self._entries)
-                or self._text_projected())
+        """True when the coordinate-system field is needed: a file has no coordinate system of its own and its
+        numbers do not fit latitude/longitude (one that fits is read as WGS84), or a text file's coordinates
+        do not fit latitude/longitude."""
+        return (any(e.get("refused") == "no coordinate system" and not e.get("looks_geographic")
+                    for e in self._entries) or self._text_projected())
 
     def _usable(self) -> list[dict]:
         """The entries that can be imported: not refused, or refused only for lack of a coordinate system
-        while one is typed in."""
+        while its numbers fit lat/lon or one is typed in."""
         has_srs = bool(self.srs_edit.text().strip())
         return [e for e in self._entries
-                if not e.get("refused") or (e["refused"] == "no coordinate system" and has_srs)]
+                if not e.get("refused")
+                or (e["refused"] == "no coordinate system" and (e.get("looks_geographic") or has_srs))]
 
     def _update_fields(self, *_args) -> None:
         """Shows the coordinate-system field only when needed and enables Import when something is usable

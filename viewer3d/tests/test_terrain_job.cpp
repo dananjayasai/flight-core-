@@ -222,6 +222,18 @@ TEST_CASE("inspect refuses with the five reasons") {
     // No SRS.
     CHECK_FALSE(fc3d::inspectFile(makeUtm(dir, "nosrs.tif", 0).string(), 100, out));
     CHECK(out["refused"] == "no coordinate system");
+    // UTM metres: raw bounds are reported but do not fit latitude/longitude.
+    CHECK(out["looks_geographic"] == false);
+    CHECK(out["west"].get<double>() == 700000.0);
+    // Degrees without an SRS look geographic, and keep their bounds and spacing.
+    double dgt[6] = {77.5, 0.001, 0, 13.25, 0, -0.001};
+    writeTif(dir / "deg.tif", 10, 10, 1, dgt, 0, [](int, int, int) { return 5.0f; });
+    CHECK_FALSE(fc3d::inspectFile((dir / "deg.tif").string(), 100, out));
+    CHECK(out["refused"] == "no coordinate system");
+    CHECK(out["looks_geographic"] == true);
+    CHECK(std::fabs(out["west"].get<double>() - 77.5) < 1e-9);
+    CHECK(std::fabs(out["north"].get<double>() - 13.25) < 1e-9);
+    CHECK(std::fabs(out["step_x"].get<double>() - 0.001) < 1e-9);
     // A text file named .tif.
     { std::ofstream(dir / "t.tif") << "not a raster"; }
     CHECK_FALSE(fc3d::inspectFile((dir / "t.tif").string(), 100, out));

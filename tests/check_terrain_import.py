@@ -268,13 +268,61 @@ def check_units_and_srs(base, tmp: Path) -> None:
     asc = translate(src, tmp / "nosrs.asc", "AAIGrid", tmp / "nw")
     asc.with_suffix(".prj").unlink()  # AAIGrid keeps its coordinate system in the .prj: now it has none
     inspected = entry_for(asc, tmp / "nw2")
-    assert inspected["refused"] == "no coordinate system", inspected
+    assert inspected["refused"] == "no coordinate system" and inspected["looks_geographic"] is True, inspected
+    assert abs(inspected["west"] - (west - STEP / 2)) < 1e-6 and abs(inspected["step_x"] - STEP) < 1e-9
     user = Path(tempfile.mkdtemp(dir=tmp))
-    raises(ValueError, ti.finish_import, user, "n", [inspected], "m", 0.0, None, text="no coordinate system")
-    done = ti.finish_import(user, "n", [inspected], "m", 0.0, "EPSG:4326")
+    done = ti.finish_import(user, "n", [inspected], "m", 0.0, None)  # lat/lon numbers: WGS84 is assumed
     got = HeightRaster(user / "imports" / done["id"] / "0.flt").heights_m(lats, lons)
     assert np.nanmax(np.abs(got - expected)) <= 0.5
+    # UTM numbers without a coordinate system do not fit lat/lon: a typed one is needed.
+    utm = make_utm(tmp)
+    utm_asc = translate(utm, tmp / "utm_nosrs.asc", "AAIGrid", tmp / "nw3")
+    utm_asc.with_suffix(".prj").unlink()
+    far = entry_for(utm_asc, tmp / "nw4")
+    assert far["refused"] == "no coordinate system" and far["looks_geographic"] is False, far
+    raises(ValueError, ti.finish_import, user, "n", [far], "m", 0.0, None, text="no coordinate system")
+    done = ti.finish_import(user, "n", [far], "m", 0.0, "43N")
+    assert abs(HeightRaster(user / "imports" / done["id"] / "0.flt").heights_m([0.0], [UTM_LON])[0] - 103.0) < 1.0
     print("missing coordinate system ok")
+
+
+UTM_WKT = ('PROJCS["WGS_1984_UTM_Zone_43N",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",'
+           '6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],'
+           'PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],'
+           'PARAMETER["Central_Meridian",75.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],'
+           'UNIT["Meter",1.0]]')
+UTM_LON = 75.0 + 300.0 / (0.9996 * 111319.49)  # 300 m east of UTM 43's central meridian, on the equator
+
+
+def make_utm(tmp: Path) -> Path:
+    """A 100 x 100 raster at 10 m in UTM 43N (E 499500-500500, N -500 to 500), height 100 + 0.01 x (E - 500000),
+    with its own coordinate system in the .prj."""
+    east = 499500.0 + 10.0 * np.arange(100)
+    heights = np.tile(100.0 + 0.01 * (east - 500000.0), (100, 1))
+    path = tmp / "utm.flt"
+    write_height_raster(path, heights, 499500.0, 500.0, 10.0)
+    path.with_suffix(".prj").write_text(UTM_WKT, encoding="ascii")
+    return path
+
+
+def check_mixed_batch(base, tmp: Path) -> None:
+    """One import of a lat/lon file with no coordinate system and a UTM file that has one: each is converted
+    with its own coordinate system, so both land where the source says (the job-level srs must not leak)."""
+    src, heights, west, north = make_source(base, tmp)
+    asc = translate(src, tmp / "mix.asc", "AAIGrid", tmp / "mw")
+    asc.with_suffix(".prj").unlink()
+    utm = make_utm(tmp)
+    user = Path(tempfile.mkdtemp(dir=tmp))
+    entries = ti.inspect_files([asc, utm], user / "w")
+    assert entries[0]["refused"] == "no coordinate system" and entries[1]["refused"] is None, entries
+    for typed in (None, "EPSG:4326"):  # the typed one must not reach the UTM file either
+        done = ti.finish_import(user, "mix", entries, "m", 0.0, typed)
+        folder = user / "imports" / done["id"]
+        lats, lons, expected = sample_posts(heights, west, north)
+        assert np.nanmax(np.abs(HeightRaster(folder / "0.flt").heights_m(lats, lons) - expected)) <= 0.5
+        got = HeightRaster(folder / "1.flt").heights_m([0.0, 0.0], [UTM_LON, UTM_LON + 0.001])
+        assert abs(got[0] - 103.0) < 1.0 and abs(got[1] - 103.0 - 0.001 * 111319 * 0.9996 * 0.01) < 1.0, got
+    print("mixed batch ok")
 
 
 def check_refusals(base, tmp: Path) -> dict:
@@ -397,13 +445,25 @@ def check_dialog(tmp: Path, tif: Path | None) -> None:
     quiet = [TerrainImportDialog([ok], None, None), TerrainImportDialog([ok], (3.0, None), None)]
     assert all(d.reference_row.isHidden() for d in quiet), "no warning without a suggestion"
 
+    # The reference follows the unit combo: 100 above flat ground is 100 m, or 30.48 m if the numbers are feet.
+    flat = SimpleNamespace(heights_m=lambda la, lo: np.zeros(len(la)), has_coverage=lambda la, lo: True)
+    probe = dict(ok, samples=[[13.2, 77.5, 100.0], [13.21, 77.51, 100.0]])
+    live = TerrainImportDialog([probe], lambda u: ti.reference_for([probe], u, flat), None)
+    assert live.use_offset_button.text() == "Use -100.0 m offset", live.use_offset_button.text()
+    live.unit_combo.setCurrentIndex(1)
+    assert live.use_offset_button.text() == "Use -30.5 m offset", live.use_offset_button.text()
+    live.unit_combo.setCurrentIndex(0)
+    live.use_offset_button.click()
+    assert live.offset_spin.value() == -100.0
     ellipsoid = TerrainImportDialog([dict(ok, vertical="ellipsoid")], None, None)
     assert not ellipsoid.ellipsoid_label.isHidden()
     feet = TerrainImportDialog([dict(ok, unit="ft")], None, None)
     assert feet.unit_combo.currentData() == "ft"
 
     nosrs = {"file": "C:/x/c.asc", "refused": "no coordinate system", "format": "AAIGrid", "cols": 5, "rows": 5}
-    needs = TerrainImportDialog([nosrs], None, None)
+    fits = TerrainImportDialog([dict(nosrs, looks_geographic=True)], None, None)
+    assert fits.srs_edit.isHidden() and fits.import_button.isEnabled(), "lat/lon numbers: no field, WGS84 assumed"
+    needs = TerrainImportDialog([dict(nosrs, looks_geographic=False)], None, None)
     assert not needs.srs_edit.isHidden() and not needs.import_button.isEnabled()
     needs.srs_edit.setText("43N")
     assert needs.import_button.isEnabled()
@@ -453,6 +513,7 @@ def main() -> None:
             src, *_ = make_source(base, tmp)
             tif = translate(src, tmp / "dlg.tif", "GTiff", tmp / "dw")
             check_units_and_srs(base, tmp)
+            check_mixed_batch(base, tmp)
             files = check_refusals(base, tmp)
             hgt = check_hgt_and_timing(base, tmp)
             check_cancel_and_leftovers(base, tmp, hgt, files)

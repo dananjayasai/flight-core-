@@ -319,7 +319,8 @@ def finish_import(user_folder: Path, name: str, entries: list[dict], unit: str, 
     srs = normalize_srs(srs)
     if text_points is None:
         for entry in entries:
-            if entry.get("refused") and not (entry["refused"] == "no coordinate system" and srs):
+            if entry.get("refused") and not (entry["refused"] == "no coordinate system"
+                                             and (entry.get("looks_geographic") or srs)):
                 raise ValueError(f"{Path(entry['file']).name}: {entry['refused']}")
         need = needed_bytes(entries)
     else:
@@ -348,12 +349,26 @@ def finish_import(user_folder: Path, name: str, entries: list[dict], unit: str, 
                     os.replace(work / f"grid{suffix}", tmp / f"0{suffix}")
             files = ["0.flt"]
         else:
-            jobs = [{"src": str(Path(e["file"]).resolve()), "dst": str(tmp / f"{i}.flt")}
-                    for i, e in enumerate(entries)]
-            job = {"action": "convert", "files": jobs, "unit": unit, "offset_m": offset_m}
-            if srs:
-                job["srs"] = srs
-            _require_ok(run_job(job, work, progress, cancelled))
+            # The converter applies a job's srs to EVERY file in it, so files are converted in groups by the
+            # coordinate system each needs: none for a file with its own, EPSG:4326 for a file with none whose
+            # numbers fit lat/lon (spec 5.3), the typed one for a file with none that does not fit.
+            groups: dict = {}
+            for i, e in enumerate(entries):
+                if e.get("refused") == "no coordinate system":
+                    group_srs = "EPSG:4326" if e.get("looks_geographic") else srs
+                else:
+                    group_srs = None
+                groups.setdefault(group_srs, []).append(i)
+            done = 0
+            for group_srs, indexes in groups.items():
+                jobs = [{"src": str(Path(entries[i]["file"]).resolve()), "dst": str(tmp / f"{i}.flt")}
+                        for i in indexes]
+                job = {"action": "convert", "files": jobs, "unit": unit, "offset_m": offset_m}
+                if group_srs:
+                    job["srs"] = group_srs
+                span = len(indexes) / len(entries)
+                _require_ok(run_job(job, work, _scaled(progress, done, done + span), cancelled))
+                done += span
             files = [f"{i}.flt" for i in range(len(entries))]
         for f in files:  # every output must open as a height raster before it is kept
             HeightRaster(tmp / f).close()
