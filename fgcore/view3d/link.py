@@ -349,6 +349,16 @@ class ViewerLink(QObject):
         # have been handled, so a slot may call start() from here.
         self.exited.emit()
 
+        if self._socket is not None:
+            # The viewer sends its final camera_pose right before it exits, and
+            # Qt often reports the exit before that line's readyRead (during
+            # stop_blocking no event loop runs at all). So wait briefly for
+            # what the socket still holds, read it and emit its lines before
+            # the socket is closed.
+            self._socket.waitForReadyRead(100)
+            if self._socket is not None:
+                self._buffer += bytes(self._socket.readAll())
+                self._drain_lines()
     def _close_network(self) -> None:
         """Closes the server, the accepted connection and any held one."""
         for sock in list(self._pending):

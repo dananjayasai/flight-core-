@@ -15,6 +15,8 @@ FAKE_FC3D_MODE picks its behaviour:
     terrain     send ready, then a terrain click at 13.335, 77.61 right away; once a terrain_ui
                 with one outline has arrived, select that outline, move it by +0.001 degrees
                 of latitude, send Undo, then one malformed gesture; then behave like ok
+    finalpose   like ok, but on quit send a camera_pose (lat 20, lon 80) and exit at once, as
+                fc3d.exe's App::run does
 FAKE_FC3D_RECORD, when set, is a file each received line is appended to.
 Exits 4 when FlightCore closes the connection (as fc3d.exe does)."""
 
@@ -76,6 +78,9 @@ def main() -> int:
             send(sock, {"type": "terrain_key", "key": "Undo"})
             send(sock, {"type": "terrain_gesture", "tool": "line", "points": "not a list"})
         if message.get("type") == "quit" and mode != "ignorequit":
+            if mode == "finalpose":
+                send(sock, {"type": "camera_pose", "lat": 20.0, "lon": 80.0, "alt_m": 1.0, "heading_deg": 2.0,
+                            "pitch_deg": -3.0, "range_m": 4000.0})
             return 0
     if mode == "ignorequit":
         time.sleep(60)
