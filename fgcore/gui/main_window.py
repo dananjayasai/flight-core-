@@ -3585,18 +3585,22 @@ class MainWindow(QMainWindow):
         model setting; every other emitter kind uses its Platform Profile."""
         if not marker.kind.is_emitter:
             return build_map_point_properties_window(marker, self._apply_marker_fields, self)
-        if marker.kind is MarkerKind.EMITTER_AIRBORNE:
-            model_path = self._settings_store.get_emitter_model_path()
-        else:
-            model_path = self._platform_profile_store.get(marker.kind).model_path
         return build_emitter_properties_window(
-            marker, model_path, self._make_attachments_page(marker.id), self._apply_marker_fields,
+            marker, lambda: self._emitter_model_path(marker.kind), self._make_attachments_page(marker.id),
+            self._apply_marker_fields,
             self._on_platform_library_requested,
             self._emitters_panel.open_control_dialog_for_marker, self,
             get_terrain=self._get_elevation_grid,
             get_mask=lambda: self._applied_az_el_mask(marker.id),
             get_status=lambda: self._mask_status(marker.id),
         )
+
+    def _emitter_model_path(self, kind: MarkerKind) -> str:
+        """The 3D model an emitter kind uses: the app-wide emitter model
+        setting for an aircraft, the kind's Platform Profile otherwise."""
+        if kind is MarkerKind.EMITTER_AIRBORNE:
+            return self._settings_store.get_emitter_model_path()
+        return self._platform_profile_store.get(kind).model_path
 
     def _applied_az_el_mask(self, marker_id: int) -> AzElMask | None:
         """The AzElMask page's mask: the one line of sight uses for the
@@ -8279,6 +8283,10 @@ class MainWindow(QMainWindow):
         FlightGear restarted, which the status bar says."""
         for profile in profiles:
             self._platform_profile_store.save(profile)
+        # Open emitter windows show their kind's model on 3D Graphics > Model; re-read it there.
+        for window in self._properties_windows.windows():
+            if hasattr(window, "refresh_model_text"):
+                window.refresh_model_text()
         self.statusBar().showMessage(
             "Platform Library saved - for 3D model changes, use Install Emitter Control Script "
             "(Scenario Properties > FlightGear) and restart FlightGear",
