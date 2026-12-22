@@ -40,7 +40,7 @@ from functools import lru_cache
 from fgcore.attachments.model import (
     DETECT_EOIR, FOV_CONIC, MODEL_CSC2, MODEL_DIPOLE, MODEL_PHASED_ARRAY, MODEL_SECTOR, POINT_FIXED,
     POINT_TARGETED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK, UNSTEERED_MODELS, AntennaSettings, Attachment,
-    AttachmentType, RadarSettings, SensorSettings, antenna_sector, sector_antenna,
+    AttachmentType, RadarSettings, SensorSettings, antenna_sector, antenna_settings_holder, sector_antenna,
 )
 from fgcore.antennas.patterns import MAIN_LOBE_DB, beamwidths_deg, gain_dbi, peak_gain_dbi
 from fgcore.antennas.scan import SweepTracker, beam_azimuth
@@ -217,12 +217,15 @@ def blocked_toward(mask: BodyMask | None, observer: EndState, target: EndState) 
 
 
 def effective_body_mask(attachment: Attachment, owner_attachments) -> BodyMask | None:
-    """The mask that applies to an attachment (spec 4.3): a radar with no embedded antenna that links to
-    an Antenna attachment (matched by name, as resolve_antenna does) uses that Antenna's mask when it
-    has one, otherwise its own."""
-    if attachment.type is AttachmentType.RADAR and attachment.radar.antenna is None and attachment.radar.antenna_link:
+    """The mask that applies to an attachment (spec 4.3): a radar, transmitter or receiver (ESM included)
+    with no embedded antenna that links to an Antenna attachment (matched by name, as resolve_antenna
+    does) uses that Antenna's mask when it has one, otherwise its own. antenna_settings_holder gives the
+    RadarSettings / TransmitterSettings / ReceiverSettings that carry antenna and antenna_link (None for a
+    sensor or an antenna, which always use their own mask)."""
+    holder = antenna_settings_holder(attachment)
+    if holder is not None and holder.antenna is None and holder.antenna_link:
         for other in owner_attachments or ():
-            if (other.type is AttachmentType.ANTENNA and other.name == attachment.radar.antenna_link
+            if (other.type is AttachmentType.ANTENNA and other.name == holder.antenna_link
                     and other.body_mask is not None):
                 return other.body_mask
     return attachment.body_mask
