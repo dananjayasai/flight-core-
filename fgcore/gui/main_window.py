@@ -5418,15 +5418,16 @@ class MainWindow(QMainWindow):
         marker = self._marker_by_id(owner_marker_id)
         return marker.name if marker is not None else f"object {owner_marker_id}"
 
-    def _comm_transmitter_choices(self, receiver_owner: int | None) -> list[tuple[str, str, str]]:
+    def _comm_transmitter_choices(self, receiver_owner: int | None) -> list[tuple[str, str, str, float]]:
         """A Receiver's Link from choices (spec 3.2): (label "Owner /
-        Name", owner reference "sut" or "marker:<id>", transmitter name)
+        Name", owner reference "sut" or "marker:<id>", transmitter name,
+        its frequency in MHz, which the form shows the antenna at)
         for every comm Transmitter on every owner except the receiver's
         own (a link to the same owner would have zero range), the SUT
         first, then the platforms in map order."""
         owners = [None] + [marker.id for marker in self._emitter_markers if marker.id is not None]
         return [
-            (f"{self._owner_label(owner)} / {a.name}", owner_ref(owner), a.name)
+            (f"{self._owner_label(owner)} / {a.name}", owner_ref(owner), a.name, a.transmitter.frequency_mhz)
             for owner in owners if owner != receiver_owner
             for a in self._attachments_by_owner.get(owner, [])
             if a.type is AttachmentType.TRANSMITTER and a.transmitter.role == ROLE_COMM
