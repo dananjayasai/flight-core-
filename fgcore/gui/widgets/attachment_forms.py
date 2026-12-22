@@ -1487,6 +1487,18 @@ class RadarPerformancePanel(QWidget):
             for key in self._RF_ONLY:
                 self._set(key, "--")
 
+    def show_invalid(self, settings: RadarSettings | None) -> None:
+        """While the form has validation errors: every row that would be
+        shown reads "--" (the RF-only rows only when settings has real RF
+        values, else they stay hidden) and the graph is emptied, so no
+        figure from an earlier, valid state stays on the page."""
+        rf_text = "--" if settings is not None and settings.rf is not None else ""
+        for key in self._RF_ONLY:
+            self._set(key, rf_text)
+        self._set("range_pd50", "--")
+        self._set("range_pd90", "--")
+        self._graph.set_curve([], [])
+
     def update_from(self, settings: RadarSettings | None, target_rcs_m2: float, target_label: str,
                     antenna: AntennaSettings | None = None) -> None:
         self._set_rf_rows(settings.rf if settings is not None else None)
