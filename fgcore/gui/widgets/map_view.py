@@ -334,6 +334,21 @@ class _DecimatedTrail:
         return pts
 
 
+
+SCALE_BAR_MAX_PX = 200.0  # the scale bar is the longest 1, 2 or 5 x 10^n metres that fits in this many pixels
+
+
+def scale_bar_length(meters_per_px: float) -> tuple[float, str]:
+    """(length in metres, label) of the 2D map's scale bar: the longest 1, 2 or 5 x 10^n metres that is at
+    most SCALE_BAR_MAX_PX pixels long. Consecutive choices differ by at most 2.5x, so the bar is always
+    between 80 and 200 px. The label is in metres below 1 km ("500 m") and in kilometres from 1 km up
+    ("2 km")."""
+    longest = max(meters_per_px, 1e-9) * SCALE_BAR_MAX_PX
+    power = 10.0 ** math.floor(math.log10(longest))
+    length = max(m * power for m in (1.0, 2.0, 5.0) if m * power <= longest * (1 + 1e-9))
+    label = f"{length / 1000.0:g} km" if length >= 1000.0 else f"{length:g} m"
+    return length, label
+
 class MapView(QWidget):
     hover_position_changed = Signal(float, float)
     # Escape key while this widget has focus - meaningful only while it's
@@ -1150,6 +1165,16 @@ class MapView(QWidget):
         its start position."""
         self._center_lat = lat
         self._center_lon = lon
+        self._invalidate_static()
+
+    def zoom_to_bounds(self, west: float, south: float, east: float, north: float) -> None:
+        """Centres the map on a lat/lon box and zooms so the box fills about 90% of the view
+        (_fit_zoom_for_bounds), kept within the zoom limits of the content shown. Used by the
+        Terrain Editor's "Zoom to" on an edit or an import."""
+        self._center_lat = (south + north) / 2
+        self._center_lon = (west + east) / 2
+        fit = self._fit_zoom_for_bounds({"min_lat": south, "max_lat": north, "min_lon": west, "max_lon": east})
+        self._zoom = max(self._min_zoom_for_content(), min(self._max_zoom_for_content(), fit))
         self._invalidate_static()
 
     def set_locked(self, locked: bool) -> None:
@@ -2365,12 +2390,12 @@ class MapView(QWidget):
             painter.drawEllipse(pos, 8, 8)
 
     def _paint_scale_bar(self, painter: QPainter) -> None:
-        # Web Mercator's scale genuinely varies with latitude (unlike the
-        # previous plate-carrée projection, which was constant everywhere)
-        # - meters_per_pixel is evaluated at the view's own center latitude.
-        bar_km = 100.0
+        """Draws the scale bar in the bottom-left corner: a length picked by scale_bar_length for the
+        current zoom and centre latitude (Web Mercator's scale varies with latitude, so
+        meters_per_pixel is evaluated at the view's own centre), with its label above it."""
         meters_per_px = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
-        bar_px = (bar_km * 1000.0) / meters_per_px
+        bar_m, label = scale_bar_length(meters_per_px)
+        bar_px = bar_m / meters_per_px
         margin = 16
         y = self.height() - margin
         x0 = margin
@@ -2382,7 +2407,7 @@ class MapView(QWidget):
         painter.drawLine(QPointF(x0, y), QPointF(x1, y))
         painter.drawLine(QPointF(x0, y - 5), QPointF(x0, y + 5))
         painter.drawLine(QPointF(x1, y - 5), QPointF(x1, y + 5))
-        painter.drawText(QPointF(x0, y - 8), f"{bar_km:.0f} km")
+        painter.drawText(QPointF(x0, y - 8), label)
 
     def _paint_compass(self, painter: QPainter) -> None:
         # Fixed screen-space overlay, top-left corner (opposite the scale

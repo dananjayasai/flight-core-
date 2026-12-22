@@ -69,7 +69,9 @@ class TerrainStore:
     def load(self) -> tuple[list[dict], list[dict], str | None]:
         """(imports, everywhere edits, problem). A missing file is empty lists and None. An unreadable or
         invalid file is renamed to terrain.json.bad and gives empty lists and a problem line for the
-        user. A single bad edit or import entry is dropped with a logged reason; the rest load."""
+        user. A single bad edit or import entry is dropped with a logged reason and the rest load; the problem
+        line then says how many were dropped (the next save rewrites terrain.json without them, so the user
+        must be told)."""
         if not self.path.is_file():
             return [], [], None
         try:
@@ -105,7 +107,10 @@ class TerrainStore:
             good_edits.append(entry)
         later = data.get("delete_later", [])
         self.delete_later = [s for s in later if isinstance(s, str)] if isinstance(later, list) else []
-        return good_imports, good_edits, None
+        dropped = len(imports) + len(edits) - len(good_imports) - len(good_edits)
+        problem = (f"terrain.json held {dropped} invalid import or edit entr{'y' if dropped == 1 else 'ies'}, "
+                   "left out (see the log for why)." if dropped else None)
+        return good_imports, good_edits, problem
 
     def save(self, imports: list[dict], edits: list[dict]) -> None:
         """Writes {"version": 1, "imports": [...], "edits": [...], "delete_later": [...]} through

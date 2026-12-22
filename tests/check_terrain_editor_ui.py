@@ -6,6 +6,7 @@ following, scenario version 5 round trip, versions 1-4 still loading with no edi
 whole file), and the 3D View's terrain message. Offscreen, temporary database. Prints TERRAIN_EDITOR_UI_OK."""
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -57,7 +58,9 @@ def check_store(tmp: Path):
     imports, edits, problem = store.load()
     assert imports == [] and edits == [] and problem and (store.folder / "terrain.json.bad").is_file()
     store.save([], [hill(), hill(id="bad", slope_deg=95.0)])
-    assert [e["id"] for e in store.load()[1]] == ["h1"]  # one bad entry dropped, the rest kept
+    _, edits, problem = store.load()
+    assert [e["id"] for e in edits] == ["h1"]  # one bad entry dropped, the rest kept
+    assert problem and "1 invalid" in problem, problem  # ... and the user is told (final fix M4)
 
 
 def check_controller(tmp: Path, base):
@@ -178,8 +181,9 @@ def check_main_window(tmp: Path):
 
 def remove_during_bake(folder: Path, base, force_close: bool) -> list:
     """Runs the I2 scenario (see check_fix_round_1) and returns the errors the held bake hit. With
-    force_close the controller is made to believe nothing is in flight, which restores the old
-    close-always behaviour of remove_import (used to prove the check discriminates)."""
+    force_close the removed import's files are closed and deleted at once (_finish_removals called straight
+    after remove_import), which restores the old delete-at-once behaviour (used to prove the check
+    discriminates). Without it, the folder must be gone once the rebake has landed."""
     import threading
     import numpy as np
     from fgcore.gui.terrain_edit_controller import TerrainEditController
@@ -213,18 +217,17 @@ def remove_during_bake(folder: Path, base, force_close: bool) -> list:
     try:
         c.add_edit(hill(id="h2", name="Hill 2", lat=13.336, height_m=10.0))  # bake 2, held in the worker
         assert entered.wait(10), "the bake never reached the import"
-        if force_close:
-            real_inflight = c._inflight  # noqa: SLF001
-            c._inflight = 0  # noqa: SLF001 - old behaviour: close the cached rasters regardless
         c.remove_import("imp1")
         if force_close:
-            c._inflight = real_inflight + 1  # noqa: SLF001 - undo the pretence (remove_import queued one bake)
+            c._finish_removals()  # noqa: SLF001 - old behaviour: close and delete at once
         release.set()
         pump(c)
     finally:
         HeightRaster.grid_heights = original
         release.set()
     assert not any("failed" in t.lower() for t in statuses if not force_close), statuses
+    if not force_close:
+        assert not (folder / "imports" / "imp1").exists() and c._store.delete_later == []  # noqa: SLF001
     c.shutdown()
     return errors
 
@@ -354,6 +357,119 @@ def check_fix_round_1(tmp: Path, base):
     assert _json.loads(target.read_text(encoding="utf-8")) == {"a": 1} and not Path(str(target) + ".tmp").exists()
 
 
+def check_final_fixes(tmp: Path, base):
+    """The E2 final fix wave, controller level: one id never in both lists (I1), a removed import's files kept
+    until the rebake without it lands (I2), a bake failure kept as state through a later save (I4), and a
+    missing import warned about once (M1)."""
+    import logging
+    import numpy as np
+    from fgcore.gui.terrain_edit_controller import TerrainEditController
+    from fgcore.los.height_raster import write_height_raster
+
+    h0 = base.height_m(13.335, 77.61)
+    # I1: save the scenario with a hill, move the hill to Everywhere, then reopen the saved scenario (the
+    # user discarded the move in the scenario). The hill must be applied once (60 m), not twice (120 m).
+    c = TerrainEditController(tmp / "f1")
+    statuses = []
+    c.status_changed.connect(statuses.append)
+    c.compose(base)
+    c.add_edit(hill())
+    pump(c)
+    saved = c.scenario_edits()
+    c.move_to("h1", "everywhere")
+    pump(c)
+    c.set_scenario_edits(saved)
+    pump(c)
+    assert [e["id"] for e in c.everywhere] == ["h1"] and c.scenario == [], (c.everywhere, c.scenario)
+    assert abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 60.0)) < 0.5, c.compose(base).height_m(13.335, 77.61)
+    assert "already in Everywhere" in statuses[-1], statuses[-3:]
+    # A different edit carrying an Everywhere id keeps its content under a new id: both apply (60 + 10).
+    c.set_scenario_edits([hill(height_m=10.0)])
+    pump(c)
+    assert len(c.scenario) == 1 and c.scenario[0]["id"] != "h1" and c.scenario[0]["height_m"] == 10.0
+    assert abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 70.0)) < 0.5
+    assert "new id" in statuses[-1], statuses[-1]
+    c.rename("h1", "Renamed")  # the next change clears the one-off note
+    assert "new id" not in statuses[-1] and "already" not in statuses[-1], statuses[-1]
+    # Every other path refuses or keeps ids apart: add_edit with a used id, move_to, undo/redo.
+    try:
+        c.add_edit(hill(name="again"))
+        raise AssertionError("a used id was added")
+    except ValueError:
+        pass
+    c.move_to(c.scenario[0]["id"], "everywhere")
+    c.undo()
+    c.redo()
+    ids = [e["id"] for e in c.everywhere + c.scenario]
+    assert len(ids) == len(set(ids)), ids
+    c.shutdown()
+
+    # I2: with nothing holding the files, removing one of two imports keeps its folder until the rebake
+    # lands; a read in between (a 10 Hz line-of-sight tick) works; then the folder is deleted.
+    folder = tmp / "f2"
+    c = TerrainEditController(folder)
+    c.compose(base)
+    for i, iid in enumerate(("aaaa", "bbbb")):
+        (folder / "imports" / iid).mkdir(parents=True)
+        write_height_raster(folder / "imports" / iid / "0.flt", np.full((11, 11), 100.0 * (i + 1), dtype=np.float32),
+                            77.0 + i, 13.0, 0.01)
+        c.add_import({"id": iid, "name": iid, "enabled": True, "files": ["0.flt"], "sources": [], "unit": "m",
+                      "offset_m": 0.0})
+    pump(c)
+    assert c.compose(base).height_m(12.95, 77.05) == 100.0
+    c.remove_import("aaaa")
+    assert (folder / "imports" / "aaaa").is_dir(), "deleted while the terrain in use still reads it"
+    assert c.compose(base).height_m(12.95, 77.05) == 100.0  # raised FileNotFoundError before the fix
+    assert "imports/aaaa" in json.loads((folder / "terrain.json").read_text(encoding="utf-8"))["delete_later"]
+    pump(c)
+    assert not (folder / "imports" / "aaaa").exists() and c._store.delete_later == []  # noqa: SLF001
+    assert abs(c.compose(base).height_m(12.95, 77.05) - base.height_m(12.95, 77.05)) < 1e-6
+    # A disabled import is not read by anything, so it is deleted at once.
+    c.set_import_enabled("bbbb", False)
+    pump(c)
+    c.remove_import("bbbb")
+    assert not (folder / "imports" / "bbbb").exists()
+    c.shutdown()
+
+    # I4: a failed bake is kept as state: a later terrain.json save does not wipe it; the next bake clears it.
+    c = TerrainEditController(tmp / "f4")
+    statuses = []
+    c.status_changed.connect(statuses.append)
+    c.compose(base)
+    blocker = tmp / "f4-blocker"
+    blocker.write_text("x", encoding="utf-8")
+    good, c._baked_folder = c._baked_folder, blocker / "baked"  # noqa: SLF001 - make the bake fail
+    c.add_edit(hill())
+    pump(c)
+    assert c.bake_error().startswith("Terrain update failed") and "failed" in statuses[-1]
+    c._save()  # noqa: SLF001 - any later terrain.json save emits _status("")
+    assert "Terrain update failed" in statuses[-1], statuses[-1]
+    c._baked_folder = good  # noqa: SLF001
+    c.retry()
+    assert c.bake_error() == ""
+    pump(c)
+    assert statuses[-1] == "" and abs(c.compose(base).height_m(13.335, 77.61) - (h0 + 60.0)) < 0.5
+    c.shutdown()
+
+    # M1: a missing import is warned about once, not on every terrain request.
+    folder = tmp / "f5"
+    TerrainStore(folder).save([{"id": "gone", "name": "g", "enabled": True, "files": ["0.flt"], "sources": [],
+                                "unit": "m", "offset_m": 0.0}], [])
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    log = logging.getLogger("fgcore.gui.terrain_edit_controller")
+    log.addHandler(handler)
+    try:
+        c = TerrainEditController(folder)
+        for _ in range(100):
+            c.compose(base)
+        assert len(records) == 1, len(records)
+        c.shutdown()
+    finally:
+        log.removeHandler(handler)
+
+
 def check_panel(tmp: Path):
     """The Terrain Editor dock (task 8): menu, groups, tool values, settings editing, context menu, save place,
     undo/redo buttons and shortcuts, and the status line."""
@@ -445,6 +561,25 @@ def check_panel(tmp: Path):
         menu = panel.context_menu_for(groups()["This scenario"].child(0))
         assert [a.text() for a in menu.actions()] == [
             "Rename", "Move up", "Move down", "Zoom to", "Delete", "Move to Everywhere"]
+        # Final fix I3: Zoom to fits the 2D map to the edit and, with the 3D View open, sends a pose camera.
+        from fgcore.los import terrain_edits as te
+        map_ = main._map_panel.map_view
+        map_._zoom = 6.0
+        map_.center_on(20.0, 80.0)
+        cameras = []
+        main._view3d.panel.camera_requested.connect(cameras.append)
+        from unittest import mock
+        with mock.patch.object(type(main._view3d), "is_open", new_callable=mock.PropertyMock, return_value=True):
+            menu.actions()[3].trigger()
+        w, s_, e, n = te.edit_bounds(c.find("h1")[1])
+        lat, lon = map_.center_latlon()
+        fit = map_._fit_zoom_for_bounds({"min_lat": s_, "max_lat": n, "min_lon": w, "max_lon": e})
+        assert abs(lat - (s_ + n) / 2) < 1e-9 and abs(lon - (w + e) / 2) < 1e-9, (lat, lon)
+        assert fit > 14 and map_._zoom == min(fit, map_._max_zoom_for_content()) > 6.0, (fit, map_._zoom)
+        corner = map_._to_pixel(n, e)
+        assert 0 <= corner.x() <= map_.width() and 0 <= corner.y() <= map_.height(), "the edit does not fit the view"
+        assert cameras and cameras[-1]["mode"] == "pose" and abs(cameras[-1]["lat"] - (s_ + n) / 2) < 1e-9, cameras
+        assert cameras[-1]["range_m"] >= 500.0 and cameras[-1]["alt_m"] > 100.0, cameras
         menu.actions()[-1].trigger()
         pump(c)
         assert [t for t in texts() if t[1] == "Hill 1"] == [("Everywhere", "Hill 1")]
@@ -459,7 +594,10 @@ def check_panel(tmp: Path):
         assert c.save_to == "everywhere"
         panel._save_radios["scenario"].setChecked(True)
 
-        # Undo/Redo buttons and Ctrl+Z / Ctrl+Y.
+        # Undo/Redo buttons (labelled in words, final fix) and Ctrl+Z / Ctrl+Y.
+        assert panel._undo_button.text() == "Undo" and "Ctrl+Z" in panel._undo_button.toolTip()
+        assert panel._redo_button.text() == "Redo" and "Ctrl+Y" in panel._redo_button.toolTip()
+
         def buttons():
             assert panel._undo_button.isEnabled() == c.can_undo() and panel._redo_button.isEnabled() == c.can_redo()
         buttons()
@@ -485,6 +623,26 @@ def check_panel(tmp: Path):
         assert panel._status_label.text() == "Masks rebuilding (2 of 5)"
         panel.set_mask_progress(0, 0)
         assert panel._status_label.text() == ""
+
+        # Final fix I4: a failed bake shows a Retry button (only then); a later save keeps the failure shown;
+        # Retry bakes again and the button goes.
+        assert not panel._retry_button.isVisibleTo(panel)
+        good = c._baked_folder  # noqa: SLF001
+        blocker = tmp / "panel-blocker"
+        blocker.write_text("x", encoding="utf-8")
+        c._baked_folder = blocker / "baked"  # noqa: SLF001
+        c.add_edit(hill(id="h3", name="Hill 3", lat=13.45))
+        pump(c)
+        assert panel._retry_button.isVisibleTo(panel) and "failed" in panel._status_label.text()
+        c._save()  # noqa: SLF001 - a terrain.json save emits _status("")
+        assert panel._retry_button.isVisibleTo(panel) and "failed" in panel._status_label.text()
+        c._baked_folder = good  # noqa: SLF001
+        panel._retry_button.click()
+        pump(c)
+        assert not panel._retry_button.isVisibleTo(panel) and panel._status_label.text() == ""
+        assert c.find("h3") and isinstance(c.compose(base), LayeredTerrain)
+        c.delete_edit("h3")
+        pump(c)
 
         # Mask progress never sticks: a terrain reload and a finished marker both clear it.
         main._mask_batch.update({7, 8})
@@ -692,6 +850,62 @@ def check_map_tools(tmp: Path):
         plat, plon = latlon(0, -200)
         assert abs(point["height_m"] - round(float(grid.height_m(plat, plon)), 1)) < 0.2, point
 
+        # Final fix I5: a Flat pad starts level with the natural ground at the click (not 0 m above sea level),
+        # from the 2D map and from the 3D View; a level the user typed for the tool is kept.
+        panel.set_tool("pad")
+        click(100, -200)
+        (pad,) = edits("pad")
+        plat, plon = latlon(100, -200)
+        natural = float(main._elevation_grid.height_m(plat, plon))
+        assert natural > 100 and abs(pad["level_m"] - round(natural, 1)) < 0.2, (pad["level_m"], natural)
+        assert panel._values["pad"]["level_m"] == round(natural, 1)
+        tlat, tlon = latlon(160, -200)
+        main.view3d_terrain_gesture({"type": "terrain_gesture", "tool": "click", "points": [[tlat, tlon]]})
+        assert abs(edits("pad")[-1]["level_m"] - round(float(main._elevation_grid.height_m(tlat, tlon)), 1)) < 0.2
+        panel.set_tool("select")
+        panel.set_tool("pad")
+        spin = panel._spins["level_m"]
+        spin.lineEdit().setText("123")
+        QTest.keyClick(spin, Qt.Key_Return)
+        click(220, -200)
+        assert edits("pad")[-1]["level_m"] == 123.0, edits("pad")[-1]
+        for e in edits("pad"):
+            c.delete_edit(e["id"])
+        # A "set" area starts at the natural mean ground inside its polygon (the Flatten button's level).
+        panel.set_tool("area")
+        panel._set_operation("set")
+        for dx, dy in ((-260, 150), (-200, 150), (-230, 200)):
+            click(dx, dy)
+        QTest.keyClick(map_, Qt.Key_Return)
+        area = edits("area")[-1]
+        want = c.level_inside(area["points"], main._elevation_grid)
+        assert area["operation"] == "set" and abs(area["level_m"] - round(want, 1)) < 0.2 and want > 100, (area, want)
+        c.delete_edit(area["id"])
+        panel._set_operation("raise")
+        # M6: a brush path longer than the edit format allows is thinned, not refused.
+        panel.set_tool("brush")
+        n = len(edits("brush")[0]["strokes"]) if edits("brush") else 0
+        long_path = [[13.30 + i * 1e-6, 77.60] for i in range(2500)]
+        c.select(edits("brush")[0]["id"])
+        main._on_terrain_gesture("brush", long_path)
+        stroke = edits("brush")[0]["strokes"][-1]
+        assert len(edits("brush")[0]["strokes"]) == n + 1 and len(stroke["path"]) == 2000
+        assert stroke["path"][0] == long_path[0] and stroke["path"][-1] == long_path[-1]
+        c.undo()
+        panel.set_tool("select")
+
+        # The 2D scale bar (final fix): 1, 2 or 5 x 10^n metres, 80 to 200 px long, in m below 1 km.
+        from fgcore.gui.widgets.map_view import scale_bar_length
+        from fgcore.mapping import web_mercator
+        for zoom in (5.0, 9.0, 14.0, 17.5):
+            mpp = web_mercator.meters_per_pixel(13.3, zoom)
+            metres, label = scale_bar_length(mpp)
+            mantissa = metres / 10 ** math.floor(math.log10(metres))
+            assert 80 <= metres / mpp <= 200 and round(mantissa, 6) in (1.0, 2.0, 5.0), (zoom, metres, mpp)
+            assert label == (f"{metres / 1000:g} km" if metres >= 1000 else f"{metres:g} m"), label
+        assert scale_bar_length(web_mercator.meters_per_pixel(13.3, 17.5))[1].endswith(" m")
+        assert scale_bar_length(web_mercator.meters_per_pixel(13.3, 5.0))[1].endswith(" km")
+
         # Select: a click on an outline selects; dragging its handle 50 px moves it; Delete removes it.
         panel.set_tool("select")
         c.select(None)
@@ -854,6 +1068,7 @@ if __name__ == "__main__":
         check_scenario_versions()
         check_main_window(tmp)
         check_fix_round_1(tmp, base)
+        check_final_fixes(tmp, base)
         check_panel(tmp)
         check_map_tools(tmp)
     print("TERRAIN_EDITOR_UI_OK")

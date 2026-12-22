@@ -481,6 +481,19 @@ def check_dialog(tmp: Path, tif: Path | None) -> None:
     d = TerrainImportDialog([entry], None, None)
     assert not d.picker_box.isHidden() and d.preview.rowCount() == 2 and d.column_combos["lat"].count() == 3
     assert not d.srs_edit.isHidden(), "values beyond lat/lon range need a coordinate system"
+
+    # E2 final fix: a lat/lon text import gets the height-reference check (spec 5.3) from up to 2,000 of its
+    # points: 100 m above flat ground suggests -100 m. Easting/northing text gets no samples (no warning).
+    gps = tmp / "gps.csv"
+    gps.write_text("lat,lon,h\n" + "".join(f"13.{i:03d},77.5,100\n" for i in range(2500)), encoding="utf-8")
+    entry = {"file": str(gps), "format": "Text points", "refused": None, "text": tt.sniff_text(gps), "unit": "m"}
+    d = TerrainImportDialog([entry], lambda u: ti.reference_for([entry], u, flat), None)
+    assert not d.reference_row.isHidden() and d.use_offset_button.text() == "Use -100.0 m offset", \
+        d.use_offset_button.text()
+    assert len(entry["samples"]) == tt.REFERENCE_SAMPLES == 2000
+    entry = {"file": str(plain), "format": "Text points", "refused": None, "text": tt.sniff_text(plain), "unit": "m"}
+    d = TerrainImportDialog([entry], lambda u: ti.reference_for([entry], u, flat), None)
+    assert d.reference_row.isHidden() and entry["samples"] == []
     print("dialog widgets ok")
 
     if tif is None:

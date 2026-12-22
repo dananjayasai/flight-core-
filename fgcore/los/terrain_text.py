@@ -11,6 +11,7 @@ written as a raster directly instead of being interpolated.
 Row numbers in error messages are line numbers of the file (the first line is row 1), as a text editor
 shows them. Blank lines and lines starting with '#' are skipped."""
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -152,6 +153,34 @@ def read_points(path, table: TextTable, columns: dict) -> tuple[np.ndarray, np.n
     if not out[0]:
         raise ValueError("the file holds no data rows")
     return tuple(np.concatenate(a) for a in out)
+
+
+REFERENCE_SAMPLES = 2000  # points read from the top of a text file for the height-reference check
+
+
+def sample_points(path, table: TextTable, columns: dict, limit: int = REFERENCE_SAMPLES) -> list[list[float]]:
+    """Up to `limit` [lat, lon, height] rows read from the top of the file with the chosen columns
+    ({"lat": i, "lon": i, "height": i}), for terrain_import.reference_check (spec 5.3). Rows that are short,
+    not numbers, or not a latitude/longitude (|lat| > 90, |lon| > 180) are skipped, so a bad row never
+    blocks the warning. Reads only as many lines as it needs.
+    ponytail: the first rows only, not an even spread over the file; a survey file that changes its height
+    reference half-way through is not caught. Read a stride over the whole file if that ever matters."""
+    out: list[list[float]] = []
+    skip_header = table.header is not None
+    for _, text in _data_lines(path):
+        if skip_header:
+            skip_header = False
+            continue
+        fields = _split(text, table.delimiter)
+        try:
+            row = [float(fields[columns["lat"]]), float(fields[columns["lon"]]), float(fields[columns["height"]])]
+        except (ValueError, IndexError):
+            continue
+        if all(math.isfinite(v) for v in row) and abs(row[0]) <= 90.0 and abs(row[1]) <= 180.0:
+            out.append(row)
+            if len(out) >= limit:
+                break
+    return out
 
 
 def regular_grid(xs, ys, heights):

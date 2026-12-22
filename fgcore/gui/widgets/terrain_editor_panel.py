@@ -3,7 +3,8 @@
 Top to bottom: a tool row (Select, Shape with a menu, Area, Brush, Point, then Undo and Redo); a list of
 the terrain imports and the elevation edits in three groups (Imports, Everywhere, This scenario) with a
 check box per row; the Settings of the selected row, or the starting values of the active drawing tool; the
-"Save new edits to" choice; and a status line.
+"Save new edits to" choice; and a status line with a Retry button that shows only while a terrain update
+(bake) has failed.
 
 The panel never changes the lists itself: every change goes through TerrainEditController, and the list
 and the settings are rebuilt from its lists_changed signal. The tool and its starting values are what the
@@ -16,7 +17,7 @@ import json
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QRadioButton, QStyle,
+                               QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QRadioButton,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from fgcore.los import terrain_edits as te
@@ -57,11 +58,13 @@ class TerrainEditorPanel(QWidget):
         self._form_key = None  # what the Settings form was built for; an equal key keeps the form
         self._spins: dict[str, QDoubleSpinBox] = {}  # the Settings form's number fields by key
         self._ground_here: float | None = None  # the Point tool's last click height
-        self._status_text = controller.save_problem()  # a save failure from before this panel existed
+        # A bake or save failure from before this panel existed.
+        self._status_text = " ".join(t for t in (controller.bake_error(), controller.save_problem()) if t)
         self._own_commit = False  # True while a Settings field applies its own change (the form is kept)
         self._width_label: QLabel | None = None
         self._mask_text = ""
         self._import_info: dict[str, tuple] = {}  # import id -> (files, bounds, spacing m) read from headers
+        self._typed: set[tuple[str, str]] = set()  # (tool, field key) the user typed a starting value for
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -74,7 +77,8 @@ class TerrainEditorPanel(QWidget):
         self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self._tree.setToolTip("Imported terrain and elevation edits. Tick a row to turn it on; right-click for "
-                              "more. Rows higher in a group win over the ones below.")
+                              "more. Imports: a higher row wins over the ones below. Edits: applied top to "
+                              "bottom, each on the result of the ones above.")
         self._tree.itemSelectionChanged.connect(self._on_selection)
         self._tree.itemChanged.connect(self._on_item_changed)
         self._tree.customContextMenuRequested.connect(self._on_context_menu)
@@ -104,11 +108,20 @@ class TerrainEditorPanel(QWidget):
         save_row.addStretch(1)
         layout.addLayout(save_row)
 
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
         self._status_label = QLabel()
         self._status_label.setWordWrap(True)
         self._status_label.setToolTip("What the terrain is doing now: updating after a change, or rebuilding "
                                       "the emitters' horizon masks.")
-        layout.addWidget(self._status_label)
+        status_row.addWidget(self._status_label, stretch=1)
+        self._retry_button = QPushButton("Retry")
+        self._retry_button.setToolTip("Try the failed terrain update again (the previous terrain stays in use "
+                                      "until it works).")
+        self._retry_button.clicked.connect(controller.retry)
+        self._retry_button.setVisible(bool(controller.bake_error()))  # a failure from before this panel existed
+        status_row.addWidget(self._retry_button, alignment=Qt.AlignTop)
+        layout.addLayout(status_row)
 
         # Ctrl+Z / Ctrl+Y act on the terrain edits while focus is anywhere in this panel.
         for key, slot in ((QKeySequence.Undo, controller.undo), (QKeySequence.Redo, controller.redo)):
@@ -169,13 +182,12 @@ class TerrainEditorPanel(QWidget):
             lambda: self.set_tool("brush"))
         make("point", "Point", "Click to set the height at one spot.").clicked.connect(lambda: self.set_tool("point"))
         row.addStretch(1)
-        style = self.style()
         self._undo_button = QToolButton()
-        self._undo_button.setIcon(style.standardIcon(QStyle.SP_ArrowBack))
+        self._undo_button.setText("Undo")
         self._undo_button.setToolTip("Undo the last terrain change (Ctrl+Z)")
         self._undo_button.clicked.connect(self._c.undo)
         self._redo_button = QToolButton()
-        self._redo_button.setIcon(style.standardIcon(QStyle.SP_ArrowForward))
+        self._redo_button.setText("Redo")
         self._redo_button.setToolTip("Redo the undone terrain change (Ctrl+Y)")
         self._redo_button.clicked.connect(self._c.redo)
         row.addWidget(self._undo_button)
@@ -221,6 +233,16 @@ class TerrainEditorPanel(QWidget):
         self._ground_here = self._values["point"]["height_m"]
         self._show_settings(force=True)
 
+    def ground_default(self, tool: str, key: str, height_m: float) -> None:
+        """Makes height_m (rounded to 0.1 m) the tool's starting value for key, unless the user typed a value
+        for that field in the tool's Settings (then theirs is kept). MainWindow calls it at a click with the
+        natural ground height there, so a Flat pad (or a "set" area) starts level with the ground instead
+        of at 0 m above sea level."""
+        if (tool, key) in self._typed or tool not in self._values:
+            return
+        self._values[tool][key] = round(float(height_m), 1)
+        self._show_settings()
+
     def set_mask_progress(self, done: int, total: int) -> None:
         """Shows "Masks rebuilding (done of total)" in the status line; nothing at 0 of 0."""
         self._mask_text = f"Masks rebuilding ({done} of {total})" if total else ""
@@ -229,8 +251,10 @@ class TerrainEditorPanel(QWidget):
     # --- status and save place ----------------------------------------------------------------------
 
     def _on_status(self, text: str) -> None:
-        """The controller's status line (it keeps a terrain.json save failure in it until a save works)."""
+        """The controller's status line (it keeps a terrain.json save failure and a bake failure in it), and
+        the Retry button, shown only while the controller reports a bake failure."""
         self._status_text = text
+        self._retry_button.setVisible(bool(self._c.bake_error()))
         self._show_status()
 
     def _show_status(self) -> None:
@@ -636,6 +660,8 @@ class TerrainEditorPanel(QWidget):
                 low_ok = value > field.lo if field.lo_open else value >= field.lo
                 if not (low_ok and value <= field.hi):
                     return f"'{field.label}' must be {'above' if field.lo_open else 'from'} {field.lo:g} up to {field.hi:g}"
+                if value != values.get(key):
+                    self._typed.add((tool, key))  # a typed starting value wins over the ground default
                 values[key] = value
                 self._update_tool_width()
                 return ""

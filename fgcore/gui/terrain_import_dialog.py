@@ -219,11 +219,27 @@ class TerrainImportDialog(QDialog):
         self.use_offset_button.clicked.connect(
             lambda: self._suggested is not None and self.offset_spin.setValue(self._suggested))
         self.unit_combo.currentIndexChanged.connect(self._refresh_reference)
+        for combo in self.column_combos.values():  # a text file's picked columns decide its sample points
+            combo.currentIndexChanged.connect(self._refresh_reference)
         self._refresh_reference()
 
     def _refresh_reference(self, *_args) -> None:
         """Recomputes the height-reference warning and its button for the chosen height unit (a function
-        reference is asked again, so flipping metres/feet changes the suggested offset)."""
+        reference is asked again, so flipping metres/feet changes the suggested offset). A lat/lon text file
+        first gets "samples": up to 2,000 points from its top with the picked columns
+        (terrain_text.sample_points), so reference_for compares them with the loaded terrain as it does a
+        raster's samples.
+        ponytail: easting/northing text gets no samples (no warning); project them with the typed
+        coordinate system if survey files in UTM turn out to need the check."""
+        for text_entry in self._texts:
+            columns = {k: c.currentData() for k, c in self.column_combos.items()}
+            if self._text_projected() or None in columns.values():
+                text_entry["samples"] = []
+            else:
+                try:
+                    text_entry["samples"] = terrain_text.sample_points(text_entry["file"], text_entry["text"], columns)
+                except OSError:
+                    text_entry["samples"] = []
         reference = self._reference(self.unit_combo.currentData()) if callable(self._reference) else self._reference
         median, suggested = (reference if isinstance(reference, (tuple, list)) else (None, reference))
         self._suggested = suggested

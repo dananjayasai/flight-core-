@@ -223,6 +223,7 @@ from fgcore.view3d.scene_feed import (KIND_NAMES, TOOL_GESTURES, EditRejected, S
                                       access_entries, build_masks, build_scene, build_state, build_terrain,
                                       build_terrain_ui, route_points, sut_route_alt_m, validate_edit,
                                       validate_terrain_gesture, validate_terrain_move)
+from fgcore.view3d.scene_feed import _thin as thin_points
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
 # Scenario save/load files - anchored to the repo root the same way
@@ -3851,6 +3852,7 @@ class MainWindow(QMainWindow):
         overlay.edit_moved.connect(self._on_terrain_edit_moved)
         overlay.edit_delete_requested.connect(controller.delete_edit)
         controller.lists_changed.connect(self._refresh_terrain_outlines)
+        panel.zoom_requested.connect(self._on_terrain_zoom_requested)
         self.terrain_editing_changed.connect(self._on_terrain_editing_changed)
 
     def _on_terrain_editing_changed(self, on: bool) -> None:
@@ -3861,6 +3863,22 @@ class MainWindow(QMainWindow):
         if on:
             overlay.set_outlines(self._terrain_outlines())
         self._send_terrain_ui()
+
+    def _on_terrain_zoom_requested(self, bounds) -> None:
+        """The Terrain Editor's "Zoom to" on an edit or an import, bounds = (west, south, east, north): shows
+        the 2D map (switching to the split layout if the 3D-only layout hid it) and fits it to the box. When
+        the 3D View is open, its camera is also pointed at the box centre (an E1 "pose" camera message,
+        looking down at 45 degrees from 1.5 times the box's larger side, at least 500 m away)."""
+        west, south, east, north = bounds
+        if not self._map_panel.isVisible():
+            self.set_workspace_layout("split")
+        self._map_panel.map_view.zoom_to_bounds(west, south, east, north)
+        if self._view3d.is_open:
+            lat, lon = (south + north) / 2, (west + east) / 2
+            span_m = max(north - south, (east - west) * math.cos(math.radians(lat))) * terrain_edits.M_PER_DEG
+            self._view3d.panel.camera_requested.emit({
+                "mode": "pose", "lat": lat, "lon": lon, "alt_m": self._ground_height(lat, lon),
+                "heading_deg": 0.0, "pitch_deg": -45.0, "range_m": max(500.0, 1.5 * span_m)})
 
     def _refresh_terrain_outlines(self) -> None:
         """The edit lists or the selection changed: redraw the outlines (only while the panel is open)."""
@@ -3979,11 +3997,17 @@ class MainWindow(QMainWindow):
     def _on_terrain_gesture(self, gesture: str, points: list) -> None:
         """A finished map gesture (click, line, polygon or brush) becomes an edit of the panel's tool, with the
         panel's values, added through the controller (which validates). A refused edit (too large, say) is
-        not added; its reason shows in the panel's status line. Shared by the 2D map and the 3D View."""
+        not added; its reason shows in the panel's status line. Shared by the 2D map and the 3D View.
+        Starting heights come from the ground: a Point's new height is the composed ground at the click; a
+        Flat pad's level and a "set" Area's level are the natural ground (base + imports, no edit, as the
+        Flatten button measures it) at the click or inside the polygon, unless the user typed that level in
+        the tool's Settings. A brush path longer than the edit format allows is thinned evenly to
+        MAX_STROKE_POINTS (as the 3D View already does) instead of being refused."""
         panel = self._terrain_panel
         kind, values = panel.tool(), panel.tool_values()
         try:
             if gesture == "brush":
+                points = thin_points(points, terrain_edits.MAX_STROKE_POINTS)
                 level = self._ground_height(*points[0]) if values.get("operation") == "flatten" else None
                 self._terrain.add_stroke({"path": points, "radius_m": values["radius_m"],
                                           "operation": values["operation"], "strength": values["strength"],
@@ -3991,6 +4015,13 @@ class MainWindow(QMainWindow):
                 return
             if kind == "point":
                 panel.point_height_at(*points[0])  # the new height starts at the ground height there
+                values = panel.tool_values()
+            elif kind == "pad" or (kind == "area" and values.get("operation") == "set"):
+                grid = self._get_elevation_grid()
+                base = getattr(grid, "base", grid)
+                ground = (self._terrain.natural_height(*points[0], base) if kind == "pad"
+                          else self._terrain.level_inside(points, base) if base is not None else 0.0)
+                panel.ground_default(kind, "level_m", ground)  # kept when the user typed a level
                 values = panel.tool_values()
             geometry = {"lat": points[0][0], "lon": points[0][1]} if gesture == "click" else {"points": points}
             self._terrain.add_edit({"id": terrain_edits.new_edit_id(), "name": self._next_edit_name(kind),

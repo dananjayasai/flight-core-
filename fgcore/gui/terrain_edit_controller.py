@@ -13,7 +13,12 @@ below the edits on the GUI thread (base + enabled imports), hashes it, and submi
 single-worker pool. The worker bakes the edits (bake_edits), opens the baked tiles and sends the result
 back through a queued signal, tagged with a generation number. _on_baked (GUI thread) drops a result
 whose generation is not the newest, otherwise swaps in a new LayeredTerrain and emits terrain_changed
-with the area that changed. A failed bake keeps the old terrain and reports the reason.
+with the area that changed. A failed bake keeps the old terrain and reports the reason, kept as state
+(bake_error) until a new bake starts, so the panel can show its Retry button.
+
+One edit id is never in both lists: _apply drops a scenario copy of an Everywhere edit (or renumbers a
+different edit that reuses its id), so no edit is baked twice. A removed import's files are closed and
+deleted only once a terrain built without it is in use (_finish_removals), never while something reads them.
 
 compose(base) is what MainWindow's _get_elevation_grid returns: the plain base while nothing is on
 (so today's code path is untouched), else the newest LayeredTerrain over that same base object.
@@ -84,6 +89,11 @@ class TerrainEditController(QObject):
         self._applied_base = None
         self._first_done = False
         self._save_error: str | None = None  # the last terrain.json save failure, until a save works
+        self._bake_error: str | None = None  # the last bake failure, until a new bake starts (the Retry button)
+        self._notice: str | None = None  # a one-off note (scenario edits already in Everywhere), until the next change
+        # Removed imports whose files the terrain in use may still read: (id, rasters). Closed and deleted by
+        # _on_baked once a terrain built without them is in use.
+        self._pending_removals: list[tuple[str, list]] = []
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terrain-bake")
         self._baked.connect(self._on_baked)
         self._finish_deletions()
@@ -96,7 +106,10 @@ class TerrainEditController(QObject):
         return [e for e in edits if e.get("enabled", True)]
 
     def _import_rasters(self, entry: dict) -> list[HeightRaster] | None:
-        """The HeightRasters of one import (cached per id), or None when a file is missing or unreadable."""
+        """The HeightRasters of one import (cached per id with its file names), or None when a file is
+        missing or unreadable. A miss is cached too (as None), so a missing import is warned about once and
+        its headers are not re-read on every terrain request; misses are forgotten at the next import change
+        (_imports_changed), so turning the import off and on again looks for the files again."""
         files = tuple(entry["files"])
         cached = self._import_cache.get(entry["id"])
         if cached is not None and cached[0] == files:
@@ -106,7 +119,7 @@ class TerrainEditController(QObject):
             rasters = [HeightRaster(folder / name) for name in files]
         except (OSError, ValueError, KeyError) as exc:
             logger.warning("Terrain import %s unusable: %s", entry["id"], exc)
-            return None
+            rasters = None
         self._import_cache[entry["id"]] = (files, rasters)
         return rasters
 
@@ -135,11 +148,16 @@ class TerrainEditController(QObject):
         return bool(self._usable_imports()) or bool(self._enabled(self.everywhere + self.scenario))
 
     def _status(self, text: str) -> None:
-        """Emits a status line; while the last terrain.json save failed, that failure is appended so it
-        stays the last thing shown after every bake status, until a later save succeeds."""
-        if self._save_error:
-            text = f"{text} {self._save_error}" if text else self._save_error
-        self.status_changed.emit(text)
+        """Emits a status line: text, then each kept message that is set (the last bake failure, the last
+        terrain.json save failure, a one-off notice), joined by spaces. The kept messages are state, so a
+        later status such as a save's "" cannot wipe them: the bake failure stays until a new bake starts,
+        the save failure until a save succeeds, the notice until the next edit change."""
+        parts = [text, self._bake_error, self._save_error, self._notice]
+        self.status_changed.emit(" ".join(p for p in parts if p))
+
+    def bake_error(self) -> str:
+        """The current bake failure ("" when none): the panel shows its Retry button while this is set."""
+        return self._bake_error or ""
 
     def save_problem(self) -> str:
         """The last terrain.json save failure, or "" (a panel built later seeds its status line from it)."""
@@ -202,8 +220,39 @@ class TerrainEditController(QObject):
         """The edit list for a place name."""
         return self.everywhere if place == "everywhere" else self.scenario
 
+    @staticmethod
+    def _without_shared_ids(everywhere: list[dict], scenario: list[dict]) -> tuple[list[dict], int, int]:
+        """(scenario, dropped, renamed): the scenario list with no id that is also in everywhere. An edit
+        identical to the Everywhere one with its id is dropped (it is already applied everywhere); a
+        different edit keeping a used id gets a new id. One id in both lists would be baked twice (a 50 m
+        hill read as 100 m), so _apply, which every list change goes through, runs this."""
+        taken = {e["id"]: e for e in everywhere}
+        out, dropped, renamed = [], 0, 0
+        for edit in scenario:
+            same = taken.get(edit["id"])
+            if same is None:
+                out.append(edit)
+            elif same == edit:
+                dropped += 1
+            else:
+                out.append({**edit, "id": te.new_edit_id()})
+                renamed += 1
+        return out, dropped, renamed
+
     def _apply(self, everywhere: list[dict], scenario: list[dict]) -> None:
-        """Makes these the lists: saves terrain.json when everywhere changed, signals, schedules a bake."""
+        """Makes these the lists: first removes any scenario id also in everywhere (_without_shared_ids,
+        telling the user once through the status line), then saves terrain.json when everywhere changed,
+        signals, schedules a bake."""
+        scenario, dropped, renamed = self._without_shared_ids(everywhere, scenario)
+        if dropped or renamed:
+            logger.warning("Terrain edits: %d scenario edit(s) already in Everywhere dropped, %d given a new id",
+                           dropped, renamed)
+            self._notice = " ".join(t for t in (
+                f"{dropped} scenario edit(s) were already in Everywhere, so the scenario copy was left out."
+                if dropped else "",
+                f"{renamed} scenario edit(s) shared an id with an Everywhere edit and got a new id."
+                if renamed else "") if t)
+            self._status("")  # shown now, even when nothing below changes (no save, no bake)
         ev_changed, sc_changed = everywhere != self.everywhere, scenario != self.scenario
         self.everywhere, self.scenario = everywhere, scenario
         if self.selected_id is not None and self.find(self.selected_id) is None:
@@ -216,7 +265,9 @@ class TerrainEditController(QObject):
         self._schedule()
 
     def _change(self, everywhere: list[dict], scenario: list[dict]) -> None:
-        """Every edit change: pushes the old snapshot (clearing redo), then applies the new lists."""
+        """Every edit change: clears a one-off notice, pushes the old snapshot (clearing redo), then applies
+        the new lists."""
+        self._notice = None
         self._undo.append((tuple(self.everywhere), tuple(self.scenario)))
         del self._undo[:-UNDO_DEPTH]
         self._redo.clear()
@@ -336,9 +387,11 @@ class TerrainEditController(QObject):
     # --- scenario hand-over -------------------------------------------------------------------------
 
     def set_scenario_edits(self, edits: list[dict]) -> None:
-        """A scenario was loaded or started: these are its edits. Clears undo and redo; does not mark the
-        scenario modified (it was just loaded). Every edit is validated here and ids must be unique, so no
-        caller can skip validation; raises ValueError (nothing changes) otherwise."""
+        """A scenario was loaded or started: these are its edits. Clears undo and redo and any old notice.
+        It emits scenario_modified like any change (through _apply), so callers that load a file reset the
+        modified flag afterwards. Every edit is validated here and ids must be unique within the list, so no
+        caller can skip validation; raises ValueError (nothing changes) otherwise. An id also in Everywhere
+        is handled by _apply (_without_shared_ids): dropped when identical, else given a new id."""
         seen: set = set()
         for i, edit in enumerate(edits):
             errors = te.validate_edit(edit, f"terrain_edits[{i}]")
@@ -349,6 +402,7 @@ class TerrainEditController(QObject):
             seen.add(edit["id"])
         self._undo.clear()
         self._redo.clear()
+        self._notice = None
         self._apply(list(self.everywhere), [dict(e) for e in edits])
 
     def scenario_edits(self) -> list[dict]:
@@ -358,7 +412,9 @@ class TerrainEditController(QObject):
     # --- imports ------------------------------------------------------------------------------------
 
     def _imports_changed(self) -> None:
-        """After any import change: save terrain.json, signal, rebake."""
+        """After any import change: forget cached misses (missing files are looked for again), save
+        terrain.json, signal, rebake."""
+        self._import_cache = {k: v for k, v in self._import_cache.items() if v[1] is not None}
         self._save()
         self.lists_changed.emit()
         self._schedule()
@@ -372,22 +428,46 @@ class TerrainEditController(QObject):
         self._imports_changed()
 
     def remove_import(self, import_id: str) -> None:
-        """Removes an import and deletes imports/<id>. When Windows refuses (a file is still mapped) the
-        folder is listed under "delete_later" in terrain.json and deleted at the next start-up."""
+        """Removes an import from the list and starts a rebake without it. Its files are NOT touched yet:
+        the terrain in use (and any running bake or mask build) still reads them until the rebake lands.
+        The import goes on _pending_removals; _on_baked closes its rasters and deletes imports/<id> once
+        a terrain built without it is in use (_finish_removals). When no bake is needed (the import was off,
+        so the terrain in use never read it) or none can run yet, that happens at once. The folder is also
+        listed under "delete_later" in terrain.json straight away, so a crash before then still has it
+        deleted at the next start-up."""
         if not any(i["id"] == import_id for i in self.imports):
             return
+        self._import_dir(import_id)  # refuses an unsafe id before anything changes
         self.imports = [i for i in self.imports if i["id"] != import_id]
         cached = self._import_cache.pop(import_id, None)
-        if cached and self._inflight == 0:  # a running bake may still read them: then just drop the reference
-            for raster in cached[1]:
+        self._pending_removals.append((import_id, (cached[1] or []) if cached else []))
+        self._store.delete_later.append(f"imports/{import_id}")
+        self._imports_changed()  # saves terrain.json (with delete_later) and schedules the rebake
+        if self._inflight == 0:  # no bake queued: nothing in use reads the import any more
+            self._finish_removals()
+
+    def _finish_removals(self) -> None:
+        """GUI thread, once a terrain without the removed imports is in use (or nothing is layered): closes
+        each pending import's rasters and deletes imports/<id>. When Windows refuses (a file is still
+        mapped, e.g. by the 3D View) the folder stays listed under "delete_later" in terrain.json (remove_import
+        put it there) and is deleted at the next start-up; a folder deleted now is taken off that list."""
+        if not self._pending_removals:
+            return
+        pending, self._pending_removals = self._pending_removals, []
+        done = set()
+        for import_id, rasters in pending:
+            for raster in rasters:
                 raster.close()
-        try:
-            shutil.rmtree(self._import_dir(import_id))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            self._store.delete_later.append(f"imports/{import_id}")
-        self._imports_changed()
+            try:
+                shutil.rmtree(self._import_dir(import_id))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
+            done.add(f"imports/{import_id}")
+        if done:
+            self._store.delete_later = [rel for rel in self._store.delete_later if rel not in done]
+            self._save()
 
     def _edit_import(self, import_id: str, make) -> None:
         """Replaces one import entry with make(entry)."""
@@ -478,6 +558,7 @@ class TerrainEditController(QObject):
         fingerprint = hashlib.sha1(repr(below.fingerprint_items()).encode("utf-8")).hexdigest()
         edits = list(self.everywhere) + list(self.scenario)
         self._inflight += 1
+        self._bake_error = None  # a new bake is the retry: the old failure is no longer current
         self._status("Updating terrain...")
         self._pool.submit(self._work, self._gen, below, edits, fingerprint, self._baked_folder)
 
@@ -507,13 +588,15 @@ class TerrainEditController(QObject):
             return
         if error is not None:
             self._requested_sig = None  # the next change (or retry) tries again
-            self._status(f"Terrain update failed: {error}. Retry")
+            self._bake_error = f"Terrain update failed: {error}"
+            self._status("")
             return
         usable = self._usable_imports()
         self._layered = LayeredTerrain(self._base, [r for _, r in usable], tiles)
         bounds = self._changed_bounds()
         self._status("")
         self.terrain_changed.emit(bounds)
+        self._finish_removals()  # the terrain in use no longer reads a removed import
         self._prune()
 
     def _changed_bounds(self):
@@ -554,7 +637,7 @@ class TerrainEditController(QObject):
         te.prune_baked(folder, keep)
 
     def retry(self) -> None:
-        """Bakes again after a failure."""
+        """Bakes again after a failure (the panel's Retry button)."""
         self._schedule(force=True)
 
     def wait_idle(self, timeout_s: float = 10.0) -> bool:
@@ -582,8 +665,7 @@ class TerrainEditController(QObject):
         lats = np.array([p[0] for p in points], dtype=np.float64)
         lons = np.array([p[1] for p in points], dtype=np.float64)
         lat0, lon0 = float(lats.mean()), float(lons.mean())
-        usable = self._usable_imports()
-        terrain = LayeredTerrain(base, [r for _, r in usable], {}) if usable else base
+        terrain = self._natural(base)
         step = STEP_DEG
         span = max((lats.max() - lats.min()) / step, (lons.max() - lons.min()) / step, 1.0)
         if span * span > LEVEL_MAX_POSTS:
@@ -598,3 +680,17 @@ class TerrainEditController(QObject):
         if not inside.any():  # a polygon thinner than one post: use its centre
             return float(terrain.height_m(lat0, lon0))
         return float(np.nanmean(terrain.heights_m(mesh_lat[inside], mesh_lon[inside])))
+
+    def _natural(self, base):
+        """The natural ground: base plus the enabled imports, without any edit (a LayeredTerrain with no
+        edit tiles, nothing is baked); base itself when no import is on."""
+        usable = self._usable_imports()
+        return LayeredTerrain(base, [r for _, r in usable], {}) if usable else base
+
+    def natural_height(self, lat: float, lon: float, base) -> float:
+        """The natural ground height (metres) at one point, as level_inside measures it (base plus imports,
+        no edit); 0 where nothing covers the point or base is None. The Flat pad's starting level."""
+        if base is None:
+            return 0.0
+        terrain = self._natural(base)
+        return float(terrain.height_m(lat, lon)) if terrain.has_coverage(lat, lon) else 0.0
