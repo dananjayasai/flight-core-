@@ -536,6 +536,21 @@ def check_panel(tmp: Path):
         # Flatten built on the stored edit: the blend change made after the form was built survives (a stale
         # dict would bring back 40). The level is the measured mean, which already includes this edit.
         assert stored["operation"] == "set" and stored["blend_m"] == 45.0
+        # Flatten measures the natural ground: an enabled "set" area far from the DTED, moved, then flattened,
+        # gets the DTED mean inside the polygon at its new place, not the level it already sets.
+        c.replace_edit("a1", {**c.find("a1")[1], "level_m": 800.0})
+        c.move_edit("a1", 0.01, 0.01)
+        pump(c)
+        moved = c.find("a1")[1]
+        import numpy as np
+        la = np.linspace(13.31, 13.32, 21)
+        lo = np.linspace(77.61, 77.62, 21)
+        expect = float(np.nanmean(base.heights_m(*[m.ravel() for m in np.meshgrid(la, lo, indexing="ij")])))
+        next(b for b in panel.findChildren(QPushButton) if b.text() == "Flatten").click()
+        pump(c)
+        got = c.find("a1")[1]["level_m"]
+        assert abs(got - expect) < 0.5 and abs(got - 800.0) > 10, (got, expect)
+        assert c.find("a1")[1]["blend_m"] == 45.0
         c.delete_edit("a1")
         pump(c)
 

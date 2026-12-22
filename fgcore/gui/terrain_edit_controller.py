@@ -569,12 +569,17 @@ class TerrainEditController(QObject):
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     def level_inside(self, points: list, base) -> float:
-        """The mean ground height (metres) inside a polygon of [lat, lon] points, from the composed
-        terrain over a 1/3-arc-second grid (coarser when the polygon is huge). The panel's Flatten."""
+        """The mean ground height (metres) inside a polygon of [lat, lon] points, over a 1/3-arc-second grid
+        (coarser when the polygon is huge). The panel's Flatten. It measures the ground WITHOUT any edit: the
+        base terrain plus the enabled imports (a LayeredTerrain with no edit tiles, nothing is baked), so
+        the level is the natural ground under the polygon, wherever the area now sits.
+        ponytail: an area overlapping another edit flattens to the natural ground, not to that edit;
+        measure the composed terrain minus only this edit if that is ever needed."""
         lats = np.array([p[0] for p in points], dtype=np.float64)
         lons = np.array([p[1] for p in points], dtype=np.float64)
         lat0, lon0 = float(lats.mean()), float(lons.mean())
-        terrain = self.compose(base)
+        usable = self._usable_imports()
+        terrain = LayeredTerrain(base, [r for _, r in usable], {}) if usable else base
         step = STEP_DEG
         span = max((lats.max() - lats.min()) / step, (lons.max() - lons.min()) / step, 1.0)
         if span * span > LEVEL_MAX_POSTS:
