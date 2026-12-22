@@ -204,6 +204,32 @@ Not covered by any committed check: real mouse or keyboard input reaching the em
   - `mask_args` (line 5654): `owner_kind` (`"sut"` or the marker kind's name) and `get_model` handed to the five attachment windows and, via `get_status`, the AzElMask page; scenario save and load carry each emitter's `viewshed` (`update_fields(viewshed=...)`).
 - **Findings:** `view3d_masks` rebuilds a dict per ground emitter on every call (0.20 ms at 64 emitters, so negligible). `tests/check_view3d_panel.py` step 16 checks, with a real `MainWindow` and the fake viewer, that the message is sent when it changes and not otherwise.
 
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `panel.py` has no logic about what its buttons mean; it only emits signals, so `View3DController` owns every decision and the panel can be checked on its own offscreen.
+- The viewer window is embedded with `QWindow.fromWinId` and a window container, and `_check_embed` plus `_go_standalone` give a working fallback (the viewer shows its own window) if embedding fails.
+- The 3D frame is a dock that is movable and closable but not floatable, plus a plain pop-out window, because Qt overrides a floating dock's window flags (session 78); moving the panel never runs `closeEvent`, so it never closes the 3D View.
+- `_send_scene` sends only when the scene text changed, and while the view is hidden or minimised no scene is built at all; `_update_visible` forces one when it reappears, so a hidden view costs almost nothing.
+- The settings cache in `MainWindow._view3d_settings` cut the scene build from 5.9 ms to 0.02 ms by avoiding a database connection every 500 ms, and `view3d_state` with 64 emitters measured 0.605 to 0.72 ms per call (budget 2 ms).
+- The saved frame state is type-checked field by field, so a corrupt settings entry falls back to defaults instead of raising out of `MainWindow.__init__` or `open()`.
+- Reopening within the 3 s quit grace (`_restart_pending`) and Restart pressed while the old viewer is ending (fix M9) both start a fresh viewer when `exited` arrives, instead of leaving a dead blank frame.
+- `_coverage_items` feeds both the 2D wedges and the 3D beams, so the two views use the same radar and sensor items, and the I1 fix places the 3D beam at terrain plus mast so its elevation matches detection (1.757 degrees both).
+
+**Cons and limits**
+
+- Esc after F11 from the docked view leaves full screen but the view stays popped out until Dock is pressed (documented in HOW_TO_USE).
+- `EmitterForm.set_position` suppresses the form's change signal, so the Position page's ground and antenna height labels stay stale until the next edit; a 3D edit's position is also rounded to 6 decimals (about 0.1 m) on the next Apply.
+- The settings cache is dropped only by four signals and by View > 3D View, so a change to FG_ROOT, the aircraft or the emitter model by any other route is seen only after the next View > 3D View; Platform Profile model paths are not cached.
+- The scene and state builders run on the Qt main thread, so a slow refresh cannot be measured separately from the 2D map's.
+- Only an `EmitterBinding` has `update_position`; any other binding behind an emitter's Properties window is not updated by a 3D edit.
+- `_stop_pending` can stay true after `FailedToStart` because `exited` is not emitted there (harmless; the next `open()` starts a viewer).
+- No committed check covers real mouse or keyboard input reaching the embedded window, minimising with a real viewer, or FlightGear flying with the 3D View open; these are the live checklist.
+- `check_view3d_panel.py` does not compare the 2D wedges before and after the `_coverage_items` refactor (the review checked it by reading), and the 3D View's frame is not part of Layout presets or the workspace save.
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

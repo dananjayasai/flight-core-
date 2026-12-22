@@ -29,7 +29,7 @@ This module is a live, in-memory interval tracker for the "Chains (multi-hop acc
 - **What it does:** States explicitly that this class "has no `is_running` concept of its own" and shares its start/stop/reset window with the separate `CoverageTracker` class (per the design spec's "Architecture" section, cross-referenced by name).
 - **Why it's built this way:** Rather than duplicating start/stop state independently in two classes that are meant to be driven by the same external window, this class leaves that concept entirely to its caller, relying only on `record_tick`/`pause`/`reset` being called (or not called) at the right times by that shared external controller.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** This is a reasonable design choice given the stated architecture, but it does mean this class's own correctness (specifically, whether GAP/marker intervals open and close at the right real-world moments) depends entirely on its caller invoking `record_tick`/`pause` consistently with `CoverageTracker`'s own start/stop calls — a cross-class invariant enforced only by convention/documentation, not by any shared code or assertion in either class. Not a defect in this file considered alone, but worth noting as a coupling risk between the two trackers (see §4).
+- **Observations:** This is a reasonable design choice given the stated architecture, but it does mean this class's own correctness (specifically, whether GAP/marker intervals open and close at the right real-world moments) depends entirely on its caller invoking `record_tick`/`pause` consistently with `CoverageTracker`'s own start/stop calls — a cross-class invariant enforced only by convention/documentation, not by any shared code or assertion in either class. Not a defect in this file considered alone, but worth noting as a coupling risk between the two trackers (see §5).
 
 ### 2.4 `record_tick()`
 
@@ -66,7 +66,29 @@ This module is a live, in-memory interval tracker for the "Chains (multi-hop acc
 - **§8 (Named constants, cited source):** Followed — `_GAP_LABEL` is named, with its purpose self-evident from use.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `chains.py` is pure Python with no Qt and no emitter knowledge, and it never reads a clock (every `now` is passed in), so the interval logic can be tested on its own.
+- `record_tick` works from set differences on one `covered_marker_ids` snapshot, so a direct hand-off from one emitter to another closes the old interval and opens the new one in the same call, with no false GAP in between. The record traced several hand-off and GAP cases by hand and found them correct.
+- `label_for` is called only when an interval opens, so the displayed label cannot change mid-interval and the callback need not be cheap or repeatable.
+- `_open` is a dict keyed by marker id (with `None` for the synthetic GAP), so each tick looks up and updates an interval in constant time.
+- `pause()` closes every open interval, including GAP, so a long pause (Stop, Disconnect or a stale-telemetry tick) is not logged as one unbroken stretch of coverage.
+- `all_events` returns closed plus open intervals sorted by start time, which is the shape the log table and the export both need.
+
+**Cons and limits**
+
+- The class has no `is_running` of its own. It is correct only if the caller drives it in lockstep with `CoverageTracker`'s start and stop, and nothing in code or an assertion enforces that, only convention.
+- Timestamps are wall-clock `time.time()` values to match `MainWindow`'s convention, not `time.monotonic()`. A system clock change during a run would distort interval start and end times.
+- `_closed` is a plain list with no cap, and `all_events` copies and re-sorts it on every call. Over a very long run with many coverage changes the list keeps growing and each read gets slower. This has not been measured as a problem.
+- `_close` pops without a default, so it would raise `KeyError` for a marker that is not open. The current call sites only pass open keys, but a new caller could trip it.
+- `reset()` discards open intervals without closing them, by design, so there is no way to recover an interval after a reset.
+- There are no `PSAC.md` entries or requirement IDs for this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - **Cross-class coupling risk (disclosed, not enforced):** this class deliberately has no `is_running` of its own and relies on being driven in lockstep with the separate `CoverageTracker`'s start/stop window, per the design spec's own stated architecture — correct as designed, but the invariant is maintained entirely by caller discipline, with no shared code or runtime check tying the two trackers' states together.

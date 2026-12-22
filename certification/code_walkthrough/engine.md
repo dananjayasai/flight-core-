@@ -66,7 +66,30 @@ As with `detection.py`, `CODING_STANDARD.md`'s stated scope is the three origina
 - **§8 (Named constants, cited source):** Followed — every constant (`_EARTH_RADIUS_M`, `AZIMUTH_STEP_DEG`, `RANGE_STEP_KM`, `MAX_MASK_RANGE_KM`) is named and its rationale is given in a comment.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2 (section 6 below describes the E3 and E2 changes to this file).
+
+**Pros**
+
+- Geometry is built on the project's single geodetic helpers in `fgcore.mapping.geo`, and the Earth model (4/3 effective radius, `curvature_drop_m`, `elevation_angle_deg`) is a standard, named radio-horizon correction in one place (`earth_model.py`), so no formula is repeated.
+- `AccessReading` keeps pure geometry apart from detection probability, and uses `None` for "no detection configuration" against a real `0.0` for "computed and zero", so the two meanings are not confused.
+- `AzElMask` now wraps a precomputed horizon table (720 bearings), so a per-tick check is a cheap lookup and the cost is paid once per placement. Its public methods did not change, so no caller changed.
+- Since E3 a blocked reading carries the real ridge (`blocking_point` and `blocking_height_m`), which the 3D view can show. This fixed the old "approximate blocking point" and the 50 km sea-level shortcut. The regression report shows all 410 changed points over 8 sites went from visible to blocked and none the other way.
+- `check_access_straight_line` treats an out-of-coverage sample as sea level, so a real radio horizon applies everywhere, and the docstring records the earlier gap that had no distance limit outside the Delhi patch.
+- The E2 fast path reads the base samples in one `heights_m` call and re-checks only samples within 1 micrometre of the line with the old scalar formula, so a numpy rounding difference cannot change which sample blocks first. A layered tick fell from about 11.1x to 1.10x-1.11x a plain tick, and `tests/check_terrain_edit_los.py` compares 600 random paths with the old per-point code.
+- A thin terrain edit between the 0.5 km base samples still blocks, because `first_edit_block` samples edited ground every 7 m (`EDIT_STEP_M`).
+
+**Cons and limits**
+
+- `check_access_straight_line` samples terrain about every 0.5 km (`RANGE_STEP_KM`), so a ridge narrower than that between two samples can be missed on a base-terrain path.
+- Without DTED coverage the mask is a smooth-earth table, so a site with no terrain data sees no terrain blocking at all.
+- A horizon table runs out to the radio horizon of a 20 km target. Beyond its end the smooth-earth horizon decides and the row's last ridge is reported as the blocker, which is a stand-in, not a measured ridge.
+- Elevation angles use a standard 4/3 Earth refraction, with no weather or ducting.
+- The older sections 2.1 and 2.4 above describe the pre-E3 design (50 km range cap, 2-degree azimuth step) and are kept as a record only, so a reader must read section 6 to see what the file does now.
+- The file has no `PSAC.md` entry or requirement IDs, although every detection, RWR, EOIR and antenna module depends on it.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This module has no `PSAC.md` §1.1 entry and no `BASELINE_REQUIREMENTS.md` requirement IDs, despite being the geometric foundation for the entire detection/RWR/EOIR/antenna-array stack.
 - **Disclosed, not hidden, residual limitation:** `AzElMask`'s own no-terrain fallback (flat 0°) is acknowledged in `check_access_straight_line`'s own comment as a "genuine pre-existing limitation... out of scope for this fix," with the fix's own scope explicitly limited to the straight-line path. This is correctly disclosed rather than silently left unaddressed, but it remains a real, live inconsistency between the two check functions' no-terrain behavior that a future reviewer should be aware could eventually need its own fix.
@@ -74,14 +97,14 @@ As with `detection.py`, `CODING_STANDARD.md`'s stated scope is the three origina
 - **Positive finding:** `check_access_straight_line`'s sea-level fallback is a well-documented example of a real, previously-shipped defect (unbounded LOS range outside the terrain patch) being named, explained, and fixed in a way that is fully auditable from the comment alone.
 - No arithmetic or geometric defects were found in the curvature/refraction correction or the flattened-profile technique; both were independently re-derived during this walkthrough.
 
-## 5. E3 update (terrain and body masking): what changed in `engine.py`
+## 6. E3 update (terrain and body masking): what changed in `engine.py`
 
 Sections 2.1 and 2.4 above describe the file as it was before E3 and are kept as the record of that design; this section is what the file is now (`wc -l` 190).
 
 - **Earth model moved out.** `_EARTH_RADIUS_M`, `_EFFECTIVE_EARTH_RADIUS_M`, `curvature_drop_m` and `elevation_angle_deg` now live in `fgcore/los/earth_model.py` (see `los_earth_model.md`) and are imported back (lines 15-25), so old callers and the private names still work. `AZIMUTH_STEP_DEG` and `MAX_MASK_RANGE_KM` are **gone**; only `RANGE_STEP_KM = 0.5` (line 27, the straight-line check's step) remains.
 - **`AccessReading`** (line 31) gains `blocking_height_m` (height above MSL of the blocking terrain, `None` when unknown), next to `blocking_point`.
 - **`AzElMask`** (line 67) is now a thin wrapper over a `terrain_mask.HorizonTable` (720 bearings at 0.5 degrees, out to the radio horizon of a 20 km target; `los_terrain_mask.md`). `__init__(lat, lon, height_m, elevation_grid=None, table=None)` builds a table when none is given; `from_table(table, has_terrain)` (line 81) wraps one built elsewhere (the background builder or the cache); `has_terrain` is whether elevation data covers the antenna's own site. `horizon_profile()` (line 89) is the last entry of each of the 720 rows; `required_elevation_deg(az, range_km)` (line 96) calls `terrain_mask.required_elevation_deg`. The public methods are unchanged, so no caller changed.
-- **The disclosed no-terrain limitation (old section 4) is resolved.** The sea-level-beyond-50-km shortcut is gone: a table is built from the DTED posts to the radio horizon, so ridges farther than 50 km now block, and a site with no DTED builds a smooth-earth table (the pre-E3 engine gave every bearing the same sea-level profile). The regression report shows the consequence: of 410 changed points over 8 sites, every one went visible to blocked, none the other way.
+- **The disclosed no-terrain limitation (old section 4, now section 5) is resolved.** The sea-level-beyond-50-km shortcut is gone: a table is built from the DTED posts to the radio horizon, so ridges farther than 50 km now block, and a site with no DTED builds a smooth-earth table (the pre-E3 engine gave every bearing the same sea-level profile). The regression report shows the consequence: of 410 changed points over 8 sites, every one went visible to blocked, none the other way.
 - **`check_access_from_mask`** (line 102): a blocked reading now carries the real ridge. `terrain_mask.ridge_point(table, az, range)` gives `(lat, lon, height_m)` of the sample that set the required elevation, copied into `blocking_point` and `blocking_height_m`; past the table's end, where the smooth-earth horizon can be what blocks, it is the row's last ridge. The old "approximate blocking point" finding no longer applies to ridge-blocked readings. (`ridge_point` returns nothing only when no sample is closer than the target; the required elevation is then -90, so the target is visible and the stand-in branch is not reached. Its comment now says so: final review fix M6.)
 - **`check_access_straight_line`** (line 131) also fills `blocking_height_m` with the terrain height at the blocking sample.
 

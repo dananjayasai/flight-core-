@@ -29,7 +29,7 @@
 - **What it does:** Returns `True` if `(lat, lon)` falls within the grid's precomputed min/max lon/lat bounding box.
 - **Why it's built this way:** The docstring is explicit that "callers must check this before trusting `height_m`'s result for anything beyond a rough edge-clamped guess" — i.e., this function exists specifically to let a caller distinguish "this is real data" from "this is a clamped fallback," a distinction every caller of `height_m` reviewed elsewhere in this pass (`engine.py`'s `AzElMask`, `check_access_straight_line`) does in fact check first, consistent with this documented contract.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** A rectangular bounding-box check is a coarse approximation of "real data exists here" for a transform with any rotation/shear component (the true data footprint for a rotated grid is a parallelogram, not an axis-aligned rectangle, so a point inside the rectangle's bounding box but outside the actual rotated data region would incorrectly report `has_coverage() == True`) — for the Delhi patch, which is presumably a conventional north-up grid with no meaningful rotation, this is not a practical issue, but it is a latent simplification worth noting if a future, differently-projected grid were ever used (see §4).
+- **Observations:** A rectangular bounding-box check is a coarse approximation of "real data exists here" for a transform with any rotation/shear component (the true data footprint for a rotated grid is a parallelogram, not an axis-aligned rectangle, so a point inside the rectangle's bounding box but outside the actual rotated data region would incorrectly report `has_coverage() == True`) — for the Delhi patch, which is presumably a conventional north-up grid with no meaningful rotation, this is not a practical issue, but it is a latent simplification worth noting if a future, differently-projected grid were ever used (see §5).
 
 ### 2.4 `_row_col()`
 
@@ -43,7 +43,7 @@
 - **What it does:** Converts `(lat, lon)` to `(row, col)` via §2.4 and returns `float(self._heights[row_i, col_i])` — nearest-neighbor height lookup, no interpolation.
 - **Why it's built this way:** The docstring is explicit that this "silently clamps to the grid's own edge for a point outside `has_coverage()`... rather than raising," and explicitly cross-references `build_quantized_mesh.py`'s own terrain-tile mesh as already using the identical edge-clamp convention "for the same reason" — i.e., this is a deliberately consistent choice across the project's terrain-handling code, not an isolated one.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** Nearest-neighbor (rather than bilinear) interpolation is a reasonable, simple choice for a terrain grid used in a line-of-sight obstruction check, where a coarse height estimate along a sampled ray is generally sufficient and a stepped (rather than smoothly-varying) height profile is a minor, bounded source of error relative to the grid's own native resolution — not flagged as a concern by this reviewer given the application. The silent-edge-clamp behavior, combined with `has_coverage()` being a *separate* call a caller must remember to make, is a real, if well-documented, sharp edge: a caller that forgets to check `has_coverage()` first will get a plausible-looking but potentially badly wrong height value with no error or warning at all. This walkthrough found that every current caller (`engine.py`'s functions) does check `has_coverage()` correctly before trusting `height_m`, but the API itself provides no structural protection against a future caller skipping that check (see §4).
+- **Observations:** Nearest-neighbor (rather than bilinear) interpolation is a reasonable, simple choice for a terrain grid used in a line-of-sight obstruction check, where a coarse height estimate along a sampled ray is generally sufficient and a stepped (rather than smoothly-varying) height profile is a minor, bounded source of error relative to the grid's own native resolution — not flagged as a concern by this reviewer given the application. The silent-edge-clamp behavior, combined with `has_coverage()` being a *separate* call a caller must remember to make, is a real, if well-documented, sharp edge: a caller that forgets to check `has_coverage()` first will get a plausible-looking but potentially badly wrong height value with no error or warning at all. This walkthrough found that every current caller (`engine.py`'s functions) does check `has_coverage()` correctly before trusting `height_m`, but the API itself provides no structural protection against a future caller skipping that check (see §5).
 
 ## 3. Standards Conformance
 
@@ -59,7 +59,28 @@
 - **§8 (Named constants, cited source):** Not directly applicable — the module has no bare numeric magic constants; the affine-transform coefficients are data loaded from the `.npz` file, not hardcoded.
 - **§9 (External property paths):** Not applicable (no FlightGear property interface).
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The loader reads an exported `.npz` with plain numpy, so the app needs no `rasterio` or GDAL at runtime (`rasterio` has no Windows wheel for this project's Python). The heavy GIS work stays in the offline terrain-prep step.
+- The affine transform is inverted directly with a precomputed determinant (`_row_col`), so there is no linear-algebra dependency, and a zero determinant raises `ValueError` at load time, so a bad file fails early and clearly.
+- The bounding box comes from all four corner pixels, so it always encloses the whole grid, even one with rotation or shear (though it can then over-report coverage, see the cons).
+- The module keeps the same two calls (`has_coverage`, `height_m`) that `TerrainLibrary` also offers, so `engine.py` works with either source. The E3 `covers_many` and `heights_m` do the same job for whole arrays, in one numpy pass for the horizon tables.
+- An instance is read-only after construction, so it is safe to share between the tick and the mask builders.
+
+**Cons and limits**
+
+- `height_m` silently clamps an out-of-coverage point to the grid edge and returns a plausible but wrong height. Correctness depends on the caller checking `has_coverage()` first. Every current caller does, but the API does not enforce it.
+- `has_coverage` is an axis-aligned rectangle, so for a rotated or sheared grid it would report coverage in corners that hold no data. The Delhi patch is presumably north-up, so this has no effect today.
+- Height is the nearest pixel with no interpolation, also in `grid_heights` (used by the E2 bake), so a ray sees stepped terrain at the grid's own resolution.
+- The only bundled data is the small Delhi validation patch (`DEFAULT_ELEVATION_GRID_PATH`), so most real LOS checks outside it depend on the DTED `TerrainLibrary` or fall back to the caller's no-coverage behaviour.
+- `np.load` reads the whole grid into memory, so a very large export would cost memory (the DTED path memory-maps instead). The bundled patch is small, so this has no effect today.
+- There are no `PSAC.md` entries or requirement IDs for this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - **API sharp edge (disclosed in comments, not structurally enforced):** `height_m()` silently returns a clamped, potentially misleading value for any point outside real coverage, with no way for a caller to detect this from the return value alone — correctness depends entirely on the caller remembering to call `has_coverage()` first, which every current caller in this codebase does correctly, but which the API itself does not enforce (e.g., via an optional strict mode that raises, or a return type that distinguishes real-vs-clamped).

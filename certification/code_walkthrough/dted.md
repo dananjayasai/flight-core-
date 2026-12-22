@@ -46,13 +46,37 @@ Since session 111 this module is the terrain source for every line-of-sight calc
 - **What they do:** `level_name` maps 1"/3"/30" latitude spacing to Level 2/1/0. `import_dted_files` validates each file by parsing its header, copies it to `imported/<lon>/<lat>.<ext>` named from the header (not the source name), via a `.part` file and `os.replace`, and returns written and skipped lists.
 - **Observations:** Renaming from the header means two different files for the same tile and level overwrite each other; the last import wins. That's the intended "replace" behaviour, stated in the docstring.
 
-## 3. Summary of findings
+## 3. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `DtedTile` reads DTED Level 0, 1 and 2 with plain numpy and no GDAL or rasterio, so it works offline and needs no extra install. 2,400 random points across 8 real Karnataka tiles read identically to GDAL's DTED driver (`verify_dted_reader_b1.py`).
+- Tiles are memory-mapped (`DtedTile._open`), so only the pages touched are read and 39 open Level 2 tiles (26 MB each) cost little memory.
+- `TerrainLibrary` hides any number of tiles and the older `.npz` patch behind the same `has_coverage` and `height_m` calls, so no caller had to change. When tiles overlap, the finer spacing wins.
+- An invalid file goes to `skipped` with a reason instead of raising, so one bad tile does not stop the library loading.
+- `import_dted_files` validates the header, names the copy from the header, and writes through a `.part` file and `os.replace`, so an interrupted import does not leave a half-written tile. `close()` releases the map first because Windows will not replace a mapped file.
+- The vectorised `heights_m` (E3) groups points by tile cell with one stable `argsort` so each tile's map is read once per call, and it is held equal to the scalar `height_m` by `tests/check_terrain_mask.py`. `fingerprint_items()` is read once per library, so a mask request every tick does not re-stat the files.
+- Building an `AzElMask` at Udupi took 0.21 s, the same as the old Delhi grid (`verify_los_karnataka_b3.py`).
+
+**Cons and limits**
+
+- Record checksums are not verified, so a corrupted post reads as a wrong height instead of raising an error. This is fine for a simulation input, but would matter if the terrain path became certification-relevant.
+- A void post reads as 0 m (sea level), not "no data", so a void inland is flat sea level. Copernicus-derived tiles have no voids, so this only affects imported data. It also applies to the horizon tables.
+- `height_m` and `heights_m` take the nearest post with no interpolation, so the height used can come from a point up to half a post spacing away. Only `grid_heights`, which the E2 bake uses, is bilinear.
+- `DEFAULT_DTED_FOLDER` is derived from the source file's location, so the data folder must sit beside the code, and a deployment that installs code and data separately needs a setting.
+- Two different files for the same tile and level overwrite each other on import, and the last import wins. This is intended, but a user can lose the earlier file without a warning.
+- A Level 2 state is about 1 GB of git-ignored data under `terrain_data/dted`, so the terrain must be copied across machines separately from the code.
+- There are no requirement IDs for `fgcore/los/` (the INDEX scope gap).
+
+## 4. Summary of findings
 
 1. No record checksum verification (§2.4).
 2. Void posts read as sea level, not "no data" (§2.5).
 3. No requirement IDs, as for all of `fgcore/los/` (INDEX scope gap).
 
-## 4. E3 update (terrain and body masking): vectorised reads for the horizon tables
+## 5. E3 update (terrain and body masking): vectorised reads for the horizon tables
 
 A horizon table needs 720 bearings x several hundred ranges of heights, so E3 added vectorised access (all new code is in `dted.py` lines 109-251):
 

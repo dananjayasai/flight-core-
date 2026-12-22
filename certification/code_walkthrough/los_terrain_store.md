@@ -31,3 +31,24 @@ E2 spec 3.2, plan ruling 9. `terrain_user/terrain.json` holds the terrain import
 ## 5. Verification
 
 `tests/check_terrain_editor_ui.py` (`TERRAIN_EDITOR_UI_OK`): `check_store` (round trip, bad file set aside, bad entries dropped) and `check_fix_round_1` (unsafe ids `..`, `.`, `a/b`, `C:\x` refused and never deleted). `tests/check_terrain_import.py` uses it for the import entry it builds.
+
+## 6. Pros and cons
+
+The strengths of this store's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `save` writes `terrain.json.tmp` then `os.replace`, so a crash never leaves a half-written file.
+- `load` never raises: every failure becomes a problem string or a dropped entry plus a log line, so a damaged file cannot stop FlightCore from starting.
+- A whole unreadable, wrong-version or wrong-shape file is renamed `terrain.json.bad`, so the user can recover it by hand.
+- `ID_PATTERN` (`[A-Za-z0-9_-]{1,64}`, line 22) and `validate_import` accept only plain names, so a hand-edited id of `..` can no longer make `remove_import` delete `terrain_user/` (a real Task 6 review finding).
+- Edits are checked with `terrain_edits.validate_edit` on load, so one bad entry is dropped and the rest load.
+- Keeping the file reading in this module (instead of the Qt controller) keeps the controller small and lets `check_store` test the round trip without a GUI.
+
+**Cons and limits**
+
+- A bad entry is dropped on load and the next save writes the file without it, so the entry is gone for good. Since the E2 final fix wave (M4) `load` returns a problem line with the number dropped, which MainWindow shows in a warning box at start-up, but the entries themselves survive only as log lines; only a whole bad file is kept, as `.bad`.
+- A second bad file overwrites the earlier `terrain.json.bad` (Task 6 deferred minor).
+- Two FlightCore processes on one `terrain_user/` folder would overwrite each other's file; nothing locks it.
+- `STORE_VERSION = 1` has no migration code: a different version is set aside as `.bad` and the lists start empty.
+- A failed `save` is shown only in the panel status line until a later save works.

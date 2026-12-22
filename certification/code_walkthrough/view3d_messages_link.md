@@ -89,6 +89,31 @@ True when both are empty, or both hold the same path and all six offsets (exact 
 - **`parseMasks`** (line 242) and the dispatch `type == "masks"` (line 302): `MasksMsg { std::vector<MaskEntry> emitters }`; each entry needs `id`, `file`, and a `viewshed` object with `on` (bool), `mode` (sut, msl or agl, else refused), `height_m`, `range_m`. `Incoming` (`messages.h` line 113) gains `MasksMsg`.
 - **Tests:** `viewer3d/tests/test_messages.cpp` (now 220 lines): "E3 layer keys default when missing and body masks parse", "masks lines parse and a bad mode is refused", "access reasons and ridges parse; an unknown reason is refused".
 
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `parseLine` never throws: bad JSON, an unknown type or any missing or wrong field returns `std::nullopt` with a reason that names the full field path (for example `scene.objects[2].kind: missing`), so a bad line is easy to diagnose.
+- Nothing half-parsed is returned; a bad value anywhere in a message rejects the whole message, so the scene never holds partial data.
+- Latitude and longitude, `kind`, the `rings` value, camera mode, colour length and the E3 access reasons are range- or value-checked at the boundary.
+- `Link` talks only to `127.0.0.1` over one TCP connection with `TCP_NODELAY`, so small lines go out at once and nothing leaves the PC.
+- A reader thread parses off the render thread and the render thread only collects with `drain`, with `inboxMutex_` and `sendMutex_` each guarding one thing; the reader uses its own copy of the socket so `close()` cannot race with it.
+- `drain` reads `open_` before taking the queue, so messages that arrived before a close are delivered by the same call that first reports the close.
+- A line with no newline beyond 4 MiB is dropped and logged rather than growing memory without limit, and `Link` tests cover a bad line, a split line and a peer close over a real socket.
+- E3 keys use `optBoolean` with defaults, so an older-style `scene` without the new layer keys still parses, and a bad body mask is logged and ignored later instead of refusing the whole scene.
+
+**Cons and limits**
+
+- `attachment_id` is read as a double and cast to `int` with no range check; a value far outside `int` is undefined behaviour (FlightCore only sends small integers).
+- `connect` calls `WSAStartup` on every attempt but `close()` calls `WSACleanup` once, so repeated failed connects on one `Link` leak Winsock reference counts (the viewer connects once).
+- A failed `send` marks the link closed but does not close the socket; the reader thread ends only when the peer closes or `close()` runs. In the viewer this costs little: the next `drain` reports the close and `run` then calls `close()`.
+- A moving object's `lat` and `lon` in a scene are not range-checked (they are unused).
+- The wrong-type paths of the field helpers are not exercised by the Catch2 tests, and no check feeds real `build_scene` or `build_state` output to the C++ parser; the self-test JSON is hand-written to the same field names.
+- The code is Windows-only (Winsock), and keys in outgoing lines are in alphabetical order, which readers must not depend on.
+- The `terrain_ui` message tests were written after the code (a noted deviation).
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

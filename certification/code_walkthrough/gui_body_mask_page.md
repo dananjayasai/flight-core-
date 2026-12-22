@@ -54,3 +54,27 @@ Takes `body_page` (default `None`); the page's `changed` marks the window dirty;
 ## 4. Verification
 
 `tests/check_mask_ui.py` (`MASK_UI_OK`): `check_body_mask_page` (the preset list per kind, picking a preset and None, mount edits, a mount edit with no mask staying `None` and going into the next preset or import, painting from an empty picture (left press and drag, right press ignored, back to no mask), Generate disabled without a model, a CSV import's error text naming the line with the mask unchanged, a missing import file showing its error on the page, a Generate result arriving after Cancel being dropped), `check_viewshed_field` (a marker's viewshed stored and reloaded through the database and marker store, a scenario file carrying it validating and loading, bad values rejected), `check_azel_page_status_and_form` (the page shows `Mask: building`, hosts the form, the height box disables in SUT mode and `settings()` returns the chosen values). `tests/check_property_pages.py` was extended for the new `AzElMaskPage` arguments. There is no committed test of the Generate worker itself (its engine is covered by `check_body_mask_model.py`).
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The page edits a copy (`mask()` returns a copy and `set_mask` stores one), so Cancel after painting restores the original. A review found that sharing one object used to make Cancel keep the edit.
+- One page serves all five attachment windows (Radar, Sensor, Antenna, Transmitter, Receiver), and `presets_for_kind` offers only the presets that fit the owner (five for an aircraft, two for a ship, one for a facility).
+- Generate from 3D model runs on a daemon thread with a progress bar polled every 100 ms, so the window stays usable, and a result that arrives after Cancel or a reset is dropped.
+- `import_text` chooses by content (`stk.v.` means `.bmsk`, otherwise CSV boxes). A bad file shows a message that names the line and leaves the working copy unchanged.
+- The `MaskPicture` az-el image can be painted directly (left drag blocks, right drag clears), so a small fix needs no file round trip.
+- A mount edit with no mask does nothing and waits in the boxes for the next mask, instead of silently creating an empty custom mask (final review fix M2).
+- `AzElMaskPage` shows the background builder's status ("building", "ready (cached)", "ready (built in 0.4 s)", "failed") and refreshes itself, so the user can see when the chart is real.
+- `tests/check_mask_ui.py` (`MASK_UI_OK`) covers the page, the viewshed form and the status label, including the late-Generate and import-error cases.
+
+**Cons and limits**
+
+- After a cancelled Generate the button stays disabled until the abandoned worker finishes (deferred).
+- Painting is a 5 degree circular brush on an equirectangular az-el grid, so near the poles one stroke covers many azimuths.
+- The page does not preview what the mask does to a beam. Only the 3D View's cut beams show that.
+- A page edits one attachment's mask. Copying to other attachments is only possible by saving the attachment to a library file.
+- No committed test runs a real Generate on the page (its engine is covered by `check_body_mask_model.py`); the page check only uses a stubbed worker to show that a late result after Cancel is dropped.
+- A CSV or `.bmsk` file is read as latin-1, so a file in another encoding could be misread rather than rejected.

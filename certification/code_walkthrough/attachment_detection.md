@@ -163,7 +163,7 @@ It also holds the pure helpers the GUI needs around those results: the performan
   - `fov_wedge(..., antenna=None)`: an antenna attachment draws nothing itself; a sector antenna narrower than 360° draws its sector as before; a pattern antenna draws half its azimuth −3 dB beamwidth either side of `beam_direction`, nothing when that width is all-round or the direction is unknown, and nothing (rather than raising) when its values can't be evaluated (physical size without a frequency).
 - **Why it's built this way:** The two-way/one-way difference is the physics: a radar's echo power goes as G² (transmit and receive through the same antenna), so a gain `rel_db` below peak multiplies the effective RCS by `10^(2·rel_db/10)`; an RWR hears one-way, received power goes as G, and in a 1/R² link the range goes as the square root of power, so intercept range scales as `10^(rel_db/20)`. Making the sector path literally the C1 code is what gives the regression's `REGRESSION_OK`.
 - **Requirement trace:** Not explicitly tagged.
-- **Observations:** Findings. (a) **RWR receiving-side patterns are unchanged until C3:** only the transmitting radar's antenna scales the intercept range; the SUT's own RWR antenna array (`antenna_array.py`) is the same octant model as before. (b) Because the Performance figures use the peak gain, a scanning radar's range at Pd is the beam-on-target figure, not an average over the scan. (c) The abstract model's two-way scaling and the RF model's gain-squared (G appears once as transmit and once as receive in `compute_detection_probability_from_rf`) agree. (d) An unevaluable linked antenna (physical size, no frequency) is caught in `fov_wedge` but raises `ValueError` in `radar_result` and `rwr_result`; the tick catches it per radar.
+- **Observations:** Findings. (a) **This module's RWR has no receiving-side pattern:** only the transmitting radar's antenna scales the intercept range in `rwr_result` and `rwr_hears`; the SUT's own RWR antenna array (`antenna_array.py`) is the same octant model as before. Since C3 a receiving pattern exists elsewhere: an owner with at least one enabled ESM receiver gets its RWR readings from `fgcore/comms/esm.py` instead (`esm_owners`, C3 spec 4.6). That model compares P_r = EIRP toward the ESM + G_r − FSPL with the receiver's `sensitivity_dbm`, where G_r is a Simple ESM's `gain_dbi` or a Complex ESM's antenna gain toward the emitter less its `line_loss_db`. Such an owner returns to this module's RWR model only when the whole comm-link and ESM evaluation fails for the tick (`MainWindow`, the `esm_heard` block near line 4649). (b) Because the Performance figures use the peak gain, a scanning radar's range at Pd is the beam-on-target figure, not an average over the scan. (c) The abstract model's two-way scaling and the RF model's gain-squared (G appears once as transmit and once as receive in `compute_detection_probability_from_rf`) agree. (d) An unevaluable linked antenna (physical size, no frequency) is caught in `fov_wedge` but raises `ValueError` in `radar_result` and `rwr_result`; the tick catches it per radar.
 
 ## 3. Standards Conformance
 
@@ -179,7 +179,31 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **§8 (Named constants, cited source):** Mostly followed (C2 adds the literals `2.0·T + 2.0`, `T + 1.0` for the holds and `10 ** (2 rel_db / 10)`). The bisection bounds, heights and degrees-to-km factor are named module constants; the `0.5` detection threshold and the `1e-9` cone tolerance are inline literals.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `attachment_detection.py` is the single place a Radar or Sensor result is decided. It adds no new physics and delegates to the unchanged `detection`, `rwr`, `eoir` and `engine` functions, so the older results stay identical. The C2 regression confirms every Detection %, Signal, RWR and EOIR value matches the C1 baseline for sector antennas.
+- Every result carries a reason string, and `REASON_KIND` (line 485) maps each one to a category (`detected`, `terrain`, `body`, `range`, `sector`, `other`). The Emitters tooltips and the 3D access-line colours are driven from it, and `check_mask_detection.py` asserts that it covers every reason constant.
+- The functions return results in-band with a reason instead of raising, and unknown presets return "no result", so a bad attachment does not crash the tick.
+- The module is plain Python with no Qt and no clock reads (scenario time is passed as `now_s`), so a verify script can exercise it and pause or speed-up stays exact.
+- The gates run in a fixed order, with terrain first and body second, so one reason is reported when both apply. A blocked result also carries `blocked_at`, the ridge position, which the 3D view can show.
+- `range_at_pd` is a closed-form inversion that was checked to round-trip through `pd_at_range` for every preset in both models, and `mean_rcs_m2` matches the trapezoid rule on every built-in preset.
+
+**Cons and limits**
+
+- Sensor field-of-view, min range and max range use a flat tangent plane (ruling 7). A narrow vertical field of view at long range can differ slightly from a curved-earth model.
+- A ground or sea target with no Platform Library signature is treated as "Bomber/Transport", and a heading-less target uses the mean RCS. Neither is a measured value.
+- `sensor_boresight` spins from `now_s` with no phase setting, so all same-rate spinners are in step.
+- `_nose_relative` falls back to a compass bearing when the aircraft heading is unknown, so an aircraft-owned sector or fixed azimuth is not nose-relative before the first telemetry sample.
+- `range_at_pd` does not guard `rcs_m2 <= 0` (`pd_at_range` does). No current caller passes one, but a new one could hit it.
+- A linked physical-size antenna with no frequency on a radar with no real RF values raises `ValueError` inside `radar_result` and `rwr_result`. The tick catches it per radar and leaves the result blank with the reason "invalid values" (`REASON_INVALID`), and `fov_wedge` returns no wedge, so the user sees no number and only that short reason.
+- The default RWR has no receiving-side antenna pattern: only the transmitting radar's pattern scales the intercept range, and the receiver is still the 8-octant model. The C3 ESM receiver (`fgcore/comms/esm.py`) replaces this only for an owner that has one. The held per-sweep Detection % is the best the beam gives on a pass, so it steps once per sweep and does not ramp.
+- Body masks follow an Antenna link for radars only, not transmitters. Test gaps are recorded for the `effective_body_mask` Antenna-link branch, pitch and roll effects, and `rwr_hears` with no mask.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This module is new detection-decision logic with no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Flat-earth sensor gates (ruling 7):** Field of view, min range and max range use a flat tangent plane. Terrain and horizon blocking still come from the engine functions. A narrow vertical field of view at long range can differ slightly from a curved-earth model.
@@ -189,7 +213,7 @@ It also holds the pure helpers the GUI needs around those results: the performan
 - **Latent edge case:** `range_at_pd` does not guard `rcs_m2 <= 0` (`pd_at_range` does); no current caller passes one.
 - The closed-form `range_at_pd` inversion round-trips through `pd_at_range` for every preset in both models, and `mean_rcs_m2` matches the trapezoid rule on every built-in preset.
 - **C2 antenna paths:** a sector antenna takes C1's code literally, and the regression confirms every Detection %, Signal, SUT RWR, Emitter RWR and EOIR value is identical to the C1 baseline. Pattern antennas add a two-way gain to the abstract model, the antenna gain to the dBm budget and a one-way scaling to the RWR intercept range.
-- **RWR receiving-side patterns are unchanged until C3:** only the transmitting radar's pattern scales the SUT's intercept range.
+- **No receiving-side pattern in this module's RWR:** only the transmitting radar's pattern scales the intercept range in `rwr_result`. Since C3, an owner with an enabled ESM receiver is handled by `fgcore/comms/esm.py` instead (received power against `sensitivity_dbm`, with the ESM's own gain G_r), and returns to this RWR model only when the whole comm-link and ESM evaluation fails for the tick.
 - **Per-sweep detection is evaluated with the beam on the target:** the held Detection % is the best the beam gives that target on a pass, so it steps once per sweep and does not ramp.
 - **Unevaluable antenna (open item):** a linked physical-size antenna with no frequency on a radar with no real RF values raises `ValueError` inside `radar_result` and `rwr_result` (caught per radar by the tick) and returns no wedge from `fov_wedge`; pending final review.
 - **csc² and the dipole ignore `el_deg`** (plan ruling 5); a Track antenna with an unknown target reports "target not found".

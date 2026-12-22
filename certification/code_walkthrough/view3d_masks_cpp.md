@@ -60,3 +60,26 @@ For every non-apex vertex (length over 1e-9 m): its ENU direction is the vertex 
 ## 4. Verification
 
 `viewer3d/tests/test_masks.cpp` (six `TEST_CASE`s, lines 20-94): `loadFcmask` reads the Python fixture (`tests/data/mask_fixture.fcmask`, expected values in `mask_fixture.json`) and refuses a bad magic, wrong length and missing file; it opens a file in a folder named with accented, Greek and Chinese letters; `cutRange`, `fencePoint` and `heightAlong` match the values Python computed for the fixture; body masks decode and look up like Python (including a bad base64 and a wrong length); `bodyDirection` matches the Python cases; `cutMesh` shortens and collapses vertices. The viewer self-test (`viewshed`, `fence`, `cut_beams`, `cut_body`) exercises the same functions end to end.
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The code is window-free C++ in `fc3dcore` and is tested in `test_masks.cpp` against values Python wrote (`mask_fixture.fcmask` and `mask_fixture.json`), so the viewer draws what FlightCore computes.
+- `loadFcmask` validates the magic `FCMASK1\0`, `nAz == 720`, the range count and the exact length `40 + 8n + 6 * 720 n` before copying, so a truncated or wrong file is refused with a reason instead of misread.
+- It opens the file through `std::filesystem::u8path`, so a folder with accented, Greek or Chinese letters works (final review fix M4, tested).
+- `nearerBearing` uses `std::lrint`, which rounds halves to even like Python's `round`, so both sides pick the same bearing at a tie.
+- `cutRange` uses `std::lower_bound` on the running maxima of one bearing's row, so one beam-vertex lookup costs a binary search.
+- `bodyDirection` is a line-for-line port of `body_mask.body_direction`, and `decodeBodyMask` unpacks bits in numpy `packbits` order, so body masks match Python exactly.
+- `base64Decode` accepts `=` only as trailing padding and refuses any other character or bad length, and `decodeBodyMask` requires exactly 8,145 bytes.
+
+**Cons and limits**
+
+- `loadFcmask` reads the file on the calling thread; `App::applyMasks` calls it on the main thread, so a changed table is a one-off frame stall (deferred).
+- The code is little-endian only (a `static_assert` on `__BYTE_ORDER__`), and `bodyBlocked` and `nearerBearing` rely on the default floating-point rounding mode.
+- `cutMesh` limits the distance per vertex, so a triangle between a cut and an uncut vertex is a straight chord; this is invisible only because a beam has a few hundred vertices.
+- The ridge and the cut use the nearer of the two table bearings (0.5 degree steps), so the cut edge is stepped at that resolution; only the viewshed shader blends between bearings.
+- The rules are duplicated from Python (`mask_cache.py`, `terrain_mask`, `body_mask`, `geo`), so a rule changed on one side only would make the two views disagree until the fixture is regenerated.
+- `destination` and `heightAlong` use a 6371 km sphere and a 4/3 effective radius, which are approximations of the real Earth and of refraction.

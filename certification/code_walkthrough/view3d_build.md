@@ -67,3 +67,26 @@ Takes the target folder as `$1`. It finds the OSG plugin folder name (`osgPlugin
 ## E3 update (terrain and body masking)
 
 `CMakeLists.txt` changes only: `src/masks.cpp` joins the window-free `fc3dcore` library, `src/viewshed.cpp` joins the `fc3d` executable, `tests/test_masks.cpp` joins `fc3d_tests`, and `fc3d_tests` gets `FC3D_TEST_DATA` (line 69), the folder of shared fixtures (`tests/data`). The `fc3d` target has no such definition: the self-test finds its fixture under the data root. `build.sh` and `bundle.sh` are unchanged; `build.sh` still runs the unit tests, so a failing `test_masks` stops the build.
+
+## 5. Pros and cons
+
+The strengths of the viewer's build files, and their costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The code that needs no window or GPU is a static library (`fc3dcore`) that the Catch2 tests link directly, so unit tests run without a display.
+- `build.sh` runs configure, build, `ctest` and install in order under `set -euo pipefail`, and a failing test stops the script before anything is installed (so a failing `test_masks` stops the build).
+- `bundle.sh` makes `viewer3d/bin` self-contained: its `ldd` loop repeats until a pass adds nothing, so DLLs that need other DLLs are all copied, and the program runs on a PC with no MSYS2 (the Task 10 run bundled 195 DLLs and 51 plugins).
+- `fc3d` is built with the `WIN32` subsystem flag, so no console window opens when FlightCore starts it.
+- `fc3d.manifest` sets an `activeCodePage` of UTF-8, so an install, data or log folder with letters outside the PC's ANSI code page works; `fc3d_tests` deliberately has no manifest so its non-ASCII test proves `loadFcmask` does not depend on it.
+- `BUILD_FC3D_OK` on the last line is an explicit success marker the installer code reads, and `fc3d.exe --selftest` with a clean `PATH` proves the bundle is complete.
+- `osgdb_stbdxt` is bundled, which removed the GL "invalid enumerant" error on every textured frame (the count went to 0 once the plugin was copied).
+
+**Cons and limits**
+
+- `bundle.sh` copies each named plugin only `if [ -f ... ]`, so if `osgdb_stbdxt` is absent on a build machine nothing is reported and the bundle lacks it; the self-test does not count GL errors, so it would not catch this either.
+- `build.sh` runs `rm -rf "$bin_dir"` on whatever `FC3D_BIN_DIR` names with no check that it is a sensible folder, so a wrong value deletes that folder.
+- The `ldd` loop re-scans every file on every pass, and bundling takes about 10 minutes on the build PC.
+- The build needs the C++ DevKit's MSYS2 UCRT64 shell with every package installed (each `find_package` is `REQUIRED`), so it cannot be built on a plain Windows PC; it is Windows-only.
+- No test checks `bundle.sh`'s plugin list directly.
+- The exit-time hang that `exitProcess` works around has no root cause, and nothing in the build files addresses it.

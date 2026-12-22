@@ -82,7 +82,30 @@ All azimuths are in the antenna's own frame (a compass bearing on a ground or se
 - **§8 (Named constants, cited source):** Followed in effect; the only literals are 360 and 180.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- Beam position is a pure function of scenario time (`beam_azimuth`, `sector_scan_offset` in `scan.py`), with no integration, so there is no drift, and pausing or speeding up the clock stays exact.
+- `swept()` tests the whole arc covered since the last tick, widened by half the beamwidth, instead of sampling the beam at tick times. At a 1 Hz tick a 3 degree beam turning every 10 s moves 36 degrees per tick, so sampling would miss targets, and this test does not, including across the 359/0 wrap.
+- A gap of a full period or more always paints, and a sector scan finds its turning points from the half-period grid, so a long or irregular tick gap cannot skip a pass.
+- Frozen time (a paused scenario) sweeps nothing and keeps the held result, and a backwards jump or first tick starts a fresh track, so reset and pause behave sensibly.
+- `SweepTracker` holds the last result between sweeps, so Detection % changes once per sweep as on a real scanning radar, and `evaluate` is a closure that is only run on a paint, which saves work.
+- Time is a parameter and nothing reads a clock, so the verify script is deterministic.
+
+**Cons and limits**
+
+- A rotating beam has no phase setting other than `az_deg`, so all rotating radars with the same start azimuth and period are in step; at the 10 s default they all point north at scenario time 0.
+- A sector scan starts each period at its left edge, not its centre, and reverses instantly at each end, with no acceleration at the turn.
+- The sweep test uses azimuth only. A beam at the wrong elevation still paints the bearing, and only the gain at that elevation lowers the result.
+- `prune_untouched()` only works if every radar that should keep its memory is passed to `update()` every tick. Review fix `f9f2f398` was needed for exactly this, and a future caller that skips a key in one tick will lose its held result.
+- The hold time is chosen by the caller (`2*T + 2 s` for detection, `T + 1 s` for RWR). The tracker does not enforce a sensible value.
+- `SweepTracker.update`'s `key` and `evaluate` parameters are untyped, and `held` is typed `object`, so a wrong result type is not caught until it is used.
+- There are no `PSAC.md` entries or requirement IDs for `fgcore/antennas/`.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This module has no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Swept-arc test, not position sampling:** at 1 Hz a 3° beam moves 36° per tick; the arc test with half-beamwidth widening catches every pass, including across the 359°/0° wrap.

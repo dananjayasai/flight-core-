@@ -38,7 +38,29 @@ This module implements one-way RWR (Radar Warning Receiver) link physics — per
 - **§8 (Named constants, cited source):** Not directly applicable — this file has no bare numeric constants of its own; `intercept_range_km` is caller-supplied preset data (reviewed in `radar_presets.md`).
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this module's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `check_rwr_detection` makes no assumption about which side is the SUT, so one function serves both "SUT detects emitter" and "emitter detects SUT" instead of two near-duplicates.
+- The result needs three conditions at once (terrain line of sight, the receiver's antenna array having line of sight, and range within the transmitter's own `intercept_range_km`), each a separate physical limit.
+- It adds no geometry of its own: slant range comes from `check_access_straight_line` and the coverage from `antenna_coverage`, so there is no second distance calculation to drift apart, and it reads layered terrain through the same call.
+- `RwrResult` is a frozen dataclass carrying `detected`, `octant_index` and `slant_range_km`, so a caller (such as the RWR scope) knows which antenna heard the signal.
+- There is no Qt import, so it can be tested without a `QApplication`, and the file is only 82 lines.
+- Using the transmitter's own preset puts how far a transmission can be heard where it belongs, on the transmitter.
+
+**Cons and limits**
+
+- Detection is binary and a flat maximum range: there is no signal-strength or probability curve, a simplification stated in the module docstring.
+- `check_rwr_detection` passes only the receiver's heading to `antenna_coverage`; there is no pitch or roll, so the antenna-array coverage ignores aircraft attitude.
+- The module's header docstring still says the RWR scope (B3) is "not yet built", though it has since shipped, so the text is out of date.
+- The intercept range is one fixed number per radar preset (`radar_presets.md`), so it is not tied to a receiver's sensitivity, transmit power or frequency in this function. Only an owner fitted with a C3 ESM receiver (`fgcore/comms/esm.py`) gets a sensitivity-based answer instead.
+- RWR detection is independent of monostatic Detection %, so a pair can be RWR-detected but not reflection-detected; a user may find that surprising.
+- The file has no `Satisfies:` tag or requirement ID (the `INDEX.md` scope-gap note for `fgcore/los/`).
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - No correctness defects were found. This is a small, cleanly-composed module whose own logic is minimal by design — it integrates two already-reviewed lower-level modules (`engine.py`, `antenna_array.py`) rather than introducing new geometric or physical computation of its own, and the gating logic was checked and found complete and correctly reasoned against the module's own stated one-way, 1/R², binary-threshold physics model.

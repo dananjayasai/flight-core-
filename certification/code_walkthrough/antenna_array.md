@@ -66,7 +66,29 @@ This module gives any aircraft-type entity (the SUT, or an airborne emitter) an 
 - **§8 (Named constants, cited source):** Followed — `NUM_OCTANTS`, `OCTANT_WIDTH_DEG` (derived from `NUM_OCTANTS`, not an independent magic number), and `ELEVATION_BLIND_CUTOFF_DEG` are all named, with the latter's "first-pass default, not measured" status explicitly disclosed per §8's spirit of citing the real basis (or lack thereof) for a constant.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The module is pure geometry (`antenna_array.py`): it imports no Qt and reads no clock or global state, so it can be tested without a `QApplication` and gives the same answer every time.
+- Octant binning uses `round(relative_bearing / 45) % 8` in `resolve_octant`, so a bearing is assigned to the antenna whose centre is nearest, and a result of 8 wraps back to octant 0.
+- `antenna_coverage` computes bearing and elevation fresh from lat, lon and height instead of reusing an `AccessReading`, so it does not inherit that reading's inconsistent azimuth direction.
+- The `range_m <= 0` branch in `antenna_coverage` gives a target directly above `+90`, directly below `-90` and level `0`. The dorsal and ventral blind cones therefore still work when the target is straight over or under the aircraft, where the shared `elevation_angle_deg` shortcut would return `+90` for both.
+- Both blind-cone edges are inclusive and match the `>=` rule in `fgcore/los/engine.py`, so edge cases behave the same across the LOS modules.
+- The blind-cone angle is a named constant (`ELEVATION_BLIND_CUTOFF_DEG`) and the code and record both state that it is a first-pass default, so a tuning change touches one line.
+
+**Cons and limits**
+
+- `ELEVATION_BLIND_CUTOFF_DEG = 60.0` is a placeholder, not a measured value. Any RWR result that depends on it should be read as illustrative until it has a stated basis.
+- One cutoff is shared by all eight octants, and the layout is a fixed 8-antenna alternating dorsal/ventral ring. A different aircraft or antenna fit cannot be described without editing the code.
+- The module takes only heading, not pitch or roll. Elevation is measured from local horizontal, so in a steep bank or climb the real antenna blind zones would tilt, and this model does not tilt them.
+- Coverage is a yes/no gate (`has_line_of_sight`) with no gain or edge roll-off. A target 1 degree inside the cutoff counts the same as one straight ahead.
+- An exact 22.5 degree bearing is split by Python's round-half-to-even, so which neighbour it lands in depends on the octant number. Real bearings almost never hit this tie, so there is no practical effect.
+- There are no `PSAC.md` entries or requirement IDs for this module (the `fgcore/los/` scope gap in `INDEX.md`), so nothing links it to a traced requirement.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - **Disclosed, not validated, physical parameter:** `ELEVATION_BLIND_CUTOFF_DEG = 60.0` is explicitly labeled a first-pass default rather than a measured value — appropriate for the module's current maturity, but worth flagging for the certification owner as a parameter that would need real validation (or at least a stated basis) before any detection result derived from it could be treated as more than illustrative.

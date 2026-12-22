@@ -36,7 +36,27 @@ This is not executable code — it is a FlightGear "Generic Protocol" configurat
 
 `CODING_STANDARD.md` is scoped explicitly to Python modules (`fgcore/autopilot/controller.py`, `fgcore/mapping/geo.py`, `fgcore/models/telemetry.py`, and "the requirements-bearing parts of anything new added to that in-scope set" — language broad enough to arguably include this file as a requirements-bearing artifact, even though its rules (type hints, no `eval`, bounded function length, etc.) are written in Python-specific terms that do not map onto an XML configuration file). The one rule that *does* transfer directly and meaningfully is the spirit of §8/§9 — "every constant/external interface point should be named/declared, not buried" — and this file satisfies that spirit completely: every field has an explicit name, type, and sourced FlightGear property path; nothing is implicit or inline-only. No other section of `CODING_STANDARD.md` is meaningfully applicable to a non-Python interface-definition file, and this walkthrough does not force an assessment where none is warranted.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this protocol file, and its costs and limits as the file stands at master d24a01a2.
+
+**Pros**
+
+- Every one of the 15 `<chunk>` entries names its field, gives a type (`double`, or `int` for `on_ground`) and states the exact FlightGear property path, so nothing is implicit and the file is its own interface documentation.
+- The field set, order and types match `FIELD_ORDER` in `telemetry.py` field for field (REQ-IF-010, 020 and 030), checked in this walkthrough.
+- Precision is chosen per field: `%.8f` for latitude and longitude (sub-metre), `%.2f` or `%.3f` for the rest, `%.1f` for rpm, so lines stay short without losing useful resolution.
+- The framing is the minimum Generic Protocol needs (newline between lines, comma between fields), which gives the plain stream that `line.strip().split(",")` expects.
+- The header comment avoids a literal two-hyphen flag, which is illegal inside an XML comment and would stop FlightGear parsing the file.
+- It is pure configuration with no logic, so it has nothing to fail at run time once it parses.
+
+**Cons and limits**
+
+- The wire format carries no field names, so the `<chunk>` order must be kept in lock-step with `FIELD_ORDER` by hand: no shared schema, no compiler, and no check at run time.
+- `throttle`, `rpm` and `on_ground` read `engine[0]` and `gear[0]` only, so they reflect the first engine and first gear leg; that suits the single-engine aircraft targeted today but would mislead on a multi-engine aircraft. This is not documented in `BASELINE_REQUIREMENTS.md`.
+- The file must be copied by hand into FlightGear's own `Protocol/` directory and activated with a launch flag; if it is missing or out of date, FlightGear sends a different stream and FlightCore fails on the field-count check.
+- `CODING_STANDARD.md` is written for Python, so only the spirit of §8 and §9 transfers to this XML file and most of the standard cannot be assessed against it.
+
+## 5. Summary Findings
 
 - **Real, previously-unflagged limitation:** the hardcoded `engine[0]`/`gear[0]` property-tree indices mean `throttle`, `rpm`, and `on_ground` only ever reflect the *first* engine/gear leg — correct and sufficient for the single-engine aircraft this project currently targets, but a silent limitation for any multi-engine or unusual-gear-configuration aircraft, not documented anywhere in this file or in `BASELINE_REQUIREMENTS.md`. Worth a requirement/comment addition if multi-engine aircraft are ever brought into scope.
 - The field-order/type cross-file invariant with `fgcore/models/telemetry.py::FIELD_ORDER` (REQ-IF-030) was independently verified field-by-field during this walkthrough and holds exactly as of the current baseline.

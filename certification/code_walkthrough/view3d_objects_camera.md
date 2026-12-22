@@ -70,9 +70,35 @@ Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame Eas
 - Self-test camera: `lookAt` helpers in the test set viewpoints directly; `CameraControl::apply` and `poseLine` have no C++ check of their own.
 - Unit tests do not cover this unit (it needs OSG and a GL context).
 
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- Each object is one fixed chain (`place` > `attitude` > `scaler` > `offsets`), with the rotate handle and label kept separate, so placing, turning, scaling and model offsets are independent and easy to follow.
+- Ground kinds use `ALTMODE_RELATIVE` with `setTerrain`, so a mast sits on the drawn DTED, and moving kinds use absolute altitude.
+- The per-frame scale is clamped to 1 to 5000 times real size and never below 2 pixels per metre, so a 19 m jet is still at least 38 px long when far away, and the 8 m marker sphere drawn for a missing model stays visible.
+- `pickAt` builds the world-space ray by hand and intersects only the `pickRoot()` objects group; this avoids a WINDOW-frame intersector that finds nothing at a plain `Group`, and terrain never blocks a pick.
+- A missing or unreadable model logs one warning per path and falls back to a coloured marker sphere, so the scene still draws.
+- `loadModel` caches by path and runs `shaderGenerator` once, so adding many objects with the same model costs one load.
+- `CameraControl::poseLineIfMoved` reads and formats the pose at most once every 2 s and sends it only when it changed (fix M10), so a still camera costs nothing between checks.
+- `follow_sut` uses `TETHER_CENTER_AND_HEADING`, so the camera follows position and heading but not the aircraft's pitch and roll (fix M2).
+
+**Cons and limits**
+
+- The rotate handle is centred on the `place` origin, not the model's offsets, so a model with a large XML x or y offset sits off-centre in its ring.
+- Picks use only the objects group, so an object hidden behind a hill can still be picked through the terrain.
+- The handle is rebuilt only when the model changes, so a scene that changes only `editable` leaves the handle as it was.
+- The model cache is keyed by path and never emptied, so a model file edited while the viewer runs is not reloaded.
+- `follow_sut`, `poseLine` while tethered, and the tether-mode change were not checked live, `CameraControl::apply` and `poseLine` have no C++ check, and a pose change is reported up to about 2 s after it happens.
+- A moving object that stops receiving states stays at its last pose until the scene drops it.
+- `applyScene` re-places every ground object on each scene message, which is cheap only because the scene is resent just when its text changes or on an edit.
+- No unit test covers this unit (it needs OSG and a GL context); it is covered only by the self-test lines `objects`, `pick` and the edit lines, and `pick_empty` is a weak probe.
+
 ## Open-time changes (after E2: background model reads)
 
 - **`setAsyncModels(on)`** (off by default; `App::run` turns it on, the self-test leaves it off except in `models_async`). With it on, `loadModel` for a path not cached and not already being read starts one `std::async` read (`osgDB::readRefNodeFile`) per path in `pending_` and returns the kind's marker (`marker = true`, so `markerOnly` is true while loading).
 - **`finishModel(path, node)`** runs `shaderGenerator().run` on the main thread (a few milliseconds even for the Jaguar), caches the node and logs "model loaded", or warns once for a missing file. The synchronous path uses it too.
-- **`collectModels()`**, called at the top of `update` while `pending_` is not empty, takes every finished read and re-runs `setModel` on each object still showing a marker for a path that loaded (a failed read is warned once and its objects stay markers; a later model change retries the file, as before) (so the rotate handle is resized to the model). `modelsPending()` reports whether reads are still running.
+- **`collectModels()`**, called at the top of `update` while `pending_` is not empty, takes every finished read and re-runs `setModel` on each object still showing a marker for a path that loaded (a failed read is warned once and its objects stay markers; a later model change retries the file, as before); `setModel` also resizes the rotate handle to the model. `modelsPending()` reports whether reads are still running.
 - **Pros:** a large model (FlightGear's 9 MB Jaguar, 1.7 s to read) no longer freezes the window or holds back the imagery, labels and terrain messages behind the scene. **Cons:** the SUT is drawn as a marker for about 2 s after the 3D View opens; a model whose file changes on disk while being read is read once (as before, the cache is never emptied); the process exits with `TerminateProcess`, so a read still running at exit is simply dropped.

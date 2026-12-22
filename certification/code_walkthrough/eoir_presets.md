@@ -34,7 +34,25 @@ This module provides built-in presets for EOIR detection on both sides of the ch
 - **§8 (Named constants, cited source):** Each preset is named by category, but — same gap noted for `radar_presets.md` — the individual numeric values (reference ranges, characteristic sizes, radiant intensities) carry no citation to a real sensor's or target's published specification; they read as illustrative, reasoned defaults rather than externally-sourced figures.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- Sensors and targets are separate presets (`EoirSensorPreset`, `EoirSignaturePreset`), so any sensor can be paired with any signature, as the radar and RCS presets already do.
+- A sensor is one spec-sheet point (reference range, size and radiant intensity), which is how real datasheets are quoted. `eoir.py` turns it into IFOV and a noise threshold, so the file holds no raw sensor parameters that are hard to source.
+- The "Low-signature" preset keeps the size of "Small aircraft" (8 m) and cuts the radiant intensity (60 against 200 W/sr), which models a quieter airframe separately from a smaller one.
+- The file is plain data with full type hints, no logic and no state, so there is little in it that can break.
+
+**Cons and limits**
+
+- None of the numbers (reference ranges, sizes, radiant intensities) cites a real sensor or target specification. They are illustrative defaults and should not be read as measured figures.
+- The two sensor presets differ only in reference range (50 km against 100 km), so "Optical tracking station" ends up with half the IFOV (twice as fine) and a quarter of the noise threshold (four times as sensitive) of "IR search and track". Both axes improve together, which is a modelling assumption nothing in the file states.
+- There are only two sensor and three signature presets, so a different sensor or target means editing the file.
+- There are no `PSAC.md` entries or requirement IDs for this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - **Unsourced preset values:** as with `radar_presets.py`, none of the specific numeric values here are individually cited to a real sensor or target specification — illustrative defaults, not independently verified figures.

@@ -69,3 +69,27 @@ Counted as E3 additions in the `INDEX.md` row: `terrain_widgets.py` +25, `object
 - **3D viewshed box (`object_property_pages.py`, `ViewshedForm` line 45)** on ground and sea emitters, committed by `EmitterBinding` (line 93); `AzElMaskPage` is built with the form (line 215). Detail in `gui_body_mask_page.md` 2.7.
 - **Storage.** `MapMarker.viewshed` (`models.py` line 82); `map_markers.viewshed TEXT` (`database.py` line 282, JSON text, NULL = off) read and written by `marker_store.py` (lines 49, 59, 77) and validated in scenario files (`scenario.py` line 199: `on` bool, `mode` sut/msl/agl, `height_m` 0 to 30000). `attachments.body_mask TEXT` is described in `los_body_mask.md` 2.11.
 - **Findings:** the viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (deferred note). `check_body_mask.py` opens a pre-E3 database, also from two threads at once.
+
+## 5. Pros and cons
+
+The strengths of the Properties pages design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `_group_item` creates header items recursively, so any page path such as `("Basic", "Time")` nests under its group. `_on_page_item_changed` sends a header selection to its first visible child, so `select_page(("Basic",))` and its existing callers (such as Rename's redirect) still land on the page with the name field.
+- Keyboard navigation is handled: pressing Up from a group's first child selects the item above the header instead of trapping the user in the group.
+- `EditBinding.error_page` and the `error_pages` map send a validation error to the page that holds the bad field, so Apply on a multi-page form does not leave the user hunting for it.
+- The Global Attributes checkboxes mirror the map panel and View menu both ways without looping (`setChecked` with an unchanged value emits nothing), and the connection is dropped when the page is deleted, which a test checks.
+- `ground_height_lines` uses the same rule as `MainWindow._get_az_el_mask` (library height where `has_coverage` is true, else 0 m), and `horizon_profile()` reads the mask line of sight already builds, so the pages cannot disagree with detection and no detection maths changes.
+- The marker description is backward compatible: `_migrate` adds a nullable column, `MarkerStore.load_all` reads NULL as `""`, scenario files carry `"description"` only when it is not empty, and the schema stays at version 4.
+- The Terrain page lists every tile with level, corners and spacing, and lists skipped files with their reason, so a user can see what the terrain library actually loaded.
+
+**Cons and limits**
+
+- The AzElMask chart shows the applied position only, not unapplied edits; the page says so.
+- Group headers have no page of their own (STK shows an empty page there), and a click on one works by selecting its first visible child through a re-entrant call of the page-changed handler.
+- Only pages backed by existing data were built; Units, Constraints, Attitude, RF Environment and others from STK are left out (spec section 8).
+- Pattern-flown aircraft still lose their saved name on load (existing behaviour); their description is kept.
+- A new marker field touches many files (`models.py`, `database.py`, `marker_store.py`, `scenario.py`, `main_window.py`), so adding another one means edits in every layer.
+- The E3 viewshed column migration splits the `facing_deg` / `sector_width_deg` pair in `database.py` (a deferred note).
+- The tests run offscreen with temporary databases, so the real look and keyboard feel of the pages are not covered by them.

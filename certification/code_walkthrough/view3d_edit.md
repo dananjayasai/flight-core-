@@ -89,6 +89,30 @@ Self-test checks (`checkEdits`, with the test scene's editable facility `1`, non
 
 The events are built as `osgGA::GUIEventAdapter` objects and fed straight to `EditHandler::handle`. The Python side of an edit (`validate_edit`, `view3d_edit`) is covered by the Python checks of Tasks 8 and 9 (see the Python records).
 
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The viewer only proposes an edit: the real object moves after FlightCore validates it and resends the scene, so a refused or bad edit can never leave the 3D view out of step with the saved data.
+- A translucent ghost arrow with a heading label shows where the object would end up during a drag, and `terrainAt` places it on the drawn ground, so the preview matches what the user sees.
+- The handler is added before the camera manipulator and marks events handled, so a drag that moves an object never also orbits the camera.
+- `DOUBLECLICK` is treated as `PUSH` (Win32 reports a quick second press that way), and a gesture cancelled with the button down swallows its remaining drags and release, so Esc, a right-click or release over the sky cannot send a stray edit.
+- Esc during a drag is consumed here, so `KeyForwarder` does not also send an Esc key line to FlightCore.
+- The self-test feeds real `GUIEventAdapter` events through `EditHandler::handle` and checks move, rotate, select, key, Esc cancel, sky cancel, right button and cancel-swallow cases.
+- With the Terrain Editor closed E1 behaves exactly as before; `setSelectSuppressed` only takes effect while a terrain drawing tool is live, and `terrain_tools_inactive` checks that.
+
+**Cons and limits**
+
+- Moving snaps the object's centre to the cursor with no offset for where on the object the press landed, so the object can jump at the start of a drag.
+- `bearingEnu(0, 0)` is 0, so dragging the rotate handle exactly over the object's centre sets facing 0 and the ghost can flicker as the cursor passes it.
+- A RELEASE that comes after the object left the scene, with no DRAG in between, still sends a line with the old id (an `edit` if the drag had already moved, otherwise a `selected`); it relies on FlightCore to refuse an unknown id (`validate_edit` does so for an edit).
+- The `edit` self-test lines do not check the direction or exact position of a move, only that one edit line arrives 10 m to 2 km from the start.
+- If the left RELEASE is lost while swallowing, right-button events stay swallowed until the next left press (it heals itself).
+- The released position is sent unrounded; an open Properties form holding it rounds it to 6 decimal places on the next Apply.
+- Editing covers ground, marine and ship emitters only; an aircraft can be selected by click but not moved or turned.
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

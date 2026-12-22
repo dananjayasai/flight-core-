@@ -14,7 +14,7 @@ This module implements the radar detection-probability engine: a physically-grou
 
 - **What it does:** Directly implements `Pd = Pfa ** (1 / (1 + snr_linear))`.
 - **Why it's built this way:** A one-line, direct transcription of the module's own derived closed-form result; the docstring reiterates that `snr_linear` is a linear power ratio, not dB, and explains that this is deliberate because nothing downstream of this module ever displays raw SNR to the user, so no dB conversion is needed anywhere internally.
-- **Requirement trace:** Not explicitly tagged (no REQ-* ID exists for this module at all — see §4).
+- **Requirement trace:** Not explicitly tagged (no REQ-* ID exists for this module at all — see §5).
 - **Observations:** The formula is correct against the module's own cited derivation (independently re-derived during this walkthrough and found consistent: starting from `Pd = exp(-threshold/(1+SNR))` and `Pfa = exp(-threshold)`, `Pd = (e^{-threshold})^{1/(1+SNR)} = Pfa^{1/(1+SNR)}` follows directly). No concerns.
 
 ### 2.2 `required_snr_for_pd()`
@@ -52,7 +52,27 @@ This module implements the radar detection-probability engine: a physically-grou
 - **§8 (Named constants, cited source):** Not directly applicable — this module has no bare numeric magic constants; its one "constant" input is the `pfa`/`rcs_m2`/reference-range triple, which are caller-supplied preset data (reviewed separately in `radar_presets.md`), not hardcoded here.
 - **§9 (External property paths):** Not applicable — no FlightGear property interface in this module.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `Pd = Pfa ** (1 / (1 + SNR))` is an exact result for a Swerling 1/2 target and a single-pulse square-law detector, with the derivation written in the docstring and re-derived for this record, so it is not a fitted curve.
+- `required_snr_for_pd` is the closed-form inverse, `ln(Pfa)/ln(Pd) - 1`, so no bisection or iteration is needed and it is exact and cheap.
+- `radar_equation_constant` builds the radar constant `K` from a quoted "detects this RCS at this range" pair, the way real spec sheets are written, so a preset needs no transmit power, gain or wavelength.
+- `compute_detection_probability` clamps range to a 1 m floor (`max(range_km * 1000.0, 1.0)`), so a zero range cannot raise `ZeroDivisionError` and take down the whole 1 Hz LOS tick.
+- Every function is a short pure function with full type hints and no clock or global state, so it is easy to test and to port.
+
+**Cons and limits**
+
+- The model is single-pulse and Swerling 1/2 only. It has no integration of many pulses, no other fluctuation models and no clutter or propagation losses.
+- The "reference range and RCS give 50% Pd" convention is an assumption about how presets are quoted. If a preset was quoted another way, the derived `K` is off by that amount.
+- `required_snr_for_pd` has no guard for `pd == 1.0` (division by zero) or `pd <= 0` (a `math.log` error). No current caller can trigger it: `radar_equation_constant` and the jamming burn-through pass a fixed 0.5, and the Performance page reaches it through `range_at_pd` with fixed 0.1, 0.5 and 0.9. A new caller could.
+- Free-space radar equation only: no atmosphere, rain or multipath, so real ranges are shorter than the model says.
+- There are no `PSAC.md` entries or requirement IDs for this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This entire module is real, non-trivial, exactly-derived detection-probability algorithmic content with no `PSAC.md` §1.1 entry and no `BASELINE_REQUIREMENTS.md` requirement IDs at all.
 - **Minor latent edge case:** `required_snr_for_pd` has no guard against `pd <= 0` or `pd == 1.0` (both produce a `math.log` domain error or division by zero respectively); not reachable through any current call site in the codebase, but worth a defensive bound if this function is ever called with a caller-supplied `pd` rather than the fixed `0.5` it is always called with today.

@@ -66,7 +66,29 @@ This module implements EOIR (Electro-Optical/Infrared) detection: a target's own
 - **§8 (Named constants, cited source):** Followed, with an unusually high standard of honesty — `DEFAULT_VISIBILITY_M` and `DETECTION_N50` are both named and sourced, and `DETECTION_N50`'s comment goes further than the minimum by disclosing the real literature disagreement rather than presenting the chosen value as settled.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The two gates are physically separate and AND-combined: resolvable size at range (Johnson criteria) and atmospheric attenuation against the sensor noise floor (Bouguer's law). The module says plainly it is not the proprietary NVESD TTP metric, and uses only formulas that can be checked in public.
+- `johnson_pd` switches to `1 / (1 + ratio**(-exponent))` for `ratio > 1`, so nothing overflows all the way to `ratio = inf`. Point-blank range (`n = +inf`) then gives exactly Pd = 1.0, and both branches give exactly 0.5 at `ratio = 1`.
+- Sensor presets are one spec-sheet point ("detects this size at this range"), inverted into IFOV and a noise-equivalent-irradiance threshold (`_derive_ifov_rad`, `_derive_nei_threshold`). The same method as the radar presets, with clear air assumed at derivation and the atmosphere applied only at evaluation.
+- Terrain line of sight is checked first and returns early, so an occluded target costs no EOIR maths.
+- The module needs no clock or global state, uses `0.0` and `+inf` sentinels instead of exceptions, and the `3.912` Koschmieder constant was re-checked (`-ln 0.02`).
+- The constants state their basis, including that the literature disagrees on `DETECTION_N50`.
+
+**Cons and limits**
+
+- `DETECTION_N50 = 1.0` is one side of a real disagreement in the literature (some sources use 0.75). It is unresolved, and it directly scales every EOIR detection probability.
+- `DEFAULT_VISIBILITY_M = 23000.0` is fixed (a standard clear day) and not linked to the weather, so a hazy or rainy scenario is not reflected.
+- `detected` is fixed to `detection_probability >= 0.5`, so a caller wanting another confidence level must bypass it and threshold the probability itself, and this is not documented.
+- Only the target's own radiant intensity against a noise threshold is modelled, with no background clutter, sun glint or sensor motion, so it is optimistic for a busy scene.
+- The sensor is described by one reference point, so it has a single resolution and a single sensitivity and cannot represent a zoomable or multi-mode sensor.
+- There are no `PSAC.md` entries or requirement IDs for this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - **Documented, unresolved literature disagreement:** `DETECTION_N50 = 1.0` vs. the alternative `0.75` convention is explicitly flagged as unresolved in the source — worth carrying into any future formal requirement for this module, since it directly affects every EOIR detection-probability number this module produces.

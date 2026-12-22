@@ -78,3 +78,27 @@ Walks the AC3D `OBJECT` tree: each object's vertices are placed by its own `rot`
 - `tests/check_body_mask.py` (`BODY_MASK_OK`): `check_direction` (heading/pitch/roll cases), `check_presets_and_lookup`, `check_csv` (wrap, errors), `check_bmsk` (both STK training files), `check_paint_and_dict` (dict round trip and validation), `check_database` (a mask stored through the database and marker store comes back equal), `check_migration` (a database with the pre-E3 `map_markers` and `attachments` tables opens, gains the `viewshed` and `body_mask` columns, and its old rows read as `None`), `check_two_threads_open` (two threads released together open a new and a pre-E3 database, 15 rounds each, with no error and both columns present).
 - `tests/check_body_mask_model.py` (`BODY_MASK_MODEL_OK`): an `.ac` written with `write_ac` reads back to the same triangles; a square plate in front of the mount blocks the expected solid angle and nothing else; the ignore radius skips the housing; wrapper offsets move the model; 50,000 triangles in under 5 s (about 0.70 s).
 - `viewer3d/tests/test_masks.cpp` holds the C++ decode, lookup and `bodyDirection` equal to Python's.
+
+## 5. Pros and cons
+
+The strengths of the body-mask design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `generate_from_triangles` (299) is vectorised: the plan's per-triangle Python loop took 18.3 s for 50,000 triangles against a 5 s target, and the shipped code takes about 0.70 s, so generating a mask from a platform model is quick enough to do on a button click.
+- A mask can come from five sources (a preset, an STK `.bmsk` file, a CSV of boxes, the platform's 3D model, or painting), and all end in the same `[181, 360]` grid, so `body_blocked` is a single table lookup whatever the source.
+- `parse_bmsk` is run on the two real STK training files (byte-identical copies in `tests/data`), so real STK files are known to load. The check asserts only that each parses and blocks some but not all cells, not that every cell matches STK's own result.
+- `parse_csv_mask` and `parse_bmsk` raise `BodyMaskImportError` naming the offending line, so a user can fix a bad file without guessing.
+- A mask is stored as base64 packed bits (8,145 bytes) and `validate_attachment_dict` treats an absent or null mask as valid, so pre-E3 scenario and database files load unchanged.
+- `connect()` (144) runs the schema and migrations under one lock; without it a pre-E3 database failed with "duplicate column name" in 56 of 150 trial rounds when the logger and main window opened it together.
+- `body_direction` is one explicit formula, and the C++ `bodyDirection` is a line-for-line port held equal by a Catch2 test, so the viewer and Python cannot drift apart.
+
+**Cons and limits**
+
+- The grid is 1 degree, so a feature narrower than 1 degree is rounded to the nearest cell.
+- Generation casts one ray per grid point from a single mount point, so thin or open structures can be missed between rays, and the model's `.ac` is only an approximation of the real airframe; a platform with no 3D file cannot be generated (the button is disabled).
+- The vectorised code and the plan's per-triangle code were compared once by the reviewer (0 differences) and no test locks that equivalence.
+- The presets are fixed single-expression shapes (for example top blocks elevation below -5 degrees); they are not tuned to any particular airframe.
+- `parse_bmsk` reads only the keywords it needs and ignores the rest of an STK file.
+- `connect()`'s lock covers threads in one process only; two FlightCore processes starting at once are not covered.
+- The `progress` callback is cosmetic: it counts per 500 kept triangles and is not called until the final call when every triangle is skipped by the ignore radius.

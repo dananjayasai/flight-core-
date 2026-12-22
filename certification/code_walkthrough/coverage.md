@@ -52,7 +52,27 @@ This module is a small, live, in-memory accumulator for the "Coverage Figures of
 - **§8 (Named constants, cited source):** Not applicable — no magic numbers in this file.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `CoverageTracker` is a small accumulator with three fields and a few short methods, so it is easy to read, and it is pure Python with no Qt and no clock reads.
+- `record_tick` is a no-op while stopped, so callers never guard it. A FlightGear disconnect (no ticks arrive) and the Stop button therefore behave identically.
+- Start and Stop are pause and resume, and only `reset()` clears the totals. `reset()` leaves `_running` alone, so resetting does not end a tracking session.
+- `coverage_fraction` returns `0.0` for zero elapsed time, a deliberate choice of "not covered" over "fully covered" for a stat that has not started, and it avoids a divide by zero.
+- `elapsed_sec` is supplied by the caller, so tests need no clock, and the whole file is a few lines with nothing hidden.
+
+**Cons and limits**
+
+- The class does not detect anything. It trusts the caller's `covered` flag and `elapsed_sec`, so a wrong flag or a wrong elapsed value (for example a stall in telemetry) is counted as given.
+- Start, stop and reset are shared by convention with `ChainTracker`, which has no `is_running` of its own. Nothing in code or an assertion keeps the two in step.
+- It stores only two running totals, so there is no per-interval history, and a fraction cannot be recomputed for a sub-window.
+- A negative `elapsed_sec` is not rejected and would be added as it is.
+- There are no `PSAC.md` entries or requirement IDs for the module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** No `PSAC.md` §1.1 entry and no requirement IDs exist for this module.
 - No correctness defects were found. This is a small, well-scoped, correctly-reasoned accumulator with no detection logic of its own — the Start/Stop/Reset semantics and the disconnect-equals-stop behavior were both checked against the class's own documented intent and found correctly implemented.

@@ -34,3 +34,22 @@ E3 spec section 3 needs the Earth model in two places that must not import each 
 
 - `tests/check_terrain_mask.py` `check_flat_table_matches_analytic_horizon` compares a table over sea level with the analytic horizon distance `sqrt(2 R_eff h)`, using these two functions.
 - `tests/check_mask_detection.py` and the existing LOS checks run through the `engine.py` re-exports, which proves the aliases still resolve.
+
+## 5. Pros and cons
+
+The strengths of this small module, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The constants and the two curvature functions live in one 27-line file that `engine.py` and `terrain_mask.py` both import, so the two cannot import each other and cannot disagree about the Earth.
+- `engine.py` re-exports the same names (`_EARTH_RADIUS_M`, `curvature_drop_m` and so on), so every existing caller keeps working unchanged.
+- `elevation_angle_deg` and `terrain_mask.height_along` are exact inverses, so a stored table angle can be turned back into a ridge height.
+- `elevation_angle_deg` returns 90 for a range of zero or less instead of dividing by zero, a safe answer for "very close".
+- `check_flat_table_matches_analytic_horizon` compares a table over sea level with the closed form `sqrt(2 R_eff h)`, so the maths is checked against an independent answer.
+
+**Cons and limits**
+
+- Refraction is only the standard 4/3-Earth radius; there is no ducting, no weather and no atmosphere layers.
+- The Earth is a sphere; the WGS84 ellipsoid differs by up to about 0.3%, while the 3D view and DTED are geodetic.
+- The C++ viewer repeats both radii (`masks.h` and the shader's `R` and `REFF`); only the Catch2 fixture test and the viewshed self-test hold them equal.
+- There is no input checking: a negative range gives the same drop as its absolute value, and a range of zero or less silently returns 90, which could hide a caller's bad geometry.

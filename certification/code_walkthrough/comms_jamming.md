@@ -85,6 +85,32 @@ Callers: `MainWindow._update_los_readings` (jammer sources per victim owner, rad
 - Radar pulses are not interference to comm receivers.
 - An ESM receiver's sensitivity is a single threshold; there is no pulse detection, direction finding accuracy or dwell model.
 
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `jamming.py` never looks at attachments, so its maths (`jammer_dbm`, `jamming_in_band`, `jammed_snr`) can be checked with plain numbers. The spec 4.1 example gives J = -74.0 dBm and J/N = 36.0 dB.
+- `jamming_in_band` returns None when no jammer overlaps the band, so every caller keeps its unjammed result unchanged. With no jammer, the Detection % and link numbers are identical to the earlier baseline.
+- Jammers add in linear milliwatts, not decibels, and the unit check shows two equal jammers give +3.01 dB.
+- `burn_through_km` bisects 60 times between `BURN_THROUGH_MIN_KM` (1 m) and twice the unjammed range, so it always converges, and for a self-protection jammer it was checked against the closed form to within 0.5% (3.638 km in the check case).
+- J0 and I0 are added to N0 in `HopResult.effective_cn0_dbhz`, so Eb/N0, margin, BER and C/N all carry the jamming without extra code.
+- ESM reuses the RWR's sweep memory (`rwr_rel_db`, the same `SweepTracker` key) and the link evaluator's `eirp_toward`, so an ESM sees a scanning radar exactly as the RWR did and a Complex jammer's ERP is the same number the link budget uses.
+- A jammer or ESM receiver whose maths raises is skipped and logged once and the others still run, and a failed ESM evaluation falls back to the RWR model for that tick instead of breaking the tick.
+- The measured cost is small: 20 transmitters by 20 receivers plus 5 jammers add about 17 ms to the tick, against a 50 ms limit.
+
+**Cons and limits**
+
+- Only noise jamming is modelled (barrage and spot share the maths). There is no deception, sidelobe cancellation or frequency agility.
+- Everything is free-space only, `system_losses_db` is not applied to J, and radar pulses are not counted as interference to comm receivers.
+- An ESM receiver is a single sensitivity threshold: no pulse detection, direction-finding accuracy or dwell model.
+- A link lost to interference alone also reads "Down: jammed", because the rule has no "a jammer is present" condition.
+- Interference from a relay that depends on another receiver's result follows the evaluation order of Auto pairing, so two relays feeding each other can give an answer that depends on owner order.
+- `esm.py` imports `links._Evaluator` and `links._bandwidth_mhz`, which are private to the package, so a rename in `links.py` breaks it.
+- An owner with an ESM receiver has its RWR replaced, and the RWR column uses only the radars the ESM hears. A jammer or comm transmitter the ESM hears shows only in its `hears N` row.
+- There are no `PSAC.md` entries or requirement IDs for `fgcore/comms/`.
+
 ## E3 update (terrain and body masking): body masks in `esm.py`
 
 `evaluate_esm` (`esm.py` lines 113-114) now skips a hit when the ESM's own body mask hides the emitter's direction or the emitter's own mask hides the ESM: `blocked_toward(effective_body_mask(esm, attachments), esm_state, state) or blocked_toward(effective_body_mask(emitter, emitters), state, esm_state)`. This was a **gap found in the Task 6 review**: the spec says an attachment's mask applies to every direction it transmits or receives in, and the ESM path had no gate. It is covered by `check_mask_detection.py` `check_esm_body`. The radar-under-jamming and comm-jamming paths (sections 2.5 to 2.7) are unchanged except that they run after the new body gates.

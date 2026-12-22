@@ -35,7 +35,7 @@ Rings, domes and routes are rebuilt only when the scene changes them. Beams are 
 
 ### 2.3 `meshGeode(mesh, colour, farShellOnly)`
 
-Copies a `Mesh` into a `Vec3Array`, a `DrawElementsUInt` and an overall colour (alpha in `colour.a()`), calls `makeTranslucent`, and runs the shader generator. With **`farShellOnly`** it also sets `CullFace::FRONT`: the shell that faces the camera is culled and the far one drawn, so a closed dome blends one layer per pixel, seen from outside or from inside, rather than two. Culling back faces instead would make a dome vanish when the camera is inside it, which happens often with 40 km domes. This depends on the meshes being wound outward (see [view3d_geometry_smoothing.md](view3d_geometry_smoothing.md)). The function's header comment still says "both faces" before it describes the far-shell case; the default (`false`) is two-sided.
+Copies a `Mesh` into a `Vec3Array`, a `DrawElementsUInt` and an overall colour (alpha in `colour.a()`), calls `makeTranslucent`, and runs the shader generator. With **`farShellOnly`** it also sets `CullFace::FRONT`: the shell that faces the camera is culled and the far one drawn, so a closed dome blends one layer per pixel, seen from outside or from inside, rather than two. Culling back faces instead would make a dome vanish when the camera is inside it, which happens often with 40 km domes. This depends on the meshes being wound outward (see [view3d_geometry_smoothing.md](view3d_geometry_smoothing.md)). The function's header comment describes both cases: the default (`false`) draws both faces, and `farShellOnly` culls the front ones.
 
 ### 2.4 `Overlays` set-up
 
@@ -98,7 +98,7 @@ Per frame, after `ObjectSet::update`. For each beam: if its owner has a placed f
 - A cone's far cap and side wall both draw when viewed along the axis (two layers over a small area).
 - Beam alpha is in the cache key, so a change in the beam count creates new meshes, and the cache is emptied wholesale at 512 entries.
 - `rebuildRoutes`'s key holds the owner id but not the owner's kind, so if an owner's kind changed with the same route the colour would not update until the points change.
-- The stale "both faces" wording in `meshGeode`'s header comment (see 2.3).
+- (Fixed, final review fix M5: `meshGeode`'s header comment now describes both cases correctly, see 2.3.)
 
 ## 4. Verification
 
@@ -147,3 +147,29 @@ With `access_reasons` on the line colour is `reasonColour(a.reason)`; a terrain-
 - The fence outline is blended but not in the transparent bin with depth writes off, so its sorting against other transparent objects is not controlled.
 - The cut-beam body pose is keyed at 0.1 degree, so a beam can lag the pose by up to 0.05 degree; before an owner is placed the default pose is used once.
 - A cut beam is cut vertex by vertex: the chord between a cut and an uncut vertex is straight.
+
+## 7. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `stackedAlpha(maxAlpha, count) = min(maxAlpha, 0.35 / count)` keeps stacked translucent volumes at or below about 30% opacity, so terrain, models and lines show through even at 64 emitters (it removed a uniform colour wash seen there).
+- `meshGeode(..., farShellOnly)` culls the front faces and draws the far shell, so a closed dome blends one layer per pixel and does not vanish when the camera is inside it; this cut the median frame time at 64 emitters from 15.5 ms to about 12.9 ms across the fixes.
+- Rings, domes and routes are rebuilt only when their scene key changes (`rebuildRings`, `rebuildRoutes`), and trails append a point only after 20 m or 1 s and hide old points with `setFirst` instead of rebuilding arrays.
+- Access lines, trails and routes store vertices relative to a world-space anchor, which keeps single-precision vertex values small enough to avoid jitter at planet scale; fence vertices are relative to the emitter's ECEF anchor and keep centimetre precision.
+- Ground rings are `CircleNode`s with `CLAMP_TO_TERRAIN` and `TECHNIQUE_DRAPE`, so they follow every hill instead of cutting through terrain.
+- Beam meshes are cached by shape, size and colour (range rounded to 100 m, half angles to 0.1 degree), so identical beams share one mesh.
+- E3's cut beams cache their result under a key of everything the cut depends on and share one state set, so an unmoved beam is not re-cut; `meshGeode(..., shared)` measured +0.46 ms for 64 shared fences against +1.24 ms unshared.
+- With `access_reasons` off the look is exactly E1's, and fence outlines use `GL_LINES` between neighbouring present bearings, so a skipped bearing leaves a gap instead of a false straight line.
+
+**Cons and limits**
+
+- `applyState` removes and recreates every beam `MatrixTransform` on each state (up to 66 per 100 ms in the performance scene); it is cheap enough today but allocates more than reuse by owner and attachment would.
+- At 64 emitters each beam's alpha is about 0.005, so beams read only in aggregate; typical scenes of 2 to 10 emitters give 0.035 to 0.175. Domes, beams and fences each have their own 0.35 budget, so where domes and beams overlap the view blends to about 50% opacity, not the 30% aim.
+- 64 fences stacked on one on-screen spot cost about +2.7 to +3.1 ms from fill rate (`mask_perf_in_view`); the checked +0.2 ms holds only because the fixture's fences stand behind that camera. A stencil-based fence would fix it but change the look.
+- The 40 km domes cost the most frame time (about 4.3 ms of 13.2 ms in the Task 5 runs), because they cover much of the screen.
+- The trail and fence-outline geometry turn blending on but are not in the transparent bin, so their order against other transparent objects is not controlled.
+- The mesh cache is emptied wholesale at 512 entries (a marked simplification, an LRU would keep hot shapes), and alpha is part of the key, so a change in beam count creates new meshes.
+- `rebuildRoutes`'s key holds the owner id but not its kind, so a kind change with the same route does not update the colour until the points change; access labels also call `setPosition` every frame.
+- The cut-beam body pose is keyed at 0.1 degree (up to 0.05 degree of lag) and a cut beam's chord between a cut and an uncut vertex is straight; visual correctness was checked from the self-test PNG, not by automatic image comparison.

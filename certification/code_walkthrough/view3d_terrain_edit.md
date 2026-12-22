@@ -34,3 +34,26 @@ The handler only reports what the user did; whether FlightCore accepts it is Fli
 ## 5. Verification
 
 Viewer self-test `checkTerrainTools` (all `terrain_tools_*` lines OK): ground under the screen centre, click (0.0 m from the clicked ground), line (Esc drops the points, a second Esc is forwarded, Enter sends), Backspace, polygon with a double click, brush (a stroke of 4 points), no rebuild for an unchanged message, handle select, move (73.9 m east with an error under 1e-9 degrees), line select, empty select, Delete / Ctrl+Z / Ctrl+Y, inactive editor leaves E1 click handling unchanged, a picture, and `terrain_ui_perf` (+0.24 to +0.73 ms, limit +2 ms). `viewer3d/tests/test_messages.cpp` covers the `terrain_ui` parser and the four outgoing messages; `tests/check_view3d_feed.py`, `check_view3d_link.py`, `check_view3d_panel.py` and `check_view3d_embed.py` cover the Python side.
+
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The handler only reports what the user did (`terrain_gesture`, `terrain_select`, `terrain_move`, `terrain_key`); FlightCore decides whether to apply it, so an edit drawn in 3D is the same edit as one drawn on the 2D map.
+- Outlines are draped `FeatureNode`s (`CLAMP_TO_TERRAIN` with `DRAPE`), so a line can never sink into a hill or z-fight with the ground.
+- Name labels sit in an `osg::LOD` (0 to 20 km) because 50 labels cost about 1.1 ms without it; outline nodes are rebuilt only when the outlines differ from the last message (`rebuildCount()` proves this).
+- With the editor closed every event falls through untouched, so E1 picking and the camera behave exactly as before; in Select, a press that misses every outline still goes to the camera (a click there only clears the selection).
+- `terrain_ui` is parsed with limits (500 outlines, 2,000 points per line) and a malformed message is refused with the field named; the handler itself stops adding points at 2,000 per gesture.
+- A refused edit shows "Not applied: <reason>" in the toolbar and the outline snaps back because FlightCore resends `terrain_ui`.
+- The self-test checks every tool and key (click, line, polygon, brush, select, move, Delete, Ctrl+Z, Ctrl+Y) and the cost of the layer (+0.24 to +0.73 ms against a +2 ms limit).
+
+**Cons and limits**
+
+- The select tolerance is 8 px converted to metres at the ground point, so at shallow camera angles it is only approximate.
+- `resetGesture` overwrites an existing swallow state; this is a deferred review note that the self-test cannot reach.
+- A press over the sky is left to the camera (the ground ray finds nothing), so no gesture can start there.
+- More than 500 outlines are not drawn (`scene_feed.py` drops the rest).
+- A gesture in progress lives only in the viewer; if the viewer closes, it is lost and nothing is sent.
+- Ctrl+Z and Ctrl+Y rely on Windows reporting control characters 26 and 25 with Ctrl held, so the key handling is Windows-specific.

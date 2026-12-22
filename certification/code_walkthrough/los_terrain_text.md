@@ -34,3 +34,24 @@ All problems are `ValueError` with a message the dialog can show as it stands: a
 ## 5. Verification
 
 `tests/check_terrain_import.py` (`TERRAIN_IMPORT_OK`): `check_text` (separators, header and headerless files, comments, a bad row named by line, the 5,000,000 limit with a patched `MAX_POINTS`, grid detection) and `check_text_import` (the whole text import through `finish_import`).
+
+## 6. Pros and cons
+
+The strengths of the text-point reader, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `read_points` parses 200,000 lines per numpy call (`_CHUNK`), so a multi-million-point file reads quickly without a Python loop per row.
+- Every problem is a `ValueError` whose message the dialog can show as it stands, naming the file line number and what is wrong, so the user can find and fix a bad row.
+- `sniff_text` accepts commas, tabs or whitespace and skips blank lines and `#` comments, so most XYZ exports load without editing.
+- `MAX_POINTS = 5_000_000` caps memory and fails with a clear message instead of exhausting RAM.
+- `regular_grid` requires every point within a thousandth of a step of its cell and every cell hit exactly once, so a full grid is passed through as it is and a near-miss is interpolated instead of silently misplaced.
+- The module only reads the file and touches nothing else on disk, so it is easy to test (`check_text`).
+
+**Cons and limits**
+
+- Column guessing is by header name only; a headerless file always needs the dialog's three column pickers.
+- A first row with a non-number in any field counts as a header, so a first data row with a stray word in it is taken as the header and its numbers are not read.
+- The whole file is read into memory as numpy arrays, up to 5,000,000 points.
+- `regular_grid` takes the smallest gap between distinct coordinates as the spacing, so a grid with one irregular pair of coordinates is judged not regular and is interpolated instead. A grid also counts as regular only when its step is the same along both axes, so a grid with different x and y steps is interpolated too.
+- `sample_points` gives the height-reference check (E2 final fix wave) up to 2,000 rows from the top of the file only, not spread across it, so a survey file whose later rows use another height reference is judged by its start (marked `ponytail:`).
