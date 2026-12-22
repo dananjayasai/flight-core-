@@ -104,7 +104,10 @@ class FlightGearViewContainer(QWidget):
         self._hwnd = hwnd
         self._container = container
         window_embed.resize_window(hwnd, self.width(), self.height())
-        self.activate()
+        # Only take the keyboard when the FlightGear tab is showing; otherwise
+        # the tab switch (MainWindow._on_workspace_tab_changed) activates.
+        if self.isVisible():
+            self.activate()
 
     def set_launch_enabled(self, enabled: bool) -> None:
         """Enables the placeholder's Launch button; MainWindow disables it

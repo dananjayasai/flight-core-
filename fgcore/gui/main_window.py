@@ -1673,9 +1673,9 @@ class MainWindow(QMainWindow):
     _WORKSPACE_STATE_VERSION = 1
 
     def _build_workspace(self) -> None:
-        """Builds the STK-style main window: the centre splitter with the 2D
-        map tile and the 3D FlightGear tile side by side (never overlapping:
-        nothing can be drawn over the embedded FlightGear window), the docks,
+        """Builds the STK-style main window: the centre tab widget with the
+        Map tab and the FlightGear tab (one shows at a time, so nothing is
+        drawn over the embedded FlightGear window), the docks,
         the menus, the scenario toolbar and the status bar.
 
         Fuel & Weather, the Route Manager and the FlightGear launcher are
@@ -1741,7 +1741,7 @@ class MainWindow(QMainWindow):
             self._add_dock(key, title, widget, bottom, visible, scroll=scroll)
             bottom_keys.append(key)
         # Docks on one side share one tab group, so opening several never
-        # squeezes the two tiles more than one dock's width.
+        # squeezes the central tabs more than one dock's width.
         for keys in (right_keys, bottom_keys):
             for key in keys[1:]:
                 self.tabifyDockWidget(self._docks[keys[0]], self._docks[key])
@@ -1768,10 +1768,10 @@ class MainWindow(QMainWindow):
 
     def _on_app_focus_changed(self, _old, new) -> None:
         """When keyboard focus moves to any FlightCore widget outside the
-        FlightGear tile, release a mouse capture or hidden cursor FlightGear's
+        FlightGear tab, release a mouse capture or hidden cursor FlightGear's
         own click-drag look-around may have left behind (see
-        FlightGearViewContainer.deactivate). With the map and FlightGear side
-        by side, this replaces the old Map/FlightGear toggle that did it."""
+        FlightGearViewContainer.deactivate), so a click anywhere else in
+        FlightCore frees the mouse."""
         container = self._flightgear_view_container
         if new is not None and new is not container and not container.isAncestorOf(new):
             self._deactivate_flightgear_view()
@@ -8396,7 +8396,7 @@ class MainWindow(QMainWindow):
 
     def _on_flightgear_render_window_found(self, hwnd: int) -> None:
         """FlightGearLauncher.render_window_found - embeds FlightGear's
-        render window into the 3D tile. If this window is still hidden
+        render window into the FlightGear tab. If this window is still hidden
         (WelcomeWindow builds it hidden at startup and only shows it
         when a scenario is opened or Quick Fly is chosen), the embed is deferred instead:
         the HWND is stored in _pending_render_window_hwnd and showEvent
@@ -8408,9 +8408,10 @@ class MainWindow(QMainWindow):
         self._embed_flightgear_render_window(hwnd)
 
     def _embed_flightgear_render_window(self, hwnd: int) -> None:
-        # The 3D tile is a permanent part of the splitter, so embedding
-        # needs no view switch. If the "2D map only" layout is hiding the
-        # tile, it stays hidden; the window is sized when it is shown again.
+        # Embedding never switches tabs. While the Map tab is up the
+        # FlightGear tab stays hidden and the embedded window is not
+        # activated; the tab switch activates it and the container's
+        # resizeEvent sizes it.
         self._flightgear_view_container.set_render_window(hwnd)
 
     def _embed_pending_render_window(self) -> None:

@@ -360,8 +360,8 @@ tooltip.
 
 ## FlightGear and the map
 
-FlightGear's 3D view is the right-hand tile of the workspace (see "The
-workspace" and **View > Layout**). If FlightGear isn't running that tile has
+FlightGear's 3D view is the FlightGear tab of the workspace (see "The
+workspace" and **View > Layout**). If FlightGear isn't running that tab has
 a **Launch FlightGear** button.
 
 ### FlightGear launch/stop

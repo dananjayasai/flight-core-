@@ -62,8 +62,26 @@ try:
     assert tabs.tabText(1) == "FlightGear (running)"
     main._on_flightgear_status_changed("Starting")
     assert tabs.tabText(1) == "FlightGear (running)"
-    main._on_flightgear_status_changed("Stopped")
+    main._on_flightgear_status_changed("Error")
     assert tabs.tabText(1) == "FlightGear"
+    main._on_flightgear_status_changed("Running")
+    main._on_flightgear_status_changed("Not Running")
+    assert tabs.tabText(1) == "FlightGear"
+
+    # An embed while on the Map tab neither switches tabs nor activates.
+    import fgcore.gui.widgets.flightgear_view_container as fvc
+    fvc.window_embed.strip_window_decorations = lambda h: None
+    fvc.window_embed.resize_window = lambda h, w, ht: None
+    fvc.QWindow.fromWinId = staticmethod(lambda h: fvc.QWindow())
+    fg.activate = type(fg).activate.__get__(fg)  # real activate, hwnd-gated
+    fvc.window_embed.set_window_focus = lambda h: calls.append("focus")
+    main.set_workspace_layout("map")
+    calls.clear()
+    fg.set_render_window(12345)
+    assert tabs.currentIndex() == 0 and "focus" not in calls, calls
+    tabs.setCurrentWidget(fg)
+    assert "focus" in calls, calls
+    fg.clear()
 
     # An old "split" (or unknown) layout opens the Map tab.
     for old in ("split", "nonsense"):
