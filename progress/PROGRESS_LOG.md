@@ -7,6 +7,19 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-22 (session 121) - FlightGear in its own tab
+
+The centre of the window is now a QTabWidget: **Map** (always the start tab)
+and **FlightGear**; the side-by-side splitter and the "split" layout are gone.
+View > Layout offers Map and FlightGear and switches tabs;
+`set_workspace_layout("flightgear")` shows the FlightGear tab and any other
+name (including an old "split") shows Map. Leaving the FlightGear tab calls
+`FlightGearViewContainer.deactivate()`, coming back calls `activate()`; the
+tab reads "FlightGear (running)" while FlightGear is starting or running
+(same status signal as Tools > Stop FlightGear). New check:
+`tests/check_workspace_tabs.py` (WORKSPACE_TABS_OK). Live FlightGear embed
+across tab switches not run (offscreen stand-in only).
+
 ## 2026-12-22 (session 120) - Terrain import and elevation editing (sub-project E2 of E)
 
 Branch `feature/terrain-e2` (base `8f2c1487`; spec `docs/superpowers/specs/2026-12-21-terrain-import-editing-e2-design.md` (commit `e4b3f58b`), plan `docs/superpowers/plans/2026-12-22-terrain-import-editing-e2.md` (commit `8f2c1487`)), built task by task with a review after each, 12 tasks. **The live checklist has not been done and the branch is not merged or pushed** (merging and pushing need the user's OK). Everything below was proven on the build PC with the offscreen checks, the viewer's own self-test and the Catch2 tests.

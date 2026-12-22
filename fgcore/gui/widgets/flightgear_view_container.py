@@ -134,15 +134,15 @@ class FlightGearViewContainer(QWidget):
         """Forwards keyboard focus to the embedded window - Qt's own focus
         system can't reach a foreign HWND on its own (the documented
         VLC-in-Qt embedding failure mode), so this needs an explicit call
-        both right after embedding, whenever this tile is shown again (see
-        MainWindow.set_workspace_layout) and when the user presses a mouse
+        both right after embedding, whenever the FlightGear tab is shown again (see
+        MainWindow._on_workspace_tab_changed) and when the user presses a mouse
         button inside the embedded window (see nativeEvent)."""
         if self._hwnd is not None:
             self._active = True
             window_embed.set_window_focus(self._hwnd)
 
     def deactivate(self) -> None:
-        """Called when this tile is hidden or keyboard focus moves to another
+        """Called when the FlightGear tab is left or keyboard focus moves to another
         FlightCore widget (MainWindow._on_app_focus_changed, the mirror
         image of activate() above) so a stray mouse capture or hidden
         cursor left behind by FlightGear's own click-drag "look around"
@@ -175,8 +175,7 @@ class FlightGearViewContainer(QWidget):
         this container's - see set_render_window's docstring for why this
         can't just be left to createWindowContainer's own automatic resize
         forwarding. Runs on every resize (window maximized, the
-        View > Layout presets showing or hiding this tile, the user dragging
-        the splitter or resizing FlightCore's own window, ...),
+        switching to the FlightGear tab, the user resizing FlightCore's own window, ...),
         not just once at embed time."""
         super().resizeEvent(event)
         if self._hwnd is not None:
