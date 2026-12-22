@@ -341,6 +341,128 @@ def check_fix_round_1(tmp: Path, base):
     assert _json.loads(target.read_text(encoding="utf-8")) == {"a": 1} and not Path(str(target) + ".tmp").exists()
 
 
+def check_panel(tmp: Path):
+    """The Terrain Editor dock (task 8): menu, groups, tool values, settings editing, context menu, save place,
+    undo/redo buttons and shortcuts, and the status line."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel, QTreeWidget
+    import fgcore.gui.main_window as mw
+    mw.DEFAULT_DTED_FOLDER = main_checkout_dted()
+    main = mw.MainWindow(db_path=str(tmp / "panel.sqlite3"))
+    try:
+        base = main._get_elevation_grid()
+        c = main._terrain
+        dock = main._docks["terrainEditorDock"]
+        assert dock.objectName() == "terrainEditorDock" and not dock.isVisibleTo(main)
+        from PySide6.QtWidgets import QMenu
+        menu = next(m for m in main._menus["tools"].findChildren(QMenu) if m.title() == "Terrain")
+        assert [a.text() for a in menu.actions()] == [
+            "Terrain Editor", "Import Terrain...", "Download Region Scenery...", "Terrain Status..."]
+        menu.actions()[0].trigger()
+        main.show()
+        APP.processEvents()
+        assert dock.isVisible()
+        panel = dock.widget().widget()
+        tree = panel.findChild(QTreeWidget)
+
+        def groups():
+            return {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+
+        def texts():
+            return [(g.text(0), g.child(j).text(0)) for g in groups().values() for j in range(g.childCount())]
+
+        assert [tree.topLevelItem(i).text(0) for i in range(3)] == ["Imports", "Everywhere", "This scenario"]
+        labels = [w.text() for w in panel.findChildren(QLabel)]
+        assert f"DTED tiles in use: {len(base.tiles)}" in labels
+
+        # A tool shows its starting values and base width; the signal fires.
+        seen = []
+        panel.tool_changed.connect(seen.append)
+        panel.set_tool("hill")
+        assert seen == ["hill"] and panel.tool() == "hill"
+        assert (panel._spins["height_m"].value(), panel._spins["top_width_m"].value(),
+                panel._spins["slope_deg"].value()) == (50.0, 30.0, 25.0)
+        assert "Base width: 244 m" in [w.text() for w in panel.findChildren(QLabel)]
+        assert panel.tool_values()["height_m"] == 50.0
+
+        # An added edit appears under This scenario, ticked; selecting it shows its numbers.
+        c.add_edit(hill())
+        pump(c)
+        item = groups()["This scenario"].child(0)
+        assert item.text(0) == "Hill 1" and item.checkState(0) == Qt.Checked and item.data(0, Qt.UserRole) == "h1"
+        tree.setCurrentItem(item)
+        assert c.selected_id == "h1" and panel._spins["height_m"].value() == 60.0
+        # Typing 75 + Enter replaces the edit.
+        spin = panel._spins["height_m"]
+        spin.lineEdit().setText("75")
+        QTest.keyClick(spin, Qt.Key_Return)
+        pump(c)
+        assert c.find("h1")[1]["height_m"] == 75.0
+        # 95 degrees is refused: red, message in the tooltip, the controller keeps 25.
+        spin = panel._spins["slope_deg"]
+        spin.lineEdit().setText("95")
+        QTest.keyClick(spin, Qt.Key_Return)
+        assert c.find("h1")[1]["slope_deg"] == 25.0
+        assert "e05050" in spin.styleSheet() and "slope_deg" in spin.toolTip() and "89" in spin.toolTip()
+        assert panel._spins["slope_deg"] is spin  # the form was not rebuilt over the red field
+
+        # Context menu: the six actions; Move to Everywhere moves the row.
+        menu = panel.context_menu_for(groups()["This scenario"].child(0))
+        assert [a.text() for a in menu.actions()] == [
+            "Rename", "Move up", "Move down", "Zoom to", "Delete", "Move to Everywhere"]
+        menu.actions()[-1].trigger()
+        pump(c)
+        assert [t for t in texts() if t[1] == "Hill 1"] == [("Everywhere", "Hill 1")]
+        # Unticking disables the edit.
+        groups()["Everywhere"].child(0).setCheckState(0, Qt.Unchecked)
+        pump(c)
+        assert c.find("h1")[1]["enabled"] is False
+
+        # Where new edits go.
+        assert panel._save_radios["scenario"].isChecked() and c.save_to == "scenario"
+        panel._save_radios["everywhere"].setChecked(True)
+        assert c.save_to == "everywhere"
+        panel._save_radios["scenario"].setChecked(True)
+
+        # Undo/Redo buttons and Ctrl+Z / Ctrl+Y.
+        def buttons():
+            assert panel._undo_button.isEnabled() == c.can_undo() and panel._redo_button.isEnabled() == c.can_redo()
+        buttons()
+        main.activateWindow()
+        panel._tree.setFocus()
+        APP.processEvents()
+        before = len(c._undo)
+        QTest.keyClick(panel, Qt.Key_Z, Qt.ControlModifier)
+        pump(c)
+        assert len(c._undo) == before - 1 and c.can_redo()
+        buttons()
+        QTest.keyClick(panel, Qt.Key_Y, Qt.ControlModifier)
+        pump(c)
+        assert len(c._undo) == before and not c.can_redo()
+        buttons()
+
+        # Status line: Updating while a bake runs, then masks or nothing.
+        c.add_edit(hill(id="h2", name="Hill 2", lat=13.4))
+        assert panel._status_label.text() == "Updating terrain..."
+        pump(c)
+        assert panel._status_label.text() == ""
+        panel.set_mask_progress(2, 5)
+        assert panel._status_label.text() == "Masks rebuilding (2 of 5)"
+        panel.set_mask_progress(0, 0)
+        assert panel._status_label.text() == ""
+
+        # Closing the dock returns to Select and tells the overlays.
+        flags = []
+        main.terrain_editing_changed.connect(flags.append)
+        dock.hide()
+        assert panel.tool() == "select" and flags == [False]
+    finally:
+        main._view3d.shutdown()
+        main._mask_builder.shutdown()
+        main._terrain.shutdown()
+
+
 if __name__ == "__main__":
     dted = main_checkout_dted()
     assert dted.is_dir(), dted
@@ -352,4 +474,5 @@ if __name__ == "__main__":
         check_scenario_versions()
         check_main_window(tmp)
         check_fix_round_1(tmp, base)
+        check_panel(tmp)
     print("TERRAIN_EDITOR_UI_OK")

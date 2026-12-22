@@ -212,6 +212,7 @@ from fgcore.settings_store import (
 )
 from fgcore.los.body_mask import body_mask_to_dict
 from fgcore.gui.terrain_edit_controller import TerrainEditController
+from fgcore.gui.widgets.terrain_editor_panel import TerrainEditorPanel
 from fgcore.gui.terrain_import_dialog import TerrainImportDialog
 from fgcore.los import terrain_import, terrain_text
 from fgcore.view3d.beams import beam_shapes
@@ -926,6 +927,9 @@ class MainWindow(QMainWindow):
     # link results; Receiver Performance pages and Link Budget windows
     # refresh from self._link_tick on it.
     comm_links_updated = Signal()
+    # Emitted when the Terrain Editor dock opens (True) or closes (False): the map and 3D View show
+    # the edit outlines only while it is open.
+    terrain_editing_changed = Signal(bool)
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -1224,6 +1228,8 @@ class MainWindow(QMainWindow):
         # so a drag of several edits doesn't start a rebuild per step.
         self._terrain = TerrainEditController(self._db_path.parent / "terrain_user", self)
         self._mask_hold_until = 0.0
+        self._mask_batch: set[int] = set()  # markers asked for a mask since the last terrain change
+        self._mask_pending: set[int] = set()  # ... of which are not finished yet (the panel's progress)
         self._terrain.terrain_changed.connect(self._on_terrain_changed)
         self._terrain.scenario_modified.connect(lambda: self._set_scenario_modified(True))
         self._terrain.status_changed.connect(lambda text: self.statusBar().showMessage(text))
@@ -1700,6 +1706,9 @@ class MainWindow(QMainWindow):
         self._docks: dict[str, QDockWidget] = {}
         left, right, bottom = Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.BottomDockWidgetArea
         self._add_dock("objectBrowserDock", "Object Browser", self._object_browser_panel, left, True, scroll=False)
+        # The Terrain Editor: closed by default, its tool and values drive the 2D and 3D editing tools.
+        self._terrain_panel = TerrainEditorPanel(self._terrain, self._get_elevation_grid)
+        self._mask_builder.mask_failed.connect(lambda marker_id, _reason: self._mask_progress(marker_id))
         right_keys = []
         for key, title, widget, scroll in (
             ("telemetryDock", "Telemetry", self._telemetry_panel, True),
@@ -1712,6 +1721,9 @@ class MainWindow(QMainWindow):
         ):
             self._add_dock(key, title, widget, right, False, scroll=scroll)
             right_keys.append(key)
+        self._add_dock("terrainEditorDock", "Terrain Editor", self._terrain_panel, right, False, scroll=True)
+        right_keys.append("terrainEditorDock")
+        self._docks["terrainEditorDock"].visibilityChanged.connect(self._on_terrain_dock_visibility)
         bottom_keys = []
         for key, title, widget, scroll, visible in (
             ("timelineDock", "Timeline", self._timeline_panel, False, True),
@@ -1894,9 +1906,7 @@ class MainWindow(QMainWindow):
         tools.setToolTipsVisible(True)
         self._stop_flightgear_action.triggered.connect(self._flightgear_launcher.stop)
         terrain = tools.addMenu("Terrain")
-        editor_action = terrain.addAction("Terrain Editor")
-        editor_action.setEnabled(False)
-        editor_action.setToolTip("Arrives in the next task")
+        terrain.addAction("Terrain Editor").triggered.connect(lambda: self._show_dock("terrainEditorDock"))
         terrain.addAction("Import Terrain...").triggered.connect(self._on_import_terrain_requested)
         terrain.addAction("Download Region Scenery...").triggered.connect(self._on_download_scenery_requested)
         terrain.addAction("Terrain Status...").triggered.connect(self._on_terrain_status_requested)
@@ -3749,6 +3759,9 @@ class MainWindow(QMainWindow):
         2D map) and the 3D View is told the new tiles."""
         self._mask_builder.forget_all(wait=False)
         self._az_el_masks.clear()
+        self._mask_batch.clear()
+        self._mask_pending.clear()
+        self._terrain_panel.set_mask_progress(0, 0)
         self._mask_hold_until = time.monotonic() + 1.0
         if self._selected_object_id is not None:
             window = self._properties_windows.window(("marker", self._selected_object_id))
@@ -3795,7 +3808,27 @@ class MainWindow(QMainWindow):
         pos = self._emitter_lat_lon_height_m(marker, elevation_grid)
         if pos is None:
             return
+        if marker.id not in self._mask_pending and not self._mask_builder.status(marker.id).startswith("failed"):
+            self._mask_batch.add(marker.id)
+            self._mask_pending.add(marker.id)
+            self._mask_progress(None)
         self._mask_builder.request(marker.id, pos[0], pos[1], pos[2], elevation_grid)
+
+    def _mask_progress(self, finished_id: int | None) -> None:
+        """Updates the Terrain Editor's "Masks rebuilding (done of total)" line: marker finished_id (if any)
+        leaves the pending set; when none are pending the batch ends and the line clears (0 of 0)."""
+        self._mask_pending.discard(finished_id)
+        total = len(self._mask_batch)
+        self._terrain_panel.set_mask_progress(total - len(self._mask_pending), total)
+        if not self._mask_pending:
+            self._mask_batch.clear()
+            self._terrain_panel.set_mask_progress(0, 0)
+
+    def _on_terrain_dock_visibility(self, visible: bool) -> None:
+        """The Terrain Editor dock opened or closed: tells the overlays; closing returns to the Select tool."""
+        if not visible:
+            self._terrain_panel.set_tool("select")
+        self.terrain_editing_changed.emit(visible)
 
     def _on_mask_ready(self, marker_id: int, table) -> None:
         """A table arrived: wrap it and keep it, unless the marker has gone meanwhile."""
@@ -3804,12 +3837,14 @@ class MainWindow(QMainWindow):
         grid = self._get_elevation_grid()
         has_terrain = bool(grid is not None and grid.has_coverage(table.lat, table.lon))
         self._az_el_masks[marker_id] = AzElMask.from_table(table, has_terrain)
+        self._mask_progress(marker_id)
 
     def _drop_az_el_mask(self, marker_id: int) -> None:
         """Forgets a marker's mask and any build for it (it moved, was edited or deleted); the next
         LOS tick requests a fresh table."""
         self._az_el_masks.pop(marker_id, None)
         self._mask_builder.forget(marker_id)
+        self._mask_progress(marker_id)  # a deleted or moved marker no longer counts as pending
 
     def _mask_status(self, marker_id: int) -> str:
         """The builder's status line for the AzElMask page."""
