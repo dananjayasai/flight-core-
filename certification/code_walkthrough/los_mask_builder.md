@@ -56,3 +56,15 @@ Drops a result whose key is no longer the marker's wanted key (a stale table nev
 ## 4. Verification
 
 `tests/check_mask_builder.py` (prints `MASK_BUILDER_OK`), offscreen: a request builds in the background and `mask_ready` arrives on the GUI thread; a second identical request is served from the cache; a newer request for the same marker supersedes an older one (only the newest is delivered); a build error gives `mask_failed` and is not retried; `forget_all` waits for the running build; the terrain files are read once per library; the cache cap spares a table in use even when it is the oldest; and the GUI thread's longest gap while a build runs is under 5 ms (measured about 2.3 to 3 ms). The deliberate-failure case prints a logged traceback (known noise). `tests/check_view3d_panel.py` steps 16 and 17 run a real `MainWindow`: the masks message is sent when it changes and not otherwise, and `_reload_terrain` closes the terrain only after the running build has finished.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 11 fix round 1. **The builder now runs two worker threads, a departure from E3 spec 3.6 ("one worker thread").** `BUILD_WORKERS = 2` (it was 1).
+
+- **Why.** E2 spec 10 requires 64 masks to rebuild within 6 s of the last edit. Measured on real DTED with 64 emitters, the plain builder alone takes 5.7 to 5.9 s with one worker, so the target could not be met even with no layer cost. Two workers take 4.0 to 4.2 s, three 3.9 s (the rest of a build holds the GIL), so two. numpy releases the GIL inside its large array operations.
+- **Safety.** `MaskCache.store` now holds a lock around writing and pruning (two emitters on one spot share a key and would write the same temporary file); superseded results are still dropped by key; `forget_all` still waits for every running build before the terrain is closed.
+- `forget_all(wait=True)` gained a `wait` argument: `MainWindow._on_terrain_changed` calls it with `wait=False` (an edit closes nothing), `_reload_terrain` keeps the waiting form. The parameter shadowed `concurrent.futures.wait`, which is imported as `wait_for_futures`.
+- **Open item.** `MaskCache.load` takes no lock; on Windows an `os.replace` onto a table another worker is reading could raise `PermissionError` and mark one emitter's mask failed until the next change (needs co-located identical emitters and a window of about 1 ms). Deferred.
+- **Checks.** `tests/check_mask_builder.py` (`MASK_BUILDER_OK`) and `tests/check_e2_timing.py window` (rebuild 5.18 and 5.53 s in two runs).

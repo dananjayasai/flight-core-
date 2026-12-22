@@ -88,3 +88,14 @@ True when both are empty, or both hold the same path and all six offsets (exact 
 - **Access reasons** (lines 222-234): `reason` is optional (default `detected` when detected, else `other`) and must be one of detected, terrain, body, range, sector, other, or the entry is refused with a `FieldError` naming `access[i].reason`; `ridge` is optional (`null` allowed), an object with finite `lat`, `lon`, `alt_m` checked by `checkLatLon`.
 - **`parseMasks`** (line 242) and the dispatch `type == "masks"` (line 302): `MasksMsg { std::vector<MaskEntry> emitters }`; each entry needs `id`, `file`, and a `viewshed` object with `on` (bool), `mode` (sut, msl or agl, else refused), `height_m`, `range_m`. `Incoming` (`messages.h` line 113) gains `MasksMsg`.
 - **Tests:** `viewer3d/tests/test_messages.cpp` (now 220 lines): "E3 layer keys default when missing and body masks parse", "masks lines parse and a bad mode is refused", "access reasons and ridges parse; an unknown reason is refused".
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 tasks 4 and 10, in `viewer3d/src/messages.{h,cpp}` (170 lines added).
+
+- **Incoming `terrain`** (`TerrainMsg`, with `ImportRef {id, files}` and `TileRef {file, ti, tj}`): tiles are given as grid indices, not bounds (plan ruling 1). Limits: `ti` within +/-1600, `tj` within +/-3600, `changed` four finite numbers with west < east, south < north and inside +/-180 / +/-90. Errors name the field, for example `terrain.tiles[0].ti: not an integer`.
+- **Incoming `terrain_ui`** (`TerrainUiMsg`): `active`, `gesture` (`select`, `click`, `line`, `polygon` or `brush`), `radius_m` (the brush radius) and the outlines (at most 500, 2,000 points per line, 2,000 gesture points).
+- **Outgoing** `terrain_gesture` (`tool`: click, line, polygon, brush; `points` as `[lat, lon]`), `terrain_select` (`id` or null), `terrain_move` (`id`, `from` and `to` as `[lat, lon]`; FlightCore moves the edit by the difference, `validate_terrain_move`) and `terrain_key` (`Delete`, `Undo`, `Redo`).
+- **Checks.** `viewer3d/tests/test_messages.cpp` (terrain cases and three `terrain_ui` cases; the message cases for `terrain_ui` were written after the code, a noted deviation).

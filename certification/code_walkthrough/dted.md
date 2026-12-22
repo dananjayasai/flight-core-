@@ -62,3 +62,13 @@ A horizon table needs 720 bearings x several hundred ranges of heights, so E3 ad
 - **`TerrainLibrary.post_spacing_m(lat, lon)`** (line 229): the covering tile's spacing, else the first grid's, else `None` (the table builder then uses 90 m).
 - **`TerrainLibrary.fingerprint_items()`** (line 240): `(path, size, mtime_ns)` of every tile and grid file, sorted (a file that cannot be read gives `(path, -1, -1)`); what `mask_cache.terrain_fingerprint` hashes so imported or replaced terrain rebuilds every table. Read once per library and kept (`_fingerprint`), because a mask request can come every tick; `MainWindow._reload_terrain` makes a new library after an import, so a changed file is seen then.
 - **Observations:** the vectorised result is held equal to the scalar `height_m` by `tests/check_terrain_mask.py` (`check_vectorised_heights_match_scalar`). The earlier findings (no record checksum check, voids read as sea level) are unchanged and now also apply to the tables.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 1. `TerrainLibrary.grid_heights(lats_1d, lons_1d)` and `DtedTile.grid_heights` give bilinear heights on a latitude x longitude grid; the bake starts from them (`LayeredTerrain.below_edits_grid`).
+
+- `DtedTile.grid_heights` reads one contiguous block of the memory map, decodes sign and voids as `height_m` does (a void reads 0 m), and blends separably: the two rows around each latitude, then the two columns around each longitude.
+- `TerrainLibrary.grid_heights` follows `height_m`'s rule: the DTED tile of each whole-degree cell, else the first grid that covers the point, else 0 m. `ElevationGrid.grid_heights` (`elevation_grid.py`, 6 lines) uses nearest pixel through `heights_m`, since the bundled grid is a small validation patch.
+- **Checks.** `tests/check_layered_terrain.py::check_library_grid` compares `grid_heights` with `height_m` at DTED posts.

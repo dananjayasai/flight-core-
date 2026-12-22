@@ -88,3 +88,9 @@ Self-test checks (`checkEdits`, with the test scene's editable facility `1`, non
 - `edit cancel swallows`: after an Esc cancel with the button held, the next DRAG and the RELEASE are still handled and nothing is sent.
 
 The events are built as `osgGA::GUIEventAdapter` objects and fed straight to `EditHandler::handle`. The Python side of an edit (`validate_edit`, `view3d_edit`) is covered by the Python checks of Tasks 8 and 9 (see the Python records).
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 10, in `viewer3d/src/edit.{h,cpp}` (12 lines). `EditHandler::setSelectSuppressed(bool)` is called by `App::updateEditEnabled` while a terrain drawing tool is live, so a plain click is the tool's and does not also select the emitter under the pointer. `handle` now ignores a PUSH that an earlier handler already used (`ea.getHandled()`), clearing `pressed_`, so a terrain click can never start an E1 move or turn. With the Terrain Editor closed, E1 behaves exactly as before; the self-test line `terrain_tools_inactive` checks that. The new handler is `terrain_edit.*` (`view3d_terrain_edit.md`).

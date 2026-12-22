@@ -110,3 +110,15 @@ The scene as compact JSON with sorted keys. Equal scenes give equal text, which 
 - **Access reasons.** `_valid_access` (line 136) now also requires a `ridge` (when present) to have finite `lat`, `lon`, `alt_m`; a bad entry is dropped on its own as before. `access_entries` (line 202 on) adds `"reason": REASON_KIND.get(readout.reason, "other")` (line 218) and `"ridge": {"lat", "lon", "alt_m"}` from the readout's `blocked_at` or `null` (line 219).
 - **`build_masks(entries)`** (line 227, with `_VIEWSHED_MODES` at 224): the new `masks` message `{"type": "masks", "emitters": [{"id", "file", "viewshed": {"on", "mode", "height_m", "range_m"}}]}`. An entry whose mode is not sut/msl/agl, whose `on` is not a bool, whose height or range is not finite, or whose file is not text is dropped with a logged warning, so one bad emitter never stops the message (the same policy as `build_state`).
 - **Tests:** `tests/check_view3d_feed.py` (extended): the layers, body masks per object, reason and ridge on access entries (and a non-finite ridge dropped), `build_masks` including the dropped cases.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 tasks 6 and 10. New in `fgcore/view3d/scene_feed.py` (162 lines):
+
+- `build_terrain(imports, tiles)`: the `terrain` message, imports as `{id, files}` (top first) and tiles as `{file, ti, tj}` (grid indices, which give the bounds without float drift).
+- `terrain_changed_area(last, message)`: the area to redraw (`None` for everything, `False` for no change); a tile re-baked under a new file name counts as changed.
+- `validate_terrain_message(message)`: the same limits as the viewer's parser (`ti` within +/-1600, `tj` within +/-3600, `changed` four finite numbers with west < east and south < north), so FlightCore drops a message the viewer would refuse.
+- `build_terrain_ui(...)`, `validate_terrain_gesture`, `validate_terrain_move`: the `terrain_ui` message (open state, gesture, outlines; outlines past 500 are dropped) and the checks on the viewer's replies, which raise `EditRejected` with the reason.
+- **Checks.** `tests/check_view3d_feed.py` (`VIEW3D_FEED_OK`).

@@ -104,3 +104,12 @@ Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 674); af
 
 Catch2: `test_masks.cpp` (6 cases, `view3d_masks_cpp.md` section 4) and three new cases in `test_messages.cpp`.
 **Note:** launched from Git Bash the self-test's frame times are distorted (a different GL environment); run it from PowerShell or a clean `PATH`, as the installer does. Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, a ridge marker on reason body, wrong body colour, a 2 ms busy-wait while the fence is shown) each failed the intended check.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 tasks 4, 10 and 11, in `viewer3d/src/selftest.cpp` (968 lines added). New steps, all part of the one run: `checkTerrainEdits` (`terrain_apply`, `terrain_no_flash`, `terrain_heights`, `terrain_edges`, `terrain_objects`, `terrain_detail`, `terrain_seam`, `terrain_import`, `terrain_window_read`, four `terrain_picture_*` lines with a hairline-crack count, and the INFO lines `terrain_redraw` and `terrain_read_cost`), `checkTerrainTools` (the `terrain_tools_*` lines for the 3D tools; it runs after the E3 pixel checks because its look-down render would break `viewshed` and `fence_draws`) and `timeTerrainLayers` (`terrain_perf` with 2 imports and 50 edit tiles against +1 ms; `terrain_ui_perf` with the editor open and 50 outlines against its own limit of **+2 ms**, a ruling because outlines exist only while editing and the measurement noise is about +/-0.5 ms).
+
+**Run time.** The self-test took 284.9 s once E2's checks were in and was cut to **162.1 s** (61 OK lines, 0 FAIL) by the one-window tile read and shorter waits (`settlePicture` minimum 16 s removed; detail views, pictures and settles shortened; `terrain_objects` polls instead of waiting a fixed 8 s). `installer/selfcheck.py`'s `VIEWER_SELFTEST_TIMEOUT_S` is now **250 s** (1.5 x 162 s, rounded up). The shortened waits leave less slack on a slow PC.
+**Catch2 added.** `test_terrain_job.cpp` (18 cases), `test_terrain_tiles.cpp` (3) and the terrain cases in `test_messages.cpp`.

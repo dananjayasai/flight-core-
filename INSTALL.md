@@ -13,6 +13,8 @@ Windows 10 or 11, 64-bit. Free disk space after installing: FlightCore about 10 
 
 **Terrain mask cache:** FlightCore creates a `mask_cache` folder beside its database (`flightgear_logs.sqlite3`) the first time it builds a terrain horizon table for a ground or sea emitter. It holds one small file per table (a few MB each), keeps at most 400 (about 1 GB), and removes the oldest first. It is only a cache: deleting the folder is safe, and the tables rebuild in the background. The installed 3D viewer self-check reads one test table from `tests\data\mask_fixture.fcmask` in the install folder, so do not delete that file.
 
+**Terrain imports and edits (`terrain_user`):** FlightCore keeps the terrain you import and the elevation edits you make for "Everywhere" in a `terrain_user` folder beside the database (`flightgear_logs.sqlite3`). It holds `terrain.json` (the imports list and the Everywhere edits), `imports\` (a converted copy of each imported file, one folder per import) and `baked\` (the height tiles made from your edits). Edits saved "This scenario" are in that scenario's file, not here. **To move to another PC, copy `terrain_user` beside the database there.** `baked\` may be left out: it is rebuilt from the edits automatically the next time they are needed. Do not leave out `terrain.json` or `imports\`: they cannot be rebuilt (the original files you imported are not needed, only their copies).
+
 Installing takes time: FlightCore 20 to 50 minutes (it copies about 330,000 files), C++ DevKit about 6 minutes.
 
 ## Installing FlightCore

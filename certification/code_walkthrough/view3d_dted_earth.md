@@ -47,3 +47,16 @@ These two units build the ground the rest of the viewer sits on, with no network
 - Self-test `terrain` line: DTED must give Nandi Hills (13.3702, 77.6835) above 1,000 m and more than 200 m above Bengaluru (12.95, 77.67), and the Arabian Sea point (12.90, 74.50) below 50 m when it has data (Task 1 run: "Nandi 1441 m, Bengaluru 888 m, sea 0 m"). That proves the VRT and elevation layer.
 - Self-test `imagery` line: asserts `getLayerByName("fc3d-basemap")` exists and its `Status` is not an error, and that the rendered frame is not one flat colour (brightness standard deviation above 10 of 255). Task 1's report shows `FAIL imagery layer fc3d-basemap missing` when `--data-root` has no tile cache.
 - Offline evidence is in the overview (no firewall test was run).
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 11 fix round 2, in `viewer3d/src/earth.{h,cpp}` (about 170 lines added). **New class `MosaicElevationLayer`**, a subclass of `osgEarth::GDALElevationLayer` used for the DTED layer and for every import layer (`terrain_layer.cpp`).
+
+- **Root cause it fixes.** osgEarth's GDAL elevation layer reads a 257 x 257 terrain tile post by post (four 1 x 1 `RasterIO` calls per post through the 39-file DTED VRT), about 0.9 s of CPU per tile. The elevation pool re-reads such a tile after every terrain change (its cache is keyed by the map's revision), so every edit's first height read waited that long (the "0.9 s first read" seen since Task 4). Thread CPU time equalled wall time, so it was computation, not lock waiting or disk; GDAL itself reads the same window in 3.8 to 8.8 ms.
+- **What it does.** It overrides only `createHeightFieldImplementation`. A tile whose posts all lie strictly inside the raster, on a window of at most 2048 x 2048 pixels holding no void, is filled from one `RasterIO` with osgEarth's own arithmetic (pixel-centre positions, floor and ceil neighbours, the same two-step float blend). Every other tile (coarse levels, tiles crossing the raster edge, tiles over a void, keys beyond the finest level, non-geographic rasters) goes to osgEarth's own read unchanged. A mutex guards the one GDAL handle; `windowReads()` counts tiles served by the fast path; `createHeightFieldReference` is osgEarth's read for the self-test to compare with.
+- **Result.** Release to new ground in 3D fell from about 950 ms to 56 and 88 ms (spec 10 target 500 ms); the self-test line `terrain_window_read` requires every post within 1 mm of osgEarth's read (measured 0.000122 m), the same posts without data, and both tiles served by the window read.
+- **Failed first attempt (kept for the record).** osgEarth's `setUseVRT(true)` was also fast but rounded every height to the metre and blended the -32767 void value into valid posts at coverage edges (down to -255 m), turning the globe white; it was abandoned.
+- **Also changed in `earth.cpp`.** The `MapNode` is built with `heightFieldSkirtRatio = 0.02` (task 4 fix) to close hairline cracks between neighbouring terrain tiles of different detail.
+- **Limit.** Edits on DTED-edge or void tiles still pay osgEarth's 0.2 to 0.9 s first read (a `ponytail:` comment records it).

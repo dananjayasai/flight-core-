@@ -43,3 +43,9 @@ SHA-1 of `repr(terrain.fingerprint_items())` (every DTED tile and grid file's pa
 ## 4. Verification
 
 `tests/check_mask_cache.py` (prints `MASK_CACHE_OK`): round trip, the exact byte layout, the key changing with the fingerprint, atomic write (no `.tmp` left), a corrupt file recovered as a miss and deleted, the 400-file cap keeping the newest (`check_mask_builder.py` checks that it spares tables in use), and the load time (about 9.1 ms). It also writes `tests/data/mask_fixture.fcmask` (an antenna 25 m above MSL at 12.0 N, 77.0 E with a straight north-south ridge 5 km east) and `mask_fixture.json` (expected values), which `viewer3d/tests/test_masks.cpp` and the viewer's self-test read.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 11 fix round 1. `MaskCache.store` now holds a `threading.Lock` (`_store_lock`) while it writes the temporary file, replaces it and prunes, because `MaskBuilder` runs two worker threads (`BUILD_WORKERS = 2`). Without it two stores of the same key (two emitters on one spot) could write the same `<key>.<pid>.tmp`, or prune the folder under each other. `load` takes no lock (a deferred note in `los_mask_builder.md`). The terrain fingerprint now includes each import file and edit tile through `LayeredTerrain.fingerprint_items`, so a changed terrain gives new keys; an undo returns the old keys and finds the old tables. Checked by `tests/check_mask_cache.py` and `check_mask_builder.py`.

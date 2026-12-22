@@ -65,3 +65,9 @@ All of these are Task 10 review minors, deferred after checking each against the
 - The Task 10 report records the real-viewer branch run by hand through a junction to the bundled folder: `[('3D viewer', True, 'SELFTEST_OK frame_ms=13.03')]`.
 - The clean-`PATH` stage self-test passed: `build_viewer(Path("C:/fc3d-bin2"))` ran the whole build (ctest 100% passed, "bundled 195 DLLs and 51 plugins", `BUILD_FC3D_OK`) and `selftest_viewer` then exited 0 (`STAGE_VIEWER_OK`, `SELFTEST_OK frame_ms=25.51` in the installer-cache log).
 - Not run: the full installer build from the main checkout, an install of the built setup, and a run with the firewall blocking the viewer (no firewall-blocked offline test was run; the viewer uses only a loopback connection and local files, but that is by reading the code, not by test).
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 11. `installer/selfcheck.py` gained `check_terrain_import(app_dir)`, added to `run_all`. It writes a 0.05 degree height file (180 x 180 posts, a sloping plane) in a temporary folder and runs three jobs through `fc3d.exe` with `fgcore.los.terrain_import.run_job` (`FC3D_EXE` is set for the call and restored after): `inspect` (the file must not be refused), `convert` (the output must read back within 0.5 m) and a 200-point `grid` job (the centre must read back within 0.5 m; it triangulates with qhull, so it also proves qhull is bundled). It passes only when all three report ok; a missing viewer fails and names the file. `VIEWER_SELFTEST_TIMEOUT_S` went 180 -> 600 -> **250 s** (the viewer self-test takes 162 s with E2's checks; 180 s would leave 11% headroom). `installer/build.py` needed no change (it ships every tracked file, including `tests/data/e2_fixture*`). Checked by `tests/check_installer_selfcheck.py` (`INSTALLER_SELFCHECK_OK`).

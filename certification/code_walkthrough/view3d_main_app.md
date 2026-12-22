@@ -114,3 +114,15 @@ When the user closes the standalone window, OSG's window handling sets the viewe
 - **`chooseViewsheds()`** (line 306) passes the viewshed the entries with `on` true in message order up to 16 (a one-time warning when more). SUT-altitude entries are left out while the SUT has no position.
 - **`updateScene`** (line 324): `sutAltM_` is the SUT's drawn altitude for the SUT-altitude viewshed mode; when the SUT gains or loses its position `chooseViewsheds()` runs again (final review fix M3).
 - **Known limitation:** `loadFcmask` runs on the main thread, so a changed table is a one-off frame stall (deferred).
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 tasks 4, 5 and 10, in `viewer3d/src/app.{h,cpp}` and `main.cpp`.
+
+- `main.cpp` accepts `--terrain-job JOB.json` and runs `runTerrainJob` before any `App` exists (no window, no GL).
+- `App` owns `std::unique_ptr<TerrainLayers>` and dispatches a `TerrainMsg` to it, calling `ObjectSet::reclamp()` after each apply so placed objects follow the new ground. It also owns `terrainEdit_` (`TerrainEditHandler`), placed ahead of `edit_` in the handler list, and `updateEditEnabled()` turns E1's drag-to-edit off while a terrain drawing tool is live.
+- **Global setting changed.** `configureOffline` now shares `configureGdalPaths` with the converter and sets `GDAL_DISABLE_READDIR_ON_OPEN` to `TRUE` (it was `EMPTY_DIR`): the EHdr driver finds an import's `.hdr` only by probing for the named sidecar. DTED is unaffected (the `terrain` self-test line still passes).
+- The `Options` struct has `terrainJob`.
+- **Checks.** The viewer self-test (`terrain_*` lines) and `viewer3d/tests/test_terrain_job.cpp`.

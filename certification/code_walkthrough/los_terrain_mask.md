@@ -67,3 +67,15 @@ E3 spec section 3. For one fixed antenna, a **horizon table** holds, for each of
 ## 4. Verification
 
 `tests/check_terrain_mask.py` (prints `TERRAIN_MASK_OK`): `check_sample_ranges` (step rule, last sample); `check_destination_points_match_scalar`; `check_flat_table_matches_analytic_horizon` (smooth earth against `sqrt(2 R_eff h)`); `check_parked_mast_case_visible`; `check_ridge_blocks_and_reports_ridge` (a synthetic ridge blocks behind it, not in front, and `ridge_point` finds it; `cut_range_m` agrees); `check_vectorised_heights_match_scalar`; `check_old_and_new_agree_on_smooth_earth`; `check_timing` (build about 83 ms, lookup about 1.2 microseconds). The regression report (`certification/e3_regression_report.md`) compares the new tables with the pre-E3 mask over 8 sites: 410 flips, all visible-to-blocked, none unexplained.
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 spec 4.4 (task 3, with a speed fix in task 11). Edited ground is a thin shape that a horizon table sampled at DTED spacing could step over, so `edit_horizon_samples(lat, lon, height_m, ranges, terrain)` adds the edited ground to the table's cells.
+
+- **Inputs.** A `LayeredTerrain` with edit tiles (`getattr(terrain, "edit_tiles", None)`; a plain `TerrainLibrary` returns `None` at once, so the no-layer path is unchanged).
+- **Near ground (closer than `NEAR_RANGE_M` = 2.5 km).** Edited posts are read directly every `NEAR_STEP_M` = 7 m along all 720 bearings through `edit_heights_m`. Task 11 added `_written_within`: the near grid is skipped when no tile's written box lies within 2.5 km + 100 m, because every sample would read only voids.
+- **Far ground.** Each edited tile is reduced with `edit_block_maxima` to blocks no larger than half a bearing cell at the tile's nearest point (block sizes are the divisors of 540, `_BLOCK_SIZES`), each block keeping its highest post. A post at range r goes to the first range sample at or beyond r on its nearest bearing (plan ruling 3).
+- **Joining.** `build_horizon_table` takes the maximum of the base elevation angle and these samples with `np.maximum.at` per chunk (`_range_bearing` is a vectorised haversine and bearing).
+- **Checks.** `tests/check_terrain_edit_los.py` (`TERRAIN_EDIT_LOS_OK`): berms and a pit through a ridge, no edits leaving tables unchanged, block maxima equal to the old whole-tile reduction, and a near-grid skip that gives a bit-identical table. Timing: 64 tables rebuild in 5.18 to 5.53 s after the last edit (target 6 s).

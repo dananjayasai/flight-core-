@@ -44,3 +44,9 @@ The Reason cell. For a terrain reason with a known ridge point it appends the ri
 ## 4. Verification
 
 `tests/check_mask_ui.py` (`MASK_UI_OK`): `reason_text` for a terrain reason and for others; `write_table` writes `.csv` and `.xlsx` with the same cells, including the formula-injection cases (`=1+1`, `@x` and `-cmd` get an apostrophe; `-12.5`, `-3.0` and `plain` do not; the `+`, tab and CR cases share the `=`/`@` branch and are not separately tested), and a comm row's Reason coming from the link result for Marginal as well as Down; the Emitters panel has the Reason column and the Export Results button; `MapView` keeps ridge markers and its toggle; the settings store remembers the toggle. The check never fills a row or clicks Export (deferred).
+
+## E2 changes (sub-project E2: terrain import and elevation editing)
+
+**Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
+
+E2 task 9. `fgcore/gui/widgets/map_view.py` (46 lines): `MapView` creates a `TerrainOverlay` and offers it the press, move, release, double-click and key events first; `paintEvent` calls the overlay's `paint()` after the cached static layer; the right button pans while a drawing tool holds the left; the context menu is suppressed while a drawing tool is active; `leaveEvent` clears the cursor; `_any_armed` includes an active drawing tool, so `disarm_all` (Esc, scenario close) calls `overlay.cancel()`; and a new public `redraw_static()` replaces `MainWindow`'s call to the private `_invalidate_static`. See `gui_terrain_overlay.md`. Checked by `check_map_tools` in `tests/check_terrain_editor_ui.py`.

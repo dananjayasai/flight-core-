@@ -251,9 +251,10 @@ Graphics**, **3D Graphics**). Clicking a group name shows its first page.
 
 **What the new pages show:**
 - **Terrain** lists every DTED tile line of sight uses (file, level, corners,
-  post spacing) and any file it skipped. **Import DTED...** and **Download
-  Region Scenery...** are the Tools > Terrain commands; **Reload** re-scans
-  the terrain folder.
+  post spacing) and any file it skipped. **Import Terrain...** (it was
+  Import DTED...; DTED files still go to the DTED import), **Terrain Editor**
+  and **Download Region Scenery...** are the Tools > Terrain commands;
+  **Reload** re-scans the terrain folder. See **Terrain Import and Editing**.
 - **Global Attributes** has a tick box for each map layer (SUT aircraft and
   trail, emitter trails, points on map, planned patterns, replay, sensor
   coverage, comm links). They are the same switches as the map's Show boxes
@@ -445,8 +446,10 @@ project folder, `terrain_data` included, to move FlightCore to another
 machine. Everywhere else the bundled Delhi patch is used, and outside
 both the ground counts as sea level.
 
-**Tools > Terrain > Import DTED...** copies your own `.dt0`, `.dt1` or
-`.dt2` files into `terrain_data\dted\imported\`, renamed by the tile's
+**Tools > Terrain > Import Terrain...** (this command was called Import DTED
+before E2; it still takes DTED, and now also GeoTIFF, `.hgt` and the other
+formats listed under **Terrain Import and Editing**) copies your own `.dt0`,
+`.dt1` or `.dt2` files into `terrain_data\dted\imported\`, renamed by the tile's
 own header (e.g. `imported\e077\n12.dt2`). Line-of-sight uses them
 straight away. Where two files cover the same 1-degree tile, the finer
 one wins (Level 2 over Level 1). A file that isn't valid DTED is skipped
@@ -2381,7 +2384,7 @@ way of an attached radar, sensor, antenna, transmitter or receiver.
   out; the table has no 50 km limit, so a distant ridge now blocks too.
 - A table is built in the background (about 0.1 s) the first time the emitter
   is checked, and again after you move the emitter, change its mast height or
-  Import DTED. It is saved in a `mask_cache` folder beside the database, so
+  Import Terrain, or change the ground with the Terrain Editor. It is saved in a `mask_cache` folder beside the database, so
   the next start loads it in a few milliseconds.
 - **While a table is building, results use the exact straight-line check**, so
   nothing waits and no result is missing. It can differ slightly from the
@@ -2519,6 +2522,184 @@ keeps up to 400 tables, about 1 GB at most; the oldest are removed first.
 - Viewshed: 16 emitters, terrain surface only.
 - Not yet confirmed by hand: the live checklist for this feature (see the
   progress log, session 119).
+
+## Terrain Import and Editing
+
+FlightCore can read terrain you supply and let you reshape the ground (add a
+hill, dig a pit, level a pad). Both change what **FlightCore** computes:
+line of sight, detection, RWR, EO/IR, Coverage, Chains, the horizon tables
+and what the 3D View draws. Everything is offline: files are read from your
+disk and copied into a `terrain_user` folder beside the database.
+
+### Opening the Terrain Editor
+
+**Tools > Terrain > Terrain Editor** opens the dock (it is closed by default,
+and the edit outlines on the maps show only while it is open). From top to
+bottom it holds:
+
+- the tool row: **Select**, **Hill** (the arrow beside it picks Hill, Ridge,
+  Berm, Pit or Flat pad), **Area**, **Brush**, **Point**, then Undo and Redo;
+- a list in three groups: **Imports**, **Everywhere** and **This scenario**.
+  Tick a row to turn it on. Rows higher in a group win over the ones below.
+  Right-click a row for Rename, Move up, Move down, Zoom to, Delete (an
+  import: Remove) and, for an edit, Move to the other place;
+- the **Settings** of the selected row, or the starting values of the tool you
+  picked;
+- **Save new edits to**: Everywhere or This scenario;
+- a status line ("Updating terrain...", an error, or "Masks rebuilding (12 of
+  64)").
+
+### Importing a terrain file (Tools > Terrain > Import Terrain...)
+
+Pick one or more files. The list in the file picker is: `*.tif *.tiff *.img
+*.asc *.hgt *.dem *.flt *.bil *.bt *.grd *.csv *.txt *.xyz *.tsv *.dt0 *.dt1
+*.dt2`, and "All files" shows anything else.
+
+- **DTED** (`.dt0`, `.dt1`, `.dt2`) go to the DTED import as before (copied
+  into `terrain_data\dted\imported\`).
+- **Raster files** are read by FlightCore's converter, which opens only these
+  14 formats: GeoTIFF (also Cloud-Optimized GeoTIFF), SRTM `.hgt`, Arc/Info
+  ASCII grid (`.asc`), GRASS ASCII grid, Erdas Imagine (`.img`), ESRI/EHdr raw
+  (`.flt` or `.bil` with its `.hdr`), ENVI, DTED, USGS DEM (`.dem`), XYZ grid,
+  Binary Terrain (`.bt`), and the three Surfer grids (`.grd`). A format outside these
+  (netCDF, MBTiles, NITF, a `.vrt` and so on) is refused: save it as GeoTIFF
+  first. A companion `.hdr`, `.prj` or world file beside the file is used. **An
+  external `.msk` mask file (or an `.ovr` overview or `.aux` file) next to an
+  import is ignored.**
+- **Text files** (`.csv`, `.txt`, `.xyz`, `.tsv`) hold one point per line:
+  comma, tab or space separated, with or without a header row. Lines starting
+  with `#` and blank lines are skipped. Columns are found by their header
+  names: latitude (`lat`, `latitude`), longitude (`lon`, `long`, `lng`,
+  `longitude`) and height (`h`, `height`, `elev`, `elevation`, `alt`,
+  `altitude`, `z`), or easting (`x`, `easting`) and northing (`y`,
+  `northing`). If the names are not found, the dialog shows three pickers over
+  a preview of the first rows. At most 5,000,000 points. A file that is already
+  a full, evenly spaced grid is used as it is; scattered points are joined by
+  linear interpolation, and a post with no point near it (within about three
+  posts) is left empty, so the import never invents ground far from your data.
+  A text file is its own import.
+
+The dialog shows one row per file (format, area, spacing, height range) with
+a refusal in red. The reasons are: not readable, no heights, more than one band
+without a clear height band, no coordinate system, and heights outside -12,000
+to 9,000 m. Choose the import's **name**, the height **unit** (metres or feet)
+and a height **offset** in metres, then **Import**. **Cancel** while it runs
+stops it and leaves nothing behind. Posts are never finer than 1/3 arc-second
+(about 10 m); finer data is averaged. Your original files are only read.
+
+**Height reference warning.** After the file is read, its heights are compared
+with the terrain already loaded wherever the two overlap. When they differ by a
+median of more than 30 m the dialog warns that the heights may be measured from
+the ellipsoid (GPS height) instead of mean sea level, and offers a button such
+as **Use +87.0 m offset**. In Karnataka the two kinds of height differ by about
+85 to 90 m, so a GPS-height file would otherwise appear that far above or below
+the real ground. The button only fills the offset field when you click it;
+nothing is applied on its own. If nothing overlaps, there is nothing to compare
+and no warning.
+
+**No coordinate system.** A file with no coordinate system of its own is read
+as WGS84 latitude/longitude when its numbers fit (within +/-180 degrees and
++/-90 degrees, posts under one degree apart), and you type nothing. Otherwise
+(metre coordinates, for example) a **Coordinate system** field appears: type an
+EPSG code such as `EPSG:32643` or a UTM zone such as `43N` (north) or `43S`.
+Import stays disabled until it is filled. A text file with easting and
+northing columns needs the same.
+
+A new import goes to the top of the Imports group, so it wins over the ones
+below it and over DTED. Remove an import from its right-click menu; this also
+deletes its copied files.
+
+### Editing the ground: the tools
+
+Pick a tool in the dock, then draw on the **2D map** or in the **3D View** (the
+same tool works in both). Heights are metres above sea level. The smallest top
+width is 15 m and no edit may be more than 50 km across. Each example below
+uses the starting values shown in the Settings, which you can change before or
+after drawing.
+
+- **Hill.** Pick **Hill** and click where the top should be. Starting values:
+  Height 50 m, Top width 30 m, Side slope 25 degrees.
+- **Ridge and Berm.** Pick one from the arrow, click a point for each bend and
+  press **Enter** or double-click to finish (two points at least). A ridge
+  starts at 100 m high, a berm at 5 m high with a 15 m top and a 35 degree slope.
+  A berm across a valley floor, for example, can block a low radar path.
+- **Pit.** Click the middle. Starting values: Depth 10 m, Bottom width 30 m,
+  Side slope 35 degrees.
+- **Flat pad.** Click the centre. Starting values: Length 100 m, Width 60 m,
+  Heading 0, Level above sea level 0 m, Side slope 35 degrees. Inside the
+  rectangle the ground is set to the level; outside it, the ground is cut or
+  filled to stay within the side slope of that level, for up to 1 km. Set the
+  level to the ground height where you click to make a site platform.
+- **Area.** Click the corners and finish with Enter or a double-click (three
+  points at least). Choose the **operation**: *set* to a Level, *raise* or
+  *lower* by an Amount. The change is full inside the polygon and fades out over
+  the **Blend** distance. **Flatten** (a button in the Settings) sets the level
+  to the average natural ground height inside the polygon.
+- **Brush.** Press, drag and release to paint one stroke. Operations: raise or
+  lower by Strength metres, **smooth** or **flatten** by a Strength fraction
+  (0 to 1). The effect is full on the path and fades to nothing at the Radius,
+  so it does not depend on how fast you move the mouse. Each stroke is its own
+  undo step. Strokes join the selected brush entry when it is in the save
+  place, otherwise they start a new one.
+- **Point.** Click to set the height at one spot (Radius 30 m by default). The
+  New height starts as the ground height where you click.
+- **Select, move, delete.** With **Select**, click an outline to select it
+  (the Settings then show it), drag its round **handle** to move the whole edit,
+  or press **Delete** to remove it. In the 3D View a click on empty ground clears the selection.
+
+While you draw, **Backspace** removes the last point and **Esc** drops the
+points (a second Esc returns to Select). A number outside its allowed range
+turns red and says why in its tooltip; nothing changes until it is valid.
+
+**In the 3D View** the outlines are drawn on the ground (white, the selected
+edit in amber, with a handle dot and a name that shows within 20 km), a brush
+circle follows the mouse, and a line or polygon in progress is dashed. While
+the Terrain Editor is open and a drawing tool is picked, a click belongs to the
+tool: it does not also select an emitter, and the 3D toolbar's **Edit** (move
+and turn emitters) is paused until you pick Select again. While the Terrain Editor
+is open, **Delete** (with an edit selected), **Ctrl+Z** and **Ctrl+Y** work in the
+3D View as they do in the dock. With the Terrain Editor closed the 3D View
+behaves exactly as before. If FlightCore refuses a change, the 3D toolbar's right
+end shows "Not applied:" and the reason, and the outline goes back.
+
+### The two save places
+
+**Save new edits to** decides where the next edit goes:
+
+- **This scenario** (the default): kept in the scenario file (saved with
+  **Save** like the rest of the scenario) and applied only while that
+  scenario is open.
+- **Everywhere**: kept with the terrain in `terrain_user\terrain.json` and
+  applied to every scenario.
+
+Imports are always everywhere. Right-click an edit and choose **Move to the
+other place** to change your mind. Scenario files saved before this feature
+still open (they have no edits); a scenario saved now is schema version 5.
+
+### Undo and redo
+
+**Ctrl+Z** and **Ctrl+Y** (or the two buttons) step back and forward through the
+last 100 terrain changes: adding, changing, moving, deleting, reordering,
+turning on or off, and moving an edit between the two places. A rename is also a step (it rebuilds nothing). Opening another scenario clears the history.
+
+### What happens after a change
+
+The new ground is baked into height tiles in the background (about 40 ms for
+an edit up to 5 km), the 3D View shows it, and every emitter's horizon table is
+rebuilt after one second of quiet (about five seconds for 64 emitters; the status
+line counts them). Until a table is rebuilt, line of sight uses the exact
+straight-line check, which also sees edits.
+
+### Limits
+
+- **FlightGear does not see these edits.** FlightGear draws its own scenery,
+  so the aircraft can fly through a hill added here (and will not notice a pit).
+  The edits change FlightCore's calculations and the 3D View only.
+- Edits stay within 80 degrees of latitude and 179.5 degrees of longitude.
+- A baked change reads within about 1 m of what the maths uses; at long range
+  in the 3D View a thin edit may not be drawn at all (the maths still sees it).
+- To move to another PC, copy `terrain_user` beside the database (see
+  INSTALL.md).
 
 ## 3D View
 
