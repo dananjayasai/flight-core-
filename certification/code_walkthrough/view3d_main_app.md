@@ -35,7 +35,7 @@ Exit codes as the code sets them: 0 quit received or the user closed the standal
 - If `<exe dir>/share/gdal` exists, set `GDAL_DATA` to it; same for `share/proj` and `PROJ_DATA`. A bare build-tree run (no `share`) keeps MSYS2's own defaults.
 - `OSGEARTH_CACHE_PATH` set to the empty string, so osgEarth has no disk cache.
 - **`OSGEARTH_REX_NO_POOL=1`.** Turns off the rex terrain engine's geometry pool. With it on, a camera about 1 km above the ground, with DTED loaded at elevation LOD 10 or finer, crashed the NVIDIA driver (`nvoglv64.dll`) with an access violation inside the terrain draw. The self-test's `close` step found it and passes with the pool off at full terrain detail and the same frame time. Other GPUs were not tried.
-- `GDAL_DRIVER_PATH` set empty (no GDAL plugin folder), `GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR` (do not list a folder when opening a file) and `GDAL_HTTP_TIMEOUT=1` second through `CPLSetConfigOption`.
+- `GDAL_DRIVER_PATH` set empty (no GDAL plugin folder), `GDAL_DISABLE_READDIR_ON_OPEN=TRUE` (do not list a folder when opening a file, but still probe for named sidecar files; E2 changed it from `EMPTY_DIR`, which hid the `.hdr` beside an imported `.flt` so every import failed to open; these settings now live in `configureGdalPaths` in `terrain_job.cpp`, shared with the terrain converter) and `GDAL_HTTP_TIMEOUT=1` second through `CPLSetConfigOption`.
 - Pushes every `osgPlugins-*` folder next to the exe to the front of OSG's library search path, so the bundled `mingw_osgdb_*.dll` plugins are found.
 - Logs the program folder.
 
@@ -97,7 +97,7 @@ When the user closes the standalone window, OSG's window handling sets the viewe
 - Esc in full screen: FlightCore handles it. Esc after F11 from a docked view leaves the view popped out (a FlightCore behaviour, documented for the user).
 - `configureOffline` sets `OSGEARTH_REX_NO_POOL` for every GPU, not only the NVIDIA one that crashed. The cost was measured at none in frame time on this PC only.
 
-- The comment on `loadModelCheck` in `app.h` (around line 124) says it logs a node count; the code logs only "model loaded" or "model did not load". Stale header comment.
+- (Fixed, final review fix M5: the comment on `loadModelCheck` in `app.h` once said it logs a node count; it now says it logs "model loaded", which matches the code.)
 
 ## 4. Verification
 
@@ -114,6 +114,32 @@ When the user closes the standalone window, OSG's window handling sets the viewe
 - **`chooseViewsheds()`** (line 306) passes the viewshed the entries with `on` true in message order up to 16 (a one-time warning when more). SUT-altitude entries are left out while the SUT has no position.
 - **`updateScene`** (line 324): `sutAltM_` is the SUT's drawn altitude for the SUT-altitude viewshed mode; when the SUT gains or loses its position `chooseViewsheds()` runs again (final review fix M3).
 - **Known limitation:** `loadFcmask` runs on the main thread, so a changed table is a one-off frame stall (deferred).
+
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `App::init` is the one place that fixes the start-up order (offline environment, window, context, globe, objects, overlays, camera, edit handler, key forwarder), so the order rules live in one readable function.
+- `configureOffline` clears the osgEarth cache path, sets an empty GDAL plug-in path and a 1 s GDAL HTTP time-out before `osgEarth::initialize()`, and `init` sets the `NO_CACHE` policy; no layer that reads from a server is ever added, so the viewer works with no network.
+- `OSGEARTH_REX_NO_POOL=1` removed an NVIDIA driver crash (an access violation in `nvoglv64.dll`) at about 1 km altitude with fine DTED, with no frame-time cost measured, and the self-test `close` step guards it.
+- `exitProcess` deletes the per-process scratch folder, flushes the log and ends the process with `TerminateProcess`, which avoids the exit hang and means every start-up failure path also ends cleanly.
+- Exit codes are distinct (0 quit or closed, 1 self-test failed, 2 bad command line, 3 start-up or link failed, 4 link lost), and a quit that arrives with the socket closing wins, so a clean shutdown never reads as "link lost".
+- While the view is hidden the loop still drains and applies messages, so the smoothers keep receiving samples and the scene is current when the view is shown again; only drawing stops.
+- The viewer times everything on its own steady clock (`nowSeconds`), never on FlightCore's, so the two processes' clocks need not agree.
+- Editing in 3D yields to the Terrain Editor: `updateEditEnabled` turns drag-to-edit off while a terrain drawing tool is live, and `reclamp()` runs after each terrain apply so objects follow new ground.
+
+**Cons and limits**
+
+- The exit hang's root cause was never found; `TerminateProcess` skips every destructor, and a quit the viewer does not honour is handled by FlightCore killing the process by PID after 3 s.
+- `OSGEARTH_REX_NO_POOL` is set for every GPU, not only the NVIDIA one that crashed, and its cost was measured on one PC only; other GPUs were not tried.
+- `setImagery` keeps its "same folders" memory in function-level statics, so a second `App` in one process would see stale state (only one exists today).
+- States drained in one pass share one `now_s`, so two states that arrive in the same frame make the smoother restart its history; this is rare at 10 states per second.
+- No C++ unit test covers `run()` or `apply()` on their own; they are checked by the self-test and `tests/check_view3d_embed.py`.
+- `loadFcmask` runs on the main thread, so a changed mask table causes a one-off frame stall (deferred), and at most 16 viewsheds are shown (one warning when more).
+- `parseArgs` reads `--port` and `--emitters` with `std::atoi`, so text becomes 0 silently.
+- `showStandalone` (full screen with F11 in the viewer's own window) was never checked by hand, because no input was simulated.
 
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 

@@ -68,3 +68,27 @@ Both are pure functions with no Qt. `MainWindow.view3d_scene` calls `resolve_mod
 - Section 2 (beam volumes) checks a rotating radar (a cone of 1.5 degree half angle at the beam's azimuth plus a faint sector of 180 degree half width), a sector radar (`sector`, 30 degrees centre and half width, elevation 45/45), an all-round radar (nothing), a conic sensor on an aircraft (a fixed azimuth is nose-relative: heading 90 + 10 = 100), a rectangular sensor, a 180 degree cone (nothing), a targeted sensor with no target (nothing) and with a target (az 200, el 12).
 - The 2 ms state budget (section 7 of that file) runs 64 rotating radars' `beam_shapes` inside the timed tick. Measured on this PC: minimum 1.20 ms for the 5-batch run recorded in the Task 8 report; 1.06 to 1.13 ms earlier ([view3d_scene_feed.md](view3d_scene_feed.md) has the full figure).
 - `beam_shapes` is also checked against the live viewer's rendering only by the viewer's own self-test (`--selftest`, see [view3d_selftest.md](view3d_selftest.md)), which builds beams from its own test scene; no check feeds `beam_shapes` output to the C++ parser.
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- Both modules are pure functions with no Qt, so they run in the Python checks without a window and are cheap to call from the 10 Hz state tick (64 rotating radars' `beam_shapes` fit the 2 ms budget, 1.06 to 1.20 ms measured).
+- `beams.py` reuses the 2D map's `fov_wedge`, `beam_direction`, `scan_coverage`, `sensor_boresight` and `beamwidths_deg`, so the 3D volume follows the same radar and sensor maths as the 2D wedge and no new physics was written.
+- `resolve_model` follows XML wrappers up to `_MAX_WRAPPER_DEPTH = 3`, tries the wrapper's folder before `fg_root` as FlightGear does, and returns None with a logged warning for a missing or broken file, so the viewer draws a coloured ball instead of failing.
+- `sut_model` follows a `-set.xml` `include=` chain and also resolves aircraft kept outside `FG_ROOT`, so the c172p model is found through `c172p-main.xml`.
+- `beam_shapes` uses FlightCore's simulation time `now_s`, so a rotating antenna's beam is where it is in the scenario, not on the wall clock.
+- A radar whose beam direction or width cannot be computed gives no shape (`ValueError`, `OverflowError`, `ZeroDivisionError` are caught), like the 2D map, and an all-round antenna or a 180-degree cone gives no shape.
+- Cone half angles are capped at 89.9 degrees, so a "cone" never reaches 90 degrees and breaks the mesh.
+
+**Cons and limits**
+
+- Nested XML wrappers add their offsets instead of composing them as transforms, so a wrapper with both a rotation and an inner translation is placed wrongly (deferred).
+- `lru_cache` on `resolve_model` and `sut_model` keeps each answer for the whole run (including None) and shares one mutable dict, so a model file fixed while FlightCore runs is picked up only after a restart.
+- Model paths are not confined to `fg_root` or the custom aircraft folder; an absolute path in a wrapper is opened as written (the files are only read).
+- Animations, sub-models and their offsets are ignored, so a model with moving parts is drawn as its static `.ac` only.
+- `sut_model` takes the first `<aircraft_id>-set.xml` whose model resolves, so two aircraft folders with the same id are not told apart.
+- Beams start at the owner's origin because attachments have no mount offset in FlightCore's model, and `beam_shapes` returns uncut cones and sectors; terrain and body cutting happens later in the viewer.
+- `_valid_beam` in `scene_feed.py` does not check the `colour` list, and the real-model check in `tests/check_view3d_feed.py` runs only when a hard-coded `FG_ROOT` exists; broken XML, a wrapper nested over 3 deep and a self-naming wrapper have no tests.

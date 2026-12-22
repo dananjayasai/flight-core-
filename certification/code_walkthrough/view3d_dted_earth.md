@@ -48,6 +48,29 @@ These two units build the ground the rest of the viewer sits on, with no network
 - Self-test `imagery` line: asserts `getLayerByName("fc3d-basemap")` exists and its `Status` is not an error, and that the rendered frame is not one flat colour (brightness standard deviation above 10 of 255). Task 1's report shows `FAIL imagery layer fc3d-basemap missing` when `--data-root` has no tile cache.
 - Offline evidence is in the overview (no firewall test was run).
 
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `findDtedFiles` walks the tree at any depth and keeps the finest level per cell with the same tie rule as `TerrainLibrary`, so the 3D globe and the line-of-sight checks pick the same terrain tile; imported tiles show up in 3D without extra wiring.
+- The elevation layer is a GDAL VRT (`buildDtedVrt`) that holds only paths to the original `.dtN` files, so no elevation data is copied and the build is quick.
+- No network layer of any kind is added in `buildEarth`; imagery is local XYZ folders read as plain paths, so the globe works fully offline.
+- `terrainHeight` asks the elevation pool, which reads the DTED data itself, not the drawn tiles, so a height does not depend on how much detail has loaded on screen.
+- `MosaicElevationLayer` fills a whole tile from one `RasterIO` call, which cut release-to-new-ground in 3D from about 950 ms to 56 and 88 ms (target 500 ms), and the self-test requires it to match osgEarth's own read within 1 mm.
+- `setImagery` skips the work when the folders are unchanged (including the no-tiles case, fix M7), so repeated scene messages do not reload layers or flood the log.
+- A missing DTED folder or a failed VRT build is logged and leaves a flat globe instead of stopping the viewer.
+
+**Cons and limits**
+
+- `setImagery` keeps its last folders in function-level statics shared by every `MapNode` in the process; that is safe only because one `MapNode` exists per process today.
+- `buildDtedVrt`'s success path has no Catch2 test (only the empty-list failure does); it is covered only by the self-test `terrain` line, which needs real DTED files.
+- The fast `MosaicElevationLayer` read covers only void-free interior tiles; edits on DTED-edge or void tiles still wait 0.2 to 0.9 s for osgEarth's own read (a `ponytail:` comment records this).
+- The VRT is rebuilt on every start, and on Windows a file GDAL still holds open can stay behind after `exitProcess` deletes the temp folder.
+- Files not named `.dt0`, `.dt1` or `.dt2` are skipped silently, and if the DTED layer reports an error status it stays in the map and the globe has no usable elevation from it.
+- `lexically_normal` keeps a trailing slash, so `"x/"` and `"x"` compare unequal and cause one extra, harmless layer reload.
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

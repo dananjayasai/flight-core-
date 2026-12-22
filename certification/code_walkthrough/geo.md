@@ -35,7 +35,7 @@ PSAC.md §1.1 describes this file as "the bearing/distance/ETA/dead-reckoning ma
 
 - **What it does:** Given a great-circle path starting at point 1 with bearing `bearing_deg`, and an arbitrary point 3, returns the signed perpendicular (cross-track) distance from point 3 to that path and the signed along-track distance from point 1 to the closest point on the path to point 3. Computes the angular distance to point 3 and the bearing to point 3, then the standard cross-track formula `cross_track_rad = asin(sin(angular_dist_13)·sin(bearing_13 − bearing_12))`. For along-track, it computes `cos(along_track_rad) = cos(angular_dist_13) / cos(cross_track_rad)`, guarding the division (and the subsequent `acos` domain) with an explicit `abs(cos_cross_track) < 1e-12` branch and a `max(-1.0, min(1.0, ...))` clamp on the `acos` argument. Because `acos` alone cannot distinguish "ahead of point 1" from "behind it" (it only returns values in `[0, π]`), the sign of `along_track_rad` is separately determined by checking whether the bearing to point 3 differs from the path's own bearing by more than 90° (using `angle_diff_deg`, §2.5) — if so, point 3 is behind the start and the along-track distance is negated.
 - **Why it's built this way:** The docstring explains both the degenerate-input guard (a point exactly perpendicular and a quarter of Earth's circumference away, ~10,007 km, is the only case where `cos(cross_track_rad)` is exactly zero — mathematically edge-case, practically unreachable through this app's real call sites, but cheaply guarded against rather than risking a `ZeroDivisionError` propagating out of a per-sample guidance computation) and the along-track sign recovery (a real limitation of the plain formula, not a bug being patched over). It also explains *why* this function exists at all: it is what the pursuit-guidance controller (`main_window.py`'s SUT pattern-following logic, out of scope) uses to measure true cross-track drift rather than relying on raw cumulative distance flown, which the docstring states was empirically found to make the aircraft converge onto a smaller-radius circle than configured — the classic "pure pursuit cuts the corner" failure mode this function's consumer exists to correct.
-- **Requirement trace:** Not explicitly tagged in `BASELINE_REQUIREMENTS.md` and not listed in `TRACEABILITY.md`'s per-row mapping — this is a genuine gap (see §4): the function is real in-scope navigation math (and is clearly load-bearing for the SUT pattern-following feature referenced in this user's own session history), yet has no REQ-NAV-0xx entry and no traceability row of its own.
+- **Requirement trace:** Not explicitly tagged in `BASELINE_REQUIREMENTS.md` and not listed in `TRACEABILITY.md`'s per-row mapping — this is a genuine gap (see §5): the function is real in-scope navigation math (and is clearly load-bearing for the SUT pattern-following feature referenced in this user's own session history), yet has no REQ-NAV-0xx entry and no traceability row of its own.
 - **Observations:** The clamping/guard logic is sound and well-targeted — it protects exactly the two numerically-fragile operations (`acos`'s domain, a division by a near-zero cosine) without masking genuine input errors elsewhere. The sign-recovery logic was checked by inspection: for `bearing_13` closely aligned with `bearing_12` (point 3 ahead), the angle difference is small and `along_track_rad` stays positive; for a difference greater than 90°, the point is correctly treated as behind. This is correct, careful work — the main finding here is the missing requirement/traceability entry, not a code defect.
 
 ### 2.5 `angle_diff_deg()`
@@ -47,7 +47,7 @@ PSAC.md §1.1 describes this file as "the bearing/distance/ETA/dead-reckoning ma
 
 ## 3. Standards Conformance
 
-- **§1 (Traceability tag, mandatory):** Partially followed. `destination_point_deg` carries the required inline tag. `initial_bearing_deg` and `haversine_distance_km` are traced correctly in `TRACEABILITY.md` but, on inspection of the actual docstrings in this version of the file, do not carry an inline `Satisfies:` line themselves — both functions' docstrings describe the formula and worked examples at length but the literal `Satisfies: REQ-NAV-0xx` string is absent from the function bodies reviewed. `cross_track_and_along_track_km` and `angle_diff_deg` have no requirement at all to tag, which is itself the gap (see §4).
+- **§1 (Traceability tag, mandatory):** Partially followed. `destination_point_deg` carries the required inline tag. `initial_bearing_deg` and `haversine_distance_km` are traced correctly in `TRACEABILITY.md` but, on inspection of the actual docstrings in this version of the file, do not carry an inline `Satisfies:` line themselves — both functions' docstrings describe the formula and worked examples at length but the literal `Satisfies: REQ-NAV-0xx` string is absent from the function bodies reviewed. `cross_track_and_along_track_km` and `angle_diff_deg` have no requirement at all to tag, which is itself the gap (see §5).
 - **§2 (Type hints mandatory):** Fully followed — every function signature in the file is completely typed, including the `tuple[float, float]` return types.
 - **§3 (No dynamic dispatch/eval/exec):** Followed; no dynamic dispatch of any kind appears in this file.
 - **§4 (No global mutable state):** Followed exhaustively — every function in this module is a pure function of its own arguments, consistent with `CODING_STANDARD.md` §4's explicit statement that this file "already satisfies this... that's the pattern to hold new in-scope code to."
@@ -57,7 +57,28 @@ PSAC.md §1.1 describes this file as "the bearing/distance/ETA/dead-reckoning ma
 - **§8 (Named constants with cited source):** Followed — `_EARTH_RADIUS_KM = 6371.0` is explicitly cited as "mean Earth radius" and is the one shared constant this file's §8 citation in `CODING_STANDARD.md` itself names as the positive example alongside `_G_FPS2` in `telemetry.py`.
 - **§9 (External property paths):** Not applicable — this module has no external interface properties.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `geo.py` is the one shared library of great-circle maths, and `emitters.py`, `antenna_array.py`, `engine.py` and the main window build on it instead of copying formulas, so a fix is made once.
+- `haversine_distance_km` uses the haversine form, which stays accurate at short distances, where the law-of-cosines form loses precision inside `acos`. Short distances are what the app mostly computes.
+- `destination_point_deg` normalises longitude with the `(+540, %360, -180)` idiom, so a destination across the antimeridian wraps correctly. Every pattern generator in `emitters.py` is built on it.
+- `cross_track_and_along_track_km` guards the two fragile steps (a near-zero cosine and the `acos` domain) and recovers the along-track sign, so pursuit guidance can measure real cross-track drift.
+- `angle_diff_deg` is one shared signed-angle function, so AOA, heading error and replay interpolation all use the same sign convention.
+- Every function is pure and fully typed with no clock, I/O or state, and the docstrings carry hand-worked checks (for example 0,0 to 0,1 is about 111.2 km) in lieu of an automated test.
+
+**Cons and limits**
+
+- The Earth is a perfect sphere (R = 6371.0 km), not WGS84. The module states the error is a few tenths of a percent over a few hundred km, which is within telemetry noise here but would matter for long legs or precise work.
+- Bearing is treated as constant between dead-reckoning ticks, which is fine for the short legs the app uses and weak for long ones.
+- `cross_track_and_along_track_km` and `angle_diff_deg` have no requirement ID or `TRACEABILITY.md` row, and `initial_bearing_deg` and `haversine_distance_km` lack the inline `Satisfies:` tag the standard calls mandatory.
+- In the degenerate case (a point a quarter of Earth's circumference away, about 10,007 km), `cross_track_and_along_track_km` returns a fallback along-track of `pi/2` radians (a quarter of the circumference) rather than `None`, a different convention from `telemetry.py`'s `None` for "undefined".
+- The only checks are the worked examples in the docstrings, which must be re-run by hand if a formula changes, because no automated test exists (`PSAC.md` §7 OI-6).
+
+## 5. Summary Findings
 
 - **Traceability gap:** `cross_track_and_along_track_km` and `angle_diff_deg` are real, non-trivial, independently-reused in-scope navigation math with no corresponding `BASELINE_REQUIREMENTS.md` requirement ID and no `TRACEABILITY.md` row. Given `CODING_STANDARD.md` §1's own test ("a function with no `Satisfies:` tag is... either genuinely GUI/plumbing code, or it's in-scope logic missing its requirement, which is itself a defect to fix"), these two functions fall squarely into the second category and should get requirement IDs (e.g. a REQ-NAV-040/050 pair) and traceability rows.
 - **Minor inline-tag gap:** `initial_bearing_deg` and `haversine_distance_km` are correctly traced in `TRACEABILITY.md` but lack the inline docstring `Satisfies:` tag `CODING_STANDARD.md` §1 calls mandatory — a documentation-only inconsistency, not a behavioral one.

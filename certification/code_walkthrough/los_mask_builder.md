@@ -66,5 +66,29 @@ E2 task 11 fix round 1. **The builder now runs two worker threads, a departure f
 - **Why.** E2 spec 10 requires 64 masks to rebuild within 6 s of the last edit. Measured on real DTED with 64 emitters, the plain builder alone takes 5.7 to 5.9 s with one worker, so the target could not be met even with no layer cost. Two workers take 4.0 to 4.2 s, three 3.9 s (the rest of a build holds the GIL), so two. numpy releases the GIL inside its large array operations.
 - **Safety.** `MaskCache.store` now holds a lock around writing and pruning (two emitters on one spot share a key and would write the same temporary file); superseded results are still dropped by key; `forget_all` still waits for every running build before the terrain is closed.
 - `forget_all(wait=True)` gained a `wait` argument: `MainWindow._on_terrain_changed` calls it with `wait=False` (an edit closes nothing), `_reload_terrain` keeps the waiting form. The parameter shadowed `concurrent.futures.wait`, which is imported as `wait_for_futures`.
-- **Open item.** `MaskCache.load` takes no lock; on Windows an `os.replace` onto a table another worker is reading could raise `PermissionError` and mark one emitter's mask failed until the next change (needs co-located identical emitters and a window of about 1 ms). Deferred.
+- **Closed in the E2 final fix wave (`fe94f2c1`).** `MaskCache.load` now takes the same `_store_lock` as `store`, so an `os.replace` can no longer land on a table another worker is reading (before the fix this could raise `PermissionError` on Windows and mark one emitter's mask failed until the next change). The same commit made `forget_all` keep the builds that are still running in `_futures`, so a `forget_all(wait=False)` followed by a `forget_all(wait=True)` waits for them too.
 - **Checks.** `tests/check_mask_builder.py` (`MASK_BUILDER_OK`) and `tests/check_e2_timing.py window` (rebuild 5.18 and 5.53 s in two runs).
+
+## 5. Pros and cons
+
+The strengths of the mask builder's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The cache load or build runs on worker threads (`BUILD_WORKERS = 2`) and reaches the GUI through a queued Qt signal, so the window never freezes; the GUI thread's longest gap during a build measured about 2.3 to 3 ms.
+- While a marker has no table, line of sight uses the exact straight-line check (`check_access_straight_line`), so results never wait for a build.
+- `_on_finished` drops a result whose key is no longer the marker's wanted key, so a stale table never wins over a newer one.
+- A failed build is not retried until the key changes or `forget()` clears it, so one bad site does not repeat the work every tick.
+- `_work` passes every key a marker wants as `in_use`, so the cache cap never deletes a table the 3D viewer has been told to load.
+- `forget_all(wait=True)` blocks until running builds finish (including ones left running by an earlier `forget_all(wait=False)`, since `fe94f2c1`), and `_reload_terrain` calls it first, so the terrain library can be closed without a build re-opening the files (this ordering fixed a real Windows bug where Import DTED could not replace locked files).
+- Two workers cut the plain builder's 64-emitter rebuild from 5.7 to 5.9 s (one worker) to about 4.0 to 4.2 s, which is what lets the E2 6 s target be met at all.
+
+**Cons and limits**
+
+- The E2 target is a 64-emitter rebuild within 6 s of the last edit and it measures 5.18 to 5.53 s (5.19 s at the final fix wave), a thin margin, so a slower PC can miss it.
+- A third worker would not help (3.9 s against 4.0 to 4.2 s) because the rest of a build holds the GIL.
+- `request()` after `shutdown()` raises `RuntimeError` from `submit`, because there is no `_closed` guard (deferred).
+- The worker emits on a `QObject` that could be destroyed if the window dies mid-build (deferred).
+- `request()` ignores a changed key while a marker is building unless `forget()` is called first; it relies on every MainWindow move or edit path calling `_drop_az_el_mask`.
+- The first ground observer without a mask makes `_owners_visible` use the straight-line check for the pair instead of trying the next observer (deferred).
+- While masks are missing, the straight-line fallback adds about 25 ms per tick (E2 Task 11 deferred minor).

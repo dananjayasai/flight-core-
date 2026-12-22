@@ -70,3 +70,27 @@ Once per frame with the camera whose view matrix this frame is really drawn with
 - Self-test `viewshed`: the Python fixture table loaded for the test scene's facility, the camera 60 km above the antenna looking straight down; the viewshed-off and -on frames must differ in at least 5% of pixels (a shader that failed to compile changes nothing), and at least half the central 200 x 200 pixels must be tinted. **Orientation check:** the fixture's ridge is a straight north-south line 5 km east of the antenna, so ground 10 km west must be mostly green and ground 10 km east dark red; a swapped east/north axis or mirrored bearing would put the red elsewhere.
 - Self-test `viewshed_perf`: 16 emitters, median +1.2 to +1.7 ms with the viewshed on (limit +3 ms).
 - The self-test must be launched from PowerShell or a clean `PATH`: from Git Bash its GL environment differs and the perf checks fail.
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The tint is a shader on osgEarth's terrain surface (a `VirtualProgram` on the engine's state set), so it follows the real drawn terrain at every level of detail with no extra mesh, and Ruling P3's spike showed the `GL_R32F` texture-array hook works, so no fallback program was needed.
+- The shader reads the same horizon tables as the fence and the beam cuts, and follows the same rules as Python except one small, explained term, so the three views agree.
+- The result is easy to read: dark red for no emitter, green for one, yellow for two, cyan for three or more, blended into the terrain colour at 35%.
+- The textures are rebuilt only when the list of table pointers changes (`setEmitters`), and `setEnabled(false)` sets the count to 0 so every fragment is left unchanged.
+- `ViewshedUpdater` runs `update` as a camera pre-draw callback with the matrix the frame is drawn with, which stopped the tint sliding over the ground while the view moved.
+- Antenna frames are computed in double precision (`GeoPoint::createLocalToWorld`) and cast to float only for the uniforms.
+- The viewshed has an orientation check in the self-test, and its cost with 16 emitters stayed under the +3 ms target: +1.2 to +1.7 ms in PROGRESS_LOG and in section 4 of this record.
+
+**Cons and limits**
+
+- At most 16 emitters are drawn; a 17th chosen emitter is not drawn (logged once, and HOW_TO_USE says so).
+- The shader leaves out Python's sea-level horizon term for targets past the table's last sample, and uses only a 4/3 Earth with no other atmosphere; it is negligible only because `range_m` is capped at the table's reach.
+- Both texture arrays are as wide as the table with the most range samples, and shorter tables are padded, so a set with very different sample counts wastes texture memory.
+- It needs OpenGL 3.3 (`texelFetch` on `GL_R32F` arrays), which the viewer already requires, and the tint covers the terrain surface only, not models or water.
+- The shader blends between two neighbouring bearings only for the required elevation; the table has 0.5 degree steps, so detail finer than that is not shown.
+- `loadFcmask` runs on the main thread, so a changed table is a one-off frame stall (deferred), and SUT-altitude entries are left out until the SUT has a position.
+- The perf self-test fails or is distorted when launched from Git Bash (a different GL environment); it must be run from PowerShell or a clean `PATH`.

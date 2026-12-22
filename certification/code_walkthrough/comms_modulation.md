@@ -74,7 +74,31 @@ Its callers are `fgcore/comms/links.py` (`_combine` calls `ber` and `required_eb
 - **§8 (Named constants, cited source):** Followed for the roll-off, the search bounds and the source of every formula. The MSK 1.5 and FSK 2 bandwidth multipliers are inline literals.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `q_function` uses `math.erfc`, so there is no SciPy or numerical-integration dependency, and `erfc` keeps full precision in the far tail, which matters near BERs of 1e-15.
+- `ber_uncoded` has one branch per formula family, and `required_ebno_db` inverts the same function. The curve a link evaluates and the curve the search inverts are therefore the same code.
+- `required_ebno_db` is a fixed 80-step bisection between -10 and 60 dB. It always converges because BER falls monotonically (asserted by the check), needs no closed-form inverse, and its accuracy is limited by the BER formula, not the search.
+- Because the search runs on the uncoded curve, subtracting the coding gain afterwards is exactly the same as evaluating the coded curve.
+- The check compares every modulation's required Eb/N0 at BER 1e-6 and 1e-5 with the textbook table to within 0.02 dB (for example BPSK/QPSK 10.53 and 9.59 dB), and asserts that the table covers exactly `MODULATIONS`, so a modulation added without a BER formula fails the check.
+- `ber_uncoded` is clamped at 0.5, and the check asserts the curves never exceed it and never rise with Eb/N0.
+- Everything is pure maths with named constants (`ROLLOFF`, the search bounds) and no state, so it is fast and deterministic.
+
+**Cons and limits**
+
+- Coding gain is a flat shift of the uncoded curve (`ber`, marked `ponytail:`). A real coded curve is steeper, so this understates BER at high Eb/N0 and overstates it near the threshold.
+- Occupied bandwidth (`signal_bandwidth_hz`, marked `ponytail:`) is a rule of thumb, not a filter design. It feeds the C/N figure and the Auto-band test in `links.auto_transmitter`, so a poor value can change which transmitter Auto pairing picks.
+- The M-PSK and M-QAM BERs are nearest-neighbour approximations. They are accurate below about 1e-2 and loose near 0.5.
+- An unreachable target returns the search interval's end (60 or -10 dB) instead of an error, so a caller cannot tell "very hard" from "impossible".
+- An unknown modulation name raises `KeyError`. The attachment validator is relied on to stop it earlier.
+- The local `ber` variable in `ber_uncoded` shadows the module-level `ber()` function. It is harmless today but easy to misread.
+- The MSK 1.5 and FSK 2 multipliers are inline literals, and `tests/check_comms_physics.py` is the only in-repo test of this module.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** New link-budget maths with no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Two known simplifications, each marked `ponytail:` in the code:** coding gain as a flat shift of the uncoded curve (`ber`), and the occupied-bandwidth rules of thumb (`signal_bandwidth_hz`).

@@ -34,3 +34,25 @@ Reads the client rectangle (at least 1 x 1 pixel) and fills `osg::GraphicsContex
 - No Catch2 test covers `log` or `window`.
 - `fc3d --selftest` creates the window and context through `App::init` and renders into an off-screen frame-buffer object; the `terrain` and `imagery` lines pass only when a context exists. The Task 1 report shows the log written with the DTED file count and the imagery folder.
 - `tests/check_view3d_embed.py` (Task 9) embeds the real window in a Qt frame, which exercises the hidden-window and `WindowData` path with a visible window.
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `openLog` uses a multi-threaded spdlog sink with `flush_on(info)`, so the link's reader thread can log safely and a crash does not lose the last messages.
+- `truncate=true` gives each run its own log file, so a log always belongs to one run.
+- If the log file cannot be opened, `openLog` installs a null logger and the viewer still runs.
+- `createHiddenWindow` uses `AdjustWindowRect` so the client area is exactly the requested size, and the window stays hidden until FlightCore embeds it, so nothing flashes.
+- `createContext` passes `WindowData(hwnd)` so OSG draws into the existing window and receives its resize, mouse and key messages, which is what allows FlightCore's Qt embedding.
+- Both files are small, and the window and context path is exercised by the self-test and by `tests/check_view3d_embed.py`.
+
+**Cons and limits**
+
+- No Catch2 test covers `log` or `window`; they are checked only by the self-test and the embed check.
+- `createHiddenWindow` ignores `RegisterClassExW`'s result (it assumes a failure means "already registered"), so a real failure shows only as `CreateWindowExW` returning null.
+- `window.cpp` is Win32-only code (`CreateWindowExW`, `GraphicsWindowWin32`), so the viewer cannot be built for another operating system.
+- Vsync is on in interactive mode, so a frame can wait up to one display refresh (16.7 ms at 60 Hz), which adds to the sample-to-pixels latency.
+- If no log file can be opened the viewer logs nothing, and FlightCore's failure message would name a log file that does not exist.
+- The window is created top-level and only parented later by FlightCore; a failed embedding leaves it to `showStandalone`.

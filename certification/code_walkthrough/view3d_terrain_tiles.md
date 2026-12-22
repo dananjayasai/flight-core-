@@ -28,3 +28,23 @@ E2 spec 3.3 and 8. The viewer's reader for FlightCore's height files. A baked ed
 ## 5. Verification
 
 `viewer3d/tests/test_terrain_tiles.cpp` (three Catch2 cases): a baked tile reads as Python reads it (200 samples from `tests/data/e2_fixture.json`, within 0.1 m), an import reads as Python reads it with its void square, and broken height files are refused with a reason. The fixture is made by `tests/make_e2_fixture.py`. The viewer self-test lines `terrain_heights` and `terrain_edges` check the drawn globe against the same data.
+
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `HeightTile::nearest` and `bilinear` follow Python's `HeightRaster` rules (half-post margin, void fallback to the nearest post, ties to the later post), so the viewer draws the ground the line-of-sight checks read.
+- The reader needs no window or GPU and is part of `fc3dcore`, so the Catch2 tests link it directly.
+- `loadHeightTile` checks the file size is exactly rows x cols x 4 and requires `NROWS`, `NCOLS`, `ULXMAP`, `ULYMAP`, `XDIM` and `YDIM`, and refuses a header that names anything but 32-bit float, little-endian data, so a truncated or wrong file is refused rather than misread.
+- Errors name the file and the problem (for example "file size N bytes, expected M"), and `TerrainLayers::apply` logs and skips the file while the rest of the message still applies.
+- A void (the NODATA value) becomes NaN on load, so it cannot leak into a height blend.
+- A test compares 200 samples from `tests/data/e2_fixture.json` with Python's values to within 0.1 m.
+
+**Cons and limits**
+
+- The whole tile is read into memory (a baked edit tile is 540 x 540 posts, 1.2 MB).
+- Only the EHdr subset FlightCore writes is understood; this is not a general GDAL header reader.
+- Imports are read by GDAL, not by this class, so there are two height-reading paths to keep in agreement with Python.
+- Agreement with Python rests on a fixture made by `tests/make_e2_fixture.py`; a difference in a case the fixture does not hold would not be caught.

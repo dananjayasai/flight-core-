@@ -112,7 +112,7 @@ Aborts every held connection and clears `_pending`; disconnects, aborts and `del
 
 ## 4. Verification
 
-`tests/check_view3d_link.py` (236 lines, Qt offscreen, no window, no GPU; prints `VIEW3D_LINK_OK`) runs twelve checks against `tests/fake_fc3d.py`:
+`tests/check_view3d_link.py` (236 lines, Qt offscreen, no window, no GPU; prints `VIEW3D_LINK_OK`) runs thirteen checks against `tests/fake_fc3d.py` (the twelve E1 checks below, plus E2's check 13, which drives the terrain tools through a real MainWindow and controller):
 1. Normal start: `ready` carries hwnd 12345; a sent message arrives; a message holding NaN makes `send` return False and writes nothing; `stop()` sends `quit`, the process ends and no `stopped` signal comes; `send` after stop refuses.
 2. A silent viewer gives the "did not answer within 1.5 s" reason and is killed.
 3. A wrong token is refused, the link is never ready, the reason mentions the refused connection, and the process is killed.
@@ -127,3 +127,27 @@ Aborts every held connection and clears `_pending`; disconnects, aborts and `del
 12. `exited()` fires once after a requested stop (which emits neither `failed` nor `stopped`), and `start()` called from that slot gives a second, ready viewer.
 
 The Task 7 report records the real `fc3d.exe` becoming ready in 2.1 s and ending after `quit` in 0.6 s. The 4 MiB line cap and the "refused-token" suffix path through a real time-out are covered only by checks 3 and 9 above; no check sends a line over 4 MiB.
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `ViewerLink` is the one class that knows the viewer as a process and a network peer, and it decides in one place whether an end was asked for, a failed start or a surprise, reported through five signals (`ready`, `message`, `failed`, `stopped`, `exited`).
+- The listener is on `127.0.0.1` at an OS-picked port with a 128-bit token (`secrets.token_hex(16)`), and a connection is accepted only if its first line is `ready` with the right token and an integer `hwnd` that is not a bool; then the server stops accepting, so nothing else can connect.
+- `send` serialises with `allow_nan=False` and catches the `ValueError`: a message holding NaN or infinity is not sent and one warning per message type is logged, so a bad value never reaches the viewer as a line it would reject.
+- A viewer that ignores `quit` is killed after 3 s by its own PID, and `stop_blocking` has bounded waits (about 0.5 s, 3 s or 2 s, then a 2 s kill wait), so FlightCore's shutdown cannot hang on the viewer.
+- A 15 s start time-out turns a viewer that never connects into a `failed` signal with a reason, with a hint when a wrong-token connection was refused.
+- `tests/fake_fc3d.py` has eight modes (`ok`, `silent`, `badtoken`, `crash`, `userclose`, `ignorequit`, `chatty`, and E2's `terrain`), so the thirteen checks in `check_view3d_link.py` run with no GPU and no built viewer.
+- `exited` is emitted last, after `failed` or `stopped` and after the process reference is cleared, so a slot can safely call `start()` again.
+
+**Cons and limits**
+
+- `exited` is not emitted after `FailedToStart` (Qt never emits `finished` there), so the controller's `_stop_pending` can stay true after a failed start.
+- The token and port are visible on the process command line to other local users; the check stops a stray local program connecting first, not a hostile local user.
+- `_drain_lines` copies the buffer once per line, which is quadratic for a buffer of very many short lines (bounded by the 4 MiB cap), and `json.loads` raising `RecursionError` on deeply nested input is not caught.
+- `stop()` called twice re-sends `quit` and restarts the kill timer, and refused connections stay parented to the server object until it is deleted.
+- No check sends a line over 4 MiB, and the fake writes its lines with default `json.dumps`, so it never exercises `allow_nan=False` on its side.
+- The checks start the fake with `sys.executable`, which on some Windows installs is a launcher stub; `check_view3d_link.py` check 9 has an odd `else 1` port fallback and the file's docstring does not list checks 9 to 13.
+- The link is tied to `QProcess` and `QTcpServer`, so it can run only inside a Qt application.

@@ -49,3 +49,27 @@ Validation returns messages and never raises. `bake_edits` raises `OSError` when
 ## 5. Verification
 
 `tests/check_terrain_edits.py` (`TERRAIN_EDITS_OK`): validation, each shape's profile and the seams between tiles and berms, group and file naming, and the bake time (about 41 ms for a 5 km edit against the 150 ms target). `tests/check_terrain_edit_los.py` checks the edited ground through the horizon tables and the straight-line check. `tests/check_terrain_editor_ui.py` covers the controller's use of it.
+
+## 6. Pros and cons
+
+The strengths of the edit model and bake, and their costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- Edits are plain dicts treated as immutable (a change makes a new dict), so the controller's undo stack can hold plain references and there is no Qt in this module, which keeps it easy to test.
+- Limits live in one place: `FIELDS` feeds both `validate_edit` and the panel's Settings form, and the scenario loader and `TerrainStore` both call `validate_edit`, so a hand-edited file cannot reach the bake unchecked.
+- `group_hash` (491) names baked files by a SHA-1 of the format version, the terrain below and the group's edits, so files are never overwritten, an undo finds its old tiles on disk, and a mask's cache key changes exactly when the ground does.
+- `_bake_group` computes each operation's tiles from the state before it and then commits them all, so no seam appears at a tile edge, and only posts an operation covers are written, so ground outside every edit keeps its exact present height.
+- `bake_edits` writes tiles first and the manifest last, and `_read_manifest` treats a missing or wrong-size file as "bake again", so a crash leaves nothing half-written that is used.
+- `group_edits` bakes only groups whose tiles touch (union-find) and skips groups already on disk, so a change re-bakes only what it affects; a 5 km edit bakes in about 41 ms (56 ms at the E2 final fix wave) against a 150 ms target.
+- `bake_edits` starts from `below_grid` bilinear heights, so 30 m data leaves no stair steps in a 10 m tile.
+
+**Cons and limits**
+
+- Flatten (`level_inside`, in the controller) measures the natural ground under the polygon, so an area that overlaps another edit flattens to the ground below that edit.
+- Edits never cross the antimeridian and stop at 80 degrees of latitude (plan ruling 8); an edit is also limited to 50 km across, and a line or area to 500 points (a brush to 2,000 strokes of up to 2,000 points each).
+- Smoothing pulls towards a box mean over +/- radius/4 posts clamped to 1 to 64 posts, a fixed rule rather than a true filter.
+- Baked tiles come from a hash of the terrain below, so any change to the base or imports re-bakes every group and leaves the old files until `prune_baked` runs; files still mapped on Windows are skipped and go at a later prune.
+- `prune_baked` ignores files it cannot delete, so a locked file can stay on disk for a while.
+- `bake_edits` raises `OSError` when a file cannot be written; the controller then keeps the previous terrain, so a full disk shows an error rather than partial edits.
+- The inner `tile()` helper in `_bake_group` returns a 3-element list where its caller works with a 2-element shape, which is fragile if either side changes (E2 Task 2 deferred minor).

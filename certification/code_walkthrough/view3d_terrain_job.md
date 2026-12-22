@@ -39,3 +39,27 @@ Every refusal is a reason string in the result, never a crash: a file that canno
 ## 5. Verification
 
 `viewer3d/tests/test_terrain_job.cpp` (18 Catch2 cases): UTM inspect, the five refusals, unit and offset, the spacing floor and averaging, a given coordinate system, linear gridding inside the hull (qhull present), exit codes, remote and network-reaching inputs refused fast with no network attempt, a planted VRT sidecar never opened, a URL or file path as a coordinate system refused, the driver allow-list, nested sidecars never touched (a recorder of GDAL's file access), companion files still opening, relative paths made absolute, the registry holding only the 15 kept drivers, and a UNC trap that sees a registered VRT follow a planted sidecar while the converter does not. `installer/selfcheck.py::check_terrain_import` runs inspect, convert and a 200-point grid on an installation; `tests/check_terrain_import.py` runs every accepted format through the real converter.
+
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The converter runs in its own process (`fc3d.exe --terrain-job`) with no window or GL context, so a bad terrain file can never crash FlightCore.
+- `configureJobGdal` deregisters every GDAL driver except the 14 in `kAllowedDrivers` and MEM, so no VRT, MRF, GTI, NITF, netCDF or network driver can follow a planted sidecar path.
+- `isRemotePath` and `absoluteLocalPath` refuse UNC shares, `/vsi` paths and `://` URLs (a UNC path can leak an NTLM credential on Windows), and remote inputs are tested to be refused fast with no network attempt.
+- `inspectFile` refuses a file with a stated reason (not readable, no heights, ambiguous bands, no coordinate system, heights outside -12000 to 9000 m), and a batch lists every file with its own `refused` entry.
+- `gridPoints` grids scattered points in blocks of at most 1024 posts in block-local coordinates; this was measured to fix GDAL silently returning nearest-neighbour values with raw degree coordinates.
+- Failures return as result JSON (`ok: false` with a reason) and an exit code, never as a crash, and progress is reported on stdout as `PROGRESS` lines.
+- The Catch2 file has 18 cases and `check_terrain_import.py` runs every accepted format through the real converter.
+
+**Cons and limits**
+
+- A format outside the 14 allowed drivers (MRF, netCDF, NITF, a VRT) must be saved as GeoTIFF first.
+- `inspectFile`, `convertFile` and `gridPoints` change process-wide GDAL state; the viewer itself must never call them, or it would lose the VRT driver its DTED mosaic needs.
+- `configureGdalPaths` changed the viewer's global `GDAL_DISABLE_READDIR_ON_OPEN` from `EMPTY_DIR` to `TRUE`, which still avoids directory listings but lets GDAL probe for named sidecars; HFA, SRTMHGT, EHdr and ENVI still stat `.ovr`, `.msk` and `.aux` names on disk (harmless with the lockdown).
+- For GTiff and AAIGrid imports an external `.msk` mask file is ignored, because GDAL gets only an explicit sibling list, so a mask kept that way is lost.
+- A file with no vertical-unit or datum metadata reports empty `unit` and `vertical`, so the user must pick the unit in the dialog.
+- `convertFile` never makes spacing finer than 1/10800 degree, so very fine source data is averaged down.
+- Linear gridding needs qhull, and posts outside the points' convex hull stay void.

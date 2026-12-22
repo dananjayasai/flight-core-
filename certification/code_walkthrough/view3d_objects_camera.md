@@ -69,3 +69,29 @@ Parent first: `place` (an `osgEarth::GeoTransform`: where it is; local frame Eas
 - Self-test `edit move`, `edit rotate`, `select` use `pickAt`, `projectToWindow`, `frame`, `worldCenter` and the handle radii.
 - Self-test camera: `lookAt` helpers in the test set viewpoints directly; `CameraControl::apply` and `poseLine` have no C++ check of their own.
 - Unit tests do not cover this unit (it needs OSG and a GL context).
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- Each object is one fixed chain (`place` > `attitude` > `scaler` > `offsets`), with the rotate handle and label kept separate, so placing, turning, scaling and model offsets are independent and easy to follow.
+- Ground kinds use `ALTMODE_RELATIVE` with `setTerrain`, so a mast sits on the drawn DTED, and moving kinds use absolute altitude.
+- The per-frame scale is clamped to 1 to 5000 times real size and never below 2 pixels per metre, so a 19 m jet is still at least 38 px long when far away, and the 8 m marker sphere drawn for a missing model stays visible.
+- `pickAt` builds the world-space ray by hand and intersects only the `pickRoot()` objects group; this avoids a WINDOW-frame intersector that finds nothing at a plain `Group`, and terrain never blocks a pick.
+- A missing or unreadable model logs one warning per path and falls back to a coloured marker sphere, so the scene still draws.
+- `loadModel` caches by path and runs `shaderGenerator` once, so adding many objects with the same model costs one load.
+- `CameraControl::poseLineIfMoved` reads and formats the pose at most once every 2 s and sends it only when it changed (fix M10), so a still camera costs nothing between checks.
+- `follow_sut` uses `TETHER_CENTER_AND_HEADING`, so the camera follows position and heading but not the aircraft's pitch and roll (fix M2).
+
+**Cons and limits**
+
+- The rotate handle is centred on the `place` origin, not the model's offsets, so a model with a large XML x or y offset sits off-centre in its ring.
+- Picks use only the objects group, so an object hidden behind a hill can still be picked through the terrain.
+- The handle is rebuilt only when the model changes, so a scene that changes only `editable` leaves the handle as it was.
+- The model cache is keyed by path and never emptied, so a model file edited while the viewer runs is not reloaded.
+- `follow_sut`, `poseLine` while tethered, and the tether-mode change were not checked live, `CameraControl::apply` and `poseLine` have no C++ check, and a pose change is reported up to about 2 s after it happens.
+- A moving object that stops receiving states stays at its last pose until the scene drops it.
+- `applyScene` re-places every ground object on each scene message, which is cheap only because the scene is resent just when its text changes or on an edit.
+- No unit test covers this unit (it needs OSG and a GL context); it is covered only by the self-test lines `objects`, `pick` and the edit lines, and `pick_empty` is a weak probe.

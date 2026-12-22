@@ -53,3 +53,26 @@ None of the lookups raises for a point outside every layer: they fall to the bas
 ## 5. Verification
 
 `tests/check_layered_terrain.py` (`LAYERED_TERRAIN_OK`): the `.flt` round trip, layer order (edits over imports over the base, the top import winning), voids falling through, scalar and vectorised reads agreeing, `post_spacing_m` naming the supplying layer, `fingerprint_items` carrying the import order, and `MainWindow._get_elevation_grid()` returning the plain `TerrainLibrary` with no layer on. `tests/check_terrain_edit_los.py` (`TERRAIN_EDIT_LOS_OK`): `edit_spans`, `edit_heights_m`, `edit_block_maxima` equal to the old whole-tile reduction, and a 600-path comparison of the fast straight-line check with a per-point reference. `tests/check_e2_timing.py` times the reads (see `PROGRESS_LOG.md`).
+
+## 6. Pros and cons
+
+The strengths of this layered-terrain design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `LayeredTerrain` has `TerrainLibrary`'s methods (`height_m`, `heights_m`, `post_spacing_m`, `fingerprint_items` and so on), so no caller needs to know which one it holds; and with no layers on, `MainWindow._get_elevation_grid()` still returns the plain library, so the old path is unchanged (checked by `tests/e2_regression_probe.py`).
+- One layer rule everywhere: the highest layer with a real height wins and a void (NaN) falls through, so imports and edits cannot leave holes in the ground.
+- `heights_m` (100) is vectorised and asks each layer only for the points still without a height, and a layer whose bounds miss the points' box is skipped, so a layered tick costs little more than a plain one when edits are far away.
+- `edit_spans` and `crosses_written` (226, 245) let the straight-line check skip its 7 m pass when a path touches no written box, which is what keeps the layered detection tick cheap.
+- Tiles are one worldwide 1/3 arc-second grid (540 posts square) and never share a post, so a lookup needs no seam rule.
+- `fingerprint_items` tags each import with its place in the list and tile names are content hashes, so an undo gives back the same items and the mask cache finds the old tables.
+- `edit_block_maxima` is cached per (tile, block), so every horizon table reuses the same reductions.
+
+**Cons and limits**
+
+- A tile's written box is one rectangle, so a tile with edits in opposite corners gets a box covering most of it and the short cuts help less there (results stay correct).
+- The module-level `written_info` cache is never trimmed (its entries are tiny).
+- `LayeredTerrain` objects are never closed on replacement, because that would close the shared base; their memory maps are freed when the last user lets go.
+- `edit_block_maxima` assumes `block` divides 540 and has no check; its only caller picks from the divisors.
+- Edits on a DTED-edge or void tile still pay osgEarth's first read in the viewer, about 0.2 to 0.9 s (E2 Task 11 deferred minor).
+- `edit_block_maxima` reaches into `HeightRaster`'s private `_clean` and `_open`, and returns its cached arrays themselves, so a caller that changed one would change every later answer (E2 Task 1 deferred minor).

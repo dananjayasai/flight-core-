@@ -79,3 +79,29 @@ E2 spec 4.4 (task 3, with a speed fix in task 11). Edited ground is a thin shape
 - **Far ground.** Each edited tile is reduced with `edit_block_maxima` to blocks no larger than half a bearing cell at the tile's nearest point (block sizes are the divisors of 540, `_BLOCK_SIZES`), each block keeping its highest post. A post at range r goes to the first range sample at or beyond r on its nearest bearing (plan ruling 3).
 - **Joining.** `build_horizon_table` takes the maximum of the base elevation angle and these samples with `np.maximum.at` per chunk (`_range_bearing` is a vectorised haversine and bearing).
 - **Checks.** `tests/check_terrain_edit_los.py` (`TERRAIN_EDIT_LOS_OK`): berms and a pit through a ridge, no edits leaving tables unchanged, block maxima equal to the old whole-tile reduction, and a near-grid skip that gives a bit-identical table. Timing: 64 tables rebuild in 5.18 to 5.53 s after the last edit (target 6 s).
+
+## 5. Pros and cons
+
+The strengths of the horizon-table design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- A table holds a running maximum per bearing, so a visibility check is a `bisect` plus a blend of two entries: about 1.2 microseconds a lookup, with `_ranges_list` kept as a Python list so no array conversion is needed per call.
+- A typical site builds in about 83 ms (`check_timing`), because `build_horizon_table` reads all heights of a 60-bearing chunk in one vectorised `terrain.heights_m` call.
+- `sample_ranges_m` spaces samples one terrain post apart near the antenna and no finer along a bearing than neighbouring bearings are across, so detail is spent where it matters.
+- `required_elevation_deg` blends the two nearest bearings, so the required angle is continuous and a target crossing a bearing boundary does not flicker.
+- The table reaches the radio horizon of a 20 km-high target (`mask_range_m`), so no access an antenna can have lies outside it.
+- `ridge_point` and `cut_range_m` use the nearer bearing (ruling 4), so they name a real sample, and the stored ridge index lets `ridge_point` report where the blocking sample is.
+- `pause()` between chunks lets the GUI thread take the GIL, so a build on a worker thread does not freeze the window.
+- The regression report compared the new tables with the pre-E3 mask over 8 sites; every one of the 410 flips went from visible to blocked and none was unexplained.
+
+**Cons and limits**
+
+- Terrain is read nearest-post with no interpolation between posts, the same as `DtedTile.height_m`.
+- The ridge index is a `uint16`; a site with posts below 10 m and the 600 km reach could exceed 65,535 samples. `MIN_POST_M` makes that unreachable today but there is no assertion (a deferred review note).
+- A table is built for one fixed antenna height; a mast edit builds a new table.
+- Void DTED posts read as sea level, so a void inland does not block.
+- `ridge_point` and `cut_range_m` use the nearer bearing while `required_elevation_deg` uses the blend, so they can differ slightly at a bearing boundary.
+- The table covers targets only up to `TARGET_CEILING_M` = 20,000 m.
+- With edits (E2), edited ground beyond 2.5 km (`NEAR_RANGE_M`) is reduced to block maxima and attached to the first range sample at or beyond its range on the nearest bearing, an approximation. 64 tables rebuild in 5.18 to 5.53 s against a 6 s target, so a slower PC may miss it.
+- Inside 2.5 km edited ground is sampled every 7 m along each of the 720 bearings, which are about 21.8 m apart at 2.5 km, so a narrow edit lying along a bearing could slip between two rays; the E2 ledger judged this acceptable for the 15 m smallest top width (Task 3 deferred note).

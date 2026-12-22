@@ -30,3 +30,26 @@ A change the controller refuses (a `ValueError` listing problems) turns the fiel
 ## 5. Verification
 
 `tests/check_terrain_editor_ui.py` (`TERRAIN_EDITOR_UI_OK`), `check_panel`: tools and starting values, the tree groups, check boxes, context menu actions, red fields clearing on a good change, Flatten, the form kept between changes, save-failure status, mask progress; run offscreen. `tests/check_terrain_panel_stress.py` (`TERRAIN_PANEL_STRESS_OK`) ticks, selects and deletes rows repeatedly to catch the use-after-free crash.
+
+## 6. Pros and cons
+
+The strengths of this panel's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The panel never edits the lists itself: every change goes through `TerrainEditController` and the tree and form are rebuilt from its `lists_changed` signal, so the panel, the 2D overlay and the 3D tools cannot disagree about what the edits are.
+- `_spin` (line 523) uses a wide-range spin box so a typed out-of-range value reaches the validator instead of being silently clamped; the field turns red with the controller's message as a tooltip and the stored edit stays unchanged.
+- `_on_selection` and `_on_item_changed` defer their work, so deleting the row being clicked can no longer free an item Qt is still using (the crash fixed in Task 9); `check_terrain_panel_stress.py` ticks, selects and deletes rows repeatedly to guard it.
+- `_rebuild` (line 287) keeps the selection and scroll position, `_show_settings` (line 472) rebuilds the form only when its key changed, and `_refresh_in_place` (line 511) updates values without rebuilding, so typing in a field is not interrupted by a list change.
+- Removing an import asks first (`_remove_import`), because the import's copied files are deleted, so a mis-click does not destroy data.
+- The "DTED tiles in use" line is read only when the panel is shown (`showEvent`, `_refresh_tiles`), because reading it can load the DTED library; a closed panel costs nothing.
+- A failed bake shows a Retry button that stays visible until a re-bake works, so a later save cannot wipe the failure message.
+
+**Cons and limits**
+
+- The panel is one widget for both views, so a tool picked in it is the tool in the 2D map and the 3D View at the same time; there is no separate tool per view.
+- The DTED tile count counts the base library only, not imports.
+- A terrain.json save failure is shown only in the status line, which is easy to miss.
+- The file is large (708 lines at d24a01a2): the tree, the Settings form, the tool state and the import facts all live in one class, so a change to one part means reading all of it.
+- The tests run offscreen, so real window behaviour (focus, dock chrome) is not covered by them.
+- A refused (red) value survives an undo of a different edit, because the form is not rebuilt when the selected edit is unchanged, and the area tool's level field is looked up by position (`te.FIELDS["area"][0]`) rather than by key (Task 8 deferred minors, still present).

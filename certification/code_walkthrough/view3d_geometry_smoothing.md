@@ -63,7 +63,7 @@
 
 - Degenerate (zero-area) triangles occur where a sector edge collapses to a point (elevation of 90 degrees or -90 degrees). They draw nothing.
 - With only two samples, an uneven arrival (two states in one frame, or a gap) freezes or jerks for up to one interval. Accepted for E1 by the plan.
-- The `Mesh` comment in `geometry.h` still says the overlays draw both faces, so winding does not matter. That was true before the far-shell cull; now winding must be outward (see 2.4). The comment is stale.
+- (Fixed since this record was written: the `Mesh` comment in `geometry.h` now says the meshes are wound outward because the domes and beams are drawn far shell only.)
 - `enuOffset` uses fixed metres-per-degree; at latitudes near the poles or over long distances it is wrong. Only drags of a few kilometres use it.
 - `roll_deg` interpolation is not re-wrapped after interpolation; values stay within the input range, which FlightCore keeps in -180..180.
 - Tests missing: `shortestDelta` at exactly 180, combined heading+pitch+roll for `bodyToEnu`, and `Smoother::at()` for a time before the older sample is covered only by the single `at(-1.0)` call in one test (progress.md lists "at() before older_" as a gap).
@@ -84,3 +84,26 @@
 - "zero step counts still give finite meshes".
 
 `tests/test_smoothing.cpp`: "Smoother is empty before the first sample and holds a single one", "Smoother interpolates and clamps" (mid sample, heading 350 to 10 gives 0, clamping at both ends), "Smoother restarts on a non-increasing time", "interpolate crosses the date line the short way".
+
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `geometry` is plain maths with no OSG, in the window-free `fc3dcore` library, so rotations, angle helpers and meshes are unit-tested without a GPU.
+- `modelOffsets` follows SimGear's `makeOffsetsMatrix` order (pitch, roll, heading) rather than the implementation plan's, so model offsets match what FlightGear itself does when both pitch and roll offsets are set.
+- `wrap360` never returns 360 (the `-1e-20` case is tested) and `shortestDelta` and `interpolate` take the short way round, so heading 350 to 10 and the date line do not spin or jump.
+- `coneMesh` and `sectorMesh` are both wound outward and a test checks triangle normals, so drawing only the far shell with a front-face cull works for beams, domes and coverage.
+- `Smoother` keeps two samples and clamps, never extrapolating, so an object stops at its last sample instead of overshooting when updates stop.
+- Drawing 100 ms in the past (`kRenderDelay`) turns FlightCore's 10 Hz states into continuous motion at any frame rate.
+- A non-increasing sample time resets the history, so a restarted clock does not freeze or reverse an object.
+
+**Cons and limits**
+
+- With only two samples, an uneven arrival (two states in one frame, or a gap) freezes or jerks for up to one interval; the plan accepted this for E1.
+- The 100 ms render delay is added latency between a telemetry sample and what is drawn.
+- `enuOffset` uses fixed metres per degree (111,320 and 110,574), so it is wrong near the poles or over long distances; it is only used for drags of a few kilometres.
+- `roll_deg` is not re-wrapped after interpolation, so it relies on FlightCore keeping roll in -180..180.
+- Zero-area triangles occur where a sector edge collapses to a point (elevation of 90 or -90 degrees); they draw nothing.
+- Some tests are missing: `shortestDelta` at exactly 180, a combined heading, pitch and roll `bodyToEnu`, and `Smoother::at()` before the older sample (one `at(-1.0)` call only).

@@ -45,6 +45,30 @@ The Reason cell. For a terrain reason with a known ridge point it appends the ri
 
 `tests/check_mask_ui.py` (`MASK_UI_OK`): `reason_text` for a terrain reason and for others; `write_table` writes `.csv` and `.xlsx` with the same cells, including the formula-injection cases (`=1+1`, `@x` and `-cmd` get an apostrophe; `-12.5`, `-3.0` and `plain` do not; the `+`, tab and CR cases share the `=`/`@` branch and are not separately tested), and a comm row's Reason coming from the link result for Marginal as well as Down; the Emitters panel has the Reason column and the Export Results button; `MapView` keeps ridge markers and its toggle; the settings store remembers the toggle. The check never fills a row or clicks Export (deferred).
 
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- `_safe` neutralises spreadsheet formula injection: a cell starting with `=`, `+`, `@`, tab or carriage return, or with `-` that is not a plain number, gets a leading apostrophe. This was a security finding, because imported scenario names could carry `=HYPERLINK(...)`.
+- `write_table` sends every cell through `_safe` and writes the same cells to `.xlsx` (via `openpyxl`, with columns sized up to 60) or UTF-8 CSV, so the two formats agree. A failed write raises `OSError` for the caller to show.
+- The Reason cell (`reason_text`) adds the ridge's distance and height to a terrain reason (for example `ridge 47.2 km, 812 m`), so the user can see what blocked the path and where.
+- A comm receiver's Reason is taken from the link result for any status, which replaced a fragile text split that left Marginal reasons empty.
+- Export Results writes the tree as shown, with attachment rows indented, so what is exported matches what is on screen.
+- The blocking-ridge markers on the 2D map have a View toggle that is remembered in `SettingsStore` and is on by default, and they are cleared when readouts are cleared.
+- `tests/check_mask_ui.py` covers `reason_text`, both file formats and most injection cases.
+
+**Cons and limits**
+
+- The ridge markers show the points of every emitter at once, with no per-emitter filter.
+- When `_update_los_readings` returns early (no elevation grid), old readouts and ridge markers stay on screen (a pre-existing pattern).
+- The Reason column's width has not been checked with a long terrain reason, which is much longer than the old reasons, so it may be truncated until a live check.
+- Every value is written as a string, so in the `.xlsx` file a number or date is text and cannot be summed or sorted as a number until the user converts it. Text the user typed is exported as shown, protected only by `_safe`.
+- The `+`, tab and carriage-return injection cases share the `=`/`@` branch and are not tested separately.
+- No test fills a results row or presses Export, so the export button path itself is unchecked.
+- The ridge toggle exists only in the View menu, not in Scenario Properties (a ruling).
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

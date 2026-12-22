@@ -6,7 +6,7 @@
 
 ## 1. Purpose and Role
 
-Two kinds of check. The five Catch2 files test the window-free code (`fc3dcore`) directly and run in `ctest` during `build.sh`. The self-test, `fc3d.exe --selftest OUT.png`, proves the whole viewer works on this PC without showing anything: it renders a fixed scene off-screen at 1920 x 1080, drives the real handlers with synthetic events and prints one line per check. It is also what the installer runs to prove the shipped viewer starts (Task 10). See [view3d_overview.md](view3d_overview.md).
+Two kinds of check. The eight Catch2 files (`test_dted_index`, `test_messages`, `test_link`, `test_geometry`, `test_smoothing`, `test_masks`, `test_terrain_tiles`, `test_terrain_job`) test the window-free code (`fc3dcore`) directly and run in `ctest` during `build.sh`. The self-test, `fc3d.exe --selftest OUT.png`, proves the whole viewer works on this PC without showing anything: it renders a fixed scene off-screen at 1920 x 1080, drives the real handlers with synthetic events and prints one line per check. It is also what the installer runs to prove the shipped viewer starts (Task 10). See [view3d_overview.md](view3d_overview.md).
 
 ## 2. Walkthrough
 
@@ -95,7 +95,7 @@ Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 674); af
 | `cut_cache` / `cut_beams` / `cut_body` | The same state again rebuilds no cut beam, a beam turned one degree is rebuilt; a 2 x 2 degree cone at bearing 90 and 60 km long is cut to within 7 km on the fixture's 3.13 degree ridge (reaches 60 km with `cut_beams` off); a body mask blocking everything collapses the beam to its apex. |
 | `reason` | `reasonColour("body")` is magenta. |
 | `viewshed_layers` | The fixture fed under 16 ids gives 16 viewshed layers. |
-| `viewshed_perf` (INFO, not judged) | Those 16 emitters: median +1.2 to +2.2 ms with the viewshed on (spec target +3 ms). |
+| `viewshed_perf` (INFO, not judged) | Those 16 emitters: the median frame-time cost of turning the viewshed on (spec target +3 ms; PROGRESS_LOG records +1.2 to +1.7 ms, and later INFO-only runs vary from run to run). |
 | `mask_overlays` | The 64-facility performance scene with fences and cut beams on has 64 fences and 64 cut beams. |
 | `mask_perf` (INFO, not judged) | That scene with them on against off: median -0.5 to +0.6 ms over runs (spec target +1 ms). |
 | `mask_perf_in_view` (INFO, not judged) | The 64 identical fences stacked in view: about +2.7 to +3.1 ms; the open decision recorded in `view3d_overlays.md` section 6. |
@@ -104,6 +104,31 @@ Run order in `runSelftest`: after `close`, **`checkSutViewshed`** (line 674); af
 
 Catch2: `test_masks.cpp` (6 cases, `view3d_masks_cpp.md` section 4) and three new cases in `test_messages.cpp`.
 **Note:** launched from Git Bash the self-test's frame times are distorted (a different GL environment); run it from PowerShell or a clean `PATH`, as the installer does. Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, a ridge marker on reason body, wrong body colour, a 2 ms busy-wait while the fence is shown) each failed the intended check.
+
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `fc3d --selftest` renders a fixed scene off-screen at 1920 x 1080 and drives the real handlers with synthetic events, so it proves the whole viewer works on a PC without showing anything, and the installer runs the same check on the shipped copy.
+- `applyJson` parses with the real `parseLine` and applies with `App::apply`, so the test scene doubles as a parser check.
+- The `close` step (a camera about 1 km above Nandi Hills) is the regression guard for the NVIDIA driver crash that `OSGEARTH_REX_NO_POOL` fixed.
+- E3's `viewshed` check also tests orientation: ground 10 km west of the fixture ridge must be green and 10 km east dark red, so a swapped east/north axis or mirrored bearing fails, and a shader that failed to compile fails the 5% pixel-difference test.
+- Frame times never fail the run (final review fix I2), so a slower GPU on the user's PC does not report a working viewer as broken; only counts and correctness are judged.
+- The fixture is read from `<dataRoot>/tests/data/mask_fixture.fcmask`, not compiled in, so the installed self-check passes on a second PC.
+- Mutation runs in the Task 11 report (reversed fence winding, cut limit always infinity, wrong body colour, a 2 ms busy-wait) each failed the intended check.
+- The eight Catch2 files (the five from E1, `test_masks.cpp`, `test_terrain_tiles.cpp` and `test_terrain_job.cpp`) run in `ctest` on every `build.sh` and check the window-free code without a GPU.
+
+**Cons and limits**
+
+- The self-test needs a GPU and an OpenGL driver, and it does not count GL errors, so a missing `osgdb_stbdxt` plugin would not fail it.
+- Several checks are weak by design: `pick_empty` (terrain is not in the pick root), the `move` check (only a 10 m to 2 km distance), and the `close` check (only that a frame rendered).
+- The `terrain` check accepts a missing sea height, so a DTED set with no sea tile still passes that part.
+- The self-test takes about 162 s with E2's checks (it was 284.9 s before they were shortened), and the shortened waits leave less slack on a slow PC against the 250 s installer time-out.
+- Frame time is one `updateScene` plus `frame()` call with vsync off, so it excludes the display wait of the interactive viewer; the `1920x1080` in the performance line is a hard-coded string, and launched from Git Bash the frame times are distorted.
+- The `viewshed_perf`, `mask_perf` and `mask_perf_in_view` lines are INFO only and never judged, and the self-test's own OK or FAIL logic is not itself tested beyond a deliberately broken run in Task 1.
+- Catch2 gaps remain: no wrong-type rejection test for the message parser, no `shortestDelta` at exactly 180 degrees, no combined heading, pitch and roll `bodyToEnu`, and no success test for `buildDtedVrt`.
 
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 

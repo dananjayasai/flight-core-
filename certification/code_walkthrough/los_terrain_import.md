@@ -38,3 +38,27 @@ Unusable input is a `ValueError` (a refused file, a bad zone); a converter failu
 ## 5. Verification
 
 `tests/check_terrain_import.py` (`TERRAIN_IMPORT_OK`): every accepted format (a small file of each, made with the test-only `translate` action), a 3601 x 3601 `.hgt` import (1.30 s against the 10 s target), units and coordinate systems, a mixed batch, each refusal, cancel and leftover folders, text import, the reference check and the dialog. `viewer3d/tests/test_terrain_job.cpp` checks the converter itself. `installer/selfcheck.py::check_terrain_import` runs inspect, convert and grid through `run_job` on an installation.
+
+## 6. Pros and cons
+
+The strengths of the import code, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- The converter is a separate process (`fc3d.exe --terrain-job`), so a damaged file can never crash FlightCore, and a converter that dies leaves no result file, which `run_job` reports as a failure.
+- `run_job` polls `cancelled()` about ten times a second and kills the process by its own PID, so Cancel works even in the middle of a long conversion.
+- `finish_import` converts into `imports/.tmp-<id>/` and renames at the end, so `imports/` never holds half an import, and the source files are only read.
+- `_check_space` checks free disk before converting and the `OSError` names both numbers, so a full disk is caught early with a clear message.
+- `reference_check` offers an offset only when the median differs by more than 30 m and only ever as a suggestion, so a wrong height reference is flagged without the code changing data on its own.
+- `normalize_srs` accepts `43N` for UTM zones as well as EPSG codes, WKT and PROJ strings, which is friendlier than asking for an EPSG number.
+- Every format has a test (`check_terrain_import.py`), and a 3601 x 3601 `.hgt` import takes 1.30 s against a 10 s target.
+
+**Cons and limits**
+
+- The height-reference suggestion is advisory: only a median over 30 m triggers it, and a file that sits on the ellipsoid by less than that is imported as it is.
+- The converter never writes finer than 1/10800 degree, so a 1 m LiDAR grid is averaged to about 10 m posts.
+- The text gridder is linear interpolation inside the convex hull; points far from any neighbour become voids rather than guesses.
+- `converter_path()` needs `FC3D_EXE` or the 3D viewer's `VIEWER_EXE`; with neither, import fails with `ConverterMissing`, so the import depends on the 3D viewer being installed.
+- Convert failure reasons are free text from the converter (E2 Task 5 deferred minor), so a user gets short reasons such as "not readable" with no hint which part of the file was wrong.
+- For safety the converter hides overview, mask and `.aux` sidecar files from GDAL (`siblingList` in `terrain_job.cpp`), so an external `.msk` is ignored and voids masked only by it convert as data (E2 Task 5 deferred minor).
+- `looks_geographic` cannot tell a sub-metre local-metre raster within +/-180 and +/-90 from latitude/longitude (E2 Task 7 deferred minor).

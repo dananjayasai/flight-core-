@@ -31,3 +31,24 @@ The overlay validates nothing: a gesture with too few points does nothing, and e
 ## 5. Verification
 
 `tests/check_terrain_editor_ui.py` (`TERRAIN_EDITOR_UI_OK`), `check_map_tools`: each gesture (click, line, polygon, brush) through simulated Qt events (press, release, double-click, release, as an OS sends them), select and move, Delete, Esc, an armed placement taking priority, quick clicks counting, outline caching. Matching 3D behaviour is covered by the viewer self-test (`view3d_terrain_edit.md`).
+
+## 6. Pros and cons
+
+The strengths of this overlay's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `TerrainOverlay` draws in `paint()` with the current projection, after `MapView`'s cached static layer, so panning never rebuilds the static layer and a mouse move asks only for a plain repaint.
+- `_outline_layer` (341) caches every outline except the dragged one in a pixmap and rebuilds it only when the centre, zoom, size, pixel ratio, outlines or dragged edit change, so a 10 Hz telemetry repaint with an unchanged view costs one pixmap draw.
+- Each outline carries a bounding box so `paint` skips off-screen ones.
+- `MapView` offers the overlay every event first and a method returns True only when it used the event, so existing map behaviour (pan, emitter select) is unchanged while a tool is not active; `is_live` stops the overlay taking the mouse while a route builder or emitter placement is armed.
+- The overlay validates nothing and emits only signals; the controller refuses a bad edit and its message shows in the panel status, so there is one set of rules.
+- `check_map_tools` sends simulated press, release and double-click events the way an OS does, which catches ordering bugs a direct method call would miss.
+
+**Cons and limits**
+
+- Painting 51 visible outlines cost about 18 ms per full paint offscreen before the cache; the cache makes the 10 Hz repaint cheap but a pan or zoom still pays one rebuild.
+- The overlay is 2D-map only; the 3D View has its own handler (`view3d_terrain_edit.md`) that follows the same gesture rules but is separate code, so a change to a gesture must be made in both places.
+- Hit-testing uses a fixed pixel tolerance (`_HANDLE_HIT_PX`, `_SEGMENT_HIT_PX`), so the ground distance a click can reach changes with the zoom level.
+- While the panel is open, Select takes the press when an outline passes under an emitter, or when a pan starts within 6 px of an outline, so those clicks no longer reach the map (Task 9 deferred minor).
+- Esc during a handle drag does not cancel the drag, and while panning the map exposes a blank outline strip until the mouse is released (Task 9 deferred minors).

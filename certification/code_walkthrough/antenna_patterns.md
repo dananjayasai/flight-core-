@@ -131,7 +131,32 @@ Its callers are `attachment_detection.beam_gain` (the live detection and RWR gai
 - **§8 (Named constants, cited source):** Followed for the physical constants (each with its source in a comment). The helix's 89° clamp, the 1e-12 and 1e-9 guards and the 0.05° measurement step are inline literals.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The patterns are built from textbook laws (Airy, sinc squared, cosine taper, uniform array factor, Kraus helix) with the textbooks named in the module docstring and beside several constants, so a number can be traced back. The constants were re-derived for this record (58.9 / 50.8 / 68.1 lambda/size, first sidelobes -17.6 / -13.3 dB).
+- `j1()` is a short Abramowitz and Stegun polynomial in `patterns.py`, which agreed with tabulated values to better than 3e-8 when checked for this record, so the project does not need SciPy and stays offline-safe.
+- `gain_dbi` returns the floor (`peak - floor_db`) beyond 90 degrees off boresight for every aperture model. This stops the symmetric `sin` in the aperture formulas from mirroring the main lobe behind the antenna.
+- `pattern_cuts` calls `gain_dbi` itself, so the form's polar plot always shows exactly what the detection code uses.
+- File patterns are measured for beamwidth once and remembered in `_WIDTH_CACHE` (at most 32 entries). A call that needed up to 7200 `gain_dbi` evaluations per axis (about 0.2 s on a 360x91 table) is then about 0.001 ms, which makes a per-tick call possible.
+- The helix branch caps the half-beamwidth at 89 degrees, so a very short helix gives a very wide beam instead of a math error.
+- Boundary cases are handled in code, such as the cosine taper's 0/0 point at pi/2 and the array factor at its lobes.
+
+**Cons and limits**
+
+- csc-squared and dipole patterns read the target's absolute elevation, so `el_deg` is ignored and an airborne csc-squared or dipole radar's pattern does not tilt with the aircraft.
+- The floor behind the aperture is a hard step at exactly 90 degrees, so there is no back lobe. A file pattern's floor is also applied on top of the table, so a measured null deeper than `floor_db` is raised to the floor.
+- A CSV grid holds its nearest row outside its elevation range, so a pattern measured only from -10 to +10 degrees keeps that gain at +60 degrees. The floor does not catch it.
+- MSI patterns are rebuilt by adding the two principal-plane cuts, which over-attenuates off those planes. This is the format's own convention, but it is still an approximation.
+- The Gaussian, rectangular and cosine models use separate azimuth and elevation offsets, so near the zenith the beam is wider on the sphere than its nominal width. The Gaussian model never produces sidelobes.
+- A physical-size antenna with no frequency raises `ValueError` (`_size_over_wavelength`). Callers catch it and the radar shows no result, but only the "invalid values" status tells the user why. A sector antenna raises as well, by design.
+- A helix beamwidth above 180 degrees is still reported unclamped by `beamwidths_deg`; only the gain is clamped. The helix and phased-array peak gains are directivity-type estimates, and the helix has no efficiency term.
+- There are no `PSAC.md` entries or requirement IDs for `fgcore/antennas/`, and some literals (the 89 degree clamp, the 1e-12 and 1e-9 guards, the 0.05 degree step) are inline rather than named constants.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This module is new antenna and detection-input maths with no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Numerically checked constants:** 58.9 / 50.8 / 68.1 λ/size (58.96 / 50.76 / 68.12 from the half-power roots 1.6163, 1.3916, 1.8676); first sidelobes −17.6 / −13.3 / −23.0 dB (−17.57 and −13.26 re-derived; the cosine value is the textbook figure); J₁ against tabulated values to under 3e-8 (the verify script requires 1e-7).

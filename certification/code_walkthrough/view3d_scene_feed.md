@@ -111,6 +111,31 @@ The scene as compact JSON with sorted keys. Equal scenes give equal text, which 
 - **`build_masks(entries)`** (line 227, with `_VIEWSHED_MODES` at 224): the new `masks` message `{"type": "masks", "emitters": [{"id", "file", "viewshed": {"on", "mode", "height_m", "range_m"}}]}`. An entry whose mode is not sut/msl/agl, whose `on` is not a bool, whose height or range is not finite, or whose file is not text is dropped with a logged warning, so one bad emitter never stops the message (the same policy as `build_state`).
 - **Tests:** `tests/check_view3d_feed.py` (extended): the layers, body masks per object, reason and ridge on access entries (and a non-finite ridge dropped), `build_masks` including the dropped cases.
 
+## 6. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `scene_feed.py` holds no state and imports no Qt, so `build_scene`, `build_state` and `validate_edit` are checked without a window or a database.
+- `build_state` filters each pose, beam and access entry on its own through `_valid_pose`, `_valid_beam` and `_valid_access`, so one bad aircraft (a NaN altitude, latitude 95) does not stop the frame; the result passes `json.dumps(..., allow_nan=False)`.
+- `validate_edit` trusts nothing from the viewer: it checks the id is digits and a known marker, the kind is facility, marine or ship, and the numbers are finite and on the Earth, and it refuses an edit that changes nothing; nine refusal cases are tested.
+- `scene_text` is compact JSON with sorted keys, so equal scenes give equal text and the controller can skip an unchanged resend cheaply.
+- The `_finite_numbers` fast path (a value whose class is exactly `float` needs only `math.isfinite`) keeps the check, which runs about 450 times per tick, inside the 2 ms budget; 64 rotating radars with 128 beams and 64 access entries took a minimum of 1.20 ms.
+- The timing check uses the fastest of 5 batches of 200 ticks, which made it stable on a busy PC after one 2.626 ms outlier made it flaky.
+- E3 added `build_masks` with the same drop-one-bad-entry policy, and E2 added `validate_terrain_message` with the same limits as the viewer's parser, so FlightCore drops a message the viewer would refuse.
+- The E1 message field tables in the overview were matched against `messages.cpp` entry by entry in the Task 8 review with zero mismatches.
+
+**Cons and limits**
+
+- `validate_edit` lets a digit-only id like `"²"` or a huge integer for `lat` or `lon` raise `ValueError` or `OverflowError`, which the controller's `except EditRejected` would not catch; this needs a hostile viewer (deferred).
+- `facing_deg % 360.0` can return exactly `360.0` for a tiny negative value; the viewer's rounding makes this not occur in practice.
+- `build_scene` does not check marker positions, facings or ranges for NaN or infinity, so one bad marker makes `send` refuse the whole scene (warned once per type) and the viewer keeps its last scene.
+- `_valid_beam` does not check the `colour` list, and `facing_deg` and `heading_deg` are not wrapped to 0..360.
+- `sut_route_alt_m` rounds halves to even, so 1250 ft gives 1000 ft, not 1500 ft.
+- No test feeds real `build_scene` or `build_state` output to the C++ parser; the two sides match by the field tables, and the 2 ms budget reading depends on the PC.
+- `access_entries` draws no line for the SUT's own attachments, and `MainWindow.view3d_state` passes no access entries while there is no SUT telemetry, so lines vanish when FlightCore disconnects.
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

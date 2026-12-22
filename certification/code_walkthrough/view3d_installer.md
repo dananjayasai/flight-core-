@@ -66,6 +66,31 @@ All of these are Task 10 review minors, deferred after checking each against the
 - The clean-`PATH` stage self-test passed: `build_viewer(Path("C:/fc3d-bin2"))` ran the whole build (ctest 100% passed, "bundled 195 DLLs and 51 plugins", `BUILD_FC3D_OK`) and `selftest_viewer` then exited 0 (`STAGE_VIEWER_OK`, `SELFTEST_OK frame_ms=25.51` in the installer-cache log).
 - Not run: the full installer build from the main checkout, an install of the built setup, and a run with the firewall blocking the viewer (no firewall-blocked offline test was run; the viewer uses only a loopback connection and local files, but that is by reading the code, not by test).
 
+## 5. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `selftest_viewer` runs `fc3d.exe --selftest` with only Windows' own folders on `PATH`, so a DLL the bundle forgot fails on the build PC (for example 0xC0000135) and not on the target PC.
+- The self-test runs on the copy that will ship (`app/viewer3d/bin`), not on the build output.
+- The same self-test is available on the target PC as one line in "Check FlightCore installation" (`check_viewer3d`), with a 250 s time-out sized from a measured 162 s run.
+- `build_viewer` checks for the DevKit's `bash.exe` first and raises a `SourceError` that names the setup to install and the `devkit_dir` key, so a missing toolchain is easy to understand.
+- `check_terrain_import` runs real `inspect`, `convert` and 200-point `grid` jobs through the shipped `fc3d.exe`, and the grid job also proves qhull is bundled.
+- `build_viewer` accepts an alternative `bin_dir`, which allowed building when two hung viewers had locked `viewer3d/bin`.
+- The viewer's self-test log and picture go to `installer/cache` or a deleted temp folder, so a check leaves nothing behind on the installed PC.
+
+**Cons and limits**
+
+- `check_viewer3d` passes on exit code 0 without requiring the text `SELFTEST_OK`, so a program that exits 0 and prints nothing would pass.
+- `bin_dir` is not made absolute or checked and `build.sh` runs `rm -rf` on it, so a broad folder given as `bin_dir` would be emptied; nobody passes one today. A failed `cygpath` is also hidden by `export`.
+- Every stage run rebuilds and re-bundles the viewer even when nothing changed; on the build PC that step took about 10 minutes, mostly the DLL loop in `bundle.sh`.
+- The setup also ships the viewer's source, because `export_tracked_files` archives everything tracked, including `viewer3d/src`.
+- The clean-`PATH` self-test only proves the DLLs it loads; anything loaded later, such as a rarely used osgEarth plugin, would show up only on a target PC.
+- No machine without an OpenGL 3.3 driver was tried, so the check on such a PC is known only to report FAIL with the exit code.
+- The full `python installer\build.py --only flightcore` run with the real E0 cache has not been done from this branch, and no firewall-blocked offline test was run (offline is shown by reading the code only).
+- The viewer self-test frame time varies between runs (13.03 ms against 25.51 ms) with no cause found; it is printed, not judged.
+
 ## E2 changes (sub-project E2: terrain import and elevation editing)
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.

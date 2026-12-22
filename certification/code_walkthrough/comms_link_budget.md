@@ -123,7 +123,33 @@ Callers: `MainWindow` (the 1 Hz line-of-sight tick; map lines through `CommLinkL
 - **§8 (Named constants, cited source):** Followed for the Boltzmann constant, T0, `MAX_HOPS` and the reason strings. The inline 2.0 in `band_overlap_mhz`'s half-widths and the 1e6 and 1e3 unit conversions are literals.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- The arithmetic in `link_budget.py` is the standard link equation (C/N0 = EIRP - path loss + G/T - k), with the system temperature built from a lossy line followed by a receiver. `tests/check_comms_physics.py` checks it to 1e-9, for example 578.6 K for NF 3 dB with no line loss.
+- The line loss is counted once, in the noise for the noise-figure mode and in the gain for the explicit-T_sys mode, so it is never subtracted twice.
+- `_Evaluator.result_for` catches `ValueError`, `OverflowError` and `ZeroDivisionError` where they happen. Only the receiver that raised is marked "invalid values", whatever the evaluation order, and the rest of the tick still runs.
+- Each receiver is computed once per tick and memoised. Relay loops show up as a re-entry of `in_progress`, and chains longer than `MAX_HOPS = 8` are stopped.
+- `auto_transmitter` ranks candidates by `(visible, C/N0)`, so a blocked but loud transmitter cannot hide a quiet visible one, and it skips dead or looping relays.
+- A blocked link keeps its numbers and shows Down "terrain", so the table and Link Budget window show what the margin would be with a clear path.
+- `report.py` lists every term in the order the arithmetic uses them, and the same string feeds the window and the Copy button, so a user can reproduce the margin by hand.
+- `link_budget.py` and `links.py` have repository checks (`tests/check_comms_physics.py`, `tests/check_comms_links.py`), and the per-tick state is in an `_Evaluator` that is thrown away.
+
+**Cons and limits**
+
+- Free space only (ITU-R P.525): no rain, atmosphere, polarisation or multipath. A real link will usually have a smaller margin than shown.
+- Sector and dangling antenna links count as 0 dBi, and the Link Budget text shows only "0.00 dBi" for that case.
+- Coding gain is a flat shift and the occupied-bandwidth rule is simplified (both marked `ponytail:` in `modulation.py`), and Auto pairing and C/N depend on that bandwidth rule.
+- When two Auto receivers can each relay from the other, the result depends on owner and attachment order. It is the same every tick, but the spec defines no rule for it, and the tests do not assert that both orders give the same chain.
+- Links are evaluated only while the SUT has telemetry, and with a missing elevation grid the tick returns early, so the last result stays on screen until disconnect.
+- The relay-input lookup is written twice (`_compute` and `evaluate_links`), and the Auto-chosen hop is computed twice (negligible cost).
+- `report.py` has no test in the repository, only throwaway scratchpad scripts, and `_Evaluator.__init__` and its callbacks are untyped.
+- There are no `PSAC.md` entries or requirement IDs for `fgcore/comms/`.
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** New link maths with no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Two known simplifications marked `ponytail:` (in `modulation.py`):** coding gain as a flat shift, and the occupied-bandwidth rule used by C/N and by Auto pairing.

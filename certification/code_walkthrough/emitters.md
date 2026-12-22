@@ -6,7 +6,7 @@
 
 ## 1. Purpose and Role
 
-PSAC.md §1.1 describes this file as computing "range (great-circle distance) and Angle of Arrival of a static/airborne/marine/ship emitter relative to the main aircraft, plus... dead-reckoning an airborne emitter's position forward by elapsed time at a constant heading/speed," added "requirements-first" per `BASELINE_REQUIREMENTS.md`'s REQ-EM-* series. The file's own header docstring describes its scope more narrowly than its current size: "Range/AOA (Angle of Arrival) computation for the four emitter kinds... against the main, user-controlled aircraft." In practice, this file has grown substantially beyond that original description into the project's general-purpose library for *any* moving map entity's geometry — airborne-emitter range/AOA and dead reckoning (the originally-scoped REQ-EM-0xx content), but also an entire closed-form flight-path system (`Segment`, `position_at_elapsed_time`, path-projection/tracking functions), pattern generators for circle/racetrack/figure-8/S-turn routes, a parallel exact-flight-path system alongside the original waypoint-polygon dead-reckoning system, and a recorded-trajectory interpolator used by Replay for both the SUT and every emitter. This walkthrough treats the whole file as in scope for review (it is the whole of `fgcore/mapping/emitters.py`, PSAC.md §1.1's named file), while flagging in §4 that a large fraction of its current content sits outside what `BASELINE_REQUIREMENTS.md` actually enumerates.
+PSAC.md §1.1 describes this file as computing "range (great-circle distance) and Angle of Arrival of a static/airborne/marine/ship emitter relative to the main aircraft, plus... dead-reckoning an airborne emitter's position forward by elapsed time at a constant heading/speed," added "requirements-first" per `BASELINE_REQUIREMENTS.md`'s REQ-EM-* series. The file's own header docstring describes its scope more narrowly than its current size: "Range/AOA (Angle of Arrival) computation for the four emitter kinds... against the main, user-controlled aircraft." In practice, this file has grown substantially beyond that original description into the project's general-purpose library for *any* moving map entity's geometry — airborne-emitter range/AOA and dead reckoning (the originally-scoped REQ-EM-0xx content), but also an entire closed-form flight-path system (`Segment`, `position_at_elapsed_time`, path-projection/tracking functions), pattern generators for circle/racetrack/figure-8/S-turn routes, a parallel exact-flight-path system alongside the original waypoint-polygon dead-reckoning system, and a recorded-trajectory interpolator used by Replay for both the SUT and every emitter. This walkthrough treats the whole file as in scope for review (it is the whole of `fgcore/mapping/emitters.py`, PSAC.md §1.1's named file), while flagging in §5 that a large fraction of its current content sits outside what `BASELINE_REQUIREMENTS.md` actually enumerates.
 
 ## 2. Walkthrough
 
@@ -127,7 +127,7 @@ PSAC.md §1.1 describes this file as computing "range (great-circle distance) an
 - **What it does:** `time_remaining_in_current_segment_sec` deliberately duplicates `position_at_elapsed_time`'s own index-resolution logic (rather than changing that function's return signature, which several existing callers depend on as a plain 5-tuple) to answer "how many seconds remain in the current segment." `roll_lead_time_sec` computes how many seconds `step_bank_deg_toward` would need to reach a target bank angle, used so an emitter can start rolling into an upcoming turn while still on the preceding straight leg rather than only reacting once already inside it.
 - **Why it's built this way:** The docstring is candid about the duplication being intentional, not an oversight, and explains the real, concrete problem it solves: a short/sharp arc can end before a reactive-only roll-in would ever reach the needed bank — anticipatory roll-in (using this function's output) avoids that.
 - **Requirement trace:** Not tagged.
-- **Observations:** The intentional logic duplication between this function and `position_at_elapsed_time` is a disclosed trade-off (avoiding an API change for existing callers) rather than an oversight, but it is nonetheless a real maintainability risk: if the segment-walking/remainder logic in `position_at_elapsed_time` is ever changed, this function's copy must be changed in lockstep, and nothing enforces that beyond the comment itself. Worth flagging as a finding (see §4) — not a present defect (the two were checked and currently agree), but a latent one.
+- **Observations:** The intentional logic duplication between this function and `position_at_elapsed_time` is a disclosed trade-off (avoiding an API change for existing callers) rather than an oversight, but it is nonetheless a real maintainability risk: if the segment-walking/remainder logic in `position_at_elapsed_time` is ever changed, this function's copy must be changed in lockstep, and nothing enforces that beyond the comment itself. Worth flagging as a finding (see §5) — not a present defect (the two were checked and currently agree), but a latent one.
 
 ### 2.22 `_arc_center_km()` / `_closest_point_on_arc_km()`
 
@@ -204,7 +204,31 @@ PSAC.md §1.1 describes this file as computing "range (great-circle distance) an
 - **§8 (Named constants, cited source):** Followed well — `_KT_TO_KMH`, `_GRAVITY_MS2`, `_FT_TO_M`, the roll-rate and climb-rate constants, `_MAX_REASONABLE_BANK_DEG`, `DEFAULT_WAYPOINT_ARRIVAL_THRESHOLD_KM`, and `_SEGMENT_CLAMP_EPSILON_KM` are all named with sourced/reasoned comments.
 - **§9 (External property paths):** Not applicable — this file has no FlightGear property-tree interface of its own.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this design, and its costs and limits, as the code stands at master d24a01a2.
+
+**Pros**
+
+- Every function in `emitters.py` is a pure function of its parameters. There is no module state and no clock read, and `elapsed_sec` or `now` is always passed in, so the geometry is deterministic and easy to test.
+- Flight paths are closed-form (`Segment`, `position_at_elapsed_time`), so the position at any elapsed time is computed directly instead of being accumulated tick by tick, which means no drift and exact results after a pause or a jump.
+- The path code carries fixes for real defects found in use: pursuit guidance cutting the corner (`project_onto_path_km`), the figure-8 stuck on loop 1 (`project_onto_path_tracked_km`), and the instant zero-radius turn at every custom-route waypoint (`waypoints_to_segments` now rounds each corner).
+- Undefined results come back as `None` (`bank_to_turn_radius_km`, `tangent_intercept_point_km`) and no function raises to signal a normal outcome, so a caller cannot be taken down by a bad pattern.
+- `advance_along_route` and the circle, racetrack and figure-8 waypoint generators are recorded in `TRACEABILITY.md` as concretely test-verified (2026-08-13), which is a stronger evidence tier than review alone.
+- `s_turn_flight_path` documents its own derivation, a worked numeric check and a rejected alternative with its measured error, and the antimeridian-safe longitude interpolation matches the same fix on the Nasal side.
+- Magic numbers are named and commented (`_KT_TO_KMH`, `_GRAVITY_MS2`, `_MAX_REASONABLE_BANK_DEG`, `_SEGMENT_CLAMP_EPSILON_KM`).
+
+**Cons and limits**
+
+- This is the largest traceability gap in the pass. The whole `Segment`, projection and path-tracking sub-system (sections 2.9 to 2.25), `waypoints_to_segments` and `s_turn_flight_path` carry no requirement ID, although they hold real control-relevant geometry.
+- The file has grown well past the scope `PSAC.md` §1.1 gives it, into a general library for any moving map entity, so one file now mixes the originally traced range/AOA code with untraced path code.
+- `time_remaining_in_current_segment_sec` deliberately repeats the segment-walking logic of `position_at_elapsed_time`. Nothing automatic ties the two together, so a change to one can leave the other out of step.
+- A figure-8 full-loop to full-loop transition can, from floating-point noise at the 0/360 degree seam, re-read the just-finished loop for one tick before correcting. This is accepted and left unguarded.
+- The bank and pitch ramp rates are generic constants, not per-aircraft, and `_MAX_REASONABLE_BANK_DEG = 60.0` is a "hard but sane" flag, not a real aircraft limit. These are display aids only.
+- `position_at_elapsed_time` and `project_onto_path_tracked_km` are longer than the 40-line guideline, because of their branching, and a stricter reviewer could ask for them to be split.
+- Cosmetic helpers (bank and pitch ramping) and the rendering-only `sample_flight_path` carry no requirement, and the file is about 1,500 lines, so it is slow to review as a whole.
+
+## 5. Summary Findings
 
 - **The single largest traceability gap found across all files reviewed in this pass:** the closed-form flight-path system (`Segment`, `position_at_elapsed_time`, `project_onto_path_km`/`project_onto_path_tracked_km`, `waypoints_to_segments`) implements real, control-relevant geometry — including documented fixes for real, previously-observed defects (pursuit-guidance "cutting the corner," the zero-radius waypoint-corner snap, the figure-8 stuck-on-loop-1 problem) — almost entirely without `BASELINE_REQUIREMENTS.md` REQ-EM-* coverage. This is the most significant single finding of this entire code-walkthrough pass and is the clearest concrete instance of `CODING_STANDARD.md` §1's own "defect to fix" category.
 - **`s_turn_flight_path`** implements a real pattern kind referenced only by a design-spec document path, never added to `BASELINE_REQUIREMENTS.md`/`TRACEABILITY.md` — should get a formal REQ-EM-1xx ID.

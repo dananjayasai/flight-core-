@@ -71,7 +71,33 @@ The module is plain Python with no Qt. `fgcore/gui/widgets/attachment_forms.py` 
 - **§8 (Named constants, cited source):** Mostly followed — the byte cap, the point cap and the dBd offset are named; the −10/60 dBi, 360-entry and azimuth/elevation limits are inline literals.
 - **§9 (External property paths):** Not applicable.
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this file reader's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- It is the one trust boundary for user-supplied pattern files, and only `PatternFileError` escapes: an `OSError` is translated, not leaked, so the form catches one exception type and shows its message.
+- Every rejection names its line (or the whole file for a missing GAIN, block or grid point), so a user can find and fix the problem in a datasheet file.
+- `_read_lines` checks the size with `os.path.getsize` before reading anything (1 MiB cap) and decodes as Latin-1, so a huge file is refused cheaply and a stray non-ASCII character in a `NAME` line can never reject a usable file.
+- `_number` rejects `nan` and `inf` at the source, so they cannot slip past later range comparisons (`nan` compares false to everything).
+- `read_msi` requires exactly 360 whole, unique, in-range degrees per cut, so each cut is a complete table that the evaluator can index directly with no sort or fill.
+- `read_msi` converts dBd to dBi (+2.15) unless the unit says dBi or dBic, matching how MSI Planet files are written.
+- `read_csv` refuses an incomplete grid and names the first missing point, and wraps azimuth into [-180, 180), so the bilinear evaluator is correct for files in either 0 to 360 or -180 to 180 convention.
+- The peak limit (-10 to 60 dBi) is the same range the form accepts (`ANTENNA_FIELD_RANGES`), so a file cannot carry a value the form would refuse.
+
+**Cons and limits**
+
+- The first-line-as-header test treats any bad cell on the first line as a header, so a mistyped first data row of a headerless CSV is silently skipped.
+- A CSV table's peak gain is its highest value wherever it sits, but the beam is not re-centred on it: the evaluator measures offsets from the boresight, so a table whose maximum is off-axis keeps that maximum off the boresight.
+- A repeated header (two `GAIN` lines) keeps the last silently, and unknown headers are ignored.
+- An MSI attenuation is not capped above (a 200 dB null is accepted); only the floor in `gain_dbi` limits it at evaluation.
+- Only two formats are read (MSI Planet and CSV); other vendor formats need converting first.
+- A UTF-8 name shows as garbled text because the file is decoded as Latin-1 (harmless, the name is only a label).
+- `read_msi` and `read_csv` are about 60 lines each with several nested branches, and the -10/60 dBi, 360-entry and azimuth/elevation limits are inline literals rather than named constants (CODING_STANDARD §7 and §8 only partly followed).
+- Neither the module nor the new `fgcore/antennas/` directory carries a `Satisfies:` tag or a requirement ID (the `INDEX.md` scope-gap note).
+
+## 5. Summary Findings
 
 - **Scope-table gap (see `INDEX.md`):** This module reads untrusted files into detection inputs and has no `PSAC.md` §1.1 entry and no requirement IDs.
 - **Every rejection names its line** (or the whole file, for a missing GAIN, block or grid point), and only `PatternFileError` escapes; non-finite numbers, duplicate angles, short blocks, wrong column counts, incomplete grids and out-of-range peaks are all refused.

@@ -48,4 +48,27 @@ SHA-1 of `repr(terrain.fingerprint_items())` (every DTED tile and grid file's pa
 
 **Status:** Draft, written with the rest of E2's records; same informal-walkthrough convention.
 
-E2 task 11 fix round 1. `MaskCache.store` now holds a `threading.Lock` (`_store_lock`) while it writes the temporary file, replaces it and prunes, because `MaskBuilder` runs two worker threads (`BUILD_WORKERS = 2`). Without it two stores of the same key (two emitters on one spot) could write the same `<key>.<pid>.tmp`, or prune the folder under each other. `load` takes no lock (a deferred note in `los_mask_builder.md`). The terrain fingerprint now includes each import file and edit tile through `LayeredTerrain.fingerprint_items`, so a changed terrain gives new keys; an undo returns the old keys and finds the old tables. Checked by `tests/check_mask_cache.py` and `check_mask_builder.py`.
+E2 task 11 fix round 1. `MaskCache.store` now holds a `threading.Lock` (`_store_lock`) while it writes the temporary file, replaces it and prunes, because `MaskBuilder` runs two worker threads (`BUILD_WORKERS = 2`). Without it two stores of the same key (two emitters on one spot) could write the same `<key>.<pid>.tmp`, or prune the folder under each other. `load` took no lock at first (a deferred note); the E2 final fix wave (`fe94f2c1`) made `load` take the same `_store_lock`, so a load can no longer read a file a store is replacing (on Windows that could raise `PermissionError` and mark one emitter's mask failed). `tests/check_mask_cache.py` checks it with a held-lock case and a two-thread store/load hammer. The terrain fingerprint now includes each import file and edit tile through `LayeredTerrain.fingerprint_items`, so a changed terrain gives new keys; an undo returns the old keys and finds the old tables. Checked by `tests/check_mask_cache.py` and `check_mask_builder.py`.
+
+## 5. Pros and cons
+
+The strengths of the mask cache's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- A table reloads from its `.fcmask` file in about 9.1 ms against about 83 ms to rebuild, and the 3D viewer (`viewer3d/src/masks.cpp`) reads the very same file, so Python and the viewer cannot hold different tables.
+- The format is fixed and checkable: `read_fcmask` refuses a short file, a wrong magic, `n_az != 720`, an `n_range` outside 1..65535 or a wrong length, so a damaged file is never half-read.
+- `store` writes `<key>.<pid>.tmp` and `os.replace`s it, so a reader never sees half a file; a file that fails to read is logged, deleted and treated as a miss.
+- The key includes `terrain_fingerprint`, so importing or replacing a terrain file rebuilds every table, and rounding to 1 cm can only give a miss, never a wrong hit.
+- `_prune` never deletes a file the builder says is in use, so the cap cannot remove a table the 3D viewer has been told to load.
+- `store` and `load` share one lock (`_store_lock`), so two worker threads cannot write the same temporary file or read a file being replaced (important on Windows).
+- The fingerprint includes import files and edit tiles through `LayeredTerrain.fingerprint_items`, so an undo returns the old keys and finds the old tables.
+
+**Cons and limits**
+
+- The cap counts files, not bytes, and is soft: with more than 400 tables in use at once the folder holds them all, so the folder has no hard size limit.
+- A crash between writing the temporary file and renaming it leaves a `*.pid.tmp` that `_prune` never sweeps, because it only globs `*.fcmask` (a deferred review note).
+- Two FlightCore processes sharing one database folder share the cache; the atomic rename keeps that safe, but pruning can delete a file the other process is using (`in_use` only knows this process's markers), which then counts as a miss.
+- The lock also serialises loads: two workers cannot read two cached tables at the same moment, and each read takes a few milliseconds.
+- `terrain_fingerprint` reads file sizes and times, so a file touched without changing (for example a copy that updates the time) rebuilds the tables though nothing changed.
+- The fixture path in `check_mask_cache.py` is relative to the working directory.

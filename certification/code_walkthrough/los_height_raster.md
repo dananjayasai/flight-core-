@@ -45,3 +45,24 @@ A bad or missing header raises `ValueError` (naming the missing key or the wrong
 ## 5. Verification
 
 `tests/check_layered_terrain.py` (`LAYERED_TERRAIN_OK`) writes and reads rasters, voids and the half-step edge; `tests/check_terrain_import.py` (`TERRAIN_IMPORT_OK`) reads converter output through it; `viewer3d/tests/test_terrain_tiles.cpp` checks the C++ reader against the same fixture files (`tests/data/e2_fixture/*`, made by `tests/make_e2_fixture.py`).
+
+## 6. Pros and cons
+
+The strengths of this file format and reader, and their costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- One format serves every non-DTED height: Python (`HeightRaster`), GDAL and the viewer's C++ reader (`terrain_tiles.cpp`) read the same `.flt`, `.hdr` and `.prj`, so the line-of-sight checks and the 3D picture see the same ground.
+- `_open` (80) uses `numpy.memmap` on first read, so a big import costs memory only for the pages it touches.
+- `write_height_raster` writes each of the three files under a temporary name and moves it into place with `os.replace`, the `.flt` last, so a reader never sees half a file and a reader that finds a new tile's `.flt` finds its header too.
+- `covers_many` (95) counts a point as covered within half a step of the outer posts and excludes the far edge, so two files that abut share no point and leave no gap.
+- `grid_heights` (119) interpolates bilinearly from one contiguous block of posts and replaces a void corner by the nearest post, so a void never bleeds into its neighbours and 30 m data leaves no stair steps in a 10 m baked tile.
+- `read_header` and the size check in `__init__` raise `ValueError` naming the bad key or pixel type, so a wrong file fails loudly instead of returning wrong heights.
+
+**Cons and limits**
+
+- Only 32-bit little-endian float is read; there is no other pixel type.
+- `heights_m` is nearest-post and does not interpolate between posts (only `grid_heights` does), so line-of-sight queries on coarse data see steps.
+- `post_spacing_m` converts degrees to metres with the fixed factor 111,320, a fixed approximation rather than a latitude-aware distance.
+- The memory map stays open until `close`; on Windows a mapped file cannot be deleted, which is why the controller needs a `delete_later` list.
+- The `write_height_raster` docstring overstates atomicity (the `.hdr` is replaced before the `.flt`); this matters only if a tile is reopened while being rewritten, which does not happen because tile names are content hashes (E2 Task 1 deferred minor).

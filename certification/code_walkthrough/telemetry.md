@@ -57,7 +57,30 @@ This is the one place FlightCore turns FlightGear's raw UDP telemetry stream int
 - **§8 (Named constants, cited source):** Followed exhaustively, and credited by name in the standard itself.
 - **§9 (External property paths):** Not applicable — this file has no FlightGear property paths of its own (those live in `controller.py` and the protocol XML).
 
-## 4. Summary Findings
+## 4. Pros and cons
+
+The strengths of this module's design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- `from_csv_line` rejects any line whose field count is not exactly `len(FIELD_ORDER)` (15) with a message naming both counts and the line, which matters because position is the only thing tying a value to its meaning on this wire.
+- `turn_radius_ft` is `field(init=False)` and set in `__post_init__`, so a caller cannot pass a turn radius that disagrees with the sample's own roll and airspeed.
+- `_turn_radius_ft` returns `None` below a 1.0 degree bank instead of an enormous or unstable radius, and uses the magnitude of roll so the result is a plain positive radius (REQ-TLM-050 and REQ-TLM-060).
+- `bool(int(values["on_ground"]))` avoids the trap where `bool("0")` is `True`.
+- `TELEMETRY_FIELD_NAMES` is built from `dataclasses.fields(TelemetrySample)`, so the full field list used by loggers and exports cannot drift from the dataclass.
+- Constants are named with a comment saying where they come from (`_G_FPS2`, `_KT_TO_FPS`, `_MIN_BANK_DEG_FOR_TURN`); `CODING_STANDARD.md` §8 and §6 cite this file as their positive example.
+- The file is pure Python with no Qt, about 99 lines, and every function is typed.
+
+**Cons and limits**
+
+- `FIELD_ORDER` and the `<chunk>` order in `telemetry_protocol.xml` are kept in step by hand: nothing mechanical enforces it, and a mismatch would misattribute every field with no error. The two agree at the time of writing.
+- `on_ground` is not range-checked: any integer parses, and anything nonzero becomes `True` (REQ-IF-020 says 0 or 1).
+- A non-numeric field raises Python's own `ValueError` from `float()`, which names the bad value but not the field.
+- Turn radius is from roll and airspeed only: it assumes a steady coordinated turn and ignores wind, so it is a nominal figure, not the radius actually flown. Exactly 1.0 degree of bank counts as turning and gives a very large radius.
+- `_turn_radius_ft` and `from_csv_line` lack the inline `Satisfies:` tag that `CODING_STANDARD.md` §1 requires; the trace exists only in `TRACEABILITY.md`.
+- `received_at` is supplied by the caller and is not part of the wire format, so a mistaken caller could stamp a wrong receive time without any check.
+
+## 5. Summary Findings
 
 - **Minor inline-tag gap:** `_turn_radius_ft` and `from_csv_line` lack the inline `Satisfies:` docstring tag `CODING_STANDARD.md` §1 requires, despite being correctly traced in `TRACEABILITY.md` — a documentation-consistency gap, not a behavioral one.
 - **Unvalidated `on_ground` range:** `from_csv_line` accepts any integer value for `on_ground` and silently converts anything nonzero to `True`, with no check that the wire value is actually `0` or `1` as REQ-IF-020 specifies. Low practical risk given the field's real FlightGear source is itself a boolean property, but not actively enforced.

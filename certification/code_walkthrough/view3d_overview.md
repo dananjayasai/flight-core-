@@ -18,7 +18,7 @@ Why a separate program (design ruling "a"): a crash in OpenGL or osgEarth kills 
 
 - `viewer3d/CMakeLists.txt`, `build.sh`, `bundle.sh`: build ([view3d_build.md](view3d_build.md)). `build/` and `bin/` are generated and ignored.
 - `viewer3d/src/`: the program. `fc3dcore` (window-free, unit-tested): `log`, `dted_index`, `messages`, `link`, `geometry`, `smoothing`. `fc3d` only: `main`, `app`, `window`, `earth`, `objects`, `camera`, `overlays`, `edit`, `selftest`.
-- `viewer3d/tests/`: five Catch2 files.
+- `viewer3d/tests/`: eight Catch2 files (`test_dted_index`, `test_messages`, `test_link`, `test_geometry`, `test_smoothing` from E1; `test_masks` from E3; `test_terrain_tiles` and `test_terrain_job` from E2).
 - `fgcore/view3d/`: FlightCore's side (link, controller, panel, scene feed, beams, models).
 - `installer/build.py` and `installer/selfcheck.py`: build, ship and self-check the viewer (Task 10).
 - `tests/check_view3d_*.py`, `tests/fake_fc3d.py`: the Python checks and a fake viewer.
@@ -229,3 +229,29 @@ Measured on this PC:
 ## 9. E3 (terrain and body masking) additions
 
 E1's 3D View drew no terrain or body masking. E3 adds it: FlightCore now builds a horizon table per ground emitter (`los_terrain_mask.md`), caches it as an `.fcmask` file (`los_mask_cache.md`) and tells the viewer which files to load in a new **`masks`** message (`scene_feed.build_masks`; `MainWindow.view3d_masks`; sent by `controller._send_masks` when it changes). The `scene` message gains four layer flags and each object's encoded `body_masks`; each `state.access` entry gains `reason` and `ridge`. The viewer draws three things from these: the terrain **fence** and **cut beams** (`view3d_overlays.md` section 5), the reason-coloured access lines with ridge markers, and the **viewshed** shader (`view3d_viewshed_cpp.md`). It still calculates no line-of-sight result itself except the viewshed's per-fragment visibility test, which uses the same table and the same rules as Python. Thread note: `.fcmask` files are read on the viewer's main thread when a masks message names a changed file.
+
+## 10. Pros and cons
+
+The strengths of this design, and its costs and limits as the code stands at master d24a01a2.
+
+**Pros**
+
+- A separate `fc3d.exe` process means a crash in OpenGL or osgEarth kills only the viewer (FlightCore shows Restart), the Qt and OSG event loops stay apart, and the C++ toolchain stays out of FlightCore's Python build.
+- The viewer's `Map` has only local layers (a DTED VRT and local XYZ tile folders), the osgEarth cache is empty with `NO_CACHE`, GDAL's HTTP time-out is 1 s, and its only socket is the loopback `Link`; a 39-poll connection sample saw 0 connections, so the viewer is built to work offline.
+- `ViewerLink` accepts only one connection whose first line is a `ready` with the random 16-byte token and an integer `hwnd`, then closes the server, so no other program can connect.
+- An edit is only proposed by the viewer: `validate_edit` and `_apply_marker_fields` (the same path as the Properties window) decide, and a refused edit shows "Not applied: <reason>" and the scene resend puts the object back.
+- The state build costs a median 1.14 ms against a 2 ms budget, and the viewer's median frame is 12.9 to 14 ms at 64 emitters with every layer on (1920 x 1080, vsync off), inside the 16.7 ms target.
+- Threads are few and clear: the reader thread touches only its buffer, `inbox_` under a mutex, an atomic and the logger; everything else (and the whole 3D View on the FlightCore side) runs on one main thread.
+- The `fc3dcore` library has no window dependency and is unit-tested by eight Catch2 files (five from E1, plus `test_masks.cpp` from E3 and `test_terrain_tiles.cpp` and `test_terrain_job.cpp` from E2), and the `--selftest` mode, run both by the installer build and on the installed PC, covers the whole viewer.
+- Drawing 100 ms behind the newest sample gives smooth motion from a 10 Hz feed.
+
+**Cons and limits**
+
+- Two processes cost a message protocol, an embedding step (`panel.embed(hwnd)`, with a standalone fallback) and extra start-up and shutdown handling.
+- The sample-to-pixels delay is estimated at about 170 ms typical (115 ms best, 235 ms worst) by adding per-hop figures; no end-to-end measurement was made, and the 100 ms of it is the deliberate render delay.
+- No firewall-blocked offline test was run; the offline claim rests on reading the code and one connection-sampling check.
+- `OSGEARTH_REX_NO_POOL=1` was found against one NVIDIA driver and other GPUs were not tried, the exit hang that `exitProcess` works around has no known root cause, and frame time on another GPU or with vsync on was not measured.
+- Between the end of an edit drag and the scene resend the object is drawn at its old place with no ghost; that gap (database write, FlightGear message, map refresh, one scene build and a frame) was not measured.
+- The model cache is never emptied and the mesh cache is emptied wholesale at 512 entries, and `exitProcess` ends the process without destroying anything.
+- Translucent beams and domes cost fill rate, so the frame cost grows with how much of the screen they cover (domes about 4.3 ms of 13.2 ms at 64 emitters), and a one-off installer-cache self-test run read 25.51 ms with no cause found.
+- No requirement IDs trace to the 3D View, and the viewer is Windows-only (Win32 window, Winsock, `TerminateProcess`).
