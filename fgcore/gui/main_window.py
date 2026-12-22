@@ -134,7 +134,7 @@ from fgcore.attachments.model import (
     MODEL_SECTOR, ROLE_COMM, ROLE_JAMMER, antenna_sector, antenna_settings_holder, comm_antenna, legacy_attachments, next_attachment_name,
     resolve_antenna, target_marker_id,
 )
-from fgcore.comms.esm import esm_owners, evaluate_esm
+from fgcore.comms.esm import evaluate_esm
 from fgcore.comms.links import LinkTick, evaluate_links, jammer_sources, owner_key, owner_ref
 from fgcore.comms.report import link_budget_text
 from fgcore.gui.widgets.link_budget_window import LinkBudgetWindow
@@ -4970,7 +4970,9 @@ class MainWindow(QMainWindow):
         the maths can't take is skipped (_evaluate_attachment). A receiver
         whose values the maths can't take is logged once (it reads Down:
         invalid values). Returns each owner with an enabled ESM receiver
-        mapped to the ids of the emitters its ESM receivers hear."""
+        mapped to the ids of the emitters its ESM receivers hear; an owner
+        whose every ESM receiver failed (maths raised) is left out, so it
+        uses the RWR model (fgcore.comms.esm.evaluate_esm)."""
         tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
         for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
             self._logged_invalid_link_ids.add(receiver_id)
@@ -4994,11 +4996,16 @@ class MainWindow(QMainWindow):
         self._log_dangling_comm_references()
         self._comm_links_failed = False
         self._link_tick = tick
-        heard: dict = {owner: set() for owner in esm_owners(self._attachments_by_owner) if owner in owners}
+        # tick.esm holds an entry (possibly empty) only for an ESM receiver
+        # that evaluated: one whose maths raised is left out (evaluate_esm).
+        # An owner gets a heard set only when at least one of its ESM
+        # receivers evaluated, so an owner whose every ESM receiver failed
+        # is absent and the radar loop falls back to its RWR model.
+        heard: dict = {}
         for owner, attachments in self._attachments_by_owner.items():
             for attachment in attachments:
-                for hit in tick.esm.get(attachment.id, ()):
-                    heard[owner].add(hit.attachment_id)
+                if owner in owners and attachment.id in tick.esm:
+                    heard.setdefault(owner, set()).update(hit.attachment_id for hit in tick.esm[attachment.id])
         return heard
 
     def _push_comm_lines(self, owners: dict, radar_jam_pairs: set) -> None:
