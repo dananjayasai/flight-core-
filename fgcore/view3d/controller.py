@@ -371,15 +371,20 @@ class View3DController(QObject):
             QTimer.singleShot(EMBED_CHECK_MS, self._check_embed)
         else:
             self._go_standalone(f"window {hwnd} is not a window")
-        self._send_scene(force=True)
-        self._send_masks(force=True)
-        self.send_terrain()
-        self.send_terrain_ui(force=True)
-        if self._camera is not None:
-            self.link.send({"type": "camera", "mode": "pose", **self._camera})
-        self._update_visible(force=True)
-        self._state_timer.start()
-        self._scene_timer.start()
+        try:
+            self._send_scene(force=True)
+            self._send_masks(force=True)
+            self.send_terrain()
+            self.send_terrain_ui(force=True)
+            if self._camera is not None:
+                self.link.send({"type": "camera", "mode": "pose", **self._camera})
+        finally:
+            # The viewer stays paused (and the pane blank) until it gets a
+            # visible message, so it is sent even if building one of the
+            # messages above raised; the timers resend the scene later.
+            self._update_visible(force=True)
+            self._state_timer.start()
+            self._scene_timer.start()
 
     def _check_embed(self) -> None:
         """After ready or a move: the viewer's window must sit inside the

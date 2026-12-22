@@ -868,7 +868,7 @@ void timeMaskOverlays(App& app, Report& report) {
     std::snprintf(detail, sizeof detail, "%d emitters: fences %zu, beams cut %zu", n, fences, cut);
     report.add(fences == size_t(n) && cut == size_t(n), "mask_overlays", detail);
     std::snprintf(detail, sizeof detail,
-                  "%d emitters: median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off", n,
+                  "%d emitters: best median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off", n,
                   median[0][1], median[0][0], median[0][1] - median[0][0], mean[0][1], mean[0][0]);
     report.info("mask_perf", detail);
     std::snprintf(detail, sizeof detail,
@@ -2061,13 +2061,26 @@ void timeTerrainLayers(App& app, Report& report) {
     applyJson(app, perfSceneJson(app, n), report, "terrain_perf");
     lookAt(app, 13.37, 77.67, 60000.0, -35.0);
     renderFor(app, 2.0);
+    // Three measurements each way, the lowest median kept (as terrain_ui_perf does): one run's median moves by
+    // up to about 0.5 ms with whatever else the machine is doing, which is half the +1 ms budget.
+    auto bestOf3 = [&](double& median, double& mean) {
+        median = 1e9;
+        for (int k = 0; k < 3; ++k) {
+            double m = 0, avg = 0;
+            timePerfFrames(app, report, n, kMaskFrames, m, avg);
+            if (m < median) {
+                median = m;
+                mean = avg;
+            }
+        }
+    };
     double medianOff = 0, meanOff = 0, medianOn = 0, meanOn = 0;
-    timePerfFrames(app, report, n, kMaskFrames, medianOff, meanOff);
+    bestOf3(medianOff, meanOff);
     applyJson(app, msg.dump(), report, "terrain_perf");
     renderFor(app, 2.0);
-    timePerfFrames(app, report, n, kMaskFrames, medianOn, meanOn);
+    bestOf3(medianOn, meanOn);
     char detail[200];
-    std::snprintf(detail, sizeof detail, "%d emitters, 2 imports + %d edit tiles: median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off",
+    std::snprintf(detail, sizeof detail, "%d emitters, 2 imports + %d edit tiles: best median %.2f ms on, %.2f ms off (%+.2f ms, target +1); mean %.2f on, %.2f off",
                   n, count, medianOn, medianOff, medianOn - medianOff, meanOn, meanOff);
     report.add(medianOn - medianOff <= 1.0, "terrain_perf", detail);
 
