@@ -46,6 +46,12 @@ PATTERN_SIZE_FIELDS = {
     "standoff_orbit": ("radius_km",),
     "s_turn": ("radius_km", "repeat_count"),
 }
+# The largest value each size field may have: the Flight Control window's
+# limits (patterns_panel.DIMENSION_FIELD_SPECS). repeat_count also bounds
+# how many segments an S-Turn path is built from, so a hand-edited file
+# can't make the app build millions of them.
+_PATTERN_SIZE_MAX = {"diameter_km": 500.0, "length_km": 500.0, "loop_diameter_km": 200.0,
+                     "radius_km": 500.0, "repeat_count": 50.0}
 # The one kind whose path doesn't end where it starts: flown once, then held
 # (patterns_panel.NON_REPEATABLE_PATTERN_KINDS).
 _ONE_PASS_PATTERN_KINDS = ("s_turn",)
@@ -148,10 +154,21 @@ def planned_route_from_dict(data: object) -> PlannedRoute | None:
             continue
         waypoints.append(PlannedWaypoint(lat, lon, *(_number(item.get(key)) for key in _WAYPOINT_KEYS)))
     end_action = data.get("end_action")
-    params = data.get("pattern_params")
+    # Pattern fields keep only true/false switches (e.g. clockwise) and
+    # finite numbers; text, NaN and infinity are dropped, so
+    # validate_planned_route reports them as missing instead of the
+    # timeline failing on them.
+    params = data.get("pattern_params") if isinstance(data.get("pattern_params"), dict) else {}
+    kept = {}
+    for key, value in params.items():
+        number = _number(value)
+        if isinstance(value, bool):
+            kept[key] = value
+        elif number is not None and math.isfinite(number):
+            kept[key] = number
     return PlannedRoute(
         data["route_type"], tuple(waypoints), end_action if end_action in END_ACTIONS else "repeat",
-        str(data.get("pattern_kind") or ""), dict(params) if isinstance(params, dict) else {},
+        str(data.get("pattern_kind") or ""), kept,
     )
 
 
@@ -161,6 +178,13 @@ def planned_route_from_dict(data: object) -> PlannedRoute | None:
 def _positive(value: float | None) -> bool:
     """True for a number above 0 ("not <= 0" would let NaN through)."""
     return value is not None and value > 0.0
+
+
+def flyable(route: PlannedRoute) -> bool:
+    """True when the route can be built into a timeline: no validation
+    error other than an acceleration that doesn't fit its leg (the timeline
+    spreads that speed change over the leg instead)."""
+    return all("doesn't fit" in message for message in validate_planned_route(route).values())
 
 
 def validate_planned_route(route: PlannedRoute) -> dict:
@@ -183,6 +207,8 @@ def validate_planned_route(route: PlannedRoute) -> dict:
             errors["pattern"] = "The centre is out of range."
         elif not all(_positive(params[key]) for key in ("speed_kt",) + PATTERN_SIZE_FIELDS[route.pattern_kind]):
             errors["pattern"] = "Speed and size must be above 0."
+        elif not all(params[key] <= _PATTERN_SIZE_MAX[key] for key in PATTERN_SIZE_FIELDS[route.pattern_kind]):
+            errors["pattern"] = "The pattern is too big (up to 500 km across, 50 weave cycles)."
         elif not params["altitude_ft"] > 0.0:
             errors["pattern"] = "Altitude must be above 0 ft."
         return errors

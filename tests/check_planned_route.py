@@ -22,6 +22,7 @@ from fgcore.mapping.planned_route import (  # noqa: E402
     PlannedRoute,
     PlannedWaypoint,
     build_timeline,
+    flyable,
     pattern_to_waypoints,
     planned_route_from_dict,
     planned_route_to_dict,
@@ -228,6 +229,22 @@ bad_route = dict(entry, planned_route={"route_type": "waypoints", "waypoints": [
 bad_alt = dict(facility, altitude_msl_m="high")
 for bad in (bad_kind, bad_route, dict(entry, planned_route={"route_type": "teleport"}), bad_alt):
     assert validate_scenario_dict(build_scenario_dict("s", [bad], None, None)), bad
+# Hand-edited pattern fields: text is dropped by the parser (reported as
+# missing), and a size past the Flight Control limits is refused, so a file
+# can't crash the plan build or make it build millions of segments.
+s_turn = dict(params, base_heading_deg=0.0, sweep_deg=45.0, radius_km=2.0, repeat_count=3)
+good_pattern = {"route_type": "pattern", "pattern_kind": "s_turn", "pattern_params": s_turn}
+assert flyable(planned_route_from_dict(good_pattern))
+anticlockwise = planned_route_from_dict(dict(good_pattern, pattern_params=dict(s_turn, clockwise=False)))
+assert anticlockwise.pattern_params["clockwise"] is False, "true/false switches survive the parser"
+text_size = dict(good_pattern, pattern_params=dict(s_turn, radius_km="2"))
+huge = dict(good_pattern, pattern_params=dict(s_turn, repeat_count=1e9))
+infinite = dict(good_pattern, pattern_params=dict(s_turn, radius_km=float("inf")))
+for bad in (text_size, huge, infinite):
+    assert not flyable(planned_route_from_dict(bad)), bad
+    assert validate_scenario_dict(build_scenario_dict("s", [dict(entry, planned_route=bad)], None, None)), bad
+assert validate_scenario_dict(build_scenario_dict("s", [dict(entry, planned_route=good_pattern)], None, None)) == []
+
 v5 = build_scenario_dict("s", [dict(facility)], None, None)
 v5["schema_version"] = 5
 del v5["emitters"][0]["altitude_msl_m"]

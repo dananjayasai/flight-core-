@@ -198,6 +198,7 @@ from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_be
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
+from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
@@ -6617,11 +6618,12 @@ class MainWindow(QMainWindow):
         if state is None or marker is None:
             return
         plan = None
-        if marker.planned_route is not None:
+        # A route that fails validation (the Route page shows why) isn't built at all.
+        if marker.planned_route is not None and planned_route_flyable(marker.planned_route):
             try:
                 plan = build_timeline(marker.planned_route, default_altitude_ft=state["altitude_ft"])
-            except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
-                plan = None  # not flyable as stored; the Route page shows why
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError, OverflowError):
+                plan = None  # a second guard: not flyable as stored
         state["plan"] = plan
         self._refresh_planned_routes_map()
 
