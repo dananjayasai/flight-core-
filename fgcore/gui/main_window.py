@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
-    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -1683,9 +1682,10 @@ class MainWindow(QMainWindow):
     _WORKSPACE_STATE_VERSION = 1
 
     def _build_workspace(self) -> None:
-        """Builds the STK-style main window: the centre tab widget with the
-        Map tab and the FlightGear tab (one shows at a time, so nothing is
-        drawn over the embedded FlightGear window), the docks,
+        """Builds the STK-style main window: the centre view area with the
+        2D Map, 3D View and FlightGear docks (FlightGear shares a tab group
+        with the 2D Map, so nothing is drawn over its embedded window), the
+        side docks,
         the menus, the scenario toolbar and the status bar.
 
         Fuel & Weather, the Route Manager and the FlightGear launcher are
@@ -1700,13 +1700,36 @@ class MainWindow(QMainWindow):
                       self._emitters_panel.setup_widget(), self._sut_signature_form):
             holder_layout.addWidget(panel)
 
-        # The centre is two tabs, Map and FlightGear; only one is ever
-        # visible, so FlightGear's embedded window is hidden while Map shows.
-        self._workspace_tabs = QTabWidget()
-        self._workspace_tabs.setObjectName("workspaceTabs")
-        self._workspace_tabs.addTab(self._map_panel, "Map")
-        self._workspace_tabs.addTab(self._flightgear_view_container, "FlightGear")
-        self._workspace_tabs.currentChanged.connect(self._on_workspace_tab_changed)
+        # The centre is a view area: an inner QMainWindow (no central widget
+        # of its own) whose docks are the 2D Map, the 3D View and
+        # FlightGear. By default the 2D Map and the 3D View sit side by
+        # side, with FlightGear as a tab behind the 2D Map. Each dock can be
+        # dragged to another edge of the view area or onto another dock to
+        # share its tabs, and closed (View > Layout and View > 3D View bring
+        # them back). Being its own QMainWindow keeps these three apart from
+        # the side docks (Object Browser, Telemetry, ...). The 2D Map can
+        # also float in its own window; FlightGear and the 3D View can't
+        # (an embedded native window misbehaves in a floating dock; the 3D
+        # View has Pop out instead).
+        self._view_area = QMainWindow()
+        self._view_area.setObjectName("viewArea")
+        self._view_area.setWindowFlags(Qt.Widget)
+        self._view_area.setDockNestingEnabled(True)
+        self._view_area.setDockOptions(
+            QMainWindow.AllowTabbedDocks | QMainWindow.AllowNestedDocks | QMainWindow.AnimatedDocks)
+        movable_closable = QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable
+        self._map_dock = QDockWidget("2D Map", self._view_area)
+        self._map_dock.setObjectName("mapDock")
+        self._map_dock.setFeatures(movable_closable | QDockWidget.DockWidgetFloatable)
+        self._map_dock.setWidget(self._map_panel)
+        self._flightgear_dock = QDockWidget("FlightGear", self._view_area)
+        self._flightgear_dock.setObjectName("flightgearDock")
+        self._flightgear_dock.setFeatures(movable_closable)
+        self._flightgear_dock.setWidget(self._flightgear_view_container)
+        # FlightGear joins the 2D Map's tab group once the 3D View dock is
+        # beside the map (see the View3DController setup below): Qt adds a
+        # dock split next to a tabbed one as another tab.
+        self._view_area.addDockWidget(Qt.LeftDockWidgetArea, self._map_dock)
         self._stop_time_bar = StopTimeBar()
         self._stop_time_bar.extend_requested.connect(self._on_stop_time_extend)
         self._stop_time_bar.keep_flying_requested.connect(self._on_stop_time_keep_flying)
@@ -1715,7 +1738,7 @@ class MainWindow(QMainWindow):
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
         central_layout.addWidget(self._stop_time_bar)
-        central_layout.addWidget(self._workspace_tabs, stretch=1)
+        central_layout.addWidget(self._view_area, stretch=1)
         self.setCentralWidget(central)
         self._flightgear_view_container.launch_requested.connect(self._on_flightgear_launch_requested)
 
@@ -1761,14 +1784,25 @@ class MainWindow(QMainWindow):
         self._view3d_settings_cache: tuple[str, str, str, str] | None = None
         self._view3d = View3DController(self, self._settings_store,
                                         log_path=self._db_path.parent / "fc3d.log",
-                                        dted_dir=DEFAULT_DTED_FOLDER)
+                                        dted_dir=DEFAULT_DTED_FOLDER, dock_host=self._view_area)
+        # The 3D View dock to the right of the 2D Map, sharing the width.
+        # It stays hidden until the 3D View opens (showEvent opens it if it
+        # was open last time, or on a first run).
+        view3d_dock = self._view3d.dock()
+        self._view_area.splitDockWidget(self._map_dock, view3d_dock, Qt.Horizontal)
+        self._view_area.resizeDocks([self._map_dock, view3d_dock], [1, 1], Qt.Horizontal)
+        self._view_area.tabifyDockWidget(self._map_dock, self._flightgear_dock)
+        self._map_dock.raise_()
         self._build_menus()
+        # Connected after the menus: the handler checks a View > Layout action.
+        self._flightgear_dock.visibilityChanged.connect(self._on_flightgear_dock_visibility)
         self._build_scenario_toolbar()
         self._build_insert_menu()
         self._build_status_bar()
         # The layout right after building is the "Reset Layout" target;
         # _restore_workspace_state then applies the user's saved layout.
         self._default_workspace_state = self.saveState(self._WORKSPACE_STATE_VERSION)
+        self._default_view_area_state = self._view_area.saveState(self._WORKSPACE_STATE_VERSION)
         # The saved layout is applied on the first showEvent, not here:
         # restoreState re-shows docks saved as floating, and this window is
         # built hidden behind the Welcome window.
@@ -2011,21 +2045,27 @@ class MainWindow(QMainWindow):
         dock.raise_()
 
     def set_workspace_layout(self, name: str) -> None:
-        """View > Layout: shows the "flightgear" tab; any other name (the
-        old "split" and "3d" included) shows the Map tab."""
-        self._workspace_tabs.setCurrentIndex(1 if name == "flightgear" else 0)
+        """View > Layout: shows and raises the FlightGear dock for
+        "flightgear"; any other name (the old "split" and "3d" included)
+        shows and raises the 2D Map dock. A closed dock comes back where it
+        was."""
+        dock = self._flightgear_dock if name == "flightgear" else self._map_dock
+        dock.show()
+        dock.raise_()
+        self._layout_actions["flightgear" if name == "flightgear" else "map"].setChecked(True)
 
-    def _on_workspace_tab_changed(self, index: int) -> None:
-        """Runs for every tab switch (menu or click): leaving FlightGear
-        hides its embedded window and releases the keyboard/cursor
-        (deactivate); coming back gives it the keyboard (activate), and
-        FlightGearViewContainer.resizeEvent resizes the embedded window."""
-        show_fg = index == 1
-        if not show_fg:
-            self._flightgear_view_container.deactivate()
-        else:
+    def _on_flightgear_dock_visibility(self, visible: bool) -> None:
+        """Runs whenever the FlightGear dock comes into or out of view (its
+        tab picked or left, the dock closed or reopened): out of view it
+        releases the keyboard/cursor (deactivate); in view it gives the
+        embedded window the keyboard (activate), and
+        FlightGearViewContainer.resizeEvent resizes the embedded window.
+        The View > Layout choice follows."""
+        if visible:
             self._flightgear_view_container.activate()
-        self._layout_actions["flightgear" if show_fg else "map"].setChecked(True)
+        else:
+            self._flightgear_view_container.deactivate()
+        self._layout_actions["flightgear" if visible else "map"].setChecked(True)
 
     def _on_connection_settings_action(self) -> None:
         """Tools > Connection Settings: edits the host and ports used by the
@@ -2061,20 +2101,49 @@ class MainWindow(QMainWindow):
         )
 
     def _save_workspace_state(self) -> None:
-        """Stores the dock layout (positions, sizes, visibility) per user."""
+        """Stores the dock layout (positions, sizes, visibility) per user:
+        the side docks and the centre view area separately."""
         self._settings_store.set_workspace_state(bytes(self.saveState(self._WORKSPACE_STATE_VERSION)))
+        self._settings_store.set_view_area_state(bytes(self._view_area.saveState(self._WORKSPACE_STATE_VERSION)))
 
     def _restore_workspace_state(self) -> None:
-        """Applies the layout _save_workspace_state stored, if any."""
+        """Applies the layouts _save_workspace_state stored, if any, then
+        opens the 3D View if it was open when FlightCore last quit (or on a
+        first run). The restored layout may show the 3D View dock; it is
+        hidden again when the 3D View is not opening, so it is never an
+        empty pane."""
         state = self._settings_store.get_workspace_state()
         if state:
             self.restoreState(QByteArray(state), self._WORKSPACE_STATE_VERSION)
+        view_state = self._settings_store.get_view_area_state()
+        if view_state:
+            self._view_area.restoreState(QByteArray(view_state), self._WORKSPACE_STATE_VERSION)
+        if self._view3d.open_at_start:
+            self._open_view3d()
+            if not view_state:
+                self._split_view_docks_evenly()
+        else:
+            self._view3d.dock().hide()
+
+    def _split_view_docks_evenly(self) -> None:
+        """Gives the 2D Map and the 3D View half the view area's width each.
+        Runs on the next event-loop pass: the 3D View dock was hidden when
+        it was split beside the map, and Qt only sizes a dock once it is
+        shown."""
+        def split():
+            half = max(self._view_area.width() // 2, 1)
+            self._view_area.resizeDocks([self._map_dock, self._view3d.dock()], [half, half], Qt.Horizontal)
+        QTimer.singleShot(0, split)
 
     def _on_reset_layout(self) -> None:
-        """Window > Reset Layout: back to the layout as first built (only
-        the Object Browser, the Map tab and the Timeline showing)."""
+        """Window > Reset Layout: back to the layout as first built (the
+        Object Browser, the Timeline, and the 2D Map beside the 3D View
+        with FlightGear as a tab behind the 2D Map)."""
         self.restoreState(self._default_workspace_state, self._WORKSPACE_STATE_VERSION)
+        self._view_area.restoreState(self._default_view_area_state, self._WORKSPACE_STATE_VERSION)
         self.set_workspace_layout("map")
+        self._open_view3d()
+        self._split_view_docks_evenly()
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -2115,6 +2184,7 @@ class MainWindow(QMainWindow):
         self._autopilot = AutopilotController(host, telnet_port, DEFAULT_SETTINGS.telnet_timeout_sec)
         self._autopilot.error.connect(self._on_error)
         self._autopilot.connected.connect(self._on_autopilot_connected)
+        self._autopilot.connection_lost.connect(self._on_autopilot_connection_lost)
         self._autopilot.property_result.connect(self._on_autopilot_property_result)
         # command_timed carries the real per-command telnet round-trip time
         # (measured wrapping the actual socket call - see its own emit-site
@@ -3102,6 +3172,19 @@ class MainWindow(QMainWindow):
             self._autopilot.engage_kap140_altitude(target_value)
 
     # -- autopilot live state ---------------------------------------------------
+
+    def _on_autopilot_connection_lost(self) -> None:
+        """AutopilotController.connection_lost: FlightGear closed the telnet
+        connection (it exited, or dropped FlightCore). Disconnects, so the
+        1 Hz state poll stops sending into a dead connection (before this,
+        every poll logged six errors per second until FlightCore closed).
+        Ignored when it comes from a controller that has already been
+        replaced (a reconnect in between)."""
+        if self._autopilot is None or self.sender() is not self._autopilot:
+            return
+        self._disconnect()
+        self.statusBar().showMessage(
+            "FlightGear closed the connection - disconnected. Connect again once FlightGear is running.", 15000)
 
     def _on_autopilot_connected(self) -> None:
         logger.info("FlightGear telnet connected")
@@ -6150,7 +6233,7 @@ class MainWindow(QMainWindow):
             )
             return None
         if method == METHOD_MAP_CLICK:
-            if self._layout_actions["flightgear"].isChecked():
+            if not self._map_panel.isVisible():
                 self.set_workspace_layout("map")
             self._pending_insert_altitude_ft = altitude_ft
             map_view = self._map_panel.map_view
@@ -8523,7 +8606,7 @@ class MainWindow(QMainWindow):
         Hides every visible floating dock and remembers it for showEvent."""
         if not event.spontaneous():
             self._docks_hidden_with_window = [
-                dock for dock in self._docks.values() if dock.isFloating() and dock.isVisible()
+                dock for dock in (*self._docks.values(), self._map_dock) if dock.isFloating() and dock.isVisible()
             ]
             for dock in self._docks_hidden_with_window:
                 dock.hide()
@@ -8542,7 +8625,7 @@ class MainWindow(QMainWindow):
         running_or_starting = status in ("Running", "Starting")
         self._flightgear_view_container.set_launch_enabled(not running_or_starting)
         self._stop_flightgear_action.setEnabled(running_or_starting)
-        self._workspace_tabs.setTabText(1, "FlightGear (running)" if running_or_starting else "FlightGear")
+        self._flightgear_dock.setWindowTitle("FlightGear (running)" if running_or_starting else "FlightGear")
         self._stop_flightgear_action.setToolTip(
             "Stop FlightGear" if running_or_starting else "Stop FlightGear - FlightGear isn't running"
         )

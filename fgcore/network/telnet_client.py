@@ -63,6 +63,11 @@ class TelnetError(RuntimeError):
     pass
 
 
+class TelnetConnectionLost(TelnetError):
+    """FlightGear closed the telnet connection (it exited, or dropped this
+    client): every later command on this client would fail too."""
+
+
 def _require_single_line(text: str, what: str) -> None:
     """Guards against telnet command injection. The property server reads
     one command per line, so a carriage return, line feed or any other
@@ -425,7 +430,7 @@ class TelnetPropertyClient:
         except socket.timeout:
             return
         if not chunk:
-            raise TelnetError("connection closed by FlightGear")
+            raise TelnetConnectionLost("connection closed by FlightGear")
         self._feed(chunk)
 
     def _feed(self, chunk: bytes) -> None:

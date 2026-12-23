@@ -497,6 +497,7 @@ def check_panel(tmp: Path):
         assert [a.text() for a in menu.actions()] == [
             "Terrain Editor", "Import Terrain...", "Download Region Scenery...", "Terrain Status..."]
         menu.actions()[0].trigger()
+        main._view3d.open_at_start = False  # never start the real 3D viewer here
         main.show()
         APP.processEvents()
         assert dock.isVisible()
@@ -746,6 +747,7 @@ def check_map_tools(tmp: Path):
         c, panel, dock = main._terrain, main._terrain_panel, main._docks["terrainEditorDock"]
         map_ = main._map_panel.map_view
         ov = map_.terrain_overlay
+        main._view3d.open_at_start = False  # never start the real 3D viewer here
         main.show()
         dock.show()
         APP.processEvents()
@@ -1057,7 +1059,10 @@ def check_map_tools(tmp: Path):
         outline = map_._to_pixel(*ov._outlines[0]["lines"][0]["points"][0]).toPoint()
         QTest.mouseClick(map_, left, Qt.NoModifier, outline)
         assert c.selected_id == selected
-        click(0, 250)
+        # Closing the panel can resize the 2D Map dock, so click where the
+        # marker is drawn now rather than at the old offset.
+        e1 = next(m for m in map_._markers if m.id == 4242)
+        QTest.mouseClick(map_, left, Qt.NoModifier, map_._to_pixel(e1.lat, e1.lon).toPoint())
         assert map_.selected_marker_id() == 4242
     finally:
         main._view3d.shutdown()

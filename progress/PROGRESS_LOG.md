@@ -7,6 +7,51 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-23 (session 123) - FlightGear stuck/crash, noon start, docks, lost connection
+
+The user reported FlightGear "stuck", scenarios not opening, a crash with
+"QThread: Destroyed while thread '' is still running", and asked for
+FlightGear to always start at noon, then for the 3D View beside the 2D map
+with both dockable.
+
+- **Crash and connection logging** (`main.py`): `logs/flightcore.log` (INFO:
+  Welcome probe results, connect, disconnect, close, every error) and
+  `logs/flightcore_crash.log` (Qt fatal messages with every thread's Python
+  stack, faulthandler for hard crashes). The first run with it found the
+  next three bugs.
+- **Readiness probe never succeeded**: it waited for a telnet banner that
+  FlightGear 2024.1 never sends (checked live: no bytes in 4 s), so for
+  120 s every probe failed and FlightCore never auto-connected or paused
+  FlightGear. It now sends an empty line and takes the "/> " prompt as the
+  answer (0.55 s against the real FlightGear). `tests/check_fg_embed_probe.py`.
+- **FlightGear outside FlightCore**: FlightGear opens a first render window
+  and replaces it; the launcher embedded the first (Qt: "Invalid foreign
+  window ID") and stopped looking. It now keeps watching while FlightGear
+  runs and embeds the current window (`window_embed.window_exists`).
+- **Polling a dead connection**: after FlightGear exited, the 1 Hz poll
+  logged six "connection aborted" errors a second forever. A lost connection
+  (closed by FlightGear, or any socket error but a timeout) now stops the
+  telnet thread and MainWindow disconnects with a status message.
+  `tests/check_connection_lost.py`.
+- **Noon start**: fgfs gets `--timeofday=noon`; scenario start, Reset to
+  Start and Quick Fly set FlightGear to local noon at the start longitude on
+  the scenario's date while the scenario clock keeps the scenario time
+  (`_fg_clock_offset` keeps the GMT poll and the startup-reset guard
+  consistent). `tests/check_noon_start.py`.
+- **Dockable centre**: the 2D Map, 3D View and FlightGear are docks in an
+  inner view area: 2D Map and 3D View side by side, FlightGear a tab behind
+  the map; movable, closable, the map floatable; layout saved
+  (`view_area_state`); the 3D View opens at start-up unless closed last time.
+  The map's button rows scroll sideways (they forced a 1500 px minimum
+  width). `tests/check_workspace_tabs.py` rewritten.
+- The earlier fgfs.log showed FlightCore dying at 212 s while FlightGear was
+  unresponsive; the QThread abort happened on close. Not reproduced since the
+  probe/embed fixes; the crash log will catch it if it recurs.
+- Open: waypoint "adding/dragging not working" (adding works when driven
+  directly; dragging placed markers doesn't exist yet), and the user's
+  scenario start-condition idea (start paused mid-air at a chosen
+  altitude, end altitude, multi-waypoint, a Start button) - design pending.
+
 ## 2026-12-22 (session 122) - Bug hunt: Properties windows, attachments, 3D View link
 
 The user asked for a bug check of the current code before the STK-style

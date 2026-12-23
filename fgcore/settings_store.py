@@ -88,6 +88,8 @@ _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 _RECENT_SCENARIOS_KEY = "recent_scenarios"
 _WORKSPACE_STATE_KEY = "workspace_state"
+# The centre view area's layout (2D Map, 3D View and FlightGear docks).
+_VIEW_AREA_STATE_KEY = "view_area_state"
 _SHOW_COMM_LINKS_KEY = "show_comm_links"
 _SHOW_RIDGES_KEY = "show_ridges"
 _VIEW3D_STATE_KEY = "view3d_state"
@@ -352,6 +354,21 @@ class AppSettingsStore:
 
     def set_workspace_state(self, state: bytes) -> None:
         self._set(_WORKSPACE_STATE_KEY, base64.b64encode(bytes(state)).decode("ascii"))
+
+    def get_view_area_state(self) -> bytes | None:
+        """The centre view area's saved dock layout (where the 2D Map, 3D
+        View and FlightGear docks sit), stored like get_workspace_state.
+        None if never saved or unreadable."""
+        raw = self._get(_VIEW_AREA_STATE_KEY)
+        if not raw:
+            return None
+        try:
+            return base64.b64decode(raw)
+        except ValueError:
+            return None
+
+    def set_view_area_state(self, state: bytes) -> None:
+        self._set(_VIEW_AREA_STATE_KEY, base64.b64encode(bytes(state)).decode("ascii"))
 
     # -- generic key/value plumbing --------------------------------------------
 

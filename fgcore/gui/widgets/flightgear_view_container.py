@@ -105,8 +105,10 @@ class FlightGearViewContainer(QWidget):
         self._container = container
         window_embed.resize_window(hwnd, self.width(), self.height())
         # Only take the keyboard when the FlightGear tab is showing; otherwise
-        # the tab switch (MainWindow._on_workspace_tab_changed) activates.
-        if self.isVisible():
+        # the dock coming into view (MainWindow._on_flightgear_dock_visibility) activates.
+        # A dock behind another tab still counts as visible to Qt (it is
+        # only moved out of sight), so the visible region decides.
+        if not self.visibleRegion().isEmpty():
             self.activate()
 
     def set_launch_enabled(self, enabled: bool) -> None:
@@ -138,7 +140,7 @@ class FlightGearViewContainer(QWidget):
         system can't reach a foreign HWND on its own (the documented
         VLC-in-Qt embedding failure mode), so this needs an explicit call
         both right after embedding, whenever the FlightGear tab is shown again (see
-        MainWindow._on_workspace_tab_changed) and when the user presses a mouse
+        MainWindow._on_flightgear_dock_visibility) and when the user presses a mouse
         button inside the embedded window (see nativeEvent)."""
         if self._hwnd is not None:
             self._active = True
