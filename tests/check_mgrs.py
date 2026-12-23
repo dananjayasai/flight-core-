@@ -67,6 +67,13 @@ for lat in (-79.5, -45.3, -12.97, -0.2, 0.3, 12.97, 33.3, 51.5, 60.0, 71.9, 78.2
 # Short references and loose spacing.
 lat, lon = mgrs_to_latlon("31naa6602100000")
 close(haversine_distance_km(lat, lon, 0.0, 0.0) * 1000.0, 0.0, 1.5, "no spaces, lower case")
+# centre=True is half a square in, and reads back as the same reference.
+lat_c, lon_c = mgrs_to_latlon("31N AA 660 000", centre=True)
+assert latlon_to_mgrs(lat_c, lon_c, digits=3) == "31N AA 660 000"
+close(latlon_to_utm(lat_c, lon_c)[1], 166050.0, 0.01, "centre easting of a 100 m square")
+for ref in ("43P GQ 92771 49758", "31M EV 00000 99998"):
+    a, b = mgrs_to_latlon(ref, centre=True)
+    assert latlon_to_mgrs(round(a, 6), round(b, 6)) == ref, ref
 lat3, lon3 = mgrs_to_latlon("31N AA 660 000")
 close(haversine_distance_km(lat3, lon3, 0.0, 0.0) * 1000.0, 21.4, 2.0, "3-digit reference = SW corner")
 for bad in ("", "hello", "31N AA 1234 567", "61N AA 1 1", "31N IA 1 1", "31N SA 1 1"):

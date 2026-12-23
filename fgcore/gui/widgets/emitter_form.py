@@ -10,7 +10,12 @@ uses. This form adds what is specific to a platform:
 - basic: name, latitude/longitude (Properties only - Add Emitter uses the
   clicked map point), heading (Properties only, Facility/Ship/Marine
   craft: which way the platform and its 3D model point), detection range
-  ring, mast/antenna height
+  ring, mast/antenna height. In the Properties window a Facility, Ship
+  or Marine craft also gets: a coordinate format (decimal degrees,
+  degrees-minutes-seconds or an MGRS grid reference - text boxes that
+  drive the decimal spins), a Pick on Map button, and (Facility only)
+  an altitude choice: on the terrain plus the mast, or a fixed altitude
+  above sea level
 - eoir: EOIR sensor preset
 
 The Properties window shows only the Basic group; a platform's radars and
@@ -30,34 +35,47 @@ fields drive the dBm link budget (docs/superpowers/specs/2026-11-11-dbm-
 radar-link-budget-design.md)."""
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QPushButton, QWidget
 
 from fgcore.attachments.model import RF_FIELD_NAMES, RadarSettings
 from fgcore.gui.widgets.attachment_forms import FALLBACK_RF_PRESET_NAME, RadarForm, form_widget, make_spin, select_data
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
+from fgcore.mapping.mgrs import format_dms, latlon_to_mgrs, mgrs_to_latlon, parse_dms
 from fgcore.mapping.models import MapMarker, MarkerKind
 
 DEFAULT_EMITTER_RANGE_KM = 50.0
 DEFAULT_EMITTER_MAST_HEIGHT_M = 10.0
+# The Position page's coordinate formats: (stored value, combo text).
+COORDINATE_FORMATS = (("decimal", "Decimal degrees"), ("dms", "Degrees-minutes-seconds"), ("mgrs", "MGRS grid"))
 GROUP_NAMES = ("basic", "radar", "mode", "antenna", "transmitter", "receiver", "eoir")
 __all__ = [
     "EmitterForm", "GROUP_NAMES", "DEFAULT_EMITTER_RANGE_KM", "DEFAULT_EMITTER_MAST_HEIGHT_M", "RF_FIELD_NAMES",
-    "FALLBACK_RF_PRESET_NAME",
+    "FALLBACK_RF_PRESET_NAME", "COORDINATE_FORMATS",
 ]
 
 
 class EmitterForm(QObject):
     """kind: the emitter's MarkerKind. show_position: build latitude,
     longitude and (ground kinds) Heading, as the Properties window needs;
-    the Add Emitter dialog leaves them out."""
+    the Add Emitter dialog leaves them out. coordinate_format: which of
+    COORDINATE_FORMATS the Position page starts in (ground kinds with
+    show_position only).
+
+    Signals: pick_position_requested (the Pick on Map button: the host
+    arms a map click and calls set_position with the clicked point);
+    coordinate_format_changed(str) (the user chose another format, for
+    the host to remember app-wide)."""
 
     changed = Signal()
+    pick_position_requested = Signal()
+    coordinate_format_changed = Signal(str)
 
     def __init__(
         self, kind: MarkerKind, default_radar_preset_id: str | None = None,
         default_eoir_preset_id: str | None = None, show_position: bool = False, parent=None,
+        coordinate_format: str = "decimal",
     ):
         super().__init__(parent)
         self._kind = kind
@@ -92,6 +110,7 @@ class EmitterForm(QObject):
             )
         else:
             self.heading_spin = None
+        self._build_position_extras(kind, show_position and not airborne, coordinate_format)
         self.range_spin = make_spin(
             0.0, 2000.0, 1, DEFAULT_EMITTER_RANGE_KM, "Detection range ring shown on the map and 3D view. 0 = no ring."
         )
@@ -120,6 +139,8 @@ class EmitterForm(QObject):
         self.radar_form.changed.connect(self._emit_changed)
 
         self._groups = self._build_groups()
+        if self.format_combo is not None:
+            self._show_format_rows()
 
         self.name_edit.textChanged.connect(self._emit_changed)
         self.description_edit.textChanged.connect(self._emit_changed)
@@ -132,7 +153,8 @@ class EmitterForm(QObject):
         # an unset heading (shown as 0) stores heading 0.
         self._touched: set[str] = set()
         spins = {"range_km": self.range_spin, "mast_height_agl_m": self.mast_height_spin,
-                 "lat": self.lat_spin, "lon": self.lon_spin, "facing_deg": self.heading_spin}
+                 "lat": self.lat_spin, "lon": self.lon_spin, "facing_deg": self.heading_spin,
+                 "altitude_msl_m": self.altitude_msl_spin}
         for key, spin in spins.items():
             if spin is not None:
                 spin.valueChanged.connect(lambda *_a, k=key: self._spin_edited(k, by_typing=False))
@@ -152,12 +174,24 @@ class EmitterForm(QObject):
         widget, form = form_widget()
         form.addRow("Name:", self.name_edit)
         form.addRow("", self._name_error)
+        if self.format_combo is not None:
+            form.addRow("Coordinates:", self.format_combo)
         if self.lat_spin is not None:
             form.addRow("Latitude:", self.lat_spin)
             form.addRow("Longitude:", self.lon_spin)
+        if self.format_combo is not None:
+            form.addRow("Latitude:", self.lat_text)
+            form.addRow("Longitude:", self.lon_text)
+            form.addRow("MGRS:", self.mgrs_text)
+            form.addRow("", self._coord_error_label)
+            form.addRow("", self.pick_button)
         if self.heading_spin is not None:
             form.addRow("Heading (°):", self.heading_spin)
+        if self.altitude_combo is not None:
+            form.addRow("Altitude:", self.altitude_combo)
+            form.addRow("Altitude above sea level (m):", self.altitude_msl_spin)
         form.addRow("Mast/antenna height (m AGL):", self.mast_height_spin)
+        self._basic_form = form
         groups["basic"] = widget
 
         # The range ring is a 2D Graphics > Range page of its own in the
@@ -181,6 +215,140 @@ class EmitterForm(QObject):
 
     def group(self, name: str) -> QWidget:
         return self._groups[name]
+
+    # -- position extras (coordinate format, fixed altitude, Pick on Map) ------
+
+    def _build_position_extras(self, kind: MarkerKind, ground_site: bool, coordinate_format: str) -> None:
+        """Builds the Position page's extra widgets for a Facility, Ship or
+        Marine craft in the Properties window; every one stays None
+        otherwise. The decimal spins stay the stored values: the DMS and
+        MGRS boxes are typed views of them (_coord_text_edited moves the
+        spins; _refresh_coord_text rewrites the boxes from the spins)."""
+        self.format_combo = self.lat_text = self.lon_text = self.mgrs_text = self.pick_button = None
+        self.altitude_combo = self.altitude_msl_spin = None
+        self._coord_error: str | None = None
+        self._coord_error_label = make_error_label()
+        # True while typed text moves the spins, so the spins' change does not rewrite the box being typed in.
+        self._text_driving = False
+        if not ground_site:
+            return
+        self.format_combo = QComboBox()
+        for value, text in COORDINATE_FORMATS:
+            self.format_combo.addItem(text, value)
+        select_data(self.format_combo, coordinate_format)
+        self.format_combo.setToolTip("How latitude and longitude are shown and typed. Remembered for the whole app.")
+        self.lat_text = QLineEdit()
+        self.lat_text.setPlaceholderText("e.g. 12°58'21.4\"N")
+        self.lon_text = QLineEdit()
+        self.lon_text.setPlaceholderText("e.g. 77°35'40.1\"E")
+        self.mgrs_text = QLineEdit()
+        self.mgrs_text.setPlaceholderText("e.g. 43P GQ 12345 67890")
+        self.mgrs_text.setToolTip("Military grid reference (80°S to 84°N). Shows - outside that range.")
+        self.pick_button = QPushButton("Pick on Map")
+        self.pick_button.setToolTip("Click the 2D Map once to move this platform there (Apply or OK to keep it).")
+        self.pick_button.clicked.connect(self.pick_position_requested)
+        for box in (self.lat_text, self.lon_text, self.mgrs_text):
+            box.textEdited.connect(self._coord_text_edited)
+        self.format_combo.currentIndexChanged.connect(self._format_changed)
+        self.lat_spin.valueChanged.connect(self._refresh_coord_text)
+        self.lon_spin.valueChanged.connect(self._refresh_coord_text)
+        # Ships and Marine craft float at sea level, so only a Facility gets the altitude choice.
+        if kind is MarkerKind.EMITTER_STATIC:
+            self.altitude_combo = QComboBox()
+            self.altitude_combo.addItem("On terrain + mast height", False)
+            self.altitude_combo.addItem("Fixed altitude above sea level", True)
+            self.altitude_combo.setToolTip(
+                "On terrain: the antenna is the mast height above the ground. Fixed: the antenna is at the "
+                "altitude below (a radar on a building or a hilltop, or when no terrain is loaded)."
+            )
+            self.altitude_msl_spin = make_spin(
+                -500.0, 30000.0, 1, 0.0, "The antenna's altitude above sea level, used by detection, line of "
+                "sight, masking and the 3D View instead of ground + mast."
+            )
+            self.altitude_msl_spin.setEnabled(False)
+            self.altitude_combo.currentIndexChanged.connect(self._altitude_mode_changed)
+
+    def _fixed_altitude(self) -> bool:
+        return self.altitude_combo is not None and bool(self.altitude_combo.currentData())
+
+    def _altitude_mode_changed(self, *_args) -> None:
+        """Fixed altitude enables the altitude spin and disables the mast
+        spin (it no longer places the antenna), and the other way round."""
+        fixed = self._fixed_altitude()
+        self.altitude_msl_spin.setEnabled(fixed)
+        self.mast_height_spin.setEnabled(not fixed)
+        if not self._loading:
+            self._touched.add("altitude_msl_m")
+        self._emit_changed()
+
+    def _format_changed(self, *_args) -> None:
+        """Another coordinate format: shows its rows, rewrites them from the
+        spins (dropping any half-typed text) and tells the host."""
+        self._show_format_rows()
+        self.coordinate_format_changed.emit(self.format_combo.currentData())
+
+    def _show_format_rows(self) -> None:
+        """Decimal shows the spins; DMS the two text boxes; MGRS the one
+        grid box. Rows are hidden with QFormLayout.setRowVisible so their
+        labels go too."""
+        fmt = self.format_combo.currentData()
+        form = getattr(self, "_basic_form", None)
+        if form is not None:
+            for widget, shown in ((self.lat_spin, fmt == "decimal"), (self.lon_spin, fmt == "decimal"),
+                                  (self.lat_text, fmt == "dms"), (self.lon_text, fmt == "dms"),
+                                  (self.mgrs_text, fmt == "mgrs")):
+                form.setRowVisible(widget, shown)
+        self._refresh_coord_text()
+
+    def _refresh_coord_text(self, *_args) -> None:
+        """Rewrites the DMS and MGRS boxes from the decimal spins and
+        clears any coordinate error. Skipped while typed text is moving
+        the spins, so the box being typed in is left alone."""
+        if self.format_combo is None or self._text_driving:
+            return
+        lat, lon = self.lat_spin.value(), self.lon_spin.value()
+        self.lat_text.setText(format_dms(lat, True))
+        self.lon_text.setText(format_dms(lon, False))
+        self.mgrs_text.setText(latlon_to_mgrs(lat, lon) or "-")
+        self._set_coord_error(None)
+
+    def _parse_coord_text(self) -> tuple[float, float]:
+        """The latitude and longitude typed in the current format's boxes.
+        Raises ValueError with a message for the user."""
+        if self.format_combo.currentData() == "mgrs":
+            # The square's centre, so the stored position shows the same reference when reopened.
+            return mgrs_to_latlon(self.mgrs_text.text(), centre=True)
+        return parse_dms(self.lat_text.text(), True), parse_dms(self.lon_text.text(), False)
+
+    def _coord_text_edited(self, *_args) -> None:
+        """The user typed in a DMS or MGRS box: when the text reads as a
+        position the spins move there (marking latitude/longitude as
+        edited); otherwise the error shows under the boxes and the spins
+        keep their last good value."""
+        try:
+            lat, lon = self._parse_coord_text()
+        except ValueError as exc:
+            self._set_coord_error(str(exc))
+            self.changed.emit()
+            return
+        self._set_coord_error(None)
+        self._text_driving = True
+        try:
+            self.lat_spin.setValue(lat)
+            self.lon_spin.setValue(lon)
+        finally:
+            self._text_driving = False
+        self._touched |= {"lat", "lon"}
+        self.changed.emit()
+
+    def _set_coord_error(self, message: str | None) -> None:
+        self._coord_error = message
+        # The red mark goes on the MGRS box or the latitude box; the other boxes are cleared.
+        active = self.mgrs_text if self.format_combo.currentData() == "mgrs" else self.lat_text
+        for box in (self.lat_text, self.lon_text, self.mgrs_text):
+            if box is not active:
+                set_field_error(box, self._coord_error_label, None)
+        set_field_error(active, self._coord_error_label, message)
 
     def _emit_changed(self, *_args) -> None:
         if not self._loading:
@@ -264,6 +432,12 @@ class EmitterForm(QObject):
             self.mast_height_spin.setValue(
                 marker.mast_height_agl_m if marker.mast_height_agl_m is not None else DEFAULT_EMITTER_MAST_HEIGHT_M
             )
+            if self.altitude_combo is not None:
+                fixed = marker.altitude_msl_m is not None
+                self.altitude_msl_spin.setValue(marker.altitude_msl_m if fixed else 0.0)
+                self.altitude_combo.setCurrentIndex(1 if fixed else 0)
+                self._altitude_mode_changed()
+            self._refresh_coord_text()
         finally:
             self._loading = False
 
@@ -281,8 +455,17 @@ class EmitterForm(QObject):
                 self.lon_spin.setValue(lon)
             if self.heading_spin is not None:
                 self.heading_spin.setValue(facing_deg or 0.0)
+            self._refresh_coord_text()
         finally:
             self._loading = False
+
+    def pick_position(self, lat: float, lon: float) -> None:
+        """The Pick on Map click: moves the latitude/longitude spins there
+        as a user edit (touched, reported as a change, so Apply keeps it)."""
+        self.lat_spin.setValue(lat)
+        self.lon_spin.setValue(lon)
+        self._touched |= {"lat", "lon"}
+        self.changed.emit()
 
     def marker_fields(self) -> dict:
         """The Basic page's values as MarkerStore.update_fields keyword
@@ -302,12 +485,21 @@ class EmitterForm(QObject):
         if self.lat_spin is not None and self._kind is not MarkerKind.EMITTER_AIRBORNE:
             fields["lat"] = self.lat()
             fields["lon"] = self.lon()
+        if self.altitude_combo is not None:
+            # None = on the terrain plus the mast (the default placement).
+            fields["altitude_msl_m"] = self.altitude_msl_spin.value() if self._fixed_altitude() else None
         return fields
 
     def validation_errors(self) -> dict[str, str]:
         """Field key -> message. The spin boxes can't hold out-of-range
-        values, so only the name can be invalid."""
-        return {"name": "Enter a name."} if not self.name() else {}
+        values, so only the name and DMS/MGRS text that doesn't read as a
+        position can be invalid."""
+        errors = {"name": "Enter a name."} if not self.name() else {}
+        if self._coord_error:
+            errors["coordinates"] = self._coord_error
+        return errors
 
     def show_errors(self, errors: dict[str, str]) -> None:
         set_field_error(self.name_edit, self._name_error, errors.get("name"))
+        if self.format_combo is not None and "coordinates" in errors:
+            self._set_coord_error(errors["coordinates"])

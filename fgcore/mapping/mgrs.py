@@ -112,10 +112,13 @@ def latlon_to_mgrs(lat: float, lon: float, digits: int = 5) -> str | None:
     return f"{zone}{_band(lat)} {column}{row} {e:0{digits}d} {n:0{digits}d}"
 
 
-def mgrs_to_latlon(text: str) -> tuple[float, float]:
-    """(lat, lon) of the south-west corner of an MGRS square. Spaces are
-    optional and 0-5 digits per axis are accepted ("43PGQ1267" is a 1 km
-    square). Raises ValueError with the reason for text it can't read."""
+def mgrs_to_latlon(text: str, centre: bool = False) -> tuple[float, float]:
+    """(lat, lon) of the south-west corner of an MGRS square (the MGRS
+    convention), or its centre with centre=True: half a square in from the
+    corner, so the point formats back to the same reference even after
+    rounding (the Position page stores typed references this way). Spaces
+    are optional and 0-5 digits per axis are accepted ("43PGQ1267" is a
+    1 km square). Raises ValueError with the reason for text it can't read."""
     match = _MGRS_RE.match(re.sub(r"\s+", "", text.upper()))
     if match is None:
         raise ValueError("Not an MGRS reference (e.g. 43P GQ 12345 67890).")
@@ -133,6 +136,9 @@ def mgrs_to_latlon(text: str) -> tuple[float, float]:
     scale = 10 ** (5 - half)
     e = int(figures[:half]) * scale if half else 0
     n = int(figures[half:]) * scale if half else 0
+    if centre:
+        e += scale / 2.0
+        n += scale / 2.0
     easting = (columns.index(column_letter) + 1) * 100000.0 + e
     row_offset = 5 if zone % 2 == 0 else 0
     northing_in_cycle = ((_ROW_LETTERS.index(row_letter) - row_offset) % 20) * 100000.0 + n

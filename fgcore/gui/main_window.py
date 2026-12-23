@@ -1076,6 +1076,8 @@ class MainWindow(QMainWindow):
         # A Route page map pick in progress: (marker id, True for the
         # pattern centre / False for the waypoint list), None = none.
         self._planned_route_pick: tuple[int, bool] | None = None
+        # The Facility/Ship/Marine whose Position page's Pick on Map waits for a map click, or None.
+        self._position_pick_marker_id: int | None = None
         # The aircraft FlightCore last launched FlightGear with (None when
         # FlightGear was already running or hasn't been launched by us), so
         # a scenario asking for a different SUT aircraft can say a
@@ -3700,7 +3702,11 @@ class MainWindow(QMainWindow):
             get_mask=lambda: self._applied_az_el_mask(marker.id),
             get_status=lambda: self._mask_status(marker.id),
             live_override=bool(self._airborne_emitter_state.get(marker.id, {}).get("live_override")),
+            coordinate_format=self._settings_store.get_coordinate_format(),
         )
+        if marker.kind is not MarkerKind.EMITTER_AIRBORNE:
+            window.position_form.pick_position_requested.connect(lambda: self._on_pick_position(marker.id))
+            window.position_form.coordinate_format_changed.connect(self._settings_store.set_coordinate_format)
         if window.planned_route_form is not None:
             window.planned_route_form.pick_on_map_requested.connect(lambda: self._on_pick_planned_route(marker.id, False))
             window.planned_route_form.pattern_pick_requested.connect(lambda: self._on_pick_planned_route(marker.id, True))
@@ -3723,6 +3729,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "Click the waypoints on the 2D Map, then right-click > Finish Route (Esc cancels)", 15000,
             )
+
+    def _on_pick_position(self, marker_id: int) -> None:
+        """Position page > Pick on Map: arms one map click (the insert-click
+        arming the Route page's Pick Centre uses); _on_insert_map_click
+        hands the point to the page's form."""
+        if not self._map_panel.isVisible():
+            self.set_workspace_layout("map")
+        self._position_pick_marker_id = marker_id
+        self._map_panel.map_view.set_armed_insert_kind(self._marker_by_id(marker_id).kind)
+        self.statusBar().showMessage("Click the new position on the 2D Map (Esc cancels)", 15000)
 
     def _planned_route_form_for(self, marker_id: int):
         """The open Route page form of an airborne marker, or None."""
@@ -3764,7 +3780,8 @@ class MainWindow(QMainWindow):
         updated = self._marker_by_id(marker_id)
         # The horizon only depends on where the antenna is and how high; a viewshed, name or
         # description edit keeps the built mask.
-        if (updated.lat, updated.lon, updated.mast_height_agl_m) != (old.lat, old.lon, old.mast_height_agl_m):
+        if ((updated.lat, updated.lon, updated.mast_height_agl_m, updated.altitude_msl_m)
+                != (old.lat, old.lon, old.mast_height_agl_m, old.altitude_msl_m)):
             self._drop_az_el_mask(marker_id)
         if (updated.lat, updated.lon, updated.facing_deg) != (old.lat, old.lon, old.facing_deg):
             self._push_placed_object(updated)
@@ -4210,6 +4227,9 @@ class MainWindow(QMainWindow):
             # bridge.entity_updated push) - used directly, not added to
             # any ground elevation.
             return state["lat"], state["lon"], state["altitude_ft"] * 0.3048
+        if marker.altitude_msl_m is not None:
+            # A Facility at a fixed altitude: the antenna is there, not on the ground plus the mast.
+            return marker.lat, marker.lon, marker.altitude_msl_m
         has_ground = elevation_grid.has_coverage(marker.lat, marker.lon)
         ground_height_m = elevation_grid.height_m(marker.lat, marker.lon) if has_ground else 0.0
         mast_height_m = (
@@ -4269,7 +4289,8 @@ class MainWindow(QMainWindow):
             return self._platform_end_state(marker, state["lat"], state["lon"], state["altitude_ft"] * 0.3048)
         if elevation_grid is not None:
             return self._platform_end_state(marker, *self._emitter_lat_lon_height_m(marker, elevation_grid))
-        return self._platform_end_state(marker, marker.lat, marker.lon, marker.mast_height_agl_m or 0.0)
+        height_m = marker.altitude_msl_m if marker.altitude_msl_m is not None else marker.mast_height_agl_m or 0.0
+        return self._platform_end_state(marker, marker.lat, marker.lon, height_m)
 
     def _coverage_items(self, terrain_heights: bool = False) -> tuple[float, list[_CoverageItem]]:
         """FlightCore's simulation time now and every enabled radar and
@@ -4413,7 +4434,7 @@ class MainWindow(QMainWindow):
                 routes.append((str(marker_id), route_points(points, altitude_ft * 0.3048)))
         basemap, labels = self._map_panel.map_view.active_tile_dirs()
         return build_scene(SceneInputs(
-            markers=list(self._emitter_markers), models=models,
+            markers=[self._marker_for_3d(marker) for marker in self._emitter_markers], models=models,
             sut_name=aircraft_id or "SUT",
             sut_model=sut_model(aircraft_id, fg_root, custom_dir),
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
@@ -4424,6 +4445,19 @@ class MainWindow(QMainWindow):
                          for a in attachments if a.id is not None and a.body_mask is not None]
                         for owner, attachments in self._attachments_by_owner.items()
                         if any(a.id is not None and a.body_mask is not None for a in attachments)}))
+
+    def _marker_for_3d(self, marker: MapMarker) -> MapMarker:
+        """The marker as the 3D View should place it. The viewer stands a
+        ground object on its terrain at the mast height, so a Facility at a
+        fixed altitude is sent with the mast that reaches that altitude
+        from this terrain (never below the ground). Other markers pass
+        through unchanged."""
+        if marker.altitude_msl_m is None:
+            return marker
+        grid = self._elevation_grid
+        ground_m = grid.height_m(marker.lat, marker.lon) if grid is not None and grid.has_coverage(
+            marker.lat, marker.lon) else 0.0
+        return replace(marker, mast_height_agl_m=max(0.0, marker.altitude_msl_m - ground_m))
 
     def _body_mask_bits(self, mask) -> str:
         """The base64 bit string the scene message carries for a body mask. Encoding is ~0.27 ms per
@@ -6292,7 +6326,14 @@ class MainWindow(QMainWindow):
         altitude _insert_object stored when it armed the map, then selects
         it and opens its Properties as _create_object does. A Route page's
         Pick Centre on Map uses the same one-click arming: then the click
-        sets that page's pattern centre instead."""
+        sets that page's pattern centre instead, and a Position page's Pick
+        on Map moves that platform's unapplied latitude/longitude."""
+        if self._position_pick_marker_id is not None:
+            window = self._properties_windows.window(("marker", self._position_pick_marker_id))
+            self._position_pick_marker_id = None
+            if window is not None:
+                window.position_form.pick_position(lat, lon)
+            return
         if self._planned_route_pick is not None and self._planned_route_pick[1]:
             marker_id = self._planned_route_pick[0]
             self._planned_route_pick = None
@@ -9803,6 +9844,7 @@ class MainWindow(QMainWindow):
         """A finished or cancelled map pick: no page waits for it any more."""
         self._scenario_route_pick_pending = False
         self._planned_route_pick = None
+        self._position_pick_marker_id = None
 
     def _write_scenario(self, path: str) -> bool:
         """Writes the live map to path as a scenario file. On success it

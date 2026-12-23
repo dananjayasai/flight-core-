@@ -210,6 +210,10 @@ def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWid
 
     def update() -> None:
         ground, antenna = ground_height_lines(get_terrain(), form.lat(), form.lon(), form.mast_height_agl_m())
+        # A Facility at a fixed altitude: the antenna is there, whatever the ground and mast.
+        fixed_m = form.marker_fields().get("altitude_msl_m")
+        if fixed_m is not None:
+            antenna = f"Antenna height: {fixed_m:.1f} m above sea level (fixed altitude)"
         ground_label.setText(ground)
         antenna_label.setText(antenna)
 
@@ -226,7 +230,7 @@ def build_emitter_properties_window(
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
     get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
     get_status: Callable[[], str] = lambda: "",
-    live_override: bool = False,
+    live_override: bool = False, coordinate_format: str = "decimal",
 ) -> PropertiesWindow:
     """get_terrain returns the line-of-sight terrain library (or None)
     for the Position page's height lines; get_mask returns the platform's
@@ -236,8 +240,11 @@ def build_emitter_properties_window(
     returning it; with a function, window.refresh_model_text() re-reads it
     into the page (MainWindow calls it after a Platform Library Apply).
     live_override shows the Route page's "under live control" note (an
-    aircraft given a Flight Control command since the last Reset)."""
-    form = EmitterForm(marker.kind, show_position=True)
+    aircraft given a Flight Control command since the last Reset).
+    coordinate_format is the Position page's starting format (the app-wide
+    choice); window.position_form is the EmitterForm, for MainWindow to
+    connect its Pick on Map and format signals."""
+    form = EmitterForm(marker.kind, show_position=True, coordinate_format=coordinate_format)
     airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
     viewshed = None if airborne else ViewshedForm()
     binding = EmitterBinding(form, marker, on_apply, viewshed=viewshed)
@@ -293,6 +300,7 @@ def build_emitter_properties_window(
         route_binding.setParent(window)
     # The Route page's form and binding (None for a ground platform), for
     # MainWindow's map picks and map drags.
+    window.position_form = form
     window.planned_route_form = route_form
     window.planned_route_binding = route_binding
     window.refresh_model_text = lambda: model_body.label.setText(model_text())

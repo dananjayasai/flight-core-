@@ -92,6 +92,7 @@ _WORKSPACE_STATE_KEY = "workspace_state"
 _VIEW_AREA_STATE_KEY = "view_area_state"
 _SHOW_COMM_LINKS_KEY = "show_comm_links"
 _SHOW_RIDGES_KEY = "show_ridges"
+_COORDINATE_FORMAT_KEY = "coordinate_format"
 _VIEW3D_STATE_KEY = "view3d_state"
 # fgcore/protocol/flightcore_emitters.nas's own built-in default
 # (FLIGHTCORE_EMITTER_MODEL_PATH) - kept here too as the pre-filled
@@ -249,6 +250,16 @@ class AppSettingsStore:
 
     def set_show_ridges(self, enabled: bool) -> None:
         self._set(_SHOW_RIDGES_KEY, "1" if enabled else "0")
+
+    def get_coordinate_format(self) -> str:
+        """How the Position page shows and takes latitude/longitude:
+        "decimal" (the default), "dms" (degrees-minutes-seconds) or "mgrs".
+        One choice for the whole app, remembered between runs."""
+        value = self._get(_COORDINATE_FORMAT_KEY)
+        return value if value in ("decimal", "dms", "mgrs") else "decimal"
+
+    def set_coordinate_format(self, value: str) -> None:
+        self._set(_COORDINATE_FORMAT_KEY, value)
 
     def get_sut_rcs_preset_id(self) -> str:
         """Which fgcore.los.rcs_presets.RCS_PRESETS entry represents the
