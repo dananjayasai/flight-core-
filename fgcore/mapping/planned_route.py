@@ -231,6 +231,11 @@ def validate_planned_route(route: PlannedRoute) -> dict:
             errors["pattern"] = "Headings must be 0-360° and an S-Turn's sweep 1-90°."
         elif not params["altitude_ft"] > 0.0:
             errors["pattern"] = "Altitude must be above 0 ft."
+        elif params["speed_kt"] > _WAYPOINT_MAX["speed_kt"] or params["altitude_ft"] > _WAYPOINT_MAX["altitude_ft"]:
+            errors["pattern"] = "At most 2000 kt and 100000 ft."
+        elif "repeat_count" in params and params["repeat_count"] != int(params["repeat_count"]):
+            # The path is built from int(repeat_count) weaves: 0.5 would give an empty path.
+            errors["pattern"] = "Weave cycles must be a whole number (1-50)."
         return errors
     if len(route.waypoints) < 2:
         return {"route": "A route needs at least 2 waypoints."}
@@ -484,6 +489,8 @@ def _pattern_timeline(route: PlannedRoute) -> Timeline:
     params = route.pattern_params
     speed_kt, altitude_ft = params["speed_kt"], params["altitude_ft"]
     start_lat, start_lon, start_heading, segments = pattern_flight_path(route.pattern_kind, params)
+    if not segments:
+        raise ValueError("the pattern has no path")  # a second guard; validation should have refused it
     repeat = route.pattern_kind not in _ONE_PASS_PATTERN_KINDS
     timeline = Timeline()
     timeline.lap_time_sec = sum(segment_duration_sec(s, speed_kt) for s in segments)

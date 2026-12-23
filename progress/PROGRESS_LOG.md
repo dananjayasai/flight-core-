@@ -28,8 +28,12 @@ A second review pass found two more gaps, also fixed:
 - `flyable()` could raise on extreme waypoint numbers. It now never raises, and waypoints are capped at 100000 ft,
   2000 kt, a 500 km turn radius and 100 kt/s acceleration.
 
-`tests/check_planned_route.py` covers text, huge, infinite and missing fields, a 1e12° sweep, a 1e300 kt waypoint, and a
-`clockwise: false` switch surviving the parser.
+A third pass found two more: a fractional `repeat_count` (0.5 becomes 0 weaves, an empty path that failed on every
+tick), and pattern speed/altitude without the waypoint caps. Weave counts must now be whole numbers, patterns get the
+2000 kt / 100000 ft caps, and the pattern timeline refuses an empty path as a second guard.
+
+`tests/check_planned_route.py` covers text, huge, infinite and missing fields, a 1e12° sweep, a 1e300 kt waypoint and
+pattern, a 0.5 weave count, and a `clockwise: false` switch surviving the parser.
 
 ## 2026-12-23 (session 123, part 4) - Routes and positions (STK "everything editable", group A)
 
