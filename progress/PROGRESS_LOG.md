@@ -7,6 +7,34 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-23 (session 123, part 3) - STK-style Gaussian antenna input
+
+User approved "match stk" for the Gaussian antenna earlier in the session.
+
+- **Model:** `AntennaSettings.gaussian_input` is "beamwidth", "diameter" or "gain"
+  (STK's Use Beamwidth / Use Diameter / Use Main-lobe Gain). Old files have no
+  key and load as "beamwidth". `antenna_field_errors` rejects an unknown value
+  and a gain input with no gain.
+- **Formulas** (`fgcore/antennas/patterns.py`):
+  - Beamwidth gives G = 32400 / (az x el), which is STK's G·θ² = π².
+  - Diameter gives G = η(πD/λ)². It needs a frequency, otherwise ValueError, as a physical dish does.
+  - Gain is taken as typed.
+  - Given by diameter or gain, the beam is round with θ = π/√G.
+  - New helpers: `gaussian_beamwidths_deg` and `gaussian_diameter_m`.
+  - `gain_dbi` and `beamwidths_deg` use the derived beamwidth.
+  - Cosecant squared keeps the 26000 constant; parabolic and the other models are unchanged.
+- **Form:** a "Beam given by" row for the Gaussian.
+  - Rows per choice: beamwidth shows the two beamwidths plus the optional Enter peak gain; diameter shows the diameter; gain shows the gain, always editable. Efficiency and floor show in every choice.
+  - The Derived line adds the dish diameter.
+- **Reproduces STK's default antenna:** 14.5 GHz and 55 % give 1.59733°, 1 m and 41.0376 dB from each of the three inputs.
+- **Ripple:** a beamwidth-only Gaussian (including the default radar antenna) is +0.96 dB.
+  - Abstract radars use only the beam's shape (`BeamGain.rel_db`), so they don't change.
+  - Real-RF radars and comms links get the +0.96 dB.
+  - An old file with its own peak gain keeps it.
+- **Checks:**
+  - new: `tests/check_stk_gaussian.py` (STK_GAUSSIAN_OK); it fails on master, which lacks the new helpers;
+  - pass: ATTACHMENT_BUGFIXES, PROPERTY_PAGES, PROPERTIES_BUGFIXES, COMMS_LINKS, COMMS_PHYSICS, MASK_DETECTION, MASK_UI, VIEW3D_FEED, VIEW3D_PANEL.
+
 ## 2026-12-23 (session 123, part 2) - Scenario route and Start Scenario
 
 The user asked for scenarios that start mid-air, paused, with chosen start

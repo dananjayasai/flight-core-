@@ -39,10 +39,13 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.antennas.pattern_files import PatternFileError, read_csv, read_msi
-from fgcore.antennas.patterns import beamwidths_deg, first_sidelobe_db, grating_lobe_warning, pattern_cuts, peak_gain_dbi
+from fgcore.antennas.patterns import (
+    beamwidths_deg, first_sidelobe_db, gaussian_diameter_m, grating_lobe_warning, pattern_cuts, peak_gain_dbi,
+)
 from fgcore.attachments.model import (
     ANTENNA_FIELD_RANGES, ANTENNA_MODEL_LABELS, ANTENNA_MODELS, DEFAULT_ANTENNA_FREQUENCY_MHZ, DETECT_EOIR,
-    DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE, MODEL_GAUSSIAN,
+    DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, GAUSSIAN_INPUT_BEAMWIDTH, GAUSSIAN_INPUT_DIAMETER,
+    GAUSSIAN_INPUT_GAIN, MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE, MODEL_GAUSSIAN,
     MODEL_HELIX, MODEL_ISOTROPIC, MODEL_PARABOLIC, MODEL_PHASED_ARRAY, MODEL_RECTANGULAR, MODEL_SECTOR,
     POINT_FIXED, POINT_SPINNING, POINT_TARGETED, RF_FIELD_RANGES, SCAN_FIXED, SCAN_ROTATING, SCAN_SECTOR, SCAN_TRACK,
     SIZE_BEAMWIDTH, SIZE_PHYSICAL, TARGET_SUT, UNSTEERED_MODELS, AntennaSettings, RadarSettings, SensorSettings,
@@ -862,6 +865,12 @@ def antenna_summary_text(antenna: AntennaSettings, frequency_mhz: float | None) 
     else:
         beam = f"beamwidth {width_text(width_az)} az × {width_text(width_el)} el"
     parts = [f"Peak {peak:.1f} dBi", beam]
+    if antenna.model == MODEL_GAUSSIAN:
+        # STK shows all three linked Gaussian values; the one not typed in
+        # here is the dish diameter (needs a frequency for its wavelength).
+        diameter = gaussian_diameter_m(antenna, frequency_mhz)
+        if diameter is not None:
+            parts.append(f"diameter {diameter:.2f} m")
     sidelobe = first_sidelobe_db(antenna)
     if sidelobe is not None:
         parts.append(f"first sidelobe {sidelobe:.1f} dB")
@@ -902,7 +911,6 @@ _ANTENNA_NUMBER_FIELDS = {
 _MODEL_FIELDS = {
     MODEL_ISOTROPIC: (),
     MODEL_SECTOR: (),
-    MODEL_GAUSSIAN: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "floor_db"),
     MODEL_CSC2: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "csc2_el_min_deg", "csc2_el_max_deg",
                  "floor_db"),
     MODEL_PHASED_ARRAY: ("array_n_az", "array_n_el", "array_spacing_wl", "element_exponent", "steer_limit_deg",
@@ -927,6 +935,19 @@ _SCAN_CHOICES = (
     (SCAN_FIXED, "Fixed"), (SCAN_ROTATING, "Rotating"), (SCAN_SECTOR, "Sector scan"), (SCAN_TRACK, "Track a target"),
 )
 _SIZE_CHOICES = ((SIZE_BEAMWIDTH, "Beamwidths"), (SIZE_PHYSICAL, "Physical size"))
+# The Gaussian model's fields per STK input ("Use Beamwidth" / "Use
+# Diameter" / "Use Main-lobe Gain"). Efficiency links the diameter to the
+# gain, so every choice shows it. Given by beamwidth keeps the optional
+# Enter peak gain, which older files use to set the gain on its own.
+_GAUSSIAN_CHOICES = (
+    (GAUSSIAN_INPUT_BEAMWIDTH, "Beamwidth"), (GAUSSIAN_INPUT_DIAMETER, "Diameter"),
+    (GAUSSIAN_INPUT_GAIN, "Main-lobe gain"),
+)
+_GAUSSIAN_FIELDS = {
+    GAUSSIAN_INPUT_BEAMWIDTH: ("peak_gain_dbi", "beamwidth_az_deg", "beamwidth_el_deg", "efficiency", "floor_db"),
+    GAUSSIAN_INPUT_DIAMETER: ("diameter_m", "efficiency", "floor_db"),
+    GAUSSIAN_INPUT_GAIN: ("peak_gain_dbi", "efficiency", "floor_db"),
+}
 _PEAK_GAIN_DEFAULT_DBI = 30.0  # shown in the greyed-out peak spin while the gain is derived
 
 
@@ -939,7 +960,9 @@ class AntennaForm(QObject):
     Groups: "identity" (name and Enabled; only with show_identity, for an
     Antenna attachment's own window), "frequency" (the frequency the
     antenna is evaluated at when no radar supplies one), "model" (the
-    model dropdown, the size choice for parabolic/rectangular/cosine, only
+    model dropdown, the size choice for parabolic/rectangular/cosine, the
+    Gaussian's "Beam given by" choice (beamwidth, diameter or main-lobe
+    gain, as in STK), only
     the selected model's own number fields, and Import pattern... for the
     File model), "derived" (the summary line from antenna_summary_text and
     the phased array's grating-lobe warning), "pointing" (scan mode and
@@ -981,6 +1004,13 @@ class AntennaForm(QObject):
         for value, label in _SIZE_CHOICES:
             self.size_combo.addItem(label, value)
         self.size_combo.setToolTip("Give the beam as -3 dB beamwidths, or as the antenna's physical size.")
+        self.gaussian_combo = QComboBox()
+        for value, label in _GAUSSIAN_CHOICES:
+            self.gaussian_combo.addItem(label, value)
+        self.gaussian_combo.setToolTip(
+            "Which value you type in, as in STK; the other two are worked out from it and shown under Derived. "
+            "Main-lobe gain G and beamwidth θ: G·θ² = π². Diameter D: G = efficiency·(πD/λ)²."
+        )
         self.peak_gain_checkbox = QCheckBox("Enter peak gain")
         self.peak_gain_checkbox.setToolTip("Off: the peak gain is worked out from the beamwidths or the size.")
         self._number_spins: dict[str, QDoubleSpinBox | QSpinBox] = {}
@@ -1036,6 +1066,7 @@ class AntennaForm(QObject):
         for widget_signal in (
             self.name_edit.textChanged, self.enabled_checkbox.toggled, self.frequency_spin.valueChanged,
             self.model_combo.currentIndexChanged, self.size_combo.currentIndexChanged,
+            self.gaussian_combo.currentIndexChanged,
             self.peak_gain_checkbox.toggled, self.scan_combo.currentIndexChanged, self.az_spin.valueChanged,
             self.el_spin.valueChanged, self.period_spin.valueChanged, self.scan_width_spin.valueChanged,
             self.clockwise_checkbox.toggled, self.target_combo.currentIndexChanged, self.facing_spin.valueChanged,
@@ -1058,6 +1089,7 @@ class AntennaForm(QObject):
         widget, self._model_form = form_widget()
         self._model_form.addRow("Model:", self.model_combo)
         self._model_form.addRow("Size given as:", self.size_combo)
+        self._model_form.addRow("Beam given by:", self.gaussian_combo)
         self._model_form.addRow("", self.peak_gain_checkbox)
         for name, (label, _decimals, _tooltip) in _ANTENNA_NUMBER_FIELDS.items():
             self._model_form.addRow(label, self._number_spins[name])
@@ -1107,13 +1139,23 @@ class AntennaForm(QObject):
         and the pattern label."""
         model = self.model_combo.currentData()
         size_mode = self.size_combo.currentData()
-        fields = _SIZE_MODEL_FIELDS[model][size_mode] if model in _SIZE_MODEL_FIELDS else _MODEL_FIELDS[model]
+        if model == MODEL_GAUSSIAN:
+            fields = _GAUSSIAN_FIELDS[self.gaussian_combo.currentData()]
+        elif model in _SIZE_MODEL_FIELDS:
+            fields = _SIZE_MODEL_FIELDS[model][size_mode]
+        else:
+            fields = _MODEL_FIELDS[model]
         self._visible = set(fields)
         for name, spin in self._number_spins.items():
             self._model_form.setRowVisible(spin, name in self._visible)
         self._model_form.setRowVisible(self.size_combo, model in _SIZE_MODEL_FIELDS)
-        self._model_form.setRowVisible(self.peak_gain_checkbox, "peak_gain_dbi" in self._visible)
-        self._number_spins["peak_gain_dbi"].setEnabled(self.peak_gain_checkbox.isChecked())
+        self._model_form.setRowVisible(self.gaussian_combo, model == MODEL_GAUSSIAN)
+        # Given by main-lobe gain, the gain is the input itself: always
+        # typed in, so the Enter peak gain tick box has nothing to switch.
+        self._model_form.setRowVisible(
+            self.peak_gain_checkbox, "peak_gain_dbi" in self._visible and not self._gain_is_input(),
+        )
+        self._number_spins["peak_gain_dbi"].setEnabled(self.peak_gain_checkbox.isChecked() or self._gain_is_input())
         self._model_form.setRowVisible(self._csc2_error, model == MODEL_CSC2)
         for widget in (self.import_button, self.pattern_label, self._pattern_error_label):
             self._model_form.setRowVisible(widget, model == MODEL_FILE)
@@ -1146,6 +1188,13 @@ class AntennaForm(QObject):
         self.derived_label.setText(antenna_summary_text(settings, self.effective_frequency()))
         warning = grating_lobe_warning(settings) if model == MODEL_PHASED_ARRAY else None
         self.grating_label.setText(warning or "")
+
+    def _gain_is_input(self) -> bool:
+        """True for a Gaussian given by its main-lobe gain."""
+        return (
+            self.model_combo.currentData() == MODEL_GAUSSIAN
+            and self.gaussian_combo.currentData() == GAUSSIAN_INPUT_GAIN
+        )
 
     def import_pattern(self) -> None:
         """Import pattern...: asks for an MSI Planet (.msi, .pln) or CSV
@@ -1214,17 +1263,19 @@ class AntennaForm(QObject):
     def settings(self) -> AntennaSettings:
         """The form as AntennaSettings. Every number field is written,
         shown or not, so switching models back and forth keeps values.
-        peak_gain_dbi is None while Enter peak gain is off. pattern is
+        peak_gain_dbi is None while Enter peak gain is off, except for a
+        Gaussian given by its main-lobe gain, where the gain is the input. pattern is
         kept only for the File model. A sector antenna stores its facing
         and width (None and None for a 360 degree width, meaning
         all-round) and no frequency; every other model stores the form's
         frequency."""
         model = self.model_combo.currentData()
         settings = AntennaSettings(model=model, size_mode=self.size_combo.currentData(),
+                                   gaussian_input=self.gaussian_combo.currentData(),
                                    scan=self.scan_combo.currentData())
         for name, spin in self._number_spins.items():
             setattr(settings, name, spin.value())
-        if not self.peak_gain_checkbox.isChecked():
+        if not self.peak_gain_checkbox.isChecked() and not self._gain_is_input():
             settings.peak_gain_dbi = None
         settings.az_deg, settings.el_deg = self.az_spin.value(), self.el_spin.value()
         settings.scan_period_s, settings.scan_width_deg = self.period_spin.value(), self.scan_width_spin.value()
@@ -1249,6 +1300,7 @@ class AntennaForm(QObject):
         try:
             select_data(self.model_combo, settings.model)
             select_data(self.size_combo, settings.size_mode)
+            select_data(self.gaussian_combo, settings.gaussian_input)
             for name, spin in self._number_spins.items():
                 value = getattr(settings, name)
                 if name == "peak_gain_dbi":
