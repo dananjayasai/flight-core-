@@ -7,6 +7,44 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-23 (session 123, part 4) - Routes and positions (STK "everything editable", group A)
+
+User approved the design in three sections, then "yes write the spec and start building it". Spec:
+docs/superpowers/specs/2026-12-23-routes-and-positions-design.md; plan:
+docs/superpowers/plans/2026-12-23-routes-and-positions.md. Branch `feature/routes-positions`.
+
+- **Planned-route timeline** (`fgcore/mapping/planned_route.py`, new, no Qt):
+  - `PlannedWaypoint` / `PlannedRoute` (None / Waypoints / Pattern; end action Repeat / Circle / Stop).
+  - `build_timeline` works the whole flight out once: rounded corners at each waypoint's radius, constant-acceleration
+    speed pieces per leg, altitude linear per leg. `Timeline.state_at(t)` gives position, heading, altitude, speed,
+    bank and vertical speed at any scenario time, plus `arrival_times_sec` and `leg_climb_fpm` for the table.
+  - Patterns use Flight Control's own path (`pattern_flight_path`, moved from main_window into
+    `fgcore/mapping/emitters.py`); `pattern_to_waypoints` converts one into a table.
+- **Real bug fixed in `waypoints_to_segments`** (now `fillet_route`): the corner tangent length was R / tan(D/2), right
+  only at 90°. Gentle turns were trimmed far too much and sharp ones too little, so arcs didn't meet their legs and a
+  repeating route jumped about 1.2 km per lap. Now R · tan(D/2). Corners above 135° are capped at R · tan(67.5°) and
+  their radius tightened, so a near-reversal doesn't turn back up to 10 km early. **Ripple:** every custom route,
+  custom pattern and the SUT's scenario route corner a little differently (correctly); their checks still pass.
+- **Storage:** `MapMarker.planned_route` and `altitude_msl_m`, two new marker columns (old databases upgrade), scenario
+  schema 6 (old files 1-5 load; the validator checks the shapes).
+- **Flying:** an aircraft with a plan waits at its start until Start Scenario, then takes its state from the timeline at
+  the scenario time each tick. Flight Control commands set `live_override` until Reset to Start.
+- **Route page** (`fgcore/gui/widgets/planned_route_form.py`, new): table with entered Lat/Lon/Alt/Speed/Turn
+  radius/Accel and read-only Climb/Arrival, red rows, Pick on Map, Pattern fields with Pick Centre and Size...,
+  Convert to waypoints, the live-control note. The 2D Map draws planned routes (amber dashed, draggable dots).
+- **Positions** (`fgcore/mapping/mgrs.py`, new, offline): UTM/MGRS with the Norway/Svalbard zones, and DMS
+  format/parse. The Position page has a coordinate format (decimal / DMS / MGRS, remembered in app settings), Pick on
+  Map, and for a Facility "Fixed altitude above sea level". The fixed altitude feeds `_emitter_lat_lon_height_m`
+  (detection, line of sight, masking), the 2D fallback in `_platform_map_state`, and the 3D View (`_marker_for_3d`
+  sends the mast that reaches it from the terrain). A typed MGRS reference is stored at its square's centre
+  (`mgrs_to_latlon(centre=True)`), so it reads back as the same reference after the 6-decimal rounding.
+- **Checks:**
+  - new: `check_planned_route.py` (PLANNED_ROUTE_OK), `check_planned_route_ui.py` (PLANNED_ROUTE_UI_OK),
+    `check_mgrs.py` (MGRS_OK), `check_positions.py` (POSITIONS_OK);
+  - all 40 `tests/check_*.py` pass (E2_TIMING passes when run on its own; with five checks running at once it
+    missed its 6 s target by 0.9 s). VIEW3D_EMBED is skipped in this worktree (no viewer build in it).
+- **Not done:** live check on FlightGear; planned routes are not drawn in the 3D View (group B).
+
 ## 2026-12-23 (session 123, part 3) - STK-style Gaussian antenna input
 
 User approved "match stk" for the Gaussian antenna earlier in the session.
