@@ -76,14 +76,16 @@ def validate_route(route: tuple[RouteWaypoint, ...], start_mode: str) -> str | N
         return None
     if start_mode != "airborne":
         return "A scenario route needs an airborne start (Start Position page)."
+    # Written as "not (in range)" so a NaN (text the route table couldn't
+    # read as a number) fails every check too.
     for number, w in enumerate(route, start=1):
         if not -90.0 <= w.lat <= 90.0:
             return f"Waypoint {number}: latitude must be between -90 and 90."
         if not -180.0 <= w.lon <= 180.0:
             return f"Waypoint {number}: longitude must be between -180 and 180."
-        if w.altitude_ft is not None and w.altitude_ft <= 0.0:
+        if w.altitude_ft is not None and not w.altitude_ft > 0.0:
             return f"Waypoint {number}: altitude must be above 0 ft (or blank)."
-        if w.speed_kt is not None and w.speed_kt <= 0.0:
+        if w.speed_kt is not None and not w.speed_kt > 0.0:
             return f"Waypoint {number}: speed must be above 0 kt (or blank)."
     if route[-1].altitude_ft is None:
         return "The last waypoint needs an altitude: it is the end altitude."

@@ -3670,7 +3670,7 @@ class MainWindow(QMainWindow):
             self.open_sut_properties()
             return
         if object_id == SUT_ROUTE_OBJECT_ID:
-            self.open_sut_properties(page=("Basic", "Route"))
+            self.open_sut_properties(page=("Basic", "FlightGear Route"))
             return
         if object_id < 1:
             return
