@@ -14,6 +14,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QFrame,
+    QScrollArea,
+    QSizePolicy,
 )
 
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
@@ -71,6 +74,26 @@ class _MapBoundsDialog(QDialog):
             "min_lon": self.min_lon_spin.value(),
             "max_lon": self.max_lon_spin.value(),
         }
+
+
+def _sideways_scrolling_row(row: QHBoxLayout) -> QScrollArea:
+    """Wraps a row of buttons in a frameless strip that scrolls sideways
+    when it is wider than the map pane, so the 2D Map dock can be made
+    narrow (for example beside the 3D View) instead of the row forcing the
+    whole map to its full width. The strip is exactly one row tall, plus
+    room for the scrollbar when it shows."""
+    holder = QWidget()
+    holder.setLayout(row)
+    row.setContentsMargins(0, 0, 0, 0)
+    strip = QScrollArea()
+    strip.setWidget(holder)
+    strip.setWidgetResizable(True)
+    strip.setFrameShape(QFrame.NoFrame)
+    strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    strip.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    strip.setFixedHeight(holder.sizeHint().height() + strip.horizontalScrollBar().sizeHint().height())
+    return strip
 
 
 class MapPanel(QWidget):
@@ -323,9 +346,9 @@ class MapPanel(QWidget):
         self._map_column_widget = QWidget()
         map_column = QVBoxLayout(self._map_column_widget)
         map_column.setContentsMargins(0, 0, 0, 0)
-        map_column.addLayout(map_toolbar)
+        map_column.addWidget(_sideways_scrolling_row(map_toolbar))
         map_column.addWidget(self._scenario_options_tree)
-        map_column.addLayout(map_display_toggles)
+        map_column.addWidget(_sideways_scrolling_row(map_display_toggles))
         map_column.addWidget(self._context_menu_hint)
         map_column.addWidget(self.map_view, stretch=1)
 

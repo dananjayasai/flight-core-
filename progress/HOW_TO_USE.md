@@ -194,13 +194,25 @@ is the animation toolbar (see "Animation toolbar and scenario time").
 **Object Browser** (left): the tree of everything in the scenario - see
 "Object Browser and Properties windows".
 
-**The 2D map and the FlightGear 3D view** are two tabs in the middle of the
-window: **Map** (always the tab FlightCore starts on) and **FlightGear**.
-Click a tab, or use **View > Layout > Map / FlightGear**. Leaving the
-FlightGear tab hides its embedded window but FlightGear keeps running; the
-tab reads **FlightGear (running)** while it does. If FlightGear isn't
-running, its tab shows a **Launch FlightGear** button; launching never
-switches tabs.
+**The 2D Map, the 3D View and FlightGear** are three docks in the middle of
+the window (session 123). By default the **2D Map** and the **3D View** sit
+side by side, half the width each, and **FlightGear** is a tab behind the 2D
+Map (click its tab, or **View > Layout > FlightGear**; **View > Layout > Map**
+brings the map back to the front).
+- **Drag a dock by its title** to another edge of the middle area, or onto
+  another dock to share its tabs (for example the 3D View behind the 2D Map).
+- **Close** a dock with its X: **View > Layout > Map / FlightGear** reopens
+  the 2D Map or FlightGear, **View > 3D View** reopens the 3D View.
+- The **2D Map** can also float as its own window (double-click its title).
+  FlightGear and the 3D View don't float; the 3D View has its own **Pop out**
+  button instead.
+- The **3D View opens by itself** when FlightCore starts, unless you closed
+  it last time.
+- When the 2D Map is narrow its two button rows scroll sideways.
+- Leaving the FlightGear tab hides its embedded window but FlightGear keeps
+  running; the tab reads **FlightGear (running)** while it does. If
+  FlightGear isn't running, its tab shows a **Launch FlightGear** button;
+  launching never switches tabs.
 
 **Docks**: Telemetry, Autopilot, Navigation, Patterns, Emitters, RWR Scope
 and Property Tree on the right, Data Logging, Replay and Console at the
@@ -212,8 +224,9 @@ name, FlightGear's process state, the connection state, the
 **Connect**/**Disconnect** button and the **Screenshot** button.
 
 **Window > Reset Layout** puts every dock, toolbar and the layout back to the
-default. The window layout (sizes, docks, and the 2D/3D layout) is remembered
-between runs.
+default (2D Map and 3D View side by side, FlightGear behind the 2D Map). The
+window layout (sizes, docks, and where the 2D Map, 3D View and FlightGear
+sit) is remembered between runs.
 
 ## Object Browser and Properties windows
 
@@ -367,9 +380,9 @@ tooltip.
 
 ## FlightGear and the map
 
-FlightGear's 3D view is the FlightGear tab of the workspace (see "The
-workspace" and **View > Layout**). If FlightGear isn't running that tab has
-a **Launch FlightGear** button.
+FlightGear's 3D view is the FlightGear dock of the workspace, a tab behind
+the 2D Map by default (see "The workspace" and **View > Layout**). If
+FlightGear isn't running it has a **Launch FlightGear** button.
 
 ### FlightGear launch/stop
 

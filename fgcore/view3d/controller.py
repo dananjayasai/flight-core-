@@ -106,13 +106,17 @@ class View3DController(QObject):
     saved to the settings store on close and restored on open."""
 
     def __init__(self, host, settings_store, command: list[str] | None = None, log_path: Path | None = None,
-                 data_root: Path = REPO_ROOT, dted_dir: Path | None = None, env: dict | None = None, parent=None):
-        """host: the QMainWindow that docks the frame and answers the
-        view3d_* calls. command: how to start the viewer (default
+                 data_root: Path = REPO_ROOT, dted_dir: Path | None = None, env: dict | None = None, parent=None,
+                 dock_host=None):
+        """host: the QMainWindow that answers the view3d_* calls, and docks
+        the frame unless dock_host is given. dock_host: the QMainWindow
+        the dock goes in (MainWindow passes its centre view area, so the 3D
+        View docks beside the 2D Map). command: how to start the viewer (default
         VIEWER_EXE; the checks pass the fake viewer). log_path: the
         viewer's --log file, also named in the failure messages."""
         super().__init__(parent)
         self._host = host
+        self._dock_host = dock_host if dock_host is not None else host
         self._settings = settings_store
         self._command = command
         self._log_path = Path(log_path) if log_path else REPO_ROOT / "fc3d.log"
@@ -124,6 +128,9 @@ class View3DController(QObject):
         # logged) instead of raising out of MainWindow.__init__ or open().
         saved = settings_store.get_view3d_state()
         self._popped_out = bool(saved.get("popped_out", False))
+        # Whether the 3D View was open when FlightCore last quit (True if
+        # never saved): MainWindow opens it at start-up when it was.
+        self.open_at_start = bool(saved.get("open", True))
         self._full_screen = bool(saved.get("full_screen", False))
         geometry = saved.get("geometry")
         if geometry is not None and not isinstance(geometry, str):
@@ -243,19 +250,28 @@ class View3DController(QObject):
             self._full_screen = self._window.isFullScreen()
             self._geometry = bytes(self._window.saveGeometry().toBase64()).decode("ascii")
         self._settings.set_view3d_state({
+            # close() saves while _closing is set (the user closed the 3D
+            # View: don't reopen it next time); shutdown() saves before.
+            "open": self._open and not self._closing,
             "popped_out": self._popped_out, "full_screen": self._full_screen and self._popped_out,
             "geometry": self._geometry, "layers": self.panel.layers(), "camera": self._camera,
         })
 
     # --- frames -----------------------------------------------------------
 
+    def dock(self) -> QDockWidget:
+        """The docked frame (created now if needed), so MainWindow can place
+        it beside the 2D Map and save its position with the view area."""
+        return self._ensure_dock()
+
     def _ensure_dock(self) -> _View3DDock:
         """The docked frame, created on first use: a non-floatable dock
-        added to the main window's right dock area (not one of its managed
-        _docks, so Layout presets never touch it) and hidden until shown."""
+        added to the dock host's right dock area (not one of MainWindow's
+        managed _docks, so Layout presets never touch it) and hidden until
+        shown."""
         if self._dock is None:
-            self._dock = _View3DDock(self._host)
-            self._host.addDockWidget(Qt.RightDockWidgetArea, self._dock)
+            self._dock = _View3DDock(self._dock_host)
+            self._dock_host.addDockWidget(Qt.RightDockWidgetArea, self._dock)
             self._dock.closed.connect(self._on_frame_closed)
             self._dock.hide()
         return self._dock
