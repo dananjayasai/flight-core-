@@ -6,12 +6,15 @@ signal; the receive loop wakes up periodically (socket timeout) purely so
 it can notice `stop()` being called - it does not busy-wait.
 """
 
+import logging
 import socket
 import time
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fgcore.models.telemetry import TelemetrySample
+
+logger = logging.getLogger(__name__)
 
 _POLL_TIMEOUT_SEC = 0.5
 
@@ -99,4 +102,5 @@ class UdpTelemetryReceiver(QObject):
     def stop(self) -> None:
         self._worker.stop()
         self._thread.quit()
-        self._thread.wait(2000)
+        if not self._thread.wait(2000):
+            logger.error("UDP telemetry thread didn't stop within 2 s")

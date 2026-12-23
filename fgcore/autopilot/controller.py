@@ -11,6 +11,7 @@ All telnet I/O happens on a dedicated worker thread (commands are queued
 via `submit`) so GUI button clicks never block on network round-trips.
 """
 
+import logging
 import queue
 import threading
 import time
@@ -23,6 +24,8 @@ from PySide6.QtCore import QObject, QThread, Signal
 from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS
 from fgcore.scenario_clock import SPEED_STEPS
+
+logger = logging.getLogger(__name__)
 
 # 1 knot = 1.68781 ft/s - the real aircraft's velocity properties below
 # are body-axis feet/second, not knots.
@@ -553,8 +556,10 @@ class AutopilotController(QObject):
             # terminate() is normally unsafe mid-execution, but by this
             # point the app is exiting either way - a hard stop here beats
             # hanging on shutdown.
+            logger.warning("FlightGear telnet thread didn't stop within 2 s; terminating it")
             self._thread.terminate()
-            self._thread.wait(1000)
+            if not self._thread.wait(1000):
+                logger.error("FlightGear telnet thread still running after terminate")
 
     # -- high level autopilot actions -----------------------------------------
 

@@ -2101,6 +2101,7 @@ class MainWindow(QMainWindow):
             self._connect()
 
     def _connect(self) -> None:
+        logger.info("Connecting to FlightGear (UDP telemetry + telnet)")
         host = self._connection_settings.host
         udp_port = self._connection_settings.udp_port
         telnet_port = self._connection_settings.telnet_port
@@ -2146,6 +2147,7 @@ class MainWindow(QMainWindow):
         self._settings_store.set_show_ridges(enabled)
 
     def _disconnect(self) -> None:
+        logger.info("Disconnecting from FlightGear")
         # Sent while the connection still exists, not after: tearing down
         # self._autopilot first would leave any active replay ghost stuck
         # at its last position in an otherwise still-running FlightGear
@@ -3102,6 +3104,7 @@ class MainWindow(QMainWindow):
     # -- autopilot live state ---------------------------------------------------
 
     def _on_autopilot_connected(self) -> None:
+        logger.info("FlightGear telnet connected")
         self._update_connection_controls(connected=True, telnet_up=True)
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         # FlightGear runs at the speed the toolbar shows.
@@ -9515,6 +9518,7 @@ class MainWindow(QMainWindow):
         if not self._maybe_save_changes():
             event.ignore()
             return
+        logger.info("FlightCore closing")
         self._properties_windows.close_all()
         # The WelcomeWindow that built this window may still be waiting for
         # FlightGear's telnet server to come up (see its

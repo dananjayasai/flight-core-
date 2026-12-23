@@ -31,6 +31,7 @@ until FlightGear answers or _READINESS_GIVE_UP_SEC passes. Once FlightGear
 answers: MainWindow.auto_connect(), then pause it while this window is
 showing."""
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -49,6 +50,8 @@ from fgcore.gui.main_window import DB_PATH, SCENARIOS_DIR, MainWindow
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher
 from fgcore.mapping.scenario_info import ScenarioInfo
 from fgcore.settings_store import DEFAULT_FG_HOME_GUESS, AppSettingsStore, fg_home_problem
+
+logger = logging.getLogger(__name__)
 
 # How often the telnet-readiness probe retries after a launch, and when it
 # gives up. 120s rather than a tighter limit: a first FlightGear launch on
@@ -321,6 +324,7 @@ class WelcomeWindow(QWidget):
         """Shows the workspace and hides this window. Connects to
         FlightGear now if the readiness wait already finished; while it is
         still running, its own _on_flightgear_ready connects."""
+        logger.info("Welcome hand-off (FlightGear readiness settled: %s)", self._flightgear_settled)
         self._main_window.show()
         if self._flightgear_settled:
             self._main_window.auto_connect()
@@ -377,6 +381,7 @@ class WelcomeWindow(QWidget):
 
     def _on_readiness_tick(self) -> None:
         if time.monotonic() > self._readiness_deadline:
+            logger.warning("FlightGear readiness wait gave up after %.0f s", _READINESS_GIVE_UP_SEC)
             self.cancel_flightgear_readiness_wait()
             self._status_label.setText(
                 f"FlightGear didn't answer within {_READINESS_GIVE_UP_SEC:.0f}s - it may still be loading. "
@@ -436,6 +441,7 @@ class WelcomeWindow(QWidget):
         return True
 
     def _on_probe_result(self, answering: bool) -> None:
+        logger.info("FlightGear telnet probe: %s", "answering" if answering else "not answering")
         if self._checking_for_running_flightgear:
             self._checking_for_running_flightgear = False
             if answering:
@@ -459,6 +465,7 @@ class WelcomeWindow(QWidget):
         while FlightGear was still loading, this window is hidden and
         nothing should pause. showEvent sends it when this window is
         shown (startup, Close Scenario)."""
+        logger.info("FlightGear is ready; connecting")
         self._main_window.auto_connect()
         autopilot = self._main_window._autopilot
         if self.isVisible():
