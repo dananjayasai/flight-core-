@@ -169,6 +169,10 @@ def build_launch_args(
         f"--vc={vc_kt}",
         f"--heading={heading_deg}",
         f"--geometry={geometry}",
+        # FlightGear always starts in daylight: local noon at the start
+        # airport. A scenario start later sets the clock again, also to
+        # noon (MainWindow._send_fg_clock).
+        "--timeofday=noon",
     ]
     if aircraft_dir:
         args.append(f"--fg-aircraft={aircraft_dir}")

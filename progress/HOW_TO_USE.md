@@ -318,8 +318,15 @@ chosen.
 - **Play/Pause** and **Slower**/**Faster** (1x, 2x, 4x, 8x) need FlightGear
   connected; while disconnected they are greyed out and their tooltip says
   "connect to FlightGear first".
-- The **UTC clock** is FlightGear's own clock (/sim/time/gmt), so the toolbar
-  and FlightGear always agree.
+- The **UTC clock** follows FlightGear's own clock (/sim/time/gmt), so a
+  pause or speed change made in either one shows in both.
+- **FlightGear always starts at local noon** (session 123): it is launched
+  with `--timeofday=noon`, and a scenario start, Reset to Start or Quick Fly
+  sets FlightGear to noon at the start position's longitude on the
+  scenario's start date. The toolbar clock still shows the scenario's own
+  start time (for example 22:00 UTC); FlightGear's sky simply shows noon,
+  and both run on together from there. A **Time of Day** button on the
+  Environment page still moves both clocks to that time of day.
 - Changes made inside FlightGear itself - its **P** key and its **a**/**A**
   speed keys - show up on the toolbar within about a second. The speed label
   shows FlightGear's real rate (for example "16x"); Faster/Slower step on from

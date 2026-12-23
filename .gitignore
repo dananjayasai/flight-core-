@@ -50,3 +50,6 @@ viewer3d/build/
 viewer3d/bin/
 mask_cache/
 terrain_user/
+
+# FlightCore run logs (main.py)
+logs/
