@@ -176,4 +176,52 @@ assert validate_planned_route(PlannedRoute("waypoints", square)) == {}
 assert "pattern" in validate_planned_route(PlannedRoute("pattern", pattern_kind="circle", pattern_params={}))
 assert validate_planned_route(PlannedRoute("pattern", pattern_kind="circle", pattern_params=params)) == {}
 
+# 12. Storage: database columns (a fresh and an upgraded database) and the
+# scenario file's schema 6 keys.
+import sqlite3  # noqa: E402
+import tempfile  # noqa: E402
+
+from fgcore.mapping.marker_store import MarkerStore  # noqa: E402
+from fgcore.mapping.models import MapMarker, MarkerKind  # noqa: E402
+from fgcore.mapping.scenario import build_scenario_dict, validate_scenario_dict  # noqa: E402
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:  # the stores keep their SQLite files open
+    # An old database: map_markers without the two new columns.
+    old_db = Path(folder) / "old.db"
+    conn = sqlite3.connect(old_db)
+    conn.execute("CREATE TABLE map_markers (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, lat REAL, lon REAL, "
+                 "range_km REAL)")
+    conn.execute("INSERT INTO map_markers (kind, name, lat, lon, range_km) VALUES ('emitter_airborne', 'A', 1, 2, 5)")
+    conn.commit()
+    conn.close()
+    store = MarkerStore(old_db)
+    marker = store.load_all()[0]
+    assert marker.planned_route is None and marker.altitude_msl_m is None
+    plan = PlannedRoute("waypoints", square, end_action="circle")
+    store.update_fields(marker.id, planned_route=plan, altitude_msl_m=None)
+    assert store.load_all()[0].planned_route == plan
+    store.update_fields(marker.id, planned_route=None)
+    assert store.load_all()[0].planned_route is None
+    # A fresh database: add() writes both fields.
+    store = MarkerStore(Path(folder) / "new.db")
+    added = store.add(MapMarker(MarkerKind.EMITTER_STATIC, "F", 1.0, 2.0, altitude_msl_m=812.5))
+    airborne = store.add(MapMarker(MarkerKind.EMITTER_AIRBORNE, "A", 1.0, 2.0, planned_route=plan))
+    loaded = {m.id: m for m in store.load_all()}
+    assert loaded[added.id].altitude_msl_m == 812.5 and loaded[airborne.id].planned_route == plan
+
+entry = {"kind": "emitter_airborne", "name": "A", "lat": 1.0, "lon": 2.0, "attachments": [],
+         "planned_route": planned_route_to_dict(PlannedRoute("waypoints", square))}
+facility = {"kind": "emitter_static", "name": "F", "lat": 1.0, "lon": 2.0, "attachments": [], "altitude_msl_m": 900.0}
+assert validate_scenario_dict(build_scenario_dict("s", [entry, facility], None, None)) == []
+assert build_scenario_dict("s", [], None, None)["schema_version"] == 6
+bad_kind = dict(entry, kind="emitter_static")
+bad_route = dict(entry, planned_route={"route_type": "waypoints", "waypoints": [{"lat": float("nan"), "lon": 1}]})
+bad_alt = dict(facility, altitude_msl_m="high")
+for bad in (bad_kind, bad_route, dict(entry, planned_route={"route_type": "teleport"}), bad_alt):
+    assert validate_scenario_dict(build_scenario_dict("s", [bad], None, None)), bad
+v5 = build_scenario_dict("s", [dict(facility)], None, None)
+v5["schema_version"] = 5
+del v5["emitters"][0]["altitude_msl_m"]
+assert validate_scenario_dict(v5) == []
+
 print("PLANNED_ROUTE_OK")

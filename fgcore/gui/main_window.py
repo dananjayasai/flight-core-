@@ -197,6 +197,7 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
@@ -1065,6 +1066,13 @@ class MainWindow(QMainWindow):
         # Pick on Map was pressed on the Scenario Route page: the next
         # finished map route goes to that page instead of being flown.
         self._scenario_route_pick_pending = False
+        # Planned routes (docs/superpowers/specs/2026-12-23-routes-and-
+        # positions-design.md, section 5): the _sim_elapsed_clock reading
+        # at which the planned emitters' flight started (t = 0 of every
+        # Timeline). None = not started: they sit at their first waypoint.
+        # Set by the first play at the scenario start, or on the first tick
+        # when no scenario start is armed (Quick Fly).
+        self._plan_start_sim: float | None = None
         # The aircraft FlightCore last launched FlightGear with (None when
         # FlightGear was already running or hasn't been launched by us), so
         # a scenario asking for a different SUT aircraft can say a
@@ -2995,6 +3003,8 @@ class MainWindow(QMainWindow):
             # FlightGear reporting it was un-paused) starts the scenario.
             self._scenario_start_armed = False
             self._animation_toolbar.set_start_scenario_visible(False)
+            # Planned emitters start flying their routes now.
+            self._plan_start_sim = self._sim_elapsed_clock.now()
             self._begin_scenario_route()
             self._refresh_scenario_route_map()
 
@@ -3032,6 +3042,12 @@ class MainWindow(QMainWindow):
         self._timeline_model.clear()
         now = self._sim_elapsed_clock.now()
         for marker_id, state in self._airborne_emitter_state.items():
+            if state.get("plan") is not None:
+                # Back on its planned route (at its start, since
+                # _apply_scenario_start cleared _plan_start_sim), whatever
+                # live command it was given.
+                state.update(live_override=False, segments=None)
+                continue
             if not state.get("segments"):
                 continue
             if state.get("pattern_kind_label"):
@@ -3708,6 +3724,8 @@ class MainWindow(QMainWindow):
         if old is None:
             return
         self._marker_store.update_fields(marker_id, **fields)
+        if "planned_route" in fields:
+            self._rebuild_plan(marker_id)
         updated = self._marker_by_id(marker_id)
         # The horizon only depends on where the antenna is and how high; a viewshed, name or
         # description edit keeps the built mask.
@@ -6500,6 +6518,31 @@ class MainWindow(QMainWindow):
         # one-time telnet traffic either way.
         if self._autopilot is not None:
             self._autopilot.set_airborne_emitter_position(slot, lat, lon, altitude_ft, heading_deg)
+        self._rebuild_plan(marker_id)
+
+    def _rebuild_plan(self, marker_id: int) -> None:
+        """Builds the emitter's planned-route Timeline into state["plan"]
+        from its marker's planned_route (None = no plan, or a route that
+        can't be built yet, e.g. a pattern without its fields). Called when
+        the emitter is registered, when a planned route is applied or
+        dragged, and on scenario load; then redraws the planned routes on
+        the map."""
+        state = self._airborne_emitter_state.get(marker_id)
+        marker = self._marker_by_id(marker_id)
+        if state is None or marker is None:
+            return
+        plan = None
+        if marker.planned_route is not None:
+            try:
+                plan = build_timeline(marker.planned_route, default_altitude_ft=state["altitude_ft"])
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
+                plan = None  # not flyable as stored; the Route page shows why
+        state["plan"] = plan
+        self._refresh_planned_routes_map()
+
+    def _refresh_planned_routes_map(self) -> None:
+        """Hook for drawing the planned routes on the 2D Map (filled in by
+        the map task)."""
 
     def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
         """A pattern (or custom route) started from the Patterns panel -
@@ -7354,6 +7397,9 @@ class MainWindow(QMainWindow):
         self._marker_store.update_position(marker_id, lat, lon)
         if marker_id in self._airborne_emitter_state:
             state = self._airborne_emitter_state[marker_id]
+            # A live command: the emitter leaves its planned route until
+            # Reset to Start (spec section 5).
+            state["live_override"] = True
             # Same trail-jump artifact as a SUT pattern teleport (see
             # _on_pattern_fly_with_sut_requested's own comment on
             # clear_trail()) and the same root cause: lat/lon below gets
@@ -7459,6 +7505,7 @@ class MainWindow(QMainWindow):
         if state is None or not state.get("pending_route_waypoints"):
             return
         waypoints = state["pending_route_waypoints"]
+        state["live_override"] = True  # leaves its planned route until Reset to Start
         start_lat, start_lon = state["lat"], state["lon"]
         start_heading_deg = initial_bearing_deg(start_lat, start_lon, waypoints[0][0], waypoints[0][1])
         segments = waypoints_to_segments([(start_lat, start_lon)] + list(waypoints), speed_kt=state.get("route_speed_kt", 0.0))
@@ -7476,6 +7523,7 @@ class MainWindow(QMainWindow):
     def _on_airborne_route_stop(self, marker_id: int) -> None:
         state = self._airborne_emitter_state.get(marker_id)
         if state is not None:
+            state["live_override"] = True  # leaves its planned route until Reset to Start
             state["speed_kt"] = 0.0
             # The tick loop's own `if state["speed_kt"] <= 0: continue`
             # guard means a stopped emitter never gets another tick to
@@ -7562,6 +7610,19 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage("No emitter patterns are currently active", 5000)
 
+    def _planned_state(self, state: dict, sim_now: float):
+        """The PlanState an emitter's planned route gives at sim_now, or
+        None when it has no plan or is under live control. t counts from
+        _plan_start_sim (0 while the scenario waits at its start); with no
+        scenario start armed (Quick Fly) the plans start on this tick."""
+        plan = state.get("plan")
+        if plan is None or state.get("live_override"):
+            return None
+        if self._plan_start_sim is None and not self._scenario_start_armed:
+            self._plan_start_sim = sim_now
+        t = 0.0 if self._plan_start_sim is None else sim_now - self._plan_start_sim
+        return plan.state_at(t)
+
     def _on_airborne_emitter_tick(self) -> None:
         """A route/pattern-following emitter (state["segments"] set)
         evaluates its exact position directly from elapsed time via
@@ -7614,10 +7675,18 @@ class MainWindow(QMainWindow):
             )
         self._last_airborne_tick_sim_sec = sim_now
         for marker_id, state in self._airborne_emitter_state.items():
-            if state["speed_kt"] <= 0:
+            planned = self._planned_state(state, sim_now)
+            # A planned emitter is placed every tick, also while it waits
+            # at its start or holds at a "Stop there" end (speed 0).
+            if planned is None and state["speed_kt"] <= 0:
                 continue
-            segments = state.get("segments")
-            if segments:
+            segments = None if planned is not None else state.get("segments")
+            if planned is not None:
+                new_lat, new_lon = planned.lat, planned.lon
+                state["heading_deg"] = planned.heading_deg
+                state["speed_kt"] = planned.speed_kt
+                target_bank_deg = planned.target_bank_deg
+            elif segments:
                 elapsed_sec = sim_now - state["path_start_time"]
                 speed_kt_for_cycle = state["speed_kt"]
                 new_lat, new_lon, new_heading, new_index, reached_final = position_at_elapsed_time(
@@ -7755,9 +7824,14 @@ class MainWindow(QMainWindow):
             # pitch_deg rather than fabricated zeros. Also purely
             # display/logged - the horizontal path math above never reads
             # altitude at all.
-            new_altitude_ft, vertical_speed_fps = step_altitude_ft_toward(
-                state["altitude_ft"], state.get("target_altitude_ft", state["altitude_ft"]), manual_tick_elapsed_sec
-            )
+            if planned is not None:
+                # The plan already climbs along each leg; no extra ramp.
+                new_altitude_ft, vertical_speed_fps = planned.altitude_ft, planned.vertical_speed_fps
+                state["target_altitude_ft"] = new_altitude_ft
+            else:
+                new_altitude_ft, vertical_speed_fps = step_altitude_ft_toward(
+                    state["altitude_ft"], state.get("target_altitude_ft", state["altitude_ft"]), manual_tick_elapsed_sec
+                )
             state["altitude_ft"] = new_altitude_ft
             state["vertical_speed_fps"] = vertical_speed_fps
             state["pitch_deg"] = compute_pitch_deg(vertical_speed_fps, state["speed_kt"])
@@ -8940,6 +9014,11 @@ class MainWindow(QMainWindow):
                 emitters[-1]["description"] = marker.description
             if marker.viewshed is not None:
                 emitters[-1]["viewshed"] = marker.viewshed
+            # Schema 6: written only when set, like the description.
+            if marker.planned_route is not None and marker.kind is MarkerKind.EMITTER_AIRBORNE:
+                emitters[-1]["planned_route"] = planned_route_to_dict(marker.planned_route)
+            if marker.altitude_msl_m is not None:
+                emitters[-1]["altitude_msl_m"] = marker.altitude_msl_m
 
         sut = None
         if self._last_aircraft_position is not None:
@@ -9119,6 +9198,7 @@ class MainWindow(QMainWindow):
                         self._marker_store.update_fields(marker_id, description=description)
                     if emitter.get("viewshed") is not None:
                         self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
+                    self._store_loaded_position_and_plan(marker_id, emitter)
                     # Shows the restored name and range ring on the map and in the Object Browser.
                     self._refresh_markers()
                     continue
@@ -9135,6 +9215,8 @@ class MainWindow(QMainWindow):
                     self._marker_store.update_fields(marker_id, description=description)
                 if emitter.get("viewshed") is not None and marker_id is not None:
                     self._marker_store.update_fields(marker_id, viewshed=emitter["viewshed"])
+                if marker_id is not None:
+                    self._store_loaded_position_and_plan(marker_id, emitter)
 
                 if route is None or kind is not MarkerKind.EMITTER_AIRBORNE:
                     continue
@@ -9476,6 +9558,8 @@ class MainWindow(QMainWindow):
         # at its start until Start Scenario.
         self._on_clear_sut_pattern()
         self._scenario_start_armed = True
+        # Planned emitters wait at their first waypoint until the start.
+        self._plan_start_sim = None
         self._animation_toolbar.set_start_scenario_visible(True)
         self._refresh_scenario_route_map()
         self._scenario_clock.set_utc(info.start_utc)
@@ -9502,6 +9586,20 @@ class MainWindow(QMainWindow):
         # FlightGear always starts at local noon; the scenario clock keeps
         # the scenario's start time (see _send_fg_clock).
         self._send_fg_clock(info.start_utc, at_noon=True)
+
+    def _store_loaded_position_and_plan(self, marker_id: int, emitter: dict) -> None:
+        """Scenario load (schema 6): stores an entry's planned route and
+        fixed altitude on its new marker and builds the emitter's plan
+        timeline. Older entries have neither, which stores nothing."""
+        fields = {}
+        if emitter.get("planned_route") is not None:
+            fields["planned_route"] = planned_route_from_dict(emitter["planned_route"])
+        if emitter.get("altitude_msl_m") is not None:
+            fields["altitude_msl_m"] = emitter["altitude_msl_m"]
+        if fields:
+            self._marker_store.update_fields(marker_id, **fields)
+            self._refresh_markers()
+            self._rebuild_plan(marker_id)
 
     @staticmethod
     def _scenario_route_usable(info: ScenarioInfo | None) -> bool:
