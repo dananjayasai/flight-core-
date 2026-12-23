@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from fgcore.mapping.scenario import sanitize_scenario_name
+from fgcore.mapping.scenario_route import RouteWaypoint, route_from_list, route_to_list, validate_route
 
 DEFAULT_PERIOD = timedelta(hours=2)
 START_MODES = ("runway", "airborne")
@@ -65,6 +66,9 @@ class ScenarioInfo:
     stop_utc: datetime = field(default_factory=lambda: default_stop_utc(_default_start()))
     sut_aircraft: str = ""
     start_position: StartPosition = field(default_factory=StartPosition)
+    # The SUT's route after the airborne start (scenario_route.py). Empty
+    # = no route: Start Scenario only un-pauses.
+    route: tuple[RouteWaypoint, ...] = ()
 
     def file_path(self) -> str:
         """The .json file this scenario saves to: its folder plus its name
@@ -97,6 +101,9 @@ def validate_scenario_info(info: ScenarioInfo) -> dict[str, str]:
             errors["heading_deg"] = "Heading must be between 0 and 359.9 degrees."
     else:
         errors["start_point"] = f"Unknown start mode {position.mode!r}."
+    route_error = validate_route(info.route, position.mode)
+    if route_error is not None:
+        errors["route"] = route_error
     return errors
 
 
@@ -132,6 +139,7 @@ def scenario_meta_dict(info: ScenarioInfo) -> dict:
             "lat": position.lat, "lon": position.lon, "altitude_ft": position.altitude_ft,
             "speed_kt": position.speed_kt, "heading_deg": position.heading_deg,
         },
+        "route": route_to_list(info.route),
     }
 
 
@@ -180,6 +188,7 @@ def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
             name=data["name"], description=_text(meta.get("description")), folder=folder,
             start_utc=start_utc, stop_utc=stop_utc,
             sut_aircraft=_text(meta.get("sut_aircraft")), start_position=start_position,
+            route=route_from_list(meta.get("route")),
         )
     start = default_start_utc()
     sut = data.get("sut")
