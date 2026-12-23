@@ -37,6 +37,8 @@ _user32.SetFocus.argtypes = [wintypes.HWND]
 _user32.ShowCursor.restype = ctypes.c_int
 _user32.ShowCursor.argtypes = [wintypes.BOOL]
 _user32.ReleaseCapture.restype = wintypes.BOOL
+_user32.IsWindow.restype = wintypes.BOOL
+_user32.IsWindow.argtypes = [wintypes.HWND]
 
 # GetWindowLongPtrW/SetWindowLongPtrW return/accept a pointer-sized value
 # (LONG_PTR - 8 bytes on 64-bit Windows). ctypes.windll defaults every
@@ -114,6 +116,13 @@ def find_flightgear_render_window(pid: int) -> int | None:
         if _get_window_class_name(hwnd).startswith(_RENDER_WINDOW_CLASS_PREFIX):
             return hwnd
     return None
+
+
+def window_exists(hwnd: int) -> bool:
+    """True while hwnd is still an open window (Win32 IsWindow). An
+    embedded FlightGear window is a child of FlightCore's window, so this
+    works whether or not it has been embedded yet."""
+    return bool(_user32.IsWindow(wintypes.HWND(hwnd)))
 
 
 def select_render_window(windows: list[tuple[int, int, str]], pid: int) -> int | None:
