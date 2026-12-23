@@ -105,6 +105,14 @@ UNSTEERED_MODELS = (MODEL_SECTOR, MODEL_DIPOLE)
 
 SIZE_BEAMWIDTH = "beamwidth"
 SIZE_PHYSICAL = "physical"
+# Which of STK's three linked Gaussian inputs the user typed in (STK's
+# "Use Beamwidth" / "Use Diameter" / "Use Main-lobe Gain"); the other two
+# are worked out from it by fgcore.antennas.patterns. Old files have no
+# such key and load as beamwidth, which is what a Gaussian always was.
+GAUSSIAN_INPUT_BEAMWIDTH = "beamwidth"
+GAUSSIAN_INPUT_DIAMETER = "diameter"
+GAUSSIAN_INPUT_GAIN = "gain"
+GAUSSIAN_INPUTS = (GAUSSIAN_INPUT_BEAMWIDTH, GAUSSIAN_INPUT_DIAMETER, GAUSSIAN_INPUT_GAIN)
 
 SCAN_FIXED = "fixed"
 SCAN_ROTATING = "rotating"
@@ -179,6 +187,7 @@ class AntennaSettings:
     fgcore.antennas.pattern_files produces."""
     model: str = MODEL_GAUSSIAN
     size_mode: str = SIZE_BEAMWIDTH
+    gaussian_input: str = GAUSSIAN_INPUT_BEAMWIDTH
     peak_gain_dbi: float | None = None
     beamwidth_az_deg: float = 3.0
     beamwidth_el_deg: float = 3.0
@@ -241,8 +250,9 @@ _INTEGER_ANTENNA_FIELDS = ("array_n_az", "array_n_el", "helix_turns")
 def antenna_field_errors(settings: AntennaSettings) -> dict[str, str]:
     """Field name -> message for every invalid antenna value. Every
     number must be finite and inside ANTENNA_FIELD_RANGES (integer fields
-    must be whole numbers); model, size_mode and scan must be known
-    keywords; csc2_el_min_deg must be below csc2_el_max_deg; az_deg must
+    must be whole numbers); model, size_mode, gaussian_input and scan must
+    be known keywords; a Gaussian given by its main-lobe gain needs that
+    gain; csc2_el_min_deg must be below csc2_el_max_deg; az_deg must
     be a number; a track target must be "sut" or "marker:<id>"; a
     standalone frequency, when set, is inside RF_FIELD_RANGES; a sector
     antenna's width, when set, is above 0 and at most 360; a file model
@@ -253,6 +263,13 @@ def antenna_field_errors(settings: AntennaSettings) -> dict[str, str]:
         errors["model"] = f"Unknown antenna model {settings.model!r}."
     if settings.size_mode not in (SIZE_BEAMWIDTH, SIZE_PHYSICAL):
         errors["size_mode"] = "Size must be given as beamwidths or as a physical size."
+    if settings.gaussian_input not in GAUSSIAN_INPUTS:
+        errors["gaussian_input"] = "A Gaussian beam must be given by its beamwidth, diameter or main-lobe gain."
+    elif (
+        settings.model == MODEL_GAUSSIAN and settings.gaussian_input == GAUSSIAN_INPUT_GAIN
+        and settings.peak_gain_dbi is None
+    ):
+        errors["peak_gain_dbi"] = "Enter the main-lobe gain."
     if settings.scan not in SCAN_MODES:
         errors["scan"] = "Pointing must be fixed, rotating, sector scan or track."
     for name, (minimum, maximum) in ANTENNA_FIELD_RANGES.items():

@@ -18,8 +18,9 @@ import bisect
 import math
 
 from fgcore.attachments.model import (
-    MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE, MODEL_GAUSSIAN, MODEL_HELIX, MODEL_ISOTROPIC,
-    MODEL_PARABOLIC, MODEL_PHASED_ARRAY, MODEL_RECTANGULAR, MODEL_SECTOR, SIZE_PHYSICAL, AntennaSettings,
+    GAUSSIAN_INPUT_DIAMETER, GAUSSIAN_INPUT_GAIN, MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE,
+    MODEL_GAUSSIAN, MODEL_HELIX, MODEL_ISOTROPIC, MODEL_PARABOLIC, MODEL_PHASED_ARRAY, MODEL_RECTANGULAR,
+    MODEL_SECTOR, SIZE_PHYSICAL, AntennaSettings,
 )
 
 _C_M_PER_S = 299_792_458.0
@@ -27,8 +28,14 @@ _C_M_PER_S = 299_792_458.0
 # per (offset / beamwidth)^2, which puts -3.01 dB at half the beamwidth.
 GAUSSIAN_DB_PER_UNIT = 10.0 * math.log10(math.e) * 4.0 * math.log(2.0)
 # Gain of a practical antenna from its two beamwidths in degrees,
-# G = 26000 / (az * el) (Stutzman and Thiele), used when no peak gain is given.
+# G = 26000 / (az * el) (Stutzman and Thiele), used by the cosecant-squared
+# model when no peak gain is given.
 BEAMWIDTH_GAIN_CONSTANT = 26000.0
+# STK's Gaussian antenna links its main-lobe gain G and -3 dB beamwidth
+# theta by G * theta^2 = pi^2 with theta in radians. With theta in degrees
+# that is G = 180^2 / theta^2 = 32400 / theta^2; an elliptical beam uses
+# az * el for theta^2. (STK: 1.59733 deg <-> 41.0376 dB.)
+GAUSSIAN_BEAMWIDTH_GAIN_CONSTANT = 180.0 ** 2
 # -3 dB beamwidth in degrees = constant * wavelength / size.
 PARABOLIC_BEAMWIDTH_CONSTANT = 58.9
 RECTANGULAR_BEAMWIDTH_CONSTANT = 50.8
@@ -155,10 +162,55 @@ def _helix_hpbw_deg(s: AntennaSettings) -> float:
     return 52.0 / (s.helix_circumference_wl * math.sqrt(s.helix_turns * s.helix_spacing_wl))
 
 
+def _gaussian_peak_linear(s: AntennaSettings, frequency_mhz: float | None) -> float:
+    """A Gaussian antenna's main-lobe gain as a plain ratio, from the one
+    input STK-style gaussian_input says was typed in:
+      gain      - peak_gain_dbi as entered;
+      diameter  - eta (pi D / lambda)^2, the aperture gain of a D-metre
+                  dish at efficiency eta (needs frequency_mhz, else
+                  ValueError, like a physical-size parabolic dish);
+      beamwidth - peak_gain_dbi when one was entered (older files could
+                  set gain and beamwidths separately), otherwise
+                  32400 / (az beamwidth * el beamwidth), STK's G theta^2 = pi^2."""
+    if s.gaussian_input == GAUSSIAN_INPUT_GAIN:
+        return 10.0 ** (s.peak_gain_dbi / 10.0)
+    if s.gaussian_input == GAUSSIAN_INPUT_DIAMETER:
+        if frequency_mhz is None:
+            raise ValueError("A Gaussian antenna given by its diameter needs a frequency.")
+        return s.efficiency * (math.pi * s.diameter_m / wavelength_m(frequency_mhz)) ** 2
+    if s.peak_gain_dbi is not None:
+        return 10.0 ** (s.peak_gain_dbi / 10.0)
+    return GAUSSIAN_BEAMWIDTH_GAIN_CONSTANT / (s.beamwidth_az_deg * s.beamwidth_el_deg)
+
+
+def gaussian_beamwidths_deg(s: AntennaSettings, frequency_mhz: float | None) -> tuple[float, float]:
+    """(azimuth, elevation) -3 dB beamwidths of a Gaussian antenna. Given
+    by beamwidth: the two entered values. Given by diameter or gain: one
+    round beam worked back from the main-lobe gain, theta = pi / sqrt(G)
+    radians (STK's G theta^2 = pi^2)."""
+    if s.gaussian_input not in (GAUSSIAN_INPUT_DIAMETER, GAUSSIAN_INPUT_GAIN):
+        return s.beamwidth_az_deg, s.beamwidth_el_deg
+    width = math.degrees(math.pi / math.sqrt(_gaussian_peak_linear(s, frequency_mhz)))
+    return width, width
+
+
+def gaussian_diameter_m(s: AntennaSettings, frequency_mhz: float | None) -> float | None:
+    """The dish diameter that gives a Gaussian antenna's main-lobe gain at
+    its efficiency, D = lambda sqrt(G / eta) / pi (the inverse of
+    G = eta (pi D / lambda)^2); the entered diameter when given by
+    diameter. None without a frequency, since a size needs a wavelength."""
+    if s.gaussian_input == GAUSSIAN_INPUT_DIAMETER:
+        return s.diameter_m
+    if frequency_mhz is None:
+        return None
+    return wavelength_m(frequency_mhz) * math.sqrt(_gaussian_peak_linear(s, frequency_mhz) / s.efficiency) / math.pi
+
+
 def peak_gain_dbi(s: AntennaSettings, frequency_mhz: float | None) -> float:
     """The antenna's gain at the peak of its beam, in dBi.
-    Isotropic 0; dipole 10*log10(1.64) = 2.15. Gaussian and csc2: the
-    entered peak_gain_dbi, else 10*log10(26000 / (az beamwidth * el
+    Isotropic 0; dipole 10*log10(1.64) = 2.15. Gaussian: STK's three
+    linked inputs, see _gaussian_peak_linear. Csc2: the entered
+    peak_gain_dbi, else 10*log10(26000 / (az beamwidth * el
     beamwidth)). Parabolic: peak_gain_dbi if entered, else
     eta (pi D / lambda)^2. Rectangular: eta 4 pi (W/lambda)(H/lambda);
     cosine the same times 8/pi^2. Phased array: 4 pi N_az N_el d^2 eta.
@@ -169,7 +221,9 @@ def peak_gain_dbi(s: AntennaSettings, frequency_mhz: float | None) -> float:
         return 0.0
     if model == MODEL_DIPOLE:
         return _db(DIPOLE_PEAK_LINEAR)
-    if model in (MODEL_GAUSSIAN, MODEL_CSC2):
+    if model == MODEL_GAUSSIAN:
+        return _db(_gaussian_peak_linear(s, frequency_mhz))
+    if model == MODEL_CSC2:
         if s.peak_gain_dbi is not None:
             return s.peak_gain_dbi
         return _db(BEAMWIDTH_GAIN_CONSTANT / (s.beamwidth_az_deg * s.beamwidth_el_deg))
@@ -308,7 +362,8 @@ def gain_dbi(
     if theta > 90.0:
         return floor
     if model == MODEL_GAUSSIAN:
-        rel = -GAUSSIAN_DB_PER_UNIT * ((d_az / s.beamwidth_az_deg) ** 2 + (d_el / s.beamwidth_el_deg) ** 2)
+        width_az, width_el = gaussian_beamwidths_deg(s, frequency_mhz)
+        rel = -GAUSSIAN_DB_PER_UNIT * ((d_az / width_az) ** 2 + (d_el / width_el) ** 2)
         return max(floor, peak + rel)
     if model == MODEL_HELIX:
         # A very short helix has a formula beamwidth above 180 deg, so its half-beamwidth can reach 90 deg
@@ -331,7 +386,7 @@ def gain_dbi(
 def beamwidths_deg(s: AntennaSettings, frequency_mhz: float | None) -> tuple[float, float]:
     """(azimuth, elevation) -3 dB beamwidths in degrees. Isotropic
     (360, 360); dipole (360, 78); sector (its width or 360, 360);
-    Gaussian and csc2 the entered values; parabolic, rectangular and
+    Gaussian: gaussian_beamwidths_deg; csc2 the entered values; parabolic, rectangular and
     cosine constant * wavelength / size; phased array 50.8 / (N d) per
     axis (the uniform-array broadside value); helix Kraus's HPBW both
     ways; file: measured from the table by stepping out from boresight in
@@ -343,7 +398,9 @@ def beamwidths_deg(s: AntennaSettings, frequency_mhz: float | None) -> tuple[flo
         return 360.0, DIPOLE_ELEVATION_BEAMWIDTH_DEG
     if model == MODEL_SECTOR:
         return (s.sector_width_deg if s.sector_width_deg is not None else 360.0), 360.0
-    if model in (MODEL_GAUSSIAN, MODEL_CSC2):
+    if model == MODEL_GAUSSIAN:
+        return gaussian_beamwidths_deg(s, frequency_mhz)
+    if model == MODEL_CSC2:
         return s.beamwidth_az_deg, s.beamwidth_el_deg
     if model in (MODEL_PARABOLIC, MODEL_RECTANGULAR, MODEL_COSINE):
         constant = {

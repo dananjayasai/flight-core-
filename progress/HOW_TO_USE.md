@@ -2030,7 +2030,7 @@ beam, sidelobes, and an optional rotating or scanning beam.
   pick another model.
 - The 11 models:
   - **Isotropic** - the same gain every way (0 dBi).
-  - **Gaussian** - a smooth round or oval beam from its two beamwidths.
+  - **Gaussian** - a smooth round or oval beam, set up the way STK does it (see "Gaussian: beamwidth, diameter or gain" below).
   - **Parabolic** - a dish (Airy pattern: main beam plus rings of sidelobes, first sidelobe -17.6 dB).
   - **Rectangular** - a flat aperture, width by height (first sidelobe -13.3 dB).
   - **Cosine-tapered** - a rectangular aperture with a tapered feed, lower sidelobes (-23.0 dB).
@@ -2045,8 +2045,26 @@ beam, sidelobes, and an optional rotating or scanning beam.
   height, in metres). A physical size needs a **frequency** to turn metres into
   wavelengths: the radar's own frequency when it has real RF values
   (Transmitter page), otherwise the antenna's own frequency box. Without one
-  the form says the size can't be evaluated. Gaussian and cosecant squared take
-  beamwidths; peak gain defaults to 26000 / (az x el) when left blank.
+  the form says the size can't be evaluated. Cosecant squared takes
+  beamwidths; its peak gain defaults to 26000 / (az x el) when left blank.
+- **Gaussian: beamwidth, diameter or gain.** As in STK, a Gaussian beam's
+  beamwidth, dish diameter and main-lobe gain are linked. Pick which one you
+  type in with **Beam given by**; the other two show on the **Derived** line.
+  - **Beamwidth**: type the azimuth and elevation beamwidths. The gain is
+    worked out as G = 32400 / (az x el), which is STK's G·θ² = π². Tick
+    **Enter peak gain** only to set the gain separately (older scenarios may
+    do this; they keep their gain).
+  - **Diameter**: type the dish diameter. The gain is efficiency x (πD/λ)²
+    and the beam is round. Like a physical-size dish it needs a frequency.
+  - **Main-lobe gain**: type the gain; the beam is round, θ = π / √G.
+  - **Efficiency** links the diameter to the gain in every choice.
+  - STK's default antenna gives the same numbers here: 14.5 GHz and 55 %
+    efficiency give 1.59733°, 1 m and 41.0376 dB.
+  - A Gaussian with only beamwidths (including **Insert Default radar**'s 3° x
+    3° beam) now has 0.96 dB more peak gain than before, because it uses STK's
+    formula instead of 26000 / (az x el). Abstract radars aren't affected,
+    since they use only the beam's shape. Radars with real RF values and comms
+    links get the extra 0.96 dB.
 - Every model shows its peak gain, -3 dB beamwidths and first sidelobe (where it
   has one) in a summary line, and the form draws the **pattern plot**: an
   azimuth cut and an elevation cut through the beam, in dB below peak. The
