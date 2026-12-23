@@ -22,7 +22,14 @@ Fix, where every path meets:
 - `MainWindow._rebuild_plan` builds a timeline only for a flyable route and also catches OverflowError;
 - the scenario validator refuses a non-flyable route.
 
-`tests/check_planned_route.py` covers text, huge and infinite fields, and a `clockwise: false` switch surviving the parser.
+A second review pass found two more gaps, also fixed:
+- an S-Turn's sweep angle had no limit (`sweep_deg: 1e12` makes the path sampling loop practically for ever). Each
+  kind's angle fields are now required and bounded: headings 0-360°, sweep 1-90°;
+- `flyable()` could raise on extreme waypoint numbers. It now never raises, and waypoints are capped at 100000 ft,
+  2000 kt, a 500 km turn radius and 100 kt/s acceleration.
+
+`tests/check_planned_route.py` covers text, huge, infinite and missing fields, a 1e12° sweep, a 1e300 kt waypoint, and a
+`clockwise: false` switch surviving the parser.
 
 ## 2026-12-23 (session 123, part 4) - Routes and positions (STK "everything editable", group A)
 

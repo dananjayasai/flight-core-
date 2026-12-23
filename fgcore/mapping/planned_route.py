@@ -52,6 +52,19 @@ PATTERN_SIZE_FIELDS = {
 # can't make the app build millions of them.
 _PATTERN_SIZE_MAX = {"diameter_km": 500.0, "length_km": 500.0, "loop_diameter_km": 200.0,
                      "radius_km": 500.0, "repeat_count": 50.0}
+# Each kind's angle fields (required; pattern_flight_path reads them) and
+# their allowed range: headings 0-360, an S-Turn's sweep 1-90 degrees as in
+# the Flight Control window (a huge sweep would make the path sampling
+# loop for ever).
+_PATTERN_ANGLE_FIELDS = {
+    "racetrack": {"orientation_deg": (0.0, 360.0)},
+    "figure8": {"orientation_deg": (0.0, 360.0)},
+    "s_turn": {"base_heading_deg": (0.0, 360.0), "sweep_deg": (1.0, 90.0)},
+}
+# The largest waypoint values a route may have (all must also be above 0):
+# far beyond any real aircraft, but small enough that the timeline's
+# arithmetic stays well behaved.
+_WAYPOINT_MAX = {"altitude_ft": 100000.0, "speed_kt": 2000.0, "turn_radius_km": 500.0, "accel_kts": 100.0}
 # The one kind whose path doesn't end where it starts: flown once, then held
 # (patterns_panel.NON_REPEATABLE_PATTERN_KINDS).
 _ONE_PASS_PATTERN_KINDS = ("s_turn",)
@@ -183,8 +196,12 @@ def _positive(value: float | None) -> bool:
 def flyable(route: PlannedRoute) -> bool:
     """True when the route can be built into a timeline: no validation
     error other than an acceleration that doesn't fit its leg (the timeline
-    spreads that speed change over the leg instead)."""
-    return all("doesn't fit" in message for message in validate_planned_route(route).values())
+    spreads that speed change over the leg instead). Never raises: a route
+    the validator itself can't work through counts as not flyable."""
+    try:
+        return all("doesn't fit" in message for message in validate_planned_route(route).values())
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError, OverflowError):
+        return False
 
 
 def validate_planned_route(route: PlannedRoute) -> dict:
@@ -196,7 +213,7 @@ def validate_planned_route(route: PlannedRoute) -> dict:
         params = route.pattern_params
         missing = [
             key for key in ("center_lat", "center_lon", "altitude_ft", "speed_kt")
-            + PATTERN_SIZE_FIELDS.get(route.pattern_kind, ())
+            + PATTERN_SIZE_FIELDS.get(route.pattern_kind, ()) + tuple(_PATTERN_ANGLE_FIELDS.get(route.pattern_kind, ()))
             if _number(params.get(key)) is None
         ]
         if route.pattern_kind not in PATTERN_KINDS:
@@ -209,6 +226,9 @@ def validate_planned_route(route: PlannedRoute) -> dict:
             errors["pattern"] = "Speed and size must be above 0."
         elif not all(params[key] <= _PATTERN_SIZE_MAX[key] for key in PATTERN_SIZE_FIELDS[route.pattern_kind]):
             errors["pattern"] = "The pattern is too big (up to 500 km across, 50 weave cycles)."
+        elif not all(low <= params[key] <= high
+                     for key, (low, high) in _PATTERN_ANGLE_FIELDS.get(route.pattern_kind, {}).items()):
+            errors["pattern"] = "Headings must be 0-360° and an S-Turn's sweep 1-90°."
         elif not params["altitude_ft"] > 0.0:
             errors["pattern"] = "Altitude must be above 0 ft."
         return errors
@@ -221,6 +241,9 @@ def validate_planned_route(route: PlannedRoute) -> dict:
             errors[index] = "Waypoint 1 needs a speed: it is the starting speed."
         elif any(getattr(w, key) is not None and not _positive(getattr(w, key)) for key in _WAYPOINT_KEYS):
             errors[index] = f"Waypoint {index + 1}: altitude, speed, turn radius and acceleration must be above 0."
+        elif any(getattr(w, key) is not None and getattr(w, key) > _WAYPOINT_MAX[key] for key in _WAYPOINT_KEYS):
+            errors[index] = (f"Waypoint {index + 1}: at most 100000 ft, 2000 kt, a 500 km turn radius "
+                             "and 100 kt/s acceleration.")
     if not errors:
         for index in build_timeline(route).infeasible_accel_rows:
             errors[index] = (
