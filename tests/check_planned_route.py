@@ -244,7 +244,9 @@ wide_sweep = dict(good_pattern, pattern_params=dict(s_turn, sweep_deg=1e12))
 no_sweep = dict(good_pattern, pattern_params={k: v for k, v in s_turn.items() if k != "sweep_deg"})
 fast = {"route_type": "waypoints", "waypoints": [{"lat": LAT0, "lon": LON0, "speed_kt": 1e300},
                                                  {"lat": LAT0 + 0.1, "lon": LON0}]}
-for bad in (text_size, huge, infinite, wide_sweep, no_sweep, fast):
+half_weave = dict(good_pattern, pattern_params=dict(s_turn, repeat_count=0.5))
+fast_pattern = dict(good_pattern, pattern_params=dict(s_turn, speed_kt=1e300))
+for bad in (text_size, huge, infinite, wide_sweep, no_sweep, fast, half_weave, fast_pattern):
     assert not flyable(planned_route_from_dict(bad)), bad
     assert validate_scenario_dict(build_scenario_dict("s", [dict(entry, planned_route=bad)], None, None)), bad
 assert validate_scenario_dict(build_scenario_dict("s", [dict(entry, planned_route=good_pattern)], None, None)) == []
