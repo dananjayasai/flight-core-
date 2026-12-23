@@ -1073,6 +1073,9 @@ class MainWindow(QMainWindow):
         # Set by the first play at the scenario start, or on the first tick
         # when no scenario start is armed (Quick Fly).
         self._plan_start_sim: float | None = None
+        # A Route page map pick in progress: (marker id, True for the
+        # pattern centre / False for the waypoint list), None = none.
+        self._planned_route_pick: tuple[int, bool] | None = None
         # The aircraft FlightCore last launched FlightGear with (None when
         # FlightGear was already running or hasn't been launched by us), so
         # a scenario asking for a different SUT aircraft can say a
@@ -1510,6 +1513,7 @@ class MainWindow(QMainWindow):
         self._map_panel.straight_line_run_requested.connect(self._on_straight_line_run_requested)
         self._map_panel.multi_point_route_requested.connect(self._on_multi_point_route_requested)
         self._map_panel.map_view.scenario_route_point_moved.connect(self._on_scenario_route_point_moved)
+        self._map_panel.map_view.planned_route_point_moved.connect(self._on_planned_route_point_moved)
         # A finished or cancelled route builder ends a Pick on Map. Finish
         # emits multi_point_route_requested first, so the pick is handled
         # before this clears it.
@@ -3047,6 +3051,9 @@ class MainWindow(QMainWindow):
                 # _apply_scenario_start cleared _plan_start_sim), whatever
                 # live command it was given.
                 state.update(live_override=False, segments=None)
+                form = self._planned_route_form_for(marker_id)
+                if form is not None:
+                    form.set_live_override(False)
                 continue
             if not state.get("segments"):
                 continue
@@ -3684,7 +3691,7 @@ class MainWindow(QMainWindow):
         model setting; every other emitter kind uses its Platform Profile."""
         if not marker.kind.is_emitter:
             return build_map_point_properties_window(marker, self._apply_marker_fields, self)
-        return build_emitter_properties_window(
+        window = build_emitter_properties_window(
             marker, lambda: self._emitter_model_path(marker.kind), self._make_attachments_page(marker.id),
             self._apply_marker_fields,
             self._on_platform_library_requested,
@@ -3692,7 +3699,35 @@ class MainWindow(QMainWindow):
             get_terrain=self._get_elevation_grid,
             get_mask=lambda: self._applied_az_el_mask(marker.id),
             get_status=lambda: self._mask_status(marker.id),
+            live_override=bool(self._airborne_emitter_state.get(marker.id, {}).get("live_override")),
         )
+        if window.planned_route_form is not None:
+            window.planned_route_form.pick_on_map_requested.connect(lambda: self._on_pick_planned_route(marker.id, False))
+            window.planned_route_form.pattern_pick_requested.connect(lambda: self._on_pick_planned_route(marker.id, True))
+        return window
+
+    def _on_pick_planned_route(self, marker_id: int, pattern_centre: bool) -> None:
+        """Route page > Pick on Map (pattern_centre False: the route builder,
+        the finished click list fills the table) or Pick Centre on Map (one
+        click sets the pattern centre). The result goes back through
+        _on_multi_point_route_requested / _on_insert_map_click."""
+        if not self._map_panel.isVisible():
+            self.set_workspace_layout("map")
+        self._planned_route_pick = (marker_id, pattern_centre)
+        view = self._map_panel.map_view
+        if pattern_centre:
+            view.set_armed_insert_kind(MarkerKind.EMITTER_AIRBORNE)
+            self.statusBar().showMessage("Click the pattern centre on the 2D Map (Esc cancels)", 15000)
+        else:
+            view.set_armed_route_builder(True)
+            self.statusBar().showMessage(
+                "Click the waypoints on the 2D Map, then right-click > Finish Route (Esc cancels)", 15000,
+            )
+
+    def _planned_route_form_for(self, marker_id: int):
+        """The open Route page form of an airborne marker, or None."""
+        window = self._properties_windows.window(("marker", marker_id))
+        return getattr(window, "planned_route_form", None) if window is not None else None
 
     def _emitter_model_path(self, kind: MarkerKind) -> str:
         """The 3D model an emitter kind uses: the app-wide emitter model
@@ -6255,7 +6290,16 @@ class MainWindow(QMainWindow):
         """MapView.insert_click_requested: the armed Click on 2D Map
         insert landed at (lat, lon). Creates the object there with the
         altitude _insert_object stored when it armed the map, then selects
-        it and opens its Properties as _create_object does."""
+        it and opens its Properties as _create_object does. A Route page's
+        Pick Centre on Map uses the same one-click arming: then the click
+        sets that page's pattern centre instead."""
+        if self._planned_route_pick is not None and self._planned_route_pick[1]:
+            marker_id = self._planned_route_pick[0]
+            self._planned_route_pick = None
+            form = self._planned_route_form_for(marker_id)
+            if form is not None:
+                form.set_pattern_center(lat, lon)
+            return
         self._create_object(kind, lat, lon, self._pending_insert_altitude_ft)
 
     def _create_object(
@@ -6541,8 +6585,39 @@ class MainWindow(QMainWindow):
         self._refresh_planned_routes_map()
 
     def _refresh_planned_routes_map(self) -> None:
-        """Hook for drawing the planned routes on the 2D Map (filled in by
-        the map task)."""
+        """Draws every airborne emitter's planned route on the 2D Map (spec
+        section 7): its flown path dashed, with numbered draggable waypoint
+        dots for a waypoint route (a pattern shows its path only)."""
+        routes = []
+        for marker in self._marker_store.load_all():
+            state = self._airborne_emitter_state.get(marker.id) if marker.id is not None else None
+            plan = state.get("plan") if state is not None else None
+            if plan is None or marker.planned_route is None:
+                continue
+            route = marker.planned_route
+            dots = [(w.lat, w.lon, str(i)) for i, w in enumerate(route.waypoints, start=1)] \
+                if route.route_type == "waypoints" else []
+            routes.append((marker.id, marker.name, plan.path_points, dots))
+        self._map_panel.map_view.set_planned_routes(routes)
+
+    def _on_planned_route_point_moved(self, marker_id: int, index: int, lat: float, lon: float) -> None:
+        """A planned waypoint dragged on the 2D Map: stores the moved route,
+        rebuilds the plan (and the drawing), marks the scenario modified and
+        refreshes an open Route page unless it has unapplied edits."""
+        marker = self._marker_by_id(marker_id)
+        route = marker.planned_route if marker is not None else None
+        if route is None or not 0 <= index < len(route.waypoints):
+            return
+        waypoints = list(route.waypoints)
+        waypoints[index] = replace(waypoints[index], lat=lat, lon=lon)
+        moved = replace(route, waypoints=tuple(waypoints))
+        self._marker_store.update_fields(marker_id, planned_route=moved)
+        self._rebuild_plan(marker_id)
+        self._set_scenario_modified(True)
+        window = self._properties_windows.window(("marker", marker_id))
+        binding = getattr(window, "planned_route_binding", None) if window is not None else None
+        if binding is not None:
+            binding.reload_if_clean(replace(marker, planned_route=moved))
 
     def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
         """A pattern (or custom route) started from the Patterns panel -
@@ -7371,6 +7446,16 @@ class MainWindow(QMainWindow):
         contextMenuEvent's own route-builder branch, which only offers
         "Finish Route" at 2+ points, so this method is never reached
         with fewer)."""
+        if self._planned_route_pick is not None and not self._planned_route_pick[1]:
+            # Pick on Map from an aircraft's Route page: fill its table.
+            marker_id = self._planned_route_pick[0]
+            self._planned_route_pick = None
+            form = self._planned_route_form_for(marker_id)
+            if form is not None:
+                form.set_picked_points(points)
+                form.window().raise_()
+                form.window().activateWindow()
+            return
         if self._scenario_route_pick_pending:
             # Pick on Map from the Scenario Route page: fill its table.
             self._scenario_route_pick_pending = False
@@ -9715,7 +9800,9 @@ class MainWindow(QMainWindow):
         )
 
     def _end_scenario_route_pick(self) -> None:
+        """A finished or cancelled map pick: no page waits for it any more."""
         self._scenario_route_pick_pending = False
+        self._planned_route_pick = None
 
     def _write_scenario(self, path: str) -> bool:
         """Writes the live map to path as a scenario file. On success it

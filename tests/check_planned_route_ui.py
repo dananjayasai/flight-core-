@@ -116,4 +116,62 @@ state = main._airborne_emitter_state[marker_id]
 assert state["plan"] is not None
 tick_and_check(0.0, "opened scenario waits at the plan's start")
 
+# -- 4: the Route page ---------------------------------------------------------
+from PySide6.QtCore import Qt  # noqa: E402
+
+from fgcore.gui.widgets.planned_route_form import COL_ARRIVAL, COL_CLIMB, COL_LAT, _mmss  # noqa: E402
+
+main._on_object_properties_requested(marker_id)
+window = main._properties_windows.window(("marker", marker_id))
+form, binding = window.planned_route_form, window.planned_route_binding
+assert form.type_combo.currentData() == "waypoints" and form.table.rowCount() == 3
+assert form.table.item(1, COL_ARRIVAL).text() == _mmss(timeline.arrival_times_sec[1])
+assert form.table.item(1, COL_CLIMB).text() == f"{timeline.leg_climb_fpm[1]:+.0f}"
+assert not form.table.item(1, COL_ARRIVAL).flags() & Qt.ItemIsEditable, "Arrival is read-only"
+assert "km" in form.total_label.text() and "one lap" in form.total_label.text()
+form.table.item(0, COL_LAT).setText("abc")
+assert binding.is_dirty()
+errors = binding.validation_errors()
+assert "0" in errors, errors
+binding.show_errors(errors)
+assert form.table.item(0, COL_LAT).background().color().alpha() > 0, "row 0 tinted"
+assert form.error_label.isVisibleTo(form) and form.error_label.text()
+binding.revert()
+assert binding.validation_errors() == {} and not binding.is_dirty()
+
+# Pick on Map through MainWindow: the finished route builder fills the table.
+q1 = destination_point_deg(LAT0, LON0, 0.0, 20.0)
+q2 = destination_point_deg(*q1, 90.0, 20.0)
+main._on_pick_planned_route(marker_id, False)
+main._on_multi_point_route_requested([(LAT0, LON0), q1, q2], False)
+assert form.table.rowCount() == 3 and form.route().waypoints[0].speed_kt == 300.0
+assert form.route().waypoints[1].speed_kt is None and binding.is_dirty()
+binding.apply()
+stored = main._marker_by_id(marker_id).planned_route
+assert stored == form.route() and abs(stored.waypoints[2].lat - q2[0]) < 1e-5  # the table shows 5 decimals
+assert state["plan"] is not None and 60.0 < state["plan"].lap_length_km < 68.3, "plan rebuilt from the picked route"
+assert any(mid == marker_id and len(dots) == 3 for mid, _n, _p, dots in main._map_panel.map_view._planned_routes)
+
+# Pattern: centre picked on the map, size fields, Convert to waypoints.
+form.type_combo.setCurrentIndex(form.type_combo.findData("pattern"))
+form.kind_combo.setCurrentIndex(form.kind_combo.findData("circle"))
+main._on_pick_planned_route(marker_id, True)
+main._on_insert_map_click(LAT0 + 0.5, LON0 + 0.5, MarkerKind.EMITTER_AIRBORNE)
+assert abs(form.center_lat_spin.value() - (LAT0 + 0.5)) < 1e-6, "pattern centre from the map click"
+assert len([m for m in main._marker_store.load_all() if m.kind is MarkerKind.EMITTER_AIRBORNE]) == 1, "no object created"
+form.set_pattern_fields({"diameter_km": 8.0, "altitude_ft": 6000.0, "speed_kt": 250.0, "clockwise": True})
+assert binding.validation_errors() == {} and "6000 ft" in form.pattern_summary.text()
+form.convert_button.click()
+assert form.type_combo.currentData() == "waypoints" and form.table.rowCount() >= 8
+assert form.end_combo.currentData() == "repeat"
+binding.revert()
+
+# -- 5: dragging a planned waypoint on the map ----------------------------------
+moved_to = destination_point_deg(LAT0, LON0, 45.0, 15.0)
+main._on_planned_route_point_moved(marker_id, 1, *moved_to)
+stored = main._marker_by_id(marker_id).planned_route
+assert (stored.waypoints[1].lat, stored.waypoints[1].lon) == moved_to
+assert abs(form.route().waypoints[1].lat - moved_to[0]) < 1e-5, "clean page shows the drag"
+assert main.isWindowModified()
+
 print("PLANNED_ROUTE_UI_OK")

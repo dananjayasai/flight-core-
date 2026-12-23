@@ -412,6 +412,9 @@ class MapView(QWidget):
     # A scenario route waypoint was dragged to a new place: its index in
     # ScenarioInfo.route (0 = waypoint 1), new lat, new lon.
     scenario_route_point_moved = Signal(int, float, float)
+    # A planned-route waypoint was dragged: (marker id, waypoint index,
+    # new lat, new lon), reported once on release.
+    planned_route_point_moved = Signal(int, int, float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -463,6 +466,11 @@ class MapView(QWidget):
         self._scenario_route_editable = False
         # Index of the waypoint being dragged, or None.
         self._scenario_route_drag_index: int | None = None
+        # The airborne emitters' planned routes (set_planned_routes): one
+        # (marker id, name, flown path points, waypoint dots (lat, lon,
+        # label)) per emitter, and the (route, waypoint) being dragged.
+        self._planned_routes: list[tuple[int, str, list, list]] = []
+        self._planned_drag: tuple[int, int] | None = None
 
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
@@ -851,11 +859,34 @@ class MapView(QWidget):
             self._scenario_route_drag_index = None
         self.update()
 
+    def set_planned_routes(self, routes: list[tuple[int, str, list, list]]) -> None:
+        """Shows the airborne emitters' planned routes: one (marker id,
+        name, flown path [(lat, lon)], waypoint dots [(lat, lon, label)])
+        per emitter. The dots can be dragged (planned_route_point_moved)
+        whenever the map isn't locked; a pattern passes no dots."""
+        self._planned_routes = [(mid, name, list(path), list(dots)) for mid, name, path, dots in routes]
+        self._planned_drag = None
+        self.update()
+
+    def _planned_waypoint_at(self, pos: QPointF) -> tuple[int, int] | None:
+        """(route index, waypoint index) of the planned waypoint dot nearest
+        pos within _MARKER_HIT_RADIUS_PX, or None."""
+        for route_index, (_mid, _name, _path, dots) in enumerate(self._planned_routes):
+            index = self._waypoint_index_at(pos, dots)
+            if index is not None:
+                return route_index, index
+        return None
+
     def _scenario_route_waypoint_at(self, pos: QPointF) -> int | None:
         """Index of the scenario route waypoint drawn within
         _MARKER_HIT_RADIUS_PX of pos (the nearest one), or None."""
+        return self._waypoint_index_at(pos, self._scenario_route)
+
+    def _waypoint_index_at(self, pos: QPointF, points: list) -> int | None:
+        """Index of the (lat, lon, label) point drawn nearest pos within
+        _MARKER_HIT_RADIUS_PX, or None."""
         best, best_distance = None, _MARKER_HIT_RADIUS_PX
-        for index, (lat, lon, _label) in enumerate(self._scenario_route):
+        for index, (lat, lon, _label) in enumerate(points):
             px = self._to_pixel(lat, lon)
             distance = math.hypot(pos.x() - px.x(), pos.y() - px.y())
             if distance <= best_distance:
@@ -1432,6 +1463,12 @@ class MapView(QWidget):
             if index is not None:
                 self._scenario_route_drag_index = index
                 return
+        if event.button() == Qt.LeftButton and not self._locked:
+            # A press on a planned-route waypoint starts dragging it.
+            hit = self._planned_waypoint_at(event.position())
+            if hit is not None:
+                self._planned_drag = hit
+                return
         if event.button() == Qt.LeftButton:
             marker = self._marker_at(event.position())
             if marker is not None and marker.id is not None:
@@ -1454,6 +1491,12 @@ class MapView(QWidget):
             self._scenario_route[self._scenario_route_drag_index] = (lat, lon, label)
             self.update()
             return
+        if self._planned_drag is not None and event.buttons() & Qt.LeftButton:
+            route_index, index = self._planned_drag
+            dots = self._planned_routes[route_index][3]
+            dots[index] = (lat, lon, dots[index][2])
+            self.update()
+            return
         if self._drag_anchor_pos is not None and (event.buttons() & (Qt.LeftButton | Qt.RightButton)):
             anchor_lat, anchor_lon = self._drag_anchor_latlon
             self._recenter_so_anchor_stays_at(event.position(), anchor_lat, anchor_lon)
@@ -1471,6 +1514,13 @@ class MapView(QWidget):
             self._scenario_route_drag_index = None
             lat, lon, _label = self._scenario_route[index]
             self.scenario_route_point_moved.emit(index, lat, lon)
+            return
+        if event.button() == Qt.LeftButton and self._planned_drag is not None:
+            route_index, index = self._planned_drag
+            self._planned_drag = None
+            marker_id, _name, _path, dots = self._planned_routes[route_index]
+            lat, lon, _label = dots[index]
+            self.planned_route_point_moved.emit(marker_id, index, lat, lon)
             return
         if event.button() in (Qt.LeftButton, Qt.RightButton):
             if self._drag_anchor_pos is not None:
@@ -1883,6 +1933,7 @@ class MapView(QWidget):
             self._paint_replay_position(painter)
         self._paint_target_line(painter)
         self._paint_scenario_route(painter)
+        self._paint_planned_routes(painter)
         self._paint_selection(painter)
         self.terrain_overlay.paint(painter)
         self._paint_scale_bar(painter)
@@ -2346,6 +2397,30 @@ class MapView(QWidget):
         for (_lat, _lon, label), pos in zip(self._scenario_route, points_px[1:]):
             painter.drawEllipse(pos, 5, 5)
             painter.drawText(pos + QPointF(8, -8), label)
+
+    def _paint_planned_routes(self, painter: QPainter) -> None:
+        """Each planned route: its flown path as a dashed amber line, the
+        emitter's name at the path start, and numbered waypoint dots."""
+        color = QColor(255, 170, 40)
+        font = QFont()
+        font.setPointSize(8)
+        font.setBold(True)
+        painter.setFont(font)
+        for _marker_id, name, path, dots in self._planned_routes:
+            if len(path) < 2:
+                continue
+            pixels = [self._to_pixel(lat, lon) for lat, lon in path]
+            painter.setPen(QPen(color, 2, Qt.DashLine))
+            painter.setBrush(Qt.NoBrush)
+            for a, b in zip(pixels, pixels[1:]):
+                painter.drawLine(a, b)
+            painter.setPen(QPen(color, 2))
+            painter.drawText(pixels[0] + QPointF(8, 14), f"{name} route")
+            painter.setBrush(QBrush(color))
+            for lat, lon, label in dots:
+                pos = self._to_pixel(lat, lon)
+                painter.drawEllipse(pos, 4, 4)
+                painter.drawText(pos + QPointF(7, -7), label)
 
     def _paint_sut_pattern_start(self, painter: QPainter) -> None:
         """A small flag glyph at the SUT pattern's own fixed start

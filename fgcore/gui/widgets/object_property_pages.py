@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.emitter_form import EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.gui.widgets.planned_route_form import PlannedRouteBinding, PlannedRouteForm
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
 from fgcore.los.engine import AzElMask
@@ -225,6 +226,7 @@ def build_emitter_properties_window(
     on_open_platform_library: Callable[[], None], on_open_flight_control: Callable[[int], None], parent=None,
     get_terrain: Callable[[], object] = lambda: None, get_mask: Callable[[], AzElMask | None] = lambda: None,
     get_status: Callable[[], str] = lambda: "",
+    live_override: bool = False,
 ) -> PropertiesWindow:
     """get_terrain returns the line-of-sight terrain library (or None)
     for the Position page's height lines; get_mask returns the platform's
@@ -232,20 +234,25 @@ def build_emitter_properties_window(
     Facility, Ship or Marine craft (an aircraft has no fixed site).
     model_path is the 3D Graphics > Model page's path, or a function
     returning it; with a function, window.refresh_model_text() re-reads it
-    into the page (MainWindow calls it after a Platform Library Apply)."""
+    into the page (MainWindow calls it after a Platform Library Apply).
+    live_override shows the Route page's "under live control" note (an
+    aircraft given a Flight Control command since the last Reset)."""
     form = EmitterForm(marker.kind, show_position=True)
     airborne = marker.kind is MarkerKind.EMITTER_AIRBORNE
     viewshed = None if airborne else ViewshedForm()
     binding = EmitterBinding(form, marker, on_apply, viewshed=viewshed)
+    route_form = route_binding = None
     if airborne:
         pages = [PropertyPage(("Basic", "Definition"), form.group("basic"), binding)]
+        # The planned route (routes and positions spec, section 6): flown
+        # from Start Scenario; Flight Control still gives live commands.
+        route_form = PlannedRouteForm()
+        route_binding = PlannedRouteBinding(route_form, marker, on_apply)
+        route_form.set_live_override(live_override)
+        route_form.open_flight_control_requested.connect(lambda: on_open_flight_control(marker.id))
         pages.append(PropertyPage(
-            ("Basic", "Route"),
-            _button_page_body(
-                "This aircraft's route, pattern, speed and altitude are set in its flight-control window.",
-                "Open Flight Control...", lambda: on_open_flight_control(marker.id),
-            ),
-            note="Route and pattern commands take effect immediately.",
+            ("Basic", "Route"), route_form, route_binding,
+            note="The planned route is flown from Start Scenario and restarts with Reset to Start.",
         ))
     else:
         mask_page = AzElMaskPage(get_mask, get_status, viewshed)
@@ -282,6 +289,12 @@ def build_emitter_properties_window(
     )
     binding.setParent(window)
     form.setParent(window)
+    if route_binding is not None:
+        route_binding.setParent(window)
+    # The Route page's form and binding (None for a ground platform), for
+    # MainWindow's map picks and map drags.
+    window.planned_route_form = route_form
+    window.planned_route_binding = route_binding
     window.refresh_model_text = lambda: model_body.label.setText(model_text())
     return window
 

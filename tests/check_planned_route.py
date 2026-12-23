@@ -109,6 +109,15 @@ close(haversine_distance_km(mid[0], mid[1], *corner), 3.0 * (1 / math.cos(math.r
 last = sample_flight_path(LAT0, LON0, 90.0, segs)[-1]
 close(haversine_distance_km(*last, *end), 0.0, 0.01, "path reaches the next waypoint")
 
+# 5c. A near reversal (out and back) doesn't turn back early: the turn
+# starts at most 2.41 turn radii (the 135-degree tangent length) before the
+# far waypoint, on a tighter arc.
+far = point(0.0, 20.0)
+back = point(178.0, 20.0, far)
+segs, places = fillet_route([(LAT0, LON0), far, back], speeds_kt=[300.0] * 3)
+closest = min(haversine_distance_km(lat, lon, *far) for lat, lon in sample_flight_path(LAT0, LON0, 0.0, segs))
+assert closest < 2.42 * min_achievable_turn_radius_km(300.0), f"turned back {closest:.2f} km before the far waypoint"
+
 # 6. Repeat: a closed loop, back at waypoint 1 after one lap, continuous.
 p1, p2 = point(90.0, 20.0), point(45.0, 25.0)
 square = (PlannedWaypoint(LAT0, LON0, 5000.0, 300.0), PlannedWaypoint(p1[0], p1[1]), PlannedWaypoint(p2[0], p2[1]))

@@ -1313,6 +1313,12 @@ def waypoints_to_segments(
     return fillet_route(waypoints, speed_kt, max_bank_deg, turn_radii_km, speeds_kt)[0]
 
 
+# Heading changes above this start their turn no earlier than this one's
+# tangent length (2.41 turn radii) and turn tighter instead - see
+# fillet_route.
+_MAX_FLY_BY_TURN_DEG = 135.0
+
+
 def fillet_route(
     waypoints: list[tuple[float, float]],
     speed_kt: float = 0.0,
@@ -1366,9 +1372,18 @@ def fillet_route(
         # (Before 2026-12-23 this was R / tan(D / 2), which is only right
         # for a 90-degree turn: other corners ended off the next leg's line
         # and the following waypoints were missed by up to a kilometre.)
+        # The tangent length grows without bound toward a reversal (180
+        # degrees), which would start the turn many kilometres early. So it
+        # is capped at its _MAX_FLY_BY_TURN_DEG value (and at half of either
+        # leg), and a sharper corner is flown on a tighter arc instead: the
+        # arc still meets both legs, so routes stay on their lines and a
+        # closed loop lines up with itself lap after lap.
         half_turn_tan = math.tan(math.radians(abs(turn_deg) / 2.0))
         trim_km = radius_km * half_turn_tan
-        max_trim_km = min(distance1, distance2) / 2.0
+        max_trim_km = min(
+            min(distance1, distance2) / 2.0,
+            radius_km * math.tan(math.radians(_MAX_FLY_BY_TURN_DEG / 2.0)),
+        )
         if trim_km > max_trim_km:
             trim_km = max_trim_km
             this_radius_km = trim_km / half_turn_tan
