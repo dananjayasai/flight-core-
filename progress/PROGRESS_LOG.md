@@ -7,6 +7,30 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-24 (session 123, part 5) - Planned-route input bounds (security review follow-up)
+
+An automated security review of the pushed routes work found two real gaps in reading planned routes from a scenario
+file or the database:
+- a pattern field given as text (e.g. `"radius_km": "2"`) got through and failed when the plan was built;
+- `repeat_count` had no upper bound, so a file with `1e9` would make the app build an S-Turn path of billions of segments
+  (a hang).
+
+Fix, where every path meets:
+- `planned_route_from_dict` keeps only true/false switches and finite numbers in `pattern_params`;
+- `validate_planned_route` enforces the Flight Control window's size limits (500 km across, loop 200 km, 50 weave cycles);
+- new `flyable(route)`: valid, or only an acceleration that doesn't fit;
+- `MainWindow._rebuild_plan` builds a timeline only for a flyable route and also catches OverflowError;
+- the scenario validator refuses a non-flyable route.
+
+A second review pass found two more gaps, also fixed:
+- an S-Turn's sweep angle had no limit (`sweep_deg: 1e12` makes the path sampling loop practically for ever). Each
+  kind's angle fields are now required and bounded: headings 0-360°, sweep 1-90°;
+- `flyable()` could raise on extreme waypoint numbers. It now never raises, and waypoints are capped at 100000 ft,
+  2000 kt, a 500 km turn radius and 100 kt/s acceleration.
+
+`tests/check_planned_route.py` covers text, huge, infinite and missing fields, a 1e12° sweep, a 1e300 kt waypoint, and a
+`clockwise: false` switch surviving the parser.
+
 ## 2026-12-23 (session 123, part 4) - Routes and positions (STK "everything editable", group A)
 
 User approved the design in three sections, then "yes write the spec and start building it". Spec:

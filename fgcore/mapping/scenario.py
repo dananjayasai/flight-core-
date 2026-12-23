@@ -22,6 +22,7 @@ from datetime import datetime
 
 from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
+from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.planned_route import planned_route_from_dict
 
 # Version 2 stores each emitter's radars and sensors as an "attachments"
@@ -235,19 +236,20 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
                 and math.isfinite(height) and 0 <= height <= 30000):
             errors.append(f"{prefix}: viewshed must be {{on: bool, mode: sut|msl|agl, height_m: 0-30000}} if present")
     # Version 6: an optional "planned_route" (airborne only) and
-    # "altitude_msl_m". Only the shape is checked here: a route whose
-    # acceleration no longer fits a dragged leg still loads (its timeline
-    # spreads that speed change over the leg instead).
+    # "altitude_msl_m". The route must pass the Route page's own checks
+    # (ranges, pattern kind, fields and size limits), except that a route
+    # whose acceleration no longer fits a dragged leg still loads (its
+    # timeline spreads that speed change over the leg instead).
     planned = emitter.get("planned_route")
     if planned is not None:
         route = planned_route_from_dict(planned)
         numbers = [] if route is None else [
             value for w in route.waypoints
             for value in (w.lat, w.lon, w.altitude_ft, w.speed_kt, w.turn_radius_km, w.accel_kts) if value is not None
-        ] + [v for v in route.pattern_params.values() if isinstance(v, float)]
+        ]
         if kind != MarkerKind.EMITTER_AIRBORNE.value:
             errors.append(f"{prefix}: only an airborne emitter can have a planned_route")
-        elif route is None or not all(math.isfinite(v) for v in numbers):
+        elif route is None or not all(math.isfinite(v) for v in numbers) or not planned_route_flyable(route):
             errors.append(f"{prefix}: planned_route is not a valid planned route")
     altitude_msl_m = emitter.get("altitude_msl_m")
     if altitude_msl_m is not None and (
