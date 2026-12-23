@@ -85,4 +85,14 @@ class MapMarker:
     """Free-text notes shown on the Properties window's Basic >
     Description page (sub-project D). Saved in scenario files for
     emitters; empty means none."""
+    planned_route: "PlannedRoute | None" = None
+    """An airborne emitter's planned route (fgcore/mapping/planned_route.py):
+    flown from Start Scenario, back at its start after Reset to Start.
+    None = no plan (the emitter only moves on live commands). Ignored for
+    other kinds. A string annotation: importing planned_route here would
+    be circular (planned_route -> emitters -> models)."""
+    altitude_msl_m: float | None = None
+    """A Facility's antenna altitude above sea level in metres, set on the
+    Position page's "Fixed altitude above sea level". None = on the
+    terrain plus mast_height_agl_m (the default)."""
     id: int | None = None

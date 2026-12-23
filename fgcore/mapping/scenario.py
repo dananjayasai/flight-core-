@@ -22,6 +22,7 @@ from datetime import datetime
 
 from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
+from fgcore.mapping.planned_route import planned_route_from_dict
 
 # Version 2 stores each emitter's radars and sensors as an "attachments"
 # list and the SUT's as a top-level "sut_attachments" list. Version 1 files
@@ -33,9 +34,13 @@ from fgcore.mapping.models import MarkerKind
 # Receiver attachments; a receiver's `link_from` owner is `"sut"` or
 # `"marker:<save_id>"`. Version 5 (E2) adds a top-level `terrain_edits`
 # list: the "This scenario" elevation edits (fgcore/los/terrain_edits.py).
-# Versions 1-4 load with no edits.
-SCHEMA_VERSION = 5
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
+# Versions 1-4 load with no edits. Version 6 (routes and positions) adds
+# two optional emitter keys: "planned_route" (an airborne emitter's planned
+# route, fgcore/mapping/planned_route.planned_route_to_dict) and
+# "altitude_msl_m" (a Facility's fixed antenna altitude). Versions 1-5
+# load with neither.
+SCHEMA_VERSION = 6
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -229,6 +234,27 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
                 and isinstance(height, (int, float)) and not isinstance(height, bool)
                 and math.isfinite(height) and 0 <= height <= 30000):
             errors.append(f"{prefix}: viewshed must be {{on: bool, mode: sut|msl|agl, height_m: 0-30000}} if present")
+    # Version 6: an optional "planned_route" (airborne only) and
+    # "altitude_msl_m". Only the shape is checked here: a route whose
+    # acceleration no longer fits a dragged leg still loads (its timeline
+    # spreads that speed change over the leg instead).
+    planned = emitter.get("planned_route")
+    if planned is not None:
+        route = planned_route_from_dict(planned)
+        numbers = [] if route is None else [
+            value for w in route.waypoints
+            for value in (w.lat, w.lon, w.altitude_ft, w.speed_kt, w.turn_radius_km, w.accel_kts) if value is not None
+        ] + [v for v in route.pattern_params.values() if isinstance(v, float)]
+        if kind != MarkerKind.EMITTER_AIRBORNE.value:
+            errors.append(f"{prefix}: only an airborne emitter can have a planned_route")
+        elif route is None or not all(math.isfinite(v) for v in numbers):
+            errors.append(f"{prefix}: planned_route is not a valid planned route")
+    altitude_msl_m = emitter.get("altitude_msl_m")
+    if altitude_msl_m is not None and (
+        isinstance(altitude_msl_m, bool) or not isinstance(altitude_msl_m, (int, float))
+        or not math.isfinite(altitude_msl_m) or not -500.0 <= altitude_msl_m <= 30000.0
+    ):
+        errors.append(f"{prefix}: 'altitude_msl_m' must be a number from -500 to 30000 if present")
     # An optional "description" holds the object's free-text notes
     # (sub-project D); absent means none.
     description = emitter.get("description")

@@ -990,6 +990,77 @@ under `/autopilot/route-manager/...`.
   confirmed reliable - the full multi-waypoint table needs re-verifying
   against a live FlightGear session).
 
+### Planned routes for airborne emitters
+
+An airborne emitter (Aircraft) can carry its own planned route, like an STK
+aircraft: it is saved with the scenario, flown from **Start Scenario**, and
+put back by **Reset to Start**.
+
+1. Open the aircraft's **Properties > Basic > Route**.
+2. **Route type**:
+   - **None**: as before; the aircraft holds still until you give it a live
+     command in the Flight Control window.
+   - **Waypoints**: a table. **Pick on Map** (click the points on the 2D Map,
+     then right-click > **Finish Route**), or type rows, or **Add / Remove /
+     Move Up / Move Down**.
+   - **Pattern**: circle, racetrack, figure-8, S-turn or stand-off orbit.
+     **Pick Centre on Map** sets the centre, **Size...** its radius or legs,
+     plus its altitude and speed. **Convert to waypoints** turns it into an
+     editable table.
+3. Waypoint columns:
+
+   | Column | Blank means |
+   |---|---|
+   | Latitude, Longitude | (required) |
+   | Altitude (ft) | spread evenly between its neighbours |
+   | Speed (kt) | keep the previous waypoint's speed (waypoint 1 needs one) |
+   | Turn radius (km) | worked out from the speed at a normal bank |
+   | Accel (kt/s) | the speed change is spread evenly over the leg |
+   | Climb (ft/min) | read-only; red above 1000 ft/min |
+   | Arrival | read-only; minutes:seconds after Start Scenario |
+
+   A row whose acceleration can't fit in its leg turns red with a message.
+4. **At the end**: **Repeat** (loop back to waypoint 1), **Circle over the
+   last waypoint**, or **Stop there**. Patterns always loop (an S-turn flies
+   once, then holds).
+5. Press **Apply**. The route shows on the 2D Map as a dashed amber line with
+   numbered dots and "<name> route"; drag a dot to move that waypoint (an
+   open Route page follows).
+6. **Start Scenario** flies every planned route; pause and Play work as
+   usual. **Reset to Start** puts each aircraft back at its route's start.
+7. A live command from the Flight Control window (fly-to, pattern, speed)
+   takes that aircraft off its plan for the rest of the run; the Route page
+   says so. **Reset to Start** hands it back to its plan.
+
+**Corner rounding fix (all custom routes):** route corners used to be
+rounded with the wrong formula, which was only right at 90°. Gentle turns
+were cut far too short and sharp ones started far too early. Corners now
+follow the turn radius exactly. Very sharp corners (above 135°) are
+tightened so the aircraft doesn't turn back miles before the waypoint. This
+also changes the shape of custom patterns and the SUT's scenario route a
+little.
+
+### Facility, Ship and Marine positions
+
+**Properties > Basic > Position** of a Facility, Ship or Marine craft:
+
+- **Coordinates**: **Decimal degrees**, **Degrees-minutes-seconds** (type
+  e.g. 12°58'21.4"N; spaces, colons, a minus sign or N/S/E/W also work) or
+  **MGRS grid** (e.g. 43P GQ 12345 67890; spaces optional, 1-5 digits per
+  axis). Text that can't be read shows in red and blocks Apply. Positions
+  are still stored in decimal degrees. The format you choose is remembered
+  for the whole app. MGRS covers 80°S to 84°N; outside that it shows "-".
+  A typed MGRS reference is stored at the centre of its square.
+- **Pick on Map**: click the 2D Map once to move the platform there, then
+  Apply or OK (Esc cancels the click).
+- **Altitude** (Facility only; Ships and Marine craft float at sea level):
+  - **On terrain + mast height** (the default): the antenna is the mast
+    height above the ground.
+  - **Fixed altitude above sea level** (m): for a radar on a building or a
+    hilltop, or when no terrain is loaded. Detection, line of sight, terrain
+    masking and the 3D View use this altitude; the mast height is then
+    ignored (greyed out).
+
 ## Emitters and Patterns
 
 Both are docks, opened from **View**. Airborne Emitter Setup moved to

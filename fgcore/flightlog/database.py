@@ -280,6 +280,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # "height_m"}); NULL = off, so older databases load unchanged.
     if "viewshed" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN viewshed TEXT")
+    # planned_route: an airborne emitter's planned route as one JSON text
+    # (fgcore/mapping/planned_route.planned_route_to_dict), NULL = none.
+    # altitude_msl_m: a Facility's fixed antenna altitude above sea level,
+    # NULL = on the terrain plus the mast height (routes and positions,
+    # docs/superpowers/specs/2026-12-23-routes-and-positions-design.md).
+    if "planned_route" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN planned_route TEXT")
+    if "altitude_msl_m" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN altitude_msl_m REAL")
     if "sector_width_deg" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN sector_width_deg REAL")
     # transmit_power_dbm/antenna_gain_dbi/frequency_mhz/pulse_width_us/
@@ -543,11 +552,14 @@ def insert_marker(
     facing_deg: float | None = None,
     description: str = "",
     viewshed: str | None = None,
+    planned_route: str | None = None,
+    altitude_msl_m: float | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed),
+        "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, "
+        "viewshed, planned_route, altitude_msl_m) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed, planned_route,
+         altitude_msl_m),
     )
     conn.commit()
     return cur.lastrowid
@@ -581,6 +593,7 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
 # FlightGear model/slot it owns, so a different kind means delete + insert.
 EDITABLE_MARKER_COLUMNS = frozenset({
     "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg", "description", "viewshed",
+    "planned_route", "altitude_msl_m",
 })
 
 
@@ -716,7 +729,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "facing_deg, description, viewshed FROM map_markers ORDER BY id"
+        "facing_deg, description, viewshed, planned_route, altitude_msl_m FROM map_markers ORDER BY id"
     ).fetchall()
 
 

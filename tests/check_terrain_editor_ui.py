@@ -135,7 +135,7 @@ def check_controller(tmp: Path, base):
 
 def check_scenario_versions():
     from fgcore.mapping import scenario as sc
-    assert sc.SCHEMA_VERSION == 5 and 5 in sc.SUPPORTED_SCHEMA_VERSIONS
+    assert sc.SCHEMA_VERSION >= 5 and 5 in sc.SUPPORTED_SCHEMA_VERSIONS
     data = sc.build_scenario_dict("t", [], None, None, terrain_edits=[hill()])
     assert data["terrain_edits"] == [hill()] and sc.validate_scenario_dict(data) == []
     bad = dict(data, terrain_edits=[hill(), hill(slope_deg=95.0)])
@@ -162,7 +162,7 @@ def check_main_window(tmp: Path):
         # Scenario round trip: version 5 with the scenario edit; a fresh scenario has none.
         path = tmp / "s.fcscenario.json"
         data = main._build_scenario_data()
-        assert data["schema_version"] == 5 and data["terrain_edits"][0]["id"] == "h1"
+        assert data["schema_version"] >= 5 and data["terrain_edits"][0]["id"] == "h1"
         path.write_text(json.dumps(data), encoding="utf-8")
         main._terrain.set_scenario_edits([])
         pump(main._terrain)
