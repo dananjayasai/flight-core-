@@ -2184,6 +2184,7 @@ class MainWindow(QMainWindow):
         self._autopilot = AutopilotController(host, telnet_port, DEFAULT_SETTINGS.telnet_timeout_sec)
         self._autopilot.error.connect(self._on_error)
         self._autopilot.connected.connect(self._on_autopilot_connected)
+        self._autopilot.connection_lost.connect(self._on_autopilot_connection_lost)
         self._autopilot.property_result.connect(self._on_autopilot_property_result)
         # command_timed carries the real per-command telnet round-trip time
         # (measured wrapping the actual socket call - see its own emit-site
@@ -3171,6 +3172,19 @@ class MainWindow(QMainWindow):
             self._autopilot.engage_kap140_altitude(target_value)
 
     # -- autopilot live state ---------------------------------------------------
+
+    def _on_autopilot_connection_lost(self) -> None:
+        """AutopilotController.connection_lost: FlightGear closed the telnet
+        connection (it exited, or dropped FlightCore). Disconnects, so the
+        1 Hz state poll stops sending into a dead connection (before this,
+        every poll logged six errors per second until FlightCore closed).
+        Ignored when it comes from a controller that has already been
+        replaced (a reconnect in between)."""
+        if self._autopilot is None or self.sender() is not self._autopilot:
+            return
+        self._disconnect()
+        self.statusBar().showMessage(
+            "FlightGear closed the connection - disconnected. Connect again once FlightGear is running.", 15000)
 
     def _on_autopilot_connected(self) -> None:
         logger.info("FlightGear telnet connected")

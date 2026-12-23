@@ -21,11 +21,21 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from fgcore.network.telnet_client import TelnetPropertyClient, TelnetError
+from fgcore.network.telnet_client import TelnetConnectionLost, TelnetPropertyClient, TelnetError
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS
 from fgcore.scenario_clock import SPEED_STEPS
 
 logger = logging.getLogger(__name__)
+
+
+def is_connection_lost(exc: BaseException) -> bool:
+    """True for a command error that means the telnet connection itself is
+    gone: FlightGear closed it (TelnetConnectionLost), or the socket was
+    reset or aborted (any OSError except a timeout). A timeout only means
+    FlightGear was slow to answer, and the connection is still usable."""
+    if isinstance(exc, TelnetConnectionLost):
+        return True
+    return isinstance(exc, OSError) and not isinstance(exc, TimeoutError)
 
 # 1 knot = 1.68781 ft/s - the real aircraft's velocity properties below
 # are body-axis feet/second, not knots.
@@ -505,6 +515,9 @@ class AutopilotController(QObject):
     disconnected = Signal()
     error = Signal(str)
     property_result = Signal(str, object)  # label, result
+    # FlightGear closed the connection (or it was reset) while running
+    # commands: the worker has stopped. Emitted just before disconnected.
+    connection_lost = Signal()
     command_timed = Signal(str, float)  # label, elapsed seconds (real round trip)
 
     def __init__(self, host: str, port: int, timeout: float = 3.0):
@@ -535,6 +548,9 @@ class AutopilotController(QObject):
         # finishes writing to it.
         self._last_sent_emitter_state: dict[int, dict] = {}
         self._last_sent_emitter_state_lock = threading.Lock()
+        # Set by _run_one when a command finds the connection gone; the
+        # worker loop then stops instead of failing every later command.
+        self._connection_lost = False
         self._thread = QThread()
         self.moveToThread(self._thread)
         self._thread.started.connect(self._run)
@@ -1180,9 +1196,14 @@ class AutopilotController(QObject):
 
             if len(batch_items) > 1:
                 started_at = time.perf_counter()
-                with client.batch():
-                    for item in batch_items:
-                        self._run_one(client, item, emit_timing=False)
+                try:
+                    with client.batch():
+                        for item in batch_items:
+                            self._run_one(client, item, emit_timing=False)
+                except (TelnetError, OSError) as exc:
+                    # The batch's closing drain (_settle) reads from the
+                    # socket too, outside _run_one's own error handling.
+                    self._note_command_error("batch", exc)
                 elapsed = time.perf_counter() - started_at
                 for item in batch_items:
                     self.command_timed.emit(item.label, elapsed)
@@ -1190,11 +1211,21 @@ class AutopilotController(QObject):
                 for item in batch_items:
                     self._run_one(client, item)
 
-            if stop_after:
+            if stop_after or self._connection_lost:
                 break
 
         client.close()
+        if self._connection_lost:
+            logger.warning("FlightGear closed the telnet connection; stopping the telnet thread")
+            self.connection_lost.emit()
         self.disconnected.emit()
+
+    def _note_command_error(self, label: str, exc: BaseException) -> None:
+        """Reports a failed command and remembers a lost connection, so
+        the worker loop stops after the current burst."""
+        self.error.emit(f"Autopilot command '{label}' failed: {exc}")
+        if is_connection_lost(exc):
+            self._connection_lost = True
 
     def _run_one(self, client: TelnetPropertyClient, item: "_Command", emit_timing: bool = True) -> None:
         """Runs one already-dequeued command and emits property_result -
@@ -1210,12 +1241,14 @@ class AutopilotController(QObject):
         placed-object slot, fails only that one command: it is reported
         like any other failed command and never reaches the worker loop,
         so later commands keep running."""
+        if self._connection_lost:
+            return  # the connection is gone: the rest of this burst is dropped
         started_at = time.perf_counter()
         try:
             result = item.fn(client)
             self.property_result.emit(item.label, result)
         except (TelnetError, OSError, ValueError) as exc:
-            self.error.emit(f"Autopilot command '{item.label}' failed: {exc}")
+            self._note_command_error(item.label, exc)
             return
         # Real round-trip time for this exact command - deliberately
         # measured here (wrapping the actual socket call) rather than
