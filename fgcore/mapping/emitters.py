@@ -1271,6 +1271,8 @@ def waypoints_to_segments(
     waypoints: list[tuple[float, float]],
     speed_kt: float = 0.0,
     max_bank_deg: float = _MAX_REASONABLE_BANK_DEG,
+    turn_radii_km: list[float | None] | None = None,
+    speeds_kt: list[float] | None = None,
 ) -> list[Segment]:
     """Converts a plain hand-built waypoint list (Custom Waypoints card,
     or the control dialog's route table) into Segments - lets
@@ -1283,7 +1285,7 @@ def waypoints_to_segments(
     an approximation of one) fillets each interior corner with a real
     constant-radius "arc" Segment, trimming the straight leg on each side
     to make room for it - the standard tangent-line fillet construction
-    (trim_km = radius_km / tan(turn_angle/2), the same relation a real
+    (trim_km = radius_km * tan(heading_change/2), the same relation a real
     flight-management-system's turn-anticipation logic uses to decide
     when to START a turn, except computed once here from the FULL known
     route rather than estimated live tick-by-tick - since this app always
@@ -1300,40 +1302,135 @@ def waypoints_to_segments(
     keeps the original straight-legs-only behavior exactly, unchanged.
 
     The path's start position is waypoints[0] itself - callers use that
-    as (start_lat, start_lon), not the first Segment's endpoint."""
+    as (start_lat, start_lon), not the first Segment's endpoint.
+
+    Planned routes (fgcore/mapping/planned_route.py) pass two optional
+    per-waypoint lists, one entry per waypoint: turn_radii_km[i] is the
+    radius to fly at corner i (None = the automatic radius above), and
+    speeds_kt[i] is the speed whose automatic radius corner i uses
+    (instead of the one route-wide speed_kt). Leaving both out keeps the
+    behaviour above exactly. See fillet_route for the corner places."""
+    return fillet_route(waypoints, speed_kt, max_bank_deg, turn_radii_km, speeds_kt)[0]
+
+
+def fillet_route(
+    waypoints: list[tuple[float, float]],
+    speed_kt: float = 0.0,
+    max_bank_deg: float = _MAX_REASONABLE_BANK_DEG,
+    turn_radii_km: list[float | None] | None = None,
+    speeds_kt: list[float] | None = None,
+) -> tuple[list[Segment], list[float]]:
+    """waypoints_to_segments' work, also returning where each waypoint
+    sits along the flown path: places_km[i] is the path distance (km from
+    waypoints[0]) of waypoint i - 0 for the first, the full path length
+    for the last, and for a corner the middle of its turn arc (the point
+    of the rounded corner nearest the waypoint), or the corner itself
+    when it isn't rounded. Planned routes use the places to split the
+    path into legs for their speed and altitude profiles.
+
+    A corner gets an arc when its radius (entered, or automatic from its
+    speed) is above 0; otherwise its two legs simply meet at the corner,
+    which is what a speed_kt <= 0 route with no lists always did."""
     if len(waypoints) < 2:
-        return []
+        return [], [0.0] * len(waypoints)
     legs: list[list] = []  # [heading_deg, distance_km], mutable so corners can trim in place
     for (lat1, lon1), (lat2, lon2) in zip(waypoints, waypoints[1:]):
         heading_deg = initial_bearing_deg(lat1, lon1, lat2, lon2)
         distance_km = haversine_distance_km(lat1, lon1, lat2, lon2)
         legs.append([heading_deg, distance_km])
 
-    if speed_kt <= 0 or len(legs) < 2:
-        return [Segment(kind="straight", heading_deg=h, distance_km=d) for h, d in legs]
-
-    radius_km = min_achievable_turn_radius_km(speed_kt, max_bank_deg)
     segments: list[Segment] = []
+    # places[i]: path distance of waypoint i; cumulative_km: the path
+    # length of every segment appended so far.
+    places = [0.0]
+    cumulative_km = 0.0
     for i in range(len(legs) - 1):
         heading1, distance1 = legs[i]
         heading2, distance2 = legs[i + 1]
         turn_deg = angle_diff_deg(heading1, heading2)
-        if abs(turn_deg) < 1.0:
-            # Not a real corner (numerically straight-through) - no arc.
+        # Corner i + 1's radius: the entered one, else the tightest a
+        # coordinated turn manages at that corner's speed (0 = no arc).
+        corner = i + 1
+        entered = turn_radii_km[corner] if turn_radii_km is not None else None
+        corner_speed_kt = speeds_kt[corner] if speeds_kt is not None else speed_kt
+        radius_km = entered if entered is not None else min_achievable_turn_radius_km(corner_speed_kt, max_bank_deg)
+        if abs(turn_deg) < 1.0 or radius_km <= 0:
+            # Not a real corner (numerically straight-through), or no
+            # radius to round it with - the legs meet at the corner.
             segments.append(Segment(kind="straight", heading_deg=heading1, distance_km=distance1))
+            cumulative_km += distance1
+            places.append(cumulative_km)
             continue
-        trim_km = radius_km / math.tan(math.radians(abs(turn_deg) / 2.0))
+        # Tangent length of a fillet: a turn of radius R that changes the
+        # heading by D starts and ends R * tan(D / 2) from the corner.
+        # (Before 2026-12-23 this was R / tan(D / 2), which is only right
+        # for a 90-degree turn: other corners ended off the next leg's line
+        # and the following waypoints were missed by up to a kilometre.)
+        half_turn_tan = math.tan(math.radians(abs(turn_deg) / 2.0))
+        trim_km = radius_km * half_turn_tan
         max_trim_km = min(distance1, distance2) / 2.0
         if trim_km > max_trim_km:
             trim_km = max_trim_km
-            this_radius_km = trim_km * math.tan(math.radians(abs(turn_deg) / 2.0))
+            this_radius_km = trim_km / half_turn_tan
         else:
             this_radius_km = radius_km
         segments.append(Segment(kind="straight", heading_deg=heading1, distance_km=distance1 - trim_km))
-        segments.append(Segment(kind="arc", heading_deg=heading1, radius_km=this_radius_km, turn_deg=turn_deg))
+        arc = Segment(kind="arc", heading_deg=heading1, radius_km=this_radius_km, turn_deg=turn_deg)
+        segments.append(arc)
+        cumulative_km += distance1 - trim_km
+        places.append(cumulative_km + segment_length_km(arc) / 2.0)
+        cumulative_km += segment_length_km(arc)
         legs[i + 1][1] = distance2 - trim_km  # this corner also eats into the START of the NEXT leg
     segments.append(Segment(kind="straight", heading_deg=legs[-1][0], distance_km=legs[-1][1]))
-    return segments
+    places.append(cumulative_km + legs[-1][1])
+    return segments, places
+
+
+def pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:
+    """The airborne-emitter equivalent of main_window's _pattern_waypoints - turns a
+    PatternsPanel params dict into (start_lat, start_lon, start_heading_deg,
+    segments), an exact closed-form flight path (see fgcore/mapping/
+    emitters.py's Segment/position_at_elapsed_time) rather than a flat
+    waypoint list.
+
+    An airborne emitter flies real constant-radius turns, evaluated
+    directly from elapsed time (no per-tick drift, however long a
+    repeating pattern loops for) rather than a flat polygon of straight
+    legs between waypoints - see _on_airborne_emitter_tick.
+
+    _on_pattern_fly_with_sut_requested also uses this function instead of
+    the flat polygon from _pattern_waypoints (flown via the plain Fly-To
+    waypoint queue), so the main aircraft flies the same true curve an
+    airborne emitter would. _pattern_waypoints is kept for its
+    center/kind_label/dims_text metadata (used for marker naming and the
+    live tables in both PatternsPanel and Navigation-adjacent displays),
+    not for flight geometry anymore on either entry point."""
+    if kind == "custom":
+        waypoints = params["waypoints"]
+        start_lat, start_lon = waypoints[0]
+        start_heading = initial_bearing_deg(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]) if len(waypoints) > 1 else 0.0
+        return start_lat, start_lon, start_heading, waypoints_to_segments(waypoints, speed_kt=params.get("speed_kt", 0.0))
+
+    center_lat = params["center_lat"]
+    center_lon = params["center_lon"]
+    if kind == "circle":
+        return circle_flight_path(center_lat, center_lon, params["diameter_km"] / 2.0, clockwise=params.get("clockwise", True))
+    if kind == "racetrack":
+        return racetrack_flight_path(
+            center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"],
+            clockwise=params.get("clockwise", True),
+        )
+    if kind == "figure8":
+        return figure8_flight_path(
+            center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0,
+            clockwise_first=params.get("clockwise", True),
+        )
+    if kind == "standoff_orbit":
+        return circle_flight_path(center_lat, center_lon, params["radius_km"], clockwise=params.get("clockwise", True))
+    return s_turn_flight_path(
+        center_lat, center_lon, params["base_heading_deg"], params["sweep_deg"],
+        params["radius_km"], int(params["repeat_count"]),
+    )
 
 
 def generate_circle_waypoints(

@@ -180,6 +180,7 @@ from fgcore.mapping.emitters import (
     min_achievable_turn_radius_km,
     nearest_full_loop_tangent_km,
     pattern_cycle_status,
+    pattern_flight_path as _pattern_flight_path,
     position_at_elapsed_time,
     project_onto_path_tracked_km,
     racetrack_flight_path,
@@ -651,54 +652,6 @@ def _center_for_click_as_start(kind: str, click_lat: float, click_lon: float, pa
         center_lat += click_lat - trial_start_lat
         center_lon += click_lon - trial_start_lon
     return center_lat, center_lon
-
-
-def _pattern_flight_path(kind: str, params: dict) -> tuple[float, float, float, list]:
-    """The airborne-emitter equivalent of _pattern_waypoints - turns a
-    PatternsPanel params dict into (start_lat, start_lon, start_heading_deg,
-    segments), an exact closed-form flight path (see fgcore/mapping/
-    emitters.py's Segment/position_at_elapsed_time) rather than a flat
-    waypoint list.
-
-    An airborne emitter flies real constant-radius turns, evaluated
-    directly from elapsed time (no per-tick drift, however long a
-    repeating pattern loops for) rather than a flat polygon of straight
-    legs between waypoints - see _on_airborne_emitter_tick.
-
-    _on_pattern_fly_with_sut_requested also uses this function instead of
-    the flat polygon from _pattern_waypoints (flown via the plain Fly-To
-    waypoint queue), so the main aircraft flies the same true curve an
-    airborne emitter would. _pattern_waypoints is kept for its
-    center/kind_label/dims_text metadata (used for marker naming and the
-    live tables in both PatternsPanel and Navigation-adjacent displays),
-    not for flight geometry anymore on either entry point."""
-    if kind == "custom":
-        waypoints = params["waypoints"]
-        start_lat, start_lon = waypoints[0]
-        start_heading = initial_bearing_deg(waypoints[0][0], waypoints[0][1], waypoints[1][0], waypoints[1][1]) if len(waypoints) > 1 else 0.0
-        return start_lat, start_lon, start_heading, waypoints_to_segments(waypoints, speed_kt=params.get("speed_kt", 0.0))
-
-    center_lat = params["center_lat"]
-    center_lon = params["center_lon"]
-    if kind == "circle":
-        return circle_flight_path(center_lat, center_lon, params["diameter_km"] / 2.0, clockwise=params.get("clockwise", True))
-    if kind == "racetrack":
-        return racetrack_flight_path(
-            center_lat, center_lon, params["orientation_deg"], params["length_km"], params["diameter_km"],
-            clockwise=params.get("clockwise", True),
-        )
-    if kind == "figure8":
-        return figure8_flight_path(
-            center_lat, center_lon, params["orientation_deg"], params["loop_diameter_km"] / 2.0,
-            clockwise_first=params.get("clockwise", True),
-        )
-    if kind == "standoff_orbit":
-        return circle_flight_path(center_lat, center_lon, params["radius_km"], clockwise=params.get("clockwise", True))
-    return s_turn_flight_path(
-        center_lat, center_lon, params["base_heading_deg"], params["sweep_deg"],
-        params["radius_km"], int(params["repeat_count"]),
-    )
-
 
 
 # Commanding Speed Hold toward a target most real aircraft can never
