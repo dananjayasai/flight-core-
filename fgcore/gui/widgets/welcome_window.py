@@ -20,10 +20,12 @@ A banner warns when the saved FlightGear home folder looks wrong
 (fgcore.settings_store.fg_home_problem) and offers the default
 %APPDATA%\\flightgear.org.
 
-When FlightGear is ready: a probe connects to FlightGear's telnet port and
-waits for the server's first bytes (its "Hello" banner). A TCP connect
-alone isn't enough, because FlightGear opens its telnet socket before its
-main loop services it. The probe is asynchronous (QTcpSocket) so this
+When FlightGear is ready: a probe connects to FlightGear's telnet port,
+sends an empty line and waits for the reply (FlightGear's "/> " prompt).
+A TCP connect alone isn't enough, because FlightGear opens its telnet
+socket before its main loop services it. FlightGear 2024.1 sends nothing
+on its own when a client connects (checked live 2026-12-23), so waiting
+for a banner without sending anything never succeeds. The probe is asynchronous (QTcpSocket) so this
 window stays responsive. It runs once at startup, before launching
 anything, so an already-running FlightGear is used instead of starting a
 second fgfs.exe; after a launch it repeats every _READINESS_POLL_INTERVAL_MS
@@ -60,10 +62,10 @@ logger = logging.getLogger(__name__)
 # isn't fatal: opening a scenario still calls auto_connect() once more.
 _READINESS_POLL_INTERVAL_MS = 1000
 _READINESS_GIVE_UP_SEC = 120.0
-# How long a probe that got a TCP connection waits for the server's first
-# bytes (see the module docstring's "When FlightGear is ready") before
-# counting that attempt as "not ready yet". Real FlightGear sends its
-# banner immediately once its main loop services the port.
+# How long a probe that got a TCP connection waits for the reply to its
+# empty line (see the module docstring's "When FlightGear is ready") before
+# counting that attempt as "not ready yet". Real FlightGear answers with
+# its "/> " prompt once its main loop services the port (0.5 s measured).
 _PROBE_GREETING_TIMEOUT_MS = 2000
 # Statuses FlightGearLauncher.status_changed reports once the process is
 # gone - the readiness wait for that process can never succeed after one.
@@ -413,9 +415,11 @@ class WelcomeWindow(QWidget):
         return DEFAULT_SETTINGS.fg_host, DEFAULT_SETTINGS.telnet_port
 
     def _on_probe_connected(self) -> None:
-        # TCP is up; now give the server _PROBE_GREETING_TIMEOUT_MS to
-        # send its first bytes (readyRead -> _on_probe_greeting) before
-        # this attempt counts as "not ready yet" (_on_probe_failed).
+        # TCP is up; send an empty line, which FlightGear answers with its
+        # "/> " prompt, and give it _PROBE_GREETING_TIMEOUT_MS to reply
+        # (readyRead -> _on_probe_greeting) before this attempt counts as
+        # "not ready yet" (_on_probe_failed).
+        self._probe_socket.write(b"\r\n")
         self._probe_greeting_timer.start()
 
     def _on_probe_greeting(self) -> None:

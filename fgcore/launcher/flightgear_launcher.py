@@ -233,6 +233,8 @@ class FlightGearLauncher(QObject):
         self._render_window_timer.setInterval(_RENDER_WINDOW_POLL_INTERVAL_MS)
         self._render_window_timer.timeout.connect(self._poll_for_render_window)
         self._render_window_poll_deadline = 0.0
+        self._render_window_hwnd: int | None = None
+        self._render_window_timeout_reported = False
 
     @property
     def is_running(self) -> bool:
@@ -322,16 +324,33 @@ class FlightGearLauncher(QObject):
     def _on_started(self) -> None:
         self.status_changed.emit("Running")
         self._render_window_poll_deadline = time.monotonic() + _RENDER_WINDOW_POLL_TIMEOUT_SEC
+        # The window last handed out by render_window_found, and whether the
+        # "not found" message was already shown for this launch.
+        self._render_window_hwnd = None
+        self._render_window_timeout_reported = False
         self._render_window_timer.start()
 
     def _poll_for_render_window(self) -> None:
+        """Runs every _RENDER_WINDOW_POLL_INTERVAL_MS while FlightGear runs.
+        While the window handed out last still exists there is nothing to
+        do. Otherwise (none found yet, or FlightGear closed it) it looks for
+        FlightGear's render window again and emits render_window_found for a
+        new one. FlightGear 2024.1 opens a first render window, closes it a
+        few seconds later and opens the real one (seen 2026-12-23: the
+        first handle was already invalid when Qt tried to embed it), so
+        stopping at the first window found left the real one outside
+        FlightCore. If none is found within _RENDER_WINDOW_POLL_TIMEOUT_SEC
+        the message below is shown once, and the search goes on."""
+        if self._render_window_hwnd is not None and window_embed.window_exists(self._render_window_hwnd):
+            return
         hwnd = window_embed.find_flightgear_render_window(self._process.processId())
         if hwnd is not None:
-            self._render_window_timer.stop()
+            self._render_window_hwnd = hwnd
             self.render_window_found.emit(hwnd)
             return
-        if time.monotonic() > self._render_window_poll_deadline:
-            self._render_window_timer.stop()
+        if (self._render_window_hwnd is None and not self._render_window_timeout_reported
+                and time.monotonic() > self._render_window_poll_deadline):
+            self._render_window_timeout_reported = True
             self.process_error.emit(
                 "FlightGear's render window wasn't found within "
                 f"{_RENDER_WINDOW_POLL_TIMEOUT_SEC:.0f}s of starting - it may still be "
