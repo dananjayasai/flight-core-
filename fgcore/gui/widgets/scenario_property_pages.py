@@ -11,8 +11,10 @@ Global Attributes (GlobalAttributesPage: the map display switches,
 live), 3D Graphics > Models (PlatformLibraryForm), Environment (the Fuel &
 Weather panel, live), FlightGear (the FlightGear launcher panel and the
 emitter setup controls, live). SUT: Basic > Start Position
-(StartPositionForm: aircraft and start position), Basic > Route (the
-Route Manager, live), Signature (SutSignatureForm, live), Attachments.
+(StartPositionForm: aircraft and start position), Basic > Scenario Route
+(ScenarioRouteForm: the route flown after Start Scenario), Basic >
+FlightGear Route (the Route Manager, live), Signature (SutSignatureForm,
+live), Attachments.
 
 Live pages host panels MainWindow owns (HostedWidgetPage) whose changes
 already take effect immediately; they have nothing to Apply. The two Basic
@@ -35,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
+from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, level_name
 from fgcore.mapping.scenario_info import ScenarioInfo, validate_scenario_info
@@ -46,6 +49,7 @@ ApplyInfo = Callable[[ScenarioInfo], None]
 _BASIC_ERROR_KEYS = ("name", "stop_utc")
 # The page each Basic error is shown on (EditBinding.error_page).
 _BASIC_ERROR_PAGES = {"name": ("Basic", "Description"), "stop_utc": ("Basic", "Time")}
+_ROUTE_ERROR_KEYS = ("route",)
 _START_ERROR_KEYS = ("airport", "start_point", "altitude_ft", "speed_kt", "heading_deg")
 _LIVE_NOTE = "Changes on this page take effect immediately."
 
@@ -130,6 +134,13 @@ class _InfoFormBinding(EditBinding):
         if errors:
             self._errors_shown = True
         self._form.show_errors(errors)
+
+    def reload_if_clean(self) -> None:
+        """Refills the form from the scenario as it is now, unless the user
+        has unapplied edits in it (those are kept). Used when the scenario
+        changed outside the window, e.g. a route waypoint dragged on the map."""
+        if not self.is_dirty():
+            self._load()
 
     def apply(self) -> None:
         self._on_apply(self._result())
@@ -335,15 +346,28 @@ def build_sut_properties_window(
 ) -> PropertiesWindow:
     start_form = StartPositionForm(aircraft_ids, airports)
     start = _InfoFormBinding(start_form, _START_ERROR_KEYS, get_info, on_apply_info)
+    route_form = ScenarioRouteForm()
+    route = _InfoFormBinding(route_form, _ROUTE_ERROR_KEYS, get_info, on_apply_info)
     window = PropertiesWindow("SUT Properties", [
         PropertyPage(
             ("Basic", "Start Position"), start_form, start,
             note="The start position is used when the scenario starts or is reset to its start.",
         ),
-        HostedWidgetPage(("Basic", "Route"), [route_widget], holder, note=_LIVE_NOTE),
+        PropertyPage(
+            ("Basic", "Scenario Route"), route_form, route,
+            note="The route the SUT flies after Start Scenario. With a route, the SUT starts heading "
+                 "toward waypoint 1 (the Start Position heading is used only without a route).",
+        ),
+        HostedWidgetPage(("Basic", "FlightGear Route"), [route_widget], holder, note=_LIVE_NOTE),
         HostedWidgetPage(("Signature",), [signature_widget], holder, note=_LIVE_NOTE),
         PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on the SUT. "
                      "Add and Remove take effect at once; each one has its own Properties window."),
     ], parent)
     start.setParent(window)
+    route.setParent(window)
+    # MainWindow reaches these through the window: Pick on Map sends the
+    # clicked points to the form, and a waypoint dragged on the map
+    # refreshes the page (reload_if_clean).
+    window.scenario_route_form = route_form
+    window.scenario_route_binding = route
     return window

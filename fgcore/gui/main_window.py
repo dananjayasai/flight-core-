@@ -65,7 +65,9 @@ from fgcore.autopilot.controller import (
     ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
     SPEED_LOCK_PATH,
     SPEED_MODES,
+    KAP140_TARGET_ALTITUDE_PATH,
     TARGET_ALTITUDE_PATH,
+    TARGET_SPEED_PATH,
     AutopilotController,
     time_of_day_target_utc,
 )
@@ -195,6 +197,7 @@ from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_be
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
+from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
@@ -496,6 +499,11 @@ _SUT_PATTERN_STATIONARY_SPEED_KT = 20.0
 # telnet round trip) carrying the pre-teleport position normally arrive
 # and would otherwise get processed as real route-tracking data before
 # the real teleport lands.
+# A scenario route ends when its furthest progress is within this of
+# the path's end, or the SUT is within _SCENARIO_ROUTE_ARRIVAL_KM of the
+# last waypoint after flying half the route (_update_sut_pattern_guidance).
+_SCENARIO_ROUTE_END_KM = 0.1
+_SCENARIO_ROUTE_ARRIVAL_KM = 0.5
 _SUT_PATTERN_TELEPORT_ARRIVAL_KM = 0.1
 # How long to wait for a teleport to land before giving up and falling
 # back to normal capture-phase tracking from wherever the aircraft
@@ -1096,6 +1104,14 @@ class MainWindow(QMainWindow):
         self._scenario_info: ScenarioInfo | None = None
         self._scenario_path: str | None = None
         self._scenario_start_pending = False
+        # True while the scenario sits at its start (after
+        # _apply_scenario_start, before the first play): the green Start
+        # Scenario button shows, route waypoints can be dragged, and the
+        # first play starts the scenario route (_begin_scenario_route).
+        self._scenario_start_armed = False
+        # Pick on Map was pressed on the Scenario Route page: the next
+        # finished map route goes to that page instead of being flown.
+        self._scenario_route_pick_pending = False
         # The aircraft FlightCore last launched FlightGear with (None when
         # FlightGear was already running or hasn't been launched by us), so
         # a scenario asking for a different SUT aircraft can say a
@@ -1532,6 +1548,11 @@ class MainWindow(QMainWindow):
         self._map_panel.standoff_orbit_target_requested.connect(self._on_standoff_orbit_target_requested)
         self._map_panel.straight_line_run_requested.connect(self._on_straight_line_run_requested)
         self._map_panel.multi_point_route_requested.connect(self._on_multi_point_route_requested)
+        self._map_panel.map_view.scenario_route_point_moved.connect(self._on_scenario_route_point_moved)
+        # A finished or cancelled route builder ends a Pick on Map. Finish
+        # emits multi_point_route_requested first, so the pick is handled
+        # before this clears it.
+        self._map_panel.map_view.armed_kind_consumed.connect(self._end_scenario_route_pick)
         self._map_panel.move_sut_requested.connect(self._on_move_sut_requested)
 
         self._navigation_panel.clear_target_clicked.connect(self._on_clear_target)
@@ -1991,6 +2012,8 @@ class MainWindow(QMainWindow):
         toolbar = self._animation_toolbar
         toolbar.reset_requested.connect(self._on_toolbar_reset)
         toolbar.play_requested.connect(self._on_toolbar_play)
+        # Start Scenario is Play: the first play at the start begins the route.
+        toolbar.start_scenario_requested.connect(lambda: self._set_live_playing(True))
         toolbar.reverse_requested.connect(self._on_toolbar_reverse)
         toolbar.pause_requested.connect(self._on_toolbar_pause)
         toolbar.step_requested.connect(self._on_replay_skip_requested)
@@ -3014,6 +3037,13 @@ class MainWindow(QMainWindow):
         self._sim_elapsed_clock.set_paused(not playing)
         if self._animation_toolbar.mode() == "live":
             self._animation_toolbar.set_playing(playing)
+        if playing and self._scenario_start_armed:
+            # The first play at the start (Start Scenario, Play, or
+            # FlightGear reporting it was un-paused) starts the scenario.
+            self._scenario_start_armed = False
+            self._animation_toolbar.set_start_scenario_visible(False)
+            self._begin_scenario_route()
+            self._refresh_scenario_route_map()
 
     def _change_sim_speed(self, direction: int) -> None:
         """Faster/Slower: the next of 1x, 2x, 4x, 8x (stops at either end)."""
@@ -3670,7 +3700,7 @@ class MainWindow(QMainWindow):
             self.open_sut_properties()
             return
         if object_id == SUT_ROUTE_OBJECT_ID:
-            self.open_sut_properties(page=("Basic", "Route"))
+            self.open_sut_properties(page=("Basic", "FlightGear Route"))
             return
         if object_id < 1:
             return
@@ -6771,6 +6801,9 @@ class MainWindow(QMainWindow):
         # already would for a genuinely stationary aircraft.
         engaging_speed_hold = (
             teleporting
+            # A scenario route starts from the start position, where the SUT
+            # was just placed at the start speed (same reason as teleport).
+            or params.get("scenario_route") is not None
             or current_groundspeed_kt is None
             or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
         )
@@ -6991,10 +7024,34 @@ class MainWindow(QMainWindow):
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], effective_elapsed_sec, pattern["repeat"],
         )
+        profile = pattern["pattern_params"].get("scenario_route")
+        if profile is not None and not finished:
+            # The path tracker can read a hair short of the end (floating
+            # point) and briefly jumps back once the aircraft overflies the
+            # end of an open path, so the scenario route also ends on the
+            # furthest progress seen reaching the end, or on arriving near
+            # the last waypoint after flying at least half the route.
+            best_km = max(pattern.get("route_best_progress_km", 0.0), total_progress_km)
+            pattern["route_best_progress_km"] = best_km
+            end_lat, end_lon = pattern["pattern_params"]["waypoints"][-1]
+            finished = best_km >= total_path_length_km - _SCENARIO_ROUTE_END_KM or (
+                best_km >= total_path_length_km / 2.0
+                and haversine_distance_km(sample.latitude_deg, sample.longitude_deg, end_lat, end_lon)
+                <= _SCENARIO_ROUTE_ARRIVAL_KM
+            )
         if finished and not pattern["repeat"]:
+            if profile is not None:
+                # Spec section 5: the end of the scenario route pauses
+                # everything.
+                self._on_clear_sut_pattern()
+                self._set_live_playing(False)
+                self.statusBar().showMessage("Scenario finished - Reset to Start runs it again", 10000)
+                return
             self.statusBar().showMessage(f"{pattern['kind_label']} pattern complete", 6000)
             self._on_clear_sut_pattern()
             return
+        if profile is not None:
+            self._push_scenario_route_targets(pattern, profile, total_progress_km, total_path_length_km)
         # _SUT_PATTERN_LOOKAHEAD_KM's own fixed 0.5km is tuned around the
         # Patterns panel's 80kt default - at a real fast-jet speed
         # (250-450kt), that same fixed distance is only a couple of
@@ -7318,6 +7375,15 @@ class MainWindow(QMainWindow):
         contextMenuEvent's own route-builder branch, which only offers
         "Finish Route" at 2+ points, so this method is never reached
         with fewer)."""
+        if self._scenario_route_pick_pending:
+            # Pick on Map from the Scenario Route page: fill its table.
+            self._scenario_route_pick_pending = False
+            window = self._properties_windows.window("sut")
+            if window is not None:
+                window.scenario_route_form.set_picked_points(points)
+                window.raise_()
+                window.activateWindow()
+            return
         params = {
             "waypoints": points,
             "altitude_ft": DEFAULT_PATTERN_ALTITUDE_FT,
@@ -8473,6 +8539,10 @@ class MainWindow(QMainWindow):
             self._sut_signature_form, self._route_manager_panel, self._hosted_widget_holder,
             self._make_attachments_page(SUT_OBJECT_ID), self,
         ), page)
+        window = self._properties_windows.window("sut")
+        if window is not None and not getattr(window, "route_pick_wired", False):
+            window.scenario_route_form.pick_on_map_requested.connect(self._on_pick_scenario_route)
+            window.route_pick_wired = True
 
     def _apply_scenario_info(self, info: ScenarioInfo) -> None:
         """Scenario or SUT Properties Basic Apply. The new start time and
@@ -8480,6 +8550,7 @@ class MainWindow(QMainWindow):
         self._scenario_info = info
         self._note_sut_aircraft(info.sut_aircraft)
         self._set_scenario_modified(True)
+        self._refresh_scenario_route_map()
 
     # -- FlightGear launch/stop -------------------------------------------------
 
@@ -9007,6 +9078,9 @@ class MainWindow(QMainWindow):
         self._on_coverage_reset_requested()
         self._map_panel.map_view.disarm_all()
         self._properties_windows.close_all()
+        self._scenario_start_armed = False
+        self._animation_toolbar.set_start_scenario_visible(False)
+        self._map_panel.map_view.set_scenario_route(None, [], False)
         self._terrain.set_scenario_edits([])  # the old scenario's terrain edits go with it
         self._close_link_budget()
         # A proper live teardown of every existing marker first - NOT just the bare
@@ -9445,6 +9519,12 @@ class MainWindow(QMainWindow):
         position = info.start_position
         if position.lat is not None and position.lon is not None:
             self._map_panel.map_view.center_on(position.lat, position.lon)
+        # A route run in progress (or a pattern) stops; the scenario sits
+        # at its start until Start Scenario.
+        self._on_clear_sut_pattern()
+        self._scenario_start_armed = True
+        self._animation_toolbar.set_start_scenario_visible(True)
+        self._refresh_scenario_route_map()
         self._scenario_clock.set_utc(info.start_utc)
         # An unsaved Quick Fly has no stop time.
         self._stop_time_enabled = self._scenario_path is not None
@@ -9458,12 +9538,133 @@ class MainWindow(QMainWindow):
         if position.mode == "runway" and position.airport_icao:
             self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
         elif position.lat is not None and position.lon is not None:
+            # With a route the SUT starts pointed at waypoint 1.
+            heading_deg = position.heading_deg
+            if self._scenario_route_usable(info):
+                first = info.route[0]
+                heading_deg = initial_bearing_deg(position.lat, position.lon, first.lat, first.lon)
             self._autopilot.reposition_in_air(
-                position.lat, position.lon, position.altitude_ft, position.heading_deg, position.speed_kt,
+                position.lat, position.lon, position.altitude_ft, heading_deg, position.speed_kt,
             )
         # FlightGear always starts at local noon; the scenario clock keeps
         # the scenario's start time (see _send_fg_clock).
         self._send_fg_clock(info.start_utc, at_noon=True)
+
+    @staticmethod
+    def _scenario_route_usable(info: ScenarioInfo | None) -> bool:
+        """True when info has a route that can be flown: an airborne start
+        with a point, and a route that passes validation."""
+        if info is None or not info.route:
+            return False
+        position = info.start_position
+        return (
+            position.mode == "airborne" and position.lat is not None and position.lon is not None
+            and validate_route(info.route, position.mode) is None
+        )
+
+    def _scenario_route_profile(self, info: ScenarioInfo) -> list[tuple[float, float, float]]:
+        position = info.start_position
+        return route_profile(position.lat, position.lon, position.altitude_ft, position.speed_kt, info.route)
+
+    def _refresh_scenario_route_map(self) -> None:
+        """Draws the scenario route on the 2D Map (start point plus numbered
+        waypoints with their altitudes; a blank altitude shows its filled
+        value in brackets). Waypoints can be dragged while the scenario sits
+        at its start. Hidden without a usable route."""
+        info = self._scenario_info
+        view = self._map_panel.map_view
+        if not self._scenario_route_usable(info):
+            view.set_scenario_route(None, [], False)
+            return
+        profile = self._scenario_route_profile(info)
+        waypoints = []
+        for number, (waypoint, (_distance, altitude, _speed)) in enumerate(zip(info.route, profile[1:]), start=1):
+            text = f"{waypoint.altitude_ft:.0f} ft" if waypoint.altitude_ft is not None else f"({altitude:.0f} ft)"
+            waypoints.append((waypoint.lat, waypoint.lon, f"{number} - {text}"))
+        position = info.start_position
+        view.set_scenario_route((position.lat, position.lon), waypoints, self._scenario_start_armed)
+
+    def _begin_scenario_route(self) -> None:
+        """Starts flying the scenario route (spec section 4): the start point
+        plus the route waypoints as a "custom" SUT pattern, at the start
+        altitude and speed, with the route profile attached so
+        _update_sut_pattern_guidance steers altitude and speed along it and
+        pauses everything at the end. Does nothing without a usable route or
+        a FlightGear connection (Start Scenario then only un-pauses)."""
+        info = self._scenario_info
+        if self._autopilot is None or not self._scenario_route_usable(info):
+            return
+        position = info.start_position
+        params = {
+            "waypoints": [(position.lat, position.lon)] + [(w.lat, w.lon) for w in info.route],
+            "altitude_ft": position.altitude_ft,
+            "speed_kt": position.speed_kt,
+            "repeat": False,
+            "teleport": False,
+            "scenario_route": self._scenario_route_profile(info),
+        }
+        self._on_pattern_fly_with_sut_requested("custom", params)
+        if self._sut_pattern is not None:
+            # The last altitude and speed targets sent, and when; see
+            # _push_scenario_route_targets.
+            self._sut_pattern["route_targets_sent"] = {
+                "altitude": (position.altitude_ft, 0.0), "speed": (position.speed_kt, 0.0),
+            }
+
+    def _push_scenario_route_targets(
+        self, pattern: dict, profile: list[tuple[float, float, float]], progress_km: float, path_length_km: float,
+    ) -> None:
+        """Sends the altitude and speed the route profile asks for at the
+        SUT's progress along the flown path. The flown path rounds each
+        corner, so it is slightly shorter than the profile's straight legs;
+        progress is scaled by their ratio so the end of the path is the end
+        of the profile. A new altitude target goes out when it moved at
+        least 20 ft and a new speed target when it moved at least 1 kt, each
+        at most once a second, so a steady climb doesn't flood telnet."""
+        straight_length_km = profile[-1][0]
+        scale = straight_length_km / path_length_km if path_length_km > 0 else 1.0
+        altitude_ft, speed_kt = profile_targets(profile, progress_km * scale)
+        sent = pattern.setdefault("route_targets_sent", {"altitude": (None, 0.0), "speed": (None, 0.0)})
+        now = time.monotonic()
+        last_altitude, altitude_time = sent["altitude"]
+        if (last_altitude is None or abs(altitude_ft - last_altitude) >= 20.0) and now - altitude_time >= 1.0:
+            self._autopilot.set_property(TARGET_ALTITUDE_PATH, altitude_ft)
+            self._autopilot.set_property(KAP140_TARGET_ALTITUDE_PATH, altitude_ft)
+            sent["altitude"] = (altitude_ft, now)
+        last_speed, speed_time = sent["speed"]
+        if (last_speed is None or abs(speed_kt - last_speed) >= 1.0) and now - speed_time >= 1.0:
+            self._autopilot.set_property(TARGET_SPEED_PATH, speed_kt)
+            sent["speed"] = (speed_kt, now)
+
+    def _on_scenario_route_point_moved(self, index: int, lat: float, lon: float) -> None:
+        """A route waypoint dragged on the 2D Map: stores its new place,
+        marks the scenario modified, redraws the route and refreshes an open
+        Scenario Route page (unless it has unapplied edits)."""
+        info = self._scenario_info
+        if info is None or not 0 <= index < len(info.route):
+            return
+        route = list(info.route)
+        route[index] = replace(route[index], lat=lat, lon=lon)
+        self._scenario_info = replace(info, route=tuple(route))
+        self._set_scenario_modified(True)
+        self._refresh_scenario_route_map()
+        window = self._properties_windows.window("sut")
+        if window is not None:
+            window.scenario_route_binding.reload_if_clean()
+
+    def _on_pick_scenario_route(self) -> None:
+        """Scenario Route page > Pick on Map: arms the map's route builder;
+        the finished click list fills the page (_on_multi_point_route_requested)."""
+        if not self._map_panel.isVisible():
+            self.set_workspace_layout("map")
+        self._scenario_route_pick_pending = True
+        self._map_panel.map_view.set_armed_route_builder(True)
+        self.statusBar().showMessage(
+            "Click the route points on the 2D Map, then right-click > Finish Route (Esc cancels)", 15000,
+        )
+
+    def _end_scenario_route_pick(self) -> None:
+        self._scenario_route_pick_pending = False
 
     def _write_scenario(self, path: str) -> bool:
         """Writes the live map to path as a scenario file. On success it

@@ -477,9 +477,11 @@ app.processEvents()
 
 main.open_sut_properties()
 sut_window = main._properties_windows.window("sut")
-assert sut_window.page_paths() == [("Basic", "Start Position"), ("Basic", "Route"), ("Signature",), ("Attachments",)]
+assert sut_window.page_paths() == [
+    ("Basic", "Start Position"), ("Basic", "Scenario Route"), ("Basic", "FlightGear Route"), ("Signature",), ("Attachments",),
+]
 main._on_object_properties_requested(mw.SUT_ROUTE_OBJECT_ID)
-assert sut_window.current_page_path() == ("Basic", "Route")
+assert sut_window.current_page_path() == ("Basic", "FlightGear Route")
 sut_window.reject()
 main._set_scenario_modified(False)
 main.close()

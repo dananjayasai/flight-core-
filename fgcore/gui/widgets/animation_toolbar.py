@@ -47,6 +47,9 @@ class AnimationToolbar(QToolBar):
     slower_requested = Signal()
     seek_requested = Signal(float)
     exit_replay_requested = Signal()
+    # The green Start Scenario button: shown while a scenario sits at its
+    # start (set_start_scenario_visible); MainWindow treats it as Play.
+    start_scenario_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__("Animation", parent)
@@ -61,6 +64,13 @@ class AnimationToolbar(QToolBar):
 
         self._reset_action = self.addAction(icon("reset"), "Reset to Start")
         self._reset_action.triggered.connect(self.reset_requested)
+        self._start_scenario_visible = False
+        self._start_scenario_action = self.addAction("Start Scenario")
+        self._start_scenario_action.triggered.connect(self.start_scenario_requested)
+        self.widgetForAction(self._start_scenario_action).setStyleSheet(
+            "QToolButton { background: #2e8b57; color: white; font-weight: bold; padding: 2px 10px;"
+            " border-radius: 3px; } QToolButton:disabled { background: #5f7f6f; color: #d0d0d0; }"
+        )
         self._step_back_action = self.addAction(icon("step_back"), f"Step back {REPLAY_STEP_SEC:.0f} s")
         self._step_back_action.triggered.connect(lambda: self.step_requested.emit(-REPLAY_STEP_SEC))
         self._reverse_action = self.addAction(icon("reverse"), "Play in reverse")
@@ -110,6 +120,14 @@ class AnimationToolbar(QToolBar):
         self._playing = False
         self._apply_mode()
 
+    def set_start_scenario_visible(self, visible: bool) -> None:
+        """Shows or hides the Start Scenario button (live mode only)."""
+        self._start_scenario_visible = visible
+        self._apply_mode()
+
+    def start_scenario_action(self) -> QAction:
+        return self._start_scenario_action
+
     def set_live_enabled(self, enabled: bool) -> None:
         self._live_enabled = enabled
         self._apply_mode()
@@ -125,6 +143,11 @@ class AnimationToolbar(QToolBar):
             action.setToolTip(action.text() if replay else f"{action.text()} - replay only")
         for action in (self._scrub_action, self._replay_label_action, self._exit_replay_action):
             action.setVisible(replay)
+        self._start_scenario_action.setVisible(self._start_scenario_visible and not replay)
+        self._start_scenario_action.setEnabled(live_ok)
+        self._start_scenario_action.setToolTip(
+            "Un-pause and fly the scenario route" if live_ok else "Start Scenario - connect to FlightGear first"
+        )
         self.set_playing(self._playing)
 
     def set_playing(self, playing: bool) -> None:
