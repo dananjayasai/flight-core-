@@ -1404,6 +1404,12 @@ class MainWindow(QMainWindow):
         # time.monotonic() until which _send_fg_clock's guard against
         # FlightGear's startup clock reset is active (_FG_CLOCK_GUARD_SEC).
         self._fg_clock_guard_until = 0.0
+        # FlightGear's clock minus the scenario clock. A scenario start and
+        # Quick Fly show FlightGear at local noon whatever the scenario's
+        # start time (_send_fg_clock(at_noon=True)), so FlightGear's clock
+        # runs this far ahead of (or behind) the scenario clock. The GMT
+        # poll subtracts it before comparing with the scenario clock.
+        self._fg_clock_offset = timedelta(0)
         self._clock_display_timer = QTimer(self)
         self._clock_display_timer.setInterval(250)
         self._clock_display_timer.timeout.connect(self._on_clock_display_tick)
@@ -3037,15 +3043,19 @@ class MainWindow(QMainWindow):
             fg_utc = parse_fg_gmt(value)
             if fg_utc is None:
                 return
+            # FlightGear's clock may run at noon while the scenario clock
+            # keeps the scenario's own time; take the offset off first.
+            fg_as_scenario_utc = fg_utc - self._fg_clock_offset
             scenario_utc = self._scenario_clock.now_utc()
             if (time.monotonic() < self._fg_clock_guard_until and self._autopilot is not None
-                    and abs((fg_utc - scenario_utc).total_seconds()) > _FG_CLOCK_GUARD_TOLERANCE_SEC):
+                    and abs((fg_as_scenario_utc - scenario_utc).total_seconds()) > _FG_CLOCK_GUARD_TOLERANCE_SEC):
                 # FlightGear's startup clock reset (see _FG_CLOCK_GUARD_SEC):
-                # send the scenario time again instead of adopting it.
-                self._autopilot.set_utc_time(scenario_utc)
+                # send the scenario time (plus the noon offset) again
+                # instead of adopting it.
+                self._autopilot.set_utc_time(scenario_utc + self._fg_clock_offset)
                 self._last_local_time_control = time.monotonic()
                 return
-            self._scenario_clock.sync_from_flightgear(fg_utc)
+            self._scenario_clock.sync_from_flightgear(fg_as_scenario_utc)
             return
         if path == FULL_FREEZE_PATH:
             paused = value.strip().lower() in ("1", "true")
@@ -7913,16 +7923,36 @@ class MainWindow(QMainWindow):
         if entries:
             self._logger.log_emitter_snapshot(now, entries)
 
-    def _send_fg_clock(self, target_utc: datetime) -> None:
-        """Sets FlightGear's clock to target_utc. Marks a local time change,
-        so a GMT poll reply older than it doesn't pull the scenario clock
-        back, and starts the _FG_CLOCK_GUARD_SEC window in which a
-        FlightGear startup clock reset is corrected. The caller checks
-        self._autopilot isn't None."""
-        self._autopilot.set_utc_time(target_utc)
+    def _send_fg_clock(self, target_utc: datetime, at_noon: bool = False) -> None:
+        """Sets FlightGear's clock for the scenario time target_utc. With
+        at_noon (scenario start, Quick Fly) FlightGear is set to local noon
+        at the SUT's longitude on target_utc's date instead, so it always
+        starts in daylight, and the difference is kept in
+        self._fg_clock_offset so the scenario clock keeps the scenario's
+        own time. Without at_noon (Environment > Time of Day) FlightGear
+        gets target_utc itself and the offset goes back to zero.
+        Marks a local time change, so a GMT poll reply older than it doesn't
+        pull the scenario clock back, and starts the _FG_CLOCK_GUARD_SEC
+        window in which a FlightGear startup clock reset is corrected. The
+        caller checks self._autopilot isn't None."""
+        fg_utc = time_of_day_target_utc("noon", self._noon_longitude_deg(), target_utc) if at_noon else target_utc
+        self._fg_clock_offset = fg_utc - target_utc
+        self._autopilot.set_utc_time(fg_utc)
         now = time.monotonic()
         self._last_local_time_control = now
         self._fg_clock_guard_until = now + _FG_CLOCK_GUARD_SEC
+
+    def _noon_longitude_deg(self) -> float:
+        """The longitude whose local noon _send_fg_clock(at_noon=True) uses:
+        the open scenario's start position (where the scenario start puts
+        the SUT; a runway start holds the airport's reference point), else
+        the SUT's last reported position, else the map centre."""
+        position = self._scenario_info.start_position if self._scenario_info is not None else None
+        if position is not None and position.lon is not None:
+            return position.lon
+        if self._last_aircraft_position is not None:
+            return self._last_aircraft_position[1]
+        return self._map_panel.map_view.center_latlon()[1]
 
     def _on_time_of_day_requested(self, time_of_day: str) -> None:
         """Environment > Time of Day preset. Moves FlightGear's clock and the
@@ -9285,9 +9315,10 @@ class MainWindow(QMainWindow):
         self._scenario_clock.set_utc(now)
         # FlightGear's clock may still carry the time warp of a scenario
         # flown before, which the 1 Hz GMT poll would then pull the toolbar
-        # clock back to; setting it to now clears that warp.
+        # clock back to; setting it clears that warp. FlightGear shows local
+        # noon (at_noon) while the toolbar clock shows the real time.
         if self._autopilot is not None:
-            self._send_fg_clock(now)
+            self._send_fg_clock(now, at_noon=True)
         # Quick Fly has no stop time.
         self._stop_time_enabled = False
         self._set_live_playing(True)
@@ -9312,7 +9343,9 @@ class MainWindow(QMainWindow):
 
     def _apply_scenario_start(self) -> None:
         """Puts the SUT at the scenario's start position and FlightGear's
-        clock at the scenario start time, paused (spec section 2). Runway
+        clock at local noon on the scenario's start date (the scenario
+        clock itself gets the start time; see _send_fg_clock), paused
+        (spec section 2). Runway
         starts use FlightGear's own runway placement
         (reposition_to_airport); airborne starts use the existing teleport
         (reposition_aircraft). A runway start with no airport (a saved
@@ -9342,7 +9375,9 @@ class MainWindow(QMainWindow):
             self._autopilot.reposition_in_air(
                 position.lat, position.lon, position.altitude_ft, position.heading_deg, position.speed_kt,
             )
-        self._send_fg_clock(info.start_utc)
+        # FlightGear always starts at local noon; the scenario clock keeps
+        # the scenario's start time (see _send_fg_clock).
+        self._send_fg_clock(info.start_utc, at_noon=True)
 
     def _write_scenario(self, path: str) -> bool:
         """Writes the live map to path as a scenario file. On success it
