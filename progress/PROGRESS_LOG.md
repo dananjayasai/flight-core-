@@ -7,6 +7,52 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-23 (session 123, part 2) - Scenario route and Start Scenario
+
+The user asked for scenarios that start mid-air, paused, with chosen start
+and end altitudes and per-waypoint altitudes on a multi-waypoint route, and a
+button to start the scenario. Design: docs/superpowers/specs/
+2026-12-23-scenario-route-start-design.md (answers: pause everything at the
+end, climb spread over each leg, airborne emitters wait too, map clicks then
+a table). Plan: docs/superpowers/plans/2026-12-23-scenario-route-start.md.
+
+- **Route data** (`fgcore/mapping/scenario_route.py`, new): `RouteWaypoint`
+  (lat, lon, optional altitude and speed), stored as `meta["route"]`; old
+  files load with no route. `route_profile` fills blank altitudes by distance
+  and blank speeds from the previous leg; `profile_targets` gives the
+  altitude part-way along a leg and that leg's speed; `leg_climb_rates_fpm`
+  for the table. Validation: airborne start only, last waypoint needs an
+  altitude, ranges. `tests/check_scenario_route.py`.
+- **SUT Properties > Basic > Scenario Route** (`ScenarioRouteForm`, new): the
+  table with a Climb column (red above 1000 ft/min), Add/Remove/Move, and
+  Pick on Map (arms the map's route builder; the finished clicks fill the
+  table). The FlightGear route manager page is renamed **Basic > FlightGear
+  Route**. `tests/check_scenario_route_form.py`.
+- **2D Map**: the route draws on the live layer (dashed cyan, Start square,
+  numbered waypoints with altitudes); waypoints can be dragged while the
+  scenario sits at its start (`MapView.scenario_route_point_moved`).
+- **Start Scenario** (green toolbar button): shown after a scenario start or
+  Reset to Start. The first play at the start flies the route as a "custom"
+  SUT pattern (the existing pursuit guidance) with the profile attached:
+  Speed Hold always engaged, altitude/speed targets sent along the profile
+  (20 ft / 1 kt steps, at most once a second). With a route the SUT starts
+  pointed at waypoint 1. At the end everything pauses with "Scenario
+  finished". Airborne emitters already stand still while paused (they run on
+  the simulation clock), so they start with the SUT. 
+  `tests/check_scenario_route_run.py`.
+- **Found while testing**: the path tracker
+  (`project_onto_path_tracked_km`) reads a hair short of an open path's end
+  (20.0 against 20.000000000003 km) and jumps back to the middle once the end
+  is overflown, so "finished" never fired at the exact end. The scenario
+  route also ends on its furthest progress reaching within 0.1 km of the end,
+  or within 0.5 km of the last waypoint after half the route. The plain
+  one-pass custom SUT pattern still uses the old check (left as it was).
+- Checks passing: the three new ones, plus property pages, workspace tabs,
+  noon start, connection lost, terrain editor UI, 3D View panel, properties
+  and 3D View bug fixes. Not yet run live on FlightGear.
+
+---
+
 ## 2026-12-23 (session 123) - FlightGear stuck/crash, noon start, docks, lost connection
 
 The user reported FlightGear "stuck", scenarios not opening, a crash with

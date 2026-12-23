@@ -231,7 +231,7 @@ sit) is remembered between runs.
 ## Object Browser and Properties windows
 
 **The tree.** Top row: the scenario. Under it the **SUT** (your aircraft),
-which has a **Route** row (it opens SUT Properties > Basic > Route), then the
+which has a **Route** row (it opens SUT Properties > Basic > FlightGear Route), then the
 groups **Aircraft**, **Facilities**, **Ships**, **Marine craft** and
 **Map points** (waypoints, destinations, airports). Each emitter has a
 **Radar** and an **EOIR** sensor child row. Each row shows the same icon its
@@ -323,6 +323,48 @@ chosen.
   (connect first).
 
 ## Animation toolbar and scenario time
+
+### Scenario route and Start Scenario
+
+A scenario can hold the aircraft's whole flight: start somewhere in mid-air,
+fly a route with its own altitude and speed at each waypoint, and stop at the
+end.
+
+1. **Start point**: **Scenario > SUT Properties... > Basic > Start Position**,
+   choose **Airborne**, and set the position, start altitude and start speed.
+   (A route needs an airborne start.)
+2. **Route**: **SUT Properties > Basic > Scenario Route**. Press **Pick on
+   Map...**, click the waypoints on the 2D Map in order, then right-click >
+   **Finish Route** (Esc cancels). The points fill the table. You can also
+   type rows in, or use **Add** (a point 5 km on), **Remove**, **Move Up** and
+   **Move Down**.
+   - **Altitude** and **Speed** per waypoint. A blank altitude is filled in
+     evenly between its neighbours; a blank speed keeps the previous leg's
+     speed. A waypoint's speed is the speed flown on the leg that ends there.
+   - The **last waypoint is the end**; it must have an altitude (the end
+     altitude).
+   - **Climb (ft/min)** shows the climb or descent each leg needs. It turns
+     red above 1000 ft/min: the aircraft may arrive below or above the
+     waypoint's altitude and keep climbing or descending after it.
+   - Press **Apply**. With a route, the aircraft starts pointed at waypoint 1
+     (the Start Position heading is used only without a route).
+3. **On the 2D Map** the route shows as a dashed cyan line from **Start**
+   through numbered waypoints with their altitudes (a filled-in altitude is
+   shown in brackets). While the scenario sits at its start you can **drag a
+   waypoint** to move it; the change marks the scenario as modified (save it
+   to keep it).
+4. **Opening the scenario** (or **Reset to Start**) puts the aircraft at the
+   start point, in the air, paused, and shows a green **Start Scenario**
+   button on the toolbar.
+5. **Start Scenario** (or Play) un-pauses FlightGear, starts the clock and
+   every airborne emitter, and the aircraft flies the route: smooth turns, a
+   steady climb or descent along each leg arriving at each waypoint's
+   altitude, and each leg's speed. Pause and Play work mid-run.
+6. **At the last waypoint** everything pauses and the status bar says
+   "Scenario finished". **Reset to Start** puts everything back for another
+   run. The scenario's stop time still applies, whichever comes first.
+
+Without a route, Start Scenario simply un-pauses.
 
 - **Reset to Start** (also **Scenario > Reset to Start**): the aircraft goes
   back to the start position, the clock to the scenario's start time,
@@ -827,7 +869,7 @@ data, not something you place or remove.)
 ## Live panels
 
 **Telemetry**, **Autopilot** and **Navigation** are docks, opened from **View**.
-The **Route Manager** is **Scenario > SUT Properties... > Basic > Route**.
+The **Route Manager** is **Scenario > SUT Properties... > Basic > FlightGear Route**.
 
 ### Telemetry
 
