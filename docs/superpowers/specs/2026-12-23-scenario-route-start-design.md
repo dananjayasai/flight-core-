@@ -101,8 +101,8 @@ the same interface as the other scenario forms (`set_values`, `apply_to`,
   the waypoints joined by a dashed line, each waypoint numbered with its
   altitude ("2 · 4500 ft", blank altitudes shown as the filled value in
   brackets).
-- While `editable` (the scenario is not running), pressing within 8 px of a
-  waypoint and dragging moves it; release emits
+- While `editable` (the scenario is not running), pressing within
+  `_MARKER_HIT_RADIUS_PX` (14 px) of a waypoint and dragging moves it; release emits
   `scenario_route_point_moved(index, lat, lon)`. MainWindow stores it in
   `ScenarioInfo.route`, marks the scenario modified and refreshes the route
   drawing and an open Scenario Route page.
@@ -144,7 +144,11 @@ the same interface as the other scenario forms (`set_values`, `apply_to`,
 
 ### 5. End
 
-When guidance finds the scenario route finished: `_on_clear_sut_pattern()`,
+The route counts as finished when the path tracker says so, when the
+furthest progress seen is within 0.1 km of the path's end, or when the SUT is
+within 0.5 km of the last waypoint after flying at least half the route
+(the tracker reads a hair short at the exact end and briefly jumps back
+when an open path is overflown). Then: `_on_clear_sut_pattern()`,
 `_set_live_playing(False)`, status bar "Scenario finished - Reset to Start
 runs it again" (10 s). The scenario's stop time still applies as before,
 whichever comes first. Reset to Start re-arms and shows Start Scenario.

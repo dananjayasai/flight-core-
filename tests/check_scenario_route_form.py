@@ -7,7 +7,8 @@
 4  set_picked_points replaces the rows with blank altitude/speed;
 5  an unreadable cell becomes a validation error under the table;
 6  the page in the real SUT Properties window applies a typed route to
-   the scenario, and reload_if_clean refreshes it after an outside change.
+   the scenario, reload_if_clean refreshes it after an outside change, and
+   Pick on Map fills it from clicked map points.
 
 Run from the repository root:
 
@@ -102,6 +103,15 @@ assert main._scenario_info.route[0].altitude_ft == 4500.0, main._scenario_info.r
 main._scenario_info = replace(main._scenario_info, route=main._scenario_info.route[1:])
 window.scenario_route_binding.reload_if_clean()
 assert page_form.table.rowCount() == 1, page_form.table.rowCount()
+# Pick on Map: arms the route builder; the finished clicks fill the page
+# instead of flying a route.
+view = main._map_panel.map_view
+page_form.pick_on_map_requested.emit()
+assert main._scenario_route_pick_pending and view._route_builder_fly_with_sut is not None
+view.multi_point_route_requested.emit([(13.0, 78.0), (13.1, 78.1), (13.2, 78.2)], True)
+view.armed_kind_consumed.emit()
+assert page_form.table.rowCount() == 3 and main._sut_pattern is None, page_form.table.rowCount()
+assert not main._scenario_route_pick_pending
 window.reject()
 main._set_scenario_modified(False)
 main.close()
