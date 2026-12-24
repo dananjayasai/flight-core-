@@ -43,6 +43,7 @@ from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, antenna_summary_text, form_widget, make_spin, select_data,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.gui.widgets.rf_widgets import GainsLossesTable, PolarizationBox
 
 _MODELS = ((COMM_SIMPLE, "Simple"), (COMM_COMPLEX, "Complex"))
 _TRANSMITTER_ROLES = ((ROLE_COMM, "Communication"), (ROLE_JAMMER, "Jammer"))
@@ -392,6 +393,11 @@ class TransmitterForm(_CommForm):
         # (which greys them with "Passed through from the source.") is undone.
         self._signal_tips = {w: w.toolTip() for w in (self.data_rate_spin, self.modulation_combo,
                                                       self.coding_gain_spin)}
+        # Group C: how the antenna's wave is polarized (a mismatch with the
+        # receiver costs signal) and a named list of extra dB (cable,
+        # radome...) added to the EIRP.
+        self.polarization_box = PolarizationBox(show_floor=False)
+        self.gains_table = GainsLossesTable("Added to the EIRP (positive = gain, negative = loss).")
         self._fill_relay_combo(None)
         self._groups = {"identity": self._identity_group()}
         widget, form = form_widget()
@@ -413,6 +419,8 @@ class TransmitterForm(_CommForm):
         form.addRow("", self._error("data_rate_kbps"))
         form.addRow("Modulation:", self.modulation_combo)
         form.addRow("Coding gain (dB):", self.coding_gain_spin)
+        form.addRow("Polarization:", self.polarization_box)
+        form.addRow("Extra gains/losses:", self.gains_table)
         self._groups["signal"] = widget
         self._groups["antenna"] = self.antenna_editor.widget
         widget, form = form_widget()
@@ -432,6 +440,7 @@ class TransmitterForm(_CommForm):
             self.line_loss_spin.valueChanged, self.data_rate_spin.valueChanged,
             self.modulation_combo.currentIndexChanged, self.coding_gain_spin.valueChanged,
             self.relay_combo.currentIndexChanged, self.relay_mode_combo.currentIndexChanged,
+            self.polarization_box.changed, self.gains_table.changed,
         )
         self.set_settings(TransmitterSettings())
 
@@ -499,6 +508,7 @@ class TransmitterForm(_CommForm):
             antenna=antenna, antenna_link=link, role=self.role(),
             jammer_technique=self.technique_combo.currentData(),
             jammer_bandwidth_mhz=self.jammer_bandwidth_spin.value(),
+            polarization=self.polarization_box.value(), gains_losses=self.gains_table.value(),
         )
 
     def set_settings(self, settings: TransmitterSettings) -> None:
@@ -517,6 +527,8 @@ class TransmitterForm(_CommForm):
             self.coding_gain_spin.setValue(settings.coding_gain_db)
             self._fill_relay_combo(settings.relay_of)
             select_data(self.relay_mode_combo, settings.relay_mode)
+            self.polarization_box.set_value(settings.polarization)
+            self.gains_table.set_value(settings.gains_losses)
             self.antenna_editor.set_source(settings.antenna, settings.antenna_link)
             self._update_rows()
         finally:
@@ -537,6 +549,7 @@ class TransmitterForm(_CommForm):
         self._show_field_errors(errors, {"frequency_mhz": self.frequency_spin, "data_rate_kbps": self.data_rate_spin,
                                          "relay_of": self.relay_combo, "role": self.role_combo,
                                          "jammer_bandwidth_mhz": self.jammer_bandwidth_spin})
+        self.gains_table.show_error(errors.get("gains_losses"))
 
 
 class ReceiverForm(_CommForm):
@@ -586,6 +599,11 @@ class ReceiverForm(_CommForm):
             self.target_ber_combo.addItem(f"{value:.0e}", value)
         self.target_ber_combo.setToolTip("The bit error rate the link must reach: it sets the required Eb/N0.")
         self.marginal_spin = _spin(r, "marginal_below_db", 1, 3.0, "A margin below this reads Marginal.")
+        # Group C: the receiving antenna's polarization (with its cross-pol
+        # floor: the most a mismatch can cost) and extra dB added to the
+        # received power.
+        self.polarization_box = PolarizationBox(show_floor=True)
+        self.gains_table = GainsLossesTable("Added to the received power (positive = gain, negative = loss).")
         self._fill_link_combo(None)
         self._groups = {"identity": self._identity_group()}
         widget, form = form_widget()
@@ -614,6 +632,8 @@ class ReceiverForm(_CommForm):
         form.addRow("Bandwidth (MHz):", self.bandwidth_spin)
         form.addRow("Target BER:", self.target_ber_combo)
         form.addRow("Marginal below (dB):", self.marginal_spin)
+        form.addRow("Polarization:", self.polarization_box)
+        form.addRow("Extra gains/losses:", self.gains_table)
         self._groups["link"] = widget
         self._groups["antenna"] = self.antenna_editor.widget
         self._connect(
@@ -625,6 +645,7 @@ class ReceiverForm(_CommForm):
             self.line_loss_spin.valueChanged, self.link_combo.currentIndexChanged, self.frequency_spin.valueChanged,
             self.bandwidth_mode_combo.currentIndexChanged, self.bandwidth_spin.valueChanged,
             self.target_ber_combo.currentIndexChanged, self.marginal_spin.valueChanged,
+            self.polarization_box.changed, self.gains_table.changed,
         )
         self.set_settings(ReceiverSettings())
 
@@ -710,6 +731,7 @@ class ReceiverForm(_CommForm):
             marginal_below_db=self.marginal_spin.value(), antenna=antenna, antenna_link=link, role=self.role(),
             sensitivity_dbm=self.sensitivity_spin.value(), esm_min_mhz=self.esm_min_spin.value(),
             esm_max_mhz=self.esm_max_spin.value(), gain_dbi=self.gain_spin.value(),
+            polarization=self.polarization_box.value(), gains_losses=self.gains_table.value(),
         )
 
     def set_settings(self, settings: ReceiverSettings) -> None:
@@ -744,6 +766,8 @@ class ReceiverForm(_CommForm):
                 nearest = min(range(len(TARGET_BERS)), key=lambda i: abs(TARGET_BERS[i] - settings.target_ber))
                 self.target_ber_combo.setCurrentIndex(nearest)
             self.marginal_spin.setValue(settings.marginal_below_db)
+            self.polarization_box.set_value(settings.polarization)
+            self.gains_table.set_value(settings.gains_losses)
             self.antenna_editor.set_source(settings.antenna, settings.antenna_link)
             self._update_rows()
         finally:
@@ -760,6 +784,7 @@ class ReceiverForm(_CommForm):
     def show_errors(self, errors: dict[str, str]) -> None:
         self._show_field_errors(errors, {"link_from": self.link_combo, "role": self.role_combo,
                                          "esm_max_mhz": self.esm_max_spin})
+        self.gains_table.show_error(errors.get("gains_losses"))
 
 
 class ReceiverPerformancePanel(QWidget):
