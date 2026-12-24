@@ -22,7 +22,9 @@ from fgcore.attachments.model import COMM_COMPLEX, ROLE_COMM, ROLE_ESM, ROLE_JAM
 from fgcore.comms.link_budget import band_overlap_mhz
 from fgcore.comms.links import TX_RELAYING, LinkTick, _bandwidth_mhz, _Evaluator, log_skipped_once
 from fgcore.los.attachment_detection import blocked_toward, effective_body_mask, radar_rf_value, target_az_el_range
+from fgcore.attachments.rf_detail import gains_losses_total
 from fgcore.los.detection import free_space_path_loss_db
+from fgcore.los.rf_environment import polarization_loss_db
 from fgcore.los.radar_presets import RADAR_PRESETS
 
 
@@ -118,14 +120,19 @@ def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, li
                             eirp = radar_eirp(emitter, owner, esm_owner)
                             if eirp is None:
                                 continue
+                            emitter_pol = emitter.radar.polarization
                         else:
-                            eirp = evaluator.eirp_toward(emitter, state, esm_state)[0]
+                            eirp = evaluator.erp_with_extras(emitter, state, esm_state)
+                            emitter_pol = emitter.transmitter.polarization
                         if settings.model == COMM_COMPLEX:
                             gain = evaluator.antenna_gain_dbi(esm, esm_state, state, frequency) - settings.line_loss_db
                         else:
                             gain = settings.gain_dbi
                         _az, _el, range_km = target_az_el_range(state, esm_state)
-                        power = eirp + gain - free_space_path_loss_db(range_km, frequency)
+                        # Group C: polarization mismatch and the ESM's own extra gains/losses.
+                        power = (eirp + gain - free_space_path_loss_db(range_km, frequency)
+                                 - polarization_loss_db(emitter_pol, settings.polarization)
+                                 + gains_losses_total(settings.gains_losses))
                         if power >= settings.sensitivity_dbm:
                             heard.append(EsmHit(emitter.id, owner, power, label(emitter)))
                 heard.sort(key=lambda hit: hit.power_dbm, reverse=True)

@@ -18,7 +18,7 @@ import logging
 import math
 from dataclasses import dataclass, field, replace
 
-from fgcore.antennas.patterns import peak_gain_dbi
+from fgcore.antennas.patterns import floor_depth_db, peak_gain_dbi
 from fgcore.attachments.model import (
     BANDWIDTH_AUTO, COMM_COMPLEX, MODEL_SECTOR, NOISE_NF, RELAY_REGENERATIVE, ROLE_COMM, ROLE_JAMMER, SCAN_TRACK,
     TARGET_SUT, Attachment, AttachmentType, resolve_antenna, target_marker_id,
@@ -32,7 +32,9 @@ from fgcore.comms.modulation import ber, required_ebno_db, signal_bandwidth_hz
 from fgcore.los.attachment_detection import (
     EndState, antenna_boresight, beam_gain, blocked_toward, effective_body_mask, target_az_el_range,
 )
+from fgcore.attachments.rf_detail import gains_losses_total
 from fgcore.los.detection import free_space_path_loss_db
+from fgcore.los.rf_environment import polarization_loss_db
 
 logger = logging.getLogger(__name__)
 # Attachment ids already logged as skipped, so a bad jammer or ESM receiver
@@ -112,6 +114,11 @@ class HopResult:
     in_db: float | None = None
     jammed_by: tuple[int, ...] = ()
     body_blocked: bool = False
+    # Group C (spec 4.3, 4.6): the polarization mismatch loss (dB, 0 or
+    # more) and the two ends' extra gains and losses (dB, gain positive),
+    # already inside rip_dbm, carrier_dbm and cn0_dbhz. 0 when unused.
+    pol_loss_db: float = 0.0
+    extra_db: float = 0.0
 
     @property
     def effective_cn0_dbhz(self) -> float:
@@ -269,7 +276,7 @@ class _Evaluator:
                 track = (azimuth, elevation)
         boresight = antenna_boresight(antenna, observer, self.now_s, track)
         if boresight is None:
-            return peak_gain_dbi(antenna, frequency_mhz) - antenna.floor_db
+            return peak_gain_dbi(antenna, frequency_mhz) - floor_depth_db(antenna, frequency_mhz)
         azimuth, elevation, _range = target_az_el_range(observer, toward)
         return beam_gain(antenna, frequency_mhz, boresight, azimuth, elevation, track).gain_dbi
 
@@ -284,6 +291,12 @@ class _Evaluator:
             return tx.eirp_dbm, None, None, None
         gain = self.antenna_gain_dbi(transmitter, tx_state, toward, tx.frequency_mhz)
         return tx.power_dbm - tx.line_loss_db + gain, gain, tx.power_dbm, tx.line_loss_db
+
+    def erp_with_extras(self, transmitter: Attachment, tx_state: EndState, toward: EndState) -> float:
+        """eirp_toward's EIRP plus the transmitter's extra gains and losses
+        (group C spec 4.6): what actually leaves it toward that owner."""
+        return (self.eirp_toward(transmitter, tx_state, toward)[0]
+                + gains_losses_total(transmitter.transmitter.gains_losses))
 
     def gt_toward(self, receiver: Attachment, rx_state: EndState, toward: EndState, frequency_mhz: float):
         """(G/T dB/K, antenna gain dBi, T_sys K, line loss dB, antenna
@@ -312,7 +325,12 @@ class _Evaluator:
         _az, _el, range_km = target_az_el_range(tx_state, rx_state)
         eirp, tx_gain, tx_power, tx_line_loss = self.eirp_toward(transmitter, tx_state, rx_state)
         fspl = free_space_path_loss_db(range_km, frequency)
-        rip = eirp - fspl
+        # Group C: polarization mismatch and both ends' extra gains and losses
+        # change the power arriving; with none of them set all are 0.
+        pol_loss = polarization_loss_db(transmitter.transmitter.polarization, receiver.receiver.polarization)
+        extra = gains_losses_total(transmitter.transmitter.gains_losses) + gains_losses_total(
+            receiver.receiver.gains_losses)
+        rip = eirp - fspl - pol_loss + extra
         gt, rx_gain, tsys, rx_line_loss, antenna_temp, noise_figure = self.gt_toward(
             receiver, rx_state, tx_state, frequency)
         carrier = rip + rx_gain - rx_line_loss if rx_gain is not None else None
@@ -323,9 +341,9 @@ class _Evaluator:
                               rx_state, tx_state)
         return HopResult(
             transmitter.id, tx_owner, receiver.id, rx_owner, range_km, frequency, eirp, tx_gain, fspl, rip,
-            rx_gain, tsys, gt, carrier, cn0_dbhz(eirp, fspl, gt), self.visible(tx_owner, rx_owner),
+            rx_gain, tsys, gt, carrier, cn0_dbhz(eirp, fspl + pol_loss - extra, gt), self.visible(tx_owner, rx_owner),
             tx_power, tx_line_loss, antenna_temp, noise_figure,
-            rx_line_loss, body_blocked=body,
+            rx_line_loss, body_blocked=body, pol_loss_db=pol_loss, extra_db=extra,
         )
 
     # -- pairing --------------------------------------------------------------
@@ -382,7 +400,7 @@ class _Evaluator:
                 settings = attachment.transmitter
                 try:
                     azimuth, elevation, range_km = target_az_el_range(victim, state)
-                    erp = self.eirp_toward(attachment, state, victim)[0]
+                    erp = self.erp_with_extras(attachment, state, victim)
                 except (ValueError, OverflowError, ZeroDivisionError):
                     # Values the maths can't take: this jammer is left out
                     # (and logged once); the other jammers are still used.
@@ -391,6 +409,7 @@ class _Evaluator:
                 sources.append(JammerSource(
                     attachment.id, owner, azimuth, elevation, range_km, erp,
                     settings.frequency_mhz, settings.jammer_bandwidth_mhz, owner == target_owner,
+                    polarization=settings.polarization,
                 ))
         return sources
 
@@ -434,8 +453,10 @@ class _Evaluator:
                         attachment, receiver):
                     continue
                 _az, _el, range_km = target_az_el_range(state, rx_state)
-                ratio_db = (cn0_dbhz(self.eirp_toward(attachment, state, rx_state)[0],
-                                     free_space_path_loss_db(range_km, frequency_mhz),
+                path_db = (free_space_path_loss_db(range_km, frequency_mhz)
+                           + polarization_loss_db(settings.polarization, receiver.receiver.polarization)
+                           - gains_losses_total(receiver.receiver.gains_losses))
+                ratio_db = (cn0_dbhz(self.erp_with_extras(attachment, state, rx_state), path_db,
                                      self.gt_toward(receiver, rx_state, state, frequency_mhz)[0])
                             + 10.0 * math.log10(overlap / width) - noise_hz_db)
                 ratio = 10.0 ** (ratio_db / 10.0)

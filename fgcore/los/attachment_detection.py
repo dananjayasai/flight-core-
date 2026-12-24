@@ -43,7 +43,7 @@ from fgcore.attachments.model import (
     AttachmentType, RadarSettings, SensorSettings, antenna_sector, antenna_settings_holder, sector_antenna,
 )
 from fgcore.attachments.rf_detail import gains_losses_total
-from fgcore.antennas.patterns import MAIN_LOBE_DB, beamwidths_deg, gain_dbi, peak_gain_dbi
+from fgcore.antennas.patterns import MAIN_LOBE_DB, beamwidths_deg, floor_depth_db, gain_dbi, peak_gain_dbi
 from fgcore.antennas.scan import SweepTracker, beam_azimuth
 from fgcore.comms.jamming import burn_through_km, dbm_to_mw, j_to_s_db, jammed_snr, jamming_in_band
 from fgcore.los.detection import (
@@ -308,7 +308,9 @@ def _sector_gain_dbi(settings: RadarSettings, antenna: AntennaSettings | None, o
     gain = radar_rf_value(settings, "antenna_gain_dbi")
     sector = antenna_sector(antenna)
     if sector is not None and not bearing_within_sector(_nose_relative(sector[0], observer), sector[1], azimuth_deg):
-        return gain - antenna.floor_db
+        # A sector antenna has no pattern: its peak is the radar's RF gain.
+        depth = antenna.floor_db if antenna.back_lobe_dbi is None else max(0.0, gain - antenna.back_lobe_dbi)
+        return gain - depth
     return gain
 
 
@@ -324,7 +326,7 @@ def _gain_toward(settings: RadarSettings, antenna: AntennaSettings | None, obser
         return lambda azimuth, _elevation: _sector_gain_dbi(settings, antenna, observer, azimuth)
     frequency = antenna_frequency_mhz(settings, antenna)
     if boresight is None:
-        floor = peak_gain_dbi(antenna, frequency) - antenna.floor_db
+        floor = peak_gain_dbi(antenna, frequency) - floor_depth_db(antenna, frequency)
         return lambda _azimuth, _elevation: floor
     return lambda azimuth, elevation: beam_gain(antenna, frequency, boresight, azimuth, elevation, track_az_el).gain_dbi
 
@@ -347,7 +349,7 @@ def _jammed(
     No jammer in band: base unchanged."""
     frequency = radar_rf_value(settings, "frequency_mhz")
     bandwidth = radar_rf_value(settings, "receiver_bandwidth_mhz")
-    total = jamming_in_band(jammers, frequency, bandwidth, gain_toward)
+    total = jamming_in_band(jammers, frequency, bandwidth, gain_toward, settings.polarization)
     if total is None:
         return base
     noise_dbm = receiver_noise_floor_dbm(bandwidth, radar_rf_value(settings, "noise_figure_db"))
@@ -475,7 +477,8 @@ def rwr_hears(
     if antenna is None:
         antenna = radar.radar.antenna
     if is_pattern_antenna(antenna):
-        effective_rel_db = rel_db if rel_db is not None else -antenna.floor_db
+        effective_rel_db = rel_db if rel_db is not None else -floor_depth_db(
+            antenna, antenna_frequency_mhz(radar.radar, antenna))
         preset = replace(preset, intercept_range_km=preset.intercept_range_km * 10 ** (effective_rel_db / 20.0))
     if receiver.is_airborne or ground_reading is None:
         return check_rwr_detection(
@@ -766,7 +769,8 @@ def radar_eirp_toward_dbm(
         return power + _sector_gain_dbi(settings, antenna, transmitter, azimuth)
     rel_db = rwr_rel_db(receiver, transmitter, radar, antenna, now_s, track_az_el, tracker, receiver_key)
     peak = peak_gain_dbi(antenna, antenna_frequency_mhz(settings, antenna))
-    return power + peak + (rel_db if rel_db is not None else -antenna.floor_db)
+    return power + peak + (rel_db if rel_db is not None else
+                           -floor_depth_db(antenna, antenna_frequency_mhz(settings, antenna)))
 
 
 def sensor_boresight(

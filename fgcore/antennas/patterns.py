@@ -307,6 +307,19 @@ def _clamp_bracket(axis: list[float], value: float) -> tuple[int, int, float]:
     return index, index + 1, (value - axis[index]) / (axis[index + 1] - axis[index])
 
 
+def floor_depth_db(s: AntennaSettings, frequency_mhz: float | None) -> float:
+    """How many dB below its peak the antenna's pattern floor sits (group C
+    spec 3.3): floor_db ("sidelobe floor, dB below peak"), or, when an
+    absolute back-lobe gain back_lobe_dbi is set, peak - back_lobe_dbi
+    (never negative, so a back lobe above the peak flattens the pattern
+    at the peak instead of raising it). The peak is only worked out in
+    the second case, so antennas without a back lobe behave exactly as
+    before."""
+    if s.back_lobe_dbi is None:
+        return s.floor_db
+    return max(0.0, peak_gain_dbi(s, frequency_mhz) - s.back_lobe_dbi)
+
+
 def gain_dbi(
     s: AntennaSettings, boresight_az: float, boresight_el: float, target_az: float, target_el: float,
     frequency_mhz: float | None, steer_az_deg: float = 0.0, steer_el_deg: float = 0.0,
@@ -325,7 +338,7 @@ def gain_dbi(
     if model == MODEL_SECTOR:
         raise ValueError("A sector antenna has no pattern; use the sector gate.")
     peak = peak_gain_dbi(s, frequency_mhz)
-    floor = peak - s.floor_db
+    floor = peak - floor_depth_db(s, frequency_mhz)
     if model == MODEL_ISOTROPIC:
         return peak
     d_az, d_el = _offsets(boresight_az, boresight_el, target_az, target_el)
@@ -430,7 +443,7 @@ def _measured_width(s: AntennaSettings, frequency_mhz: float | None, axis_az: bo
     0.05 degrees at a time on each side of boresight (up to 180). The
     stepping costs thousands of gain evaluations, so both axes are
     measured once per (pattern, floor) and remembered in _WIDTH_CACHE."""
-    key = (id(s.pattern), s.floor_db)
+    key = (id(s.pattern), floor_depth_db(s, frequency_mhz))
     cached = _WIDTH_CACHE.get(key)
     if cached is None or cached[0] is not s.pattern:
         widths = (_step_out_width(s, frequency_mhz, True), _step_out_width(s, frequency_mhz, False))
@@ -488,10 +501,11 @@ def pattern_cuts(s: AntennaSettings, frequency_mhz: float | None, step_deg: floa
     offset from boresight. Raises ValueError for a sector antenna and for
     a physical size with no frequency, as gain_dbi does."""
     peak = peak_gain_dbi(s, frequency_mhz)
+    depth = floor_depth_db(s, frequency_mhz)
     boresight_el = s.csc2_el_min_deg if s.model == MODEL_CSC2 else 0.0
 
     def relative(target_az: float, target_el: float) -> float:
-        return max(gain_dbi(s, 0.0, boresight_el, target_az, target_el, frequency_mhz) - peak, -s.floor_db)
+        return max(gain_dbi(s, 0.0, boresight_el, target_az, target_el, frequency_mhz) - peak, -depth)
 
     az_steps = int(round(360.0 / step_deg))
     el_steps = int(round(180.0 / step_deg))

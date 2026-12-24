@@ -43,6 +43,8 @@ class JammerSource:
     frequency_mhz: float
     bandwidth_mhz: float
     self_protection: bool = False
+    # Group C (spec 4.3): the jammer's polarization dict (None = not modelled).
+    polarization: dict | None = None
 
 
 @dataclass
@@ -83,13 +85,17 @@ def jammer_dbm(
             + 10.0 * math.log10(overlap_mhz / jammer_bandwidth_mhz))
 
 
-def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: float, gain_toward) -> JamTotal | None:
+def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: float, gain_toward,
+                    victim_polarization: dict | None = None) -> JamTotal | None:
     """The total jamming in a victim's band [f +- B/2] from every source
     whose band [f_j +- B_j/2] overlaps it; gain_toward(azimuth_deg,
     elevation_deg) gives the victim antenna's gain in dBi toward a
     jammer. Sources that don't overlap the band add nothing. None when
     no source overlaps, so callers can keep their unjammed path exactly
-    as it was."""
+    as it was. victim_polarization: the victim's polarization dict (group C);
+    each jammer loses polarization_loss_db(its polarization, the victim's)."""
+    from fgcore.los.rf_environment import polarization_loss_db
+
     by_jammer: dict[int, float] = {}
     self_mw = standoff_mw = 0.0
     for source in sources:
@@ -99,6 +105,7 @@ def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: 
             continue
         j = jammer_dbm(source.erp_dbm, source.range_km, victim_frequency_mhz,
                        gain_toward(source.azimuth_deg, source.elevation_deg), overlap, source.bandwidth_mhz)
+        j -= polarization_loss_db(source.polarization, victim_polarization)
         by_jammer[source.attachment_id] = j
         if source.self_protection:
             self_mw += dbm_to_mw(j)

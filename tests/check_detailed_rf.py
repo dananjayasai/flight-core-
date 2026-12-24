@@ -9,6 +9,7 @@ Run: python tests/check_detailed_rf.py  -> prints DETAILED_RF_OK
 """
 
 import copy
+import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,11 @@ from fgcore.attachments.rf_detail import clutter_gamma_db, gains_losses_total, w
 from fgcore.los.radar_presets import RADAR_PRESETS
 
 PRESET = next(iter(RADAR_PRESETS))
+
+
+def close_enough(a, b, tol=1e-9):
+    return abs(a - b) <= tol
+
 RF = {"transmit_power_dbm": 90.0, "antenna_gain_dbi": 35.0, "frequency_mhz": 3000.0, "pulse_width_us": 1.0,
       "pri_us": 1000.0, "receiver_bandwidth_mhz": 1.0, "noise_figure_db": 3.0, "system_losses_db": 6.0}
 
@@ -173,5 +179,95 @@ multi = burn_through_km(2.0, 50.0, 20.0, 0.0, 1e-6, Detector(1e-6, 16))
 assert single is not None and multi is not None and multi > single, (single, multi)
 assert burn_through_km(2.0, 50.0, 20.0, 0.0, 1e-6, Detector(1e-6)) == single
 print("ok burn-through uses the radar's pulses")
+
+# 4. Links: polarization and extra gains/losses move the hop budget, the
+# jamming and what an ESM hears; unset changes nothing; the report shows them.
+from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER
+from fgcore.comms.esm import evaluate_esm
+from fgcore.comms.jamming import JammerSource, jamming_in_band
+from fgcore.comms.links import evaluate_links
+from fgcore.comms.report import link_budget_text
+from fgcore.los.rf_environment import polarization_loss_db
+
+ids = iter(range(500, 900))
+always = lambda a, b: True
+
+
+def comm(kind, owner, name, **kw):
+    """A transmitter or receiver attachment on owner."""
+    if kind == "tx":
+        return Attachment(AttachmentType.TRANSMITTER, name, transmitter=TransmitterSettings(**kw),
+                          id=next(ids), owner_marker_id=owner)
+    return Attachment(AttachmentType.RECEIVER, name, receiver=ReceiverSettings(**kw), id=next(ids),
+                      owner_marker_id=owner)
+
+
+def ground(km):
+    lat, lon = destination_point_deg(13.0, 77.5, 90.0, km)
+    return ad.EndState(lat, lon, 10.0, None, False)
+
+
+owners = {1: ground(0.0), 2: ground(40.0)}
+LINK = {"owner": "marker:1", "name": "Tx"}
+
+
+def hop_for(tx_kw, rx_kw):
+    sender = comm("tx", 1, "Tx", **tx_kw)
+    receiver = comm("rx", 2, "Rx", link_from=dict(LINK), **rx_kw)
+    result = evaluate_links(owners, {1: [sender], 2: [receiver]}, always, 0.0).results[receiver.id]
+    return result, result.hops[0]
+
+
+plain_result, plain = hop_for({}, {})
+assert plain.pol_loss_db == 0.0 and plain.extra_db == 0.0
+pol_result, polarized = hop_for({"polarization": {"type": "linear", "tilt_deg": 0.0}, "gains_losses": [{"name": "Cable", "db": -2.0}]},
+                                {"polarization": {"type": "linear", "tilt_deg": 60.0}, "gains_losses": [{"name": "LNA", "db": 5.0}]})
+expected_pol = polarization_loss_db({"type": "linear", "tilt_deg": 0.0}, {"type": "linear", "tilt_deg": 60.0})
+assert close_enough(polarized.pol_loss_db, expected_pol) and polarized.extra_db == 3.0
+shift = 3.0 - expected_pol
+assert close_enough(polarized.rip_dbm - plain.rip_dbm, shift) and close_enough(polarized.cn0_dbhz - plain.cn0_dbhz, shift)
+report = link_budget_text("Rx", pol_result, lambda owner, aid: str(aid))
+assert "Polarization loss" in report and "Extra gains and losses" in report and "+3.00 dB" in report
+assert "Polarization loss" not in link_budget_text("Rx", plain_result, lambda owner, aid: str(aid))
+print(f"ok hop budget: polarization {expected_pol:.2f} dB loss, +3 dB extras, report lines")
+
+# Jamming: a vertical jammer against a horizontal victim is cut to the floor.
+source = JammerSource(1, 7, 0.0, 0.0, 30.0, 60.0, 3000.0, 10.0, polarization={"type": "linear", "tilt_deg": 90.0})
+flat = jamming_in_band([source], 3000.0, 1.0, lambda az, el: 0.0)
+cut = jamming_in_band([source], 3000.0, 1.0, lambda az, el: 0.0, {"type": "linear", "tilt_deg": 0.0, "floor_db": -30.0})
+assert close_enough(flat.j_dbm - cut.j_dbm, 30.0)
+jam = comm("tx", 3, "Jam", role=ROLE_JAMMER, eirp_dbm=60.0, frequency_mhz=10000.0, gains_losses=[{"name": "x", "db": -6.0}],
+           polarization={"type": "rhc"})
+jam_owners = {1: ground(0.0), 3: ground(20.0)}
+from fgcore.comms.links import _Evaluator
+sources = _Evaluator(jam_owners, {1: [], 3: [jam]}, always, 0.0).jammer_sources(1)
+assert sources[0].erp_dbm == 54.0 and sources[0].polarization == {"type": "rhc"}
+print("ok jamming: polarization against the victim, jammer extras in its ERP")
+
+# ESM: mismatch and the ESM's own extras change the power heard.
+esm_plain = comm("rx", 1, "ESM", role=ROLE_ESM, esm_min_mhz=9000.0, esm_max_mhz=11000.0, sensitivity_dbm=-150.0)
+esm_pol = comm("rx", 1, "ESM2", role=ROLE_ESM, esm_min_mhz=9000.0, esm_max_mhz=11000.0, sensitivity_dbm=-150.0,
+               polarization={"type": "linear", "tilt_deg": 0.0}, gains_losses=[{"name": "y", "db": 1.0}])
+atts = {1: [esm_plain, esm_pol], 3: [jam]}
+hits = evaluate_esm(jam_owners, atts, always, 0.0, evaluate_links(jam_owners, atts, always, 0.0),
+                    lambda radar, owner, esm_owner: None, lambda attachment: attachment.name)
+heard_plain, heard_pol = hits[esm_plain.id][0].power_dbm, hits[esm_pol.id][0].power_dbm
+assert close_enough(heard_plain - heard_pol, 10 * math.log10(2) - 1.0), (heard_plain, heard_pol)
+print("ok ESM hears polarization and its own extras")
+
+# 5. Back lobe: an absolute back-lobe gain replaces "peak - floor_db" behind the antenna.
+from fgcore.antennas.patterns import floor_depth_db, gain_dbi, pattern_cuts, peak_gain_dbi
+dish = replace(default_radar_antenna(), model="gaussian", gaussian_input="beamwidth", beamwidth_az_deg=3.0,
+               beamwidth_el_deg=3.0)
+peak = peak_gain_dbi(dish, 3000.0)
+assert floor_depth_db(dish, 3000.0) == dish.floor_db
+assert close_enough(gain_dbi(dish, 0.0, 0.0, 180.0, 0.0, 3000.0), peak - dish.floor_db)
+backed = replace(dish, back_lobe_dbi=-5.0)
+assert close_enough(floor_depth_db(backed, 3000.0), peak + 5.0)
+assert close_enough(gain_dbi(backed, 0.0, 0.0, 180.0, 0.0, 3000.0), -5.0)
+assert close_enough(gain_dbi(backed, 0.0, 0.0, 0.0, 0.0, 3000.0), peak)            # the main lobe is untouched
+assert floor_depth_db(replace(dish, back_lobe_dbi=peak + 10.0), 3000.0) == 0.0         # never above the peak
+assert min(value for _angle, value in pattern_cuts(backed, 3000.0)["az"]) >= -(peak + 5.0) - 1e-9
+print("ok absolute back lobe")
 
 print("DETAILED_RF_OK")
