@@ -22,6 +22,7 @@ from datetime import datetime
 
 from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.planned_route import planned_route_from_dict
 
@@ -39,9 +40,12 @@ from fgcore.mapping.planned_route import planned_route_from_dict
 # two optional emitter keys: "planned_route" (an airborne emitter's planned
 # route, fgcore/mapping/planned_route.planned_route_to_dict) and
 # "altitude_msl_m" (a Facility's fixed antenna altitude). Versions 1-5
-# load with neither.
-SCHEMA_VERSION = 6
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
+# load with neither. Version 7 (per-object graphics) adds an optional
+# "graphics" per emitter and meta["sut_graphics"]
+# (fgcore/mapping/object_graphics.graphics_to_dict). Versions 1-6 load with
+# none: every object keeps today's look.
+SCHEMA_VERSION = 7
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -257,6 +261,7 @@ def _validate_emitter(emitter: object, index: int, schema_version: int) -> list[
         or not math.isfinite(altitude_msl_m) or not -500.0 <= altitude_msl_m <= 30000.0
     ):
         errors.append(f"{prefix}: 'altitude_msl_m' must be a number from -500 to 30000 if present")
+    errors.extend(_validate_graphics(emitter.get("graphics"), f"{prefix}: graphics"))
     # An optional "description" holds the object's free-text notes
     # (sub-project D); absent means none.
     description = emitter.get("description")
@@ -421,11 +426,29 @@ def _validate_meta(meta: object) -> list[str]:
                 value = position.get(key)
                 if isinstance(value, str) and value and not pattern.fullmatch(value):
                     errors.append(f"meta: start_position '{key}' is not a valid identifier: {value!r}")
+    errors.extend(_validate_graphics(meta.get("sut_graphics"), "meta: sut_graphics"))
     # The free-text fields must be strings when present.
     for key in ("description", "sut_aircraft"):
         if key in meta and not isinstance(meta[key], str):
             errors.append(f"meta: '{key}' must be a string: {meta[key]!r}")
     return errors
+
+
+def _validate_graphics(value: object, where: str) -> list[str]:
+    """An optional graphics object (version 7) must be one graphics_from_dict
+    keeps whole: a field it drops (unknown, wrong type or out of range, such
+    as colour "red"), a contour it drops (an 11th ring, a 1e9 km ring, a
+    duplicate) or label text it shortens is reported instead of silently
+    lost. Contour order doesn't matter (they are sorted on reading)."""
+    if value is None:
+        return []
+    graphics = graphics_from_dict(value)
+    kept = graphics_to_dict(graphics) if graphics is not None else None
+    if kept is None or set(kept) != set(value) or (
+        "contours_km" in value and len(kept["contours_km"]) != len(value["contours_km"])
+    ) or ("label_text" in value and kept["label_text"] != value["label_text"]):
+        return [f"{where} has a setting that is unknown, of the wrong type or out of range"]
+    return []
 
 
 def save_scenario_file(path: str, data: dict) -> None:

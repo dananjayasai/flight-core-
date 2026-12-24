@@ -135,7 +135,7 @@ assert validate_scenario_dict(build_scenario_dict("S", [base_emitter], None, Non
 assert validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description="notes")], None, None)) == []
 errors = validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description=5)], None, None))
 assert errors == ["emitters[0]: 'description' must be a string if present"], errors
-assert SCHEMA_VERSION == 6, "scenario files are at version 6 (routes and positions)"
+assert SCHEMA_VERSION == 7, "scenario files are at version 7 (per-object graphics)"
 assert "description" in database.EDITABLE_MARKER_COLUMNS
 
 

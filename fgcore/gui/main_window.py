@@ -199,6 +199,7 @@ from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
@@ -9147,6 +9148,9 @@ class MainWindow(QMainWindow):
                 emitters[-1]["planned_route"] = planned_route_to_dict(marker.planned_route)
             if marker.altitude_msl_m is not None:
                 emitters[-1]["altitude_msl_m"] = marker.altitude_msl_m
+            # Schema 7: written only when the object has graphics settings.
+            if marker.graphics is not None:
+                emitters[-1]["graphics"] = graphics_to_dict(marker.graphics)
 
         sut = None
         if self._last_aircraft_position is not None:
@@ -9724,6 +9728,8 @@ class MainWindow(QMainWindow):
             fields["planned_route"] = planned_route_from_dict(emitter["planned_route"])
         if emitter.get("altitude_msl_m") is not None:
             fields["altitude_msl_m"] = emitter["altitude_msl_m"]
+        if emitter.get("graphics") is not None:  # schema 7
+            fields["graphics"] = graphics_from_dict(emitter["graphics"])
         if fields:
             self._marker_store.update_fields(marker_id, **fields)
             self._refresh_markers()

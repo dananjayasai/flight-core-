@@ -223,7 +223,7 @@ entry = {"kind": "emitter_airborne", "name": "A", "lat": 1.0, "lon": 2.0, "attac
          "planned_route": planned_route_to_dict(PlannedRoute("waypoints", square))}
 facility = {"kind": "emitter_static", "name": "F", "lat": 1.0, "lon": 2.0, "attachments": [], "altitude_msl_m": 900.0}
 assert validate_scenario_dict(build_scenario_dict("s", [entry, facility], None, None)) == []
-assert build_scenario_dict("s", [], None, None)["schema_version"] == 6
+assert build_scenario_dict("s", [], None, None)["schema_version"] >= 6
 bad_kind = dict(entry, kind="emitter_static")
 bad_route = dict(entry, planned_route={"route_type": "waypoints", "waypoints": [{"lat": float("nan"), "lon": 1}]})
 bad_alt = dict(facility, altitude_msl_m="high")
