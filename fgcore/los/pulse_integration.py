@@ -50,6 +50,9 @@ import math
 from dataclasses import dataclass
 from functools import lru_cache
 
+from fgcore.antennas.patterns import beamwidths_deg
+from fgcore.attachments.model import SCAN_ROTATING, SCAN_SECTOR
+from fgcore.attachments.rf_detail import waveform_value
 from fgcore.los.detection import detection_probability_from_snr, required_snr_for_pd
 
 COHERENT = "coherent"
@@ -156,9 +159,6 @@ def auto_pulses(antenna, frequency_mhz: float | None, pri_us: float, dwell_ms: f
     fgcore.antennas.scan) for beamwidth / (2 * sector width / period).
     Anything else - fixed or tracking pointing, or no antenna - uses the
     typed dwell time."""
-    from fgcore.antennas.patterns import beamwidths_deg
-    from fgcore.attachments.model import SCAN_ROTATING, SCAN_SECTOR
-
     seconds = dwell_ms / 1000.0
     if antenna is not None and antenna.scan in (SCAN_ROTATING, SCAN_SECTOR) and antenna.scan_period_s > 0.0:
         beam_az = beamwidths_deg(antenna, frequency_mhz)[0]
@@ -204,8 +204,6 @@ def radar_detector(settings, antenna, preset_pfa: float, frequency_mhz: float | 
     (auto_pulses from the antenna's scan, frequency_mhz and the RF PRI)
     when the waveform asks for it and the radar has real RF values,
     otherwise the typed n_pulses. No waveform = Detector(preset_pfa)."""
-    from fgcore.attachments.rf_detail import waveform_value
-
     waveform = settings.waveform
     if waveform is None:
         return Detector(preset_pfa)
