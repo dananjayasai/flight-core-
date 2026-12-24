@@ -270,4 +270,55 @@ assert floor_depth_db(replace(dish, back_lobe_dbi=peak + 10.0), 3000.0) == 0.0  
 assert min(value for _angle, value in pattern_cuts(backed, 3000.0)["az"]) >= -(peak + 5.0) - 1e-9
 print("ok absolute back lobe")
 
+# 6. Rain and ground clutter (part 2).
+from fgcore.los.rf_environment import RfEnvironment, rain_loss_db
+from fgcore.mapping.scenario import build_scenario_dict, validate_scenario_dict
+from fgcore.mapping.scenario_info import ScenarioInfo, scenario_info_from_dict, scenario_meta_dict
+
+env = RfEnvironment(50.0, 5.0)
+lat, lon = destination_point_deg(12.0, 77.0, 0.0, 40.0)
+high_target = ad.EndState(lat, lon, 3000.0, 180.0, True)
+reading = AccessReading(True, 1.0, 0.0, 40.0)
+x_band = dict(RF, frequency_mhz=10000.0)
+radar = Attachment(AttachmentType.RADAR, "X", radar=RadarSettings(PRESET, x_band))
+dry = ad.radar_detects(radar, site, high_target, rcs_preset, reading)
+wet = ad.radar_detects(radar, site, high_target, rcs_preset, reading, env=env)
+rain_db = 2.0 * rain_loss_db(env, 10000.0, 40.0, site.height_m, high_target.height_m)
+assert rain_db > 1.0 and close_enough(dry.signal_dbm - wet.signal_dbm, rain_db, 1e-9) and wet.pd < dry.pd
+assert ad.radar_detects(radar, site, high_target, rcs_preset, reading, env=None) == dry
+print(f"ok rain takes {rain_db:.2f} dB off the round trip at 10 GHz, 50 mm/h")
+
+low_target = ad.EndState(lat, lon, 60.0, 180.0, True)
+mast = replace(site, agl_m=30.0)
+plain = ad.radar_detects(radar, mast, low_target, rcs_preset, reading)
+cluttered_radar = replace(radar, radar=replace(radar.radar, clutter={"ground": "hills"}))
+cluttered = ad.radar_detects(cluttered_radar, mast, low_target, rcs_preset, reading)
+cancelled_radar = replace(radar, radar=replace(radar.radar, clutter={"ground": "hills", "cancellation_db": 80.0}))
+cancelled = ad.radar_detects(cancelled_radar, mast, low_target, rcs_preset, reading)
+assert cluttered.pd < plain.pd and abs(cancelled.pd - plain.pd) < 1e-3, (plain.pd, cluttered.pd, cancelled.pd)
+assert ad.radar_detects(cluttered_radar, site, low_target, rcs_preset, reading) == plain     # height unknown
+abstract_clutter = Attachment(AttachmentType.RADAR, "A", radar=RadarSettings(PRESET, clutter={"ground": "hills"}))
+assert ad.radar_detects(abstract_clutter, mast, low_target, rcs_preset, reading).pd == ad.radar_detects(
+    Attachment(AttachmentType.RADAR, "A", radar=RadarSettings(PRESET)), mast, low_target, rcs_preset, reading).pd
+print(f"ok clutter: Pd {plain.pd:.3f} -> {cluttered.pd:.3f} over hills, back to {cancelled.pd:.3f} with 80 dB cancellation")
+
+rain_result, rained = (lambda r: (r, r.hops[0]))(evaluate_links(
+    owners, {1: [comm("tx", 1, "Tx", frequency_mhz=12000.0)],
+             2: [comm("rx", 2, "Rx", link_from=dict(LINK), frequency_mhz=12000.0)]}, always, 0.0, env).results[next(ids) - 1])
+assert rained.rain_db > 0.0 and close_enough(rained.rain_db, rain_loss_db(env, 12000.0, rained.range_km, 10.0, 10.0))
+assert "Rain loss" in link_budget_text("Rx", rain_result, lambda owner, aid: str(aid))
+rain_sources = _Evaluator(jam_owners, {1: [], 3: [jam]}, always, 0.0, env).jammer_sources(1)
+assert close_enough(sources[0].erp_dbm - rain_sources[0].erp_dbm, rain_loss_db(env, 10000.0, 20.0, 10.0, 10.0), 1e-6)
+print(f"ok rain on a link hop ({rained.rain_db:.2f} dB, report line) and on a jammer's path")
+
+info = ScenarioInfo(name="wet", rf_environment={"rain": True, "rain_rate_mm_h": 12.0, "rain_top_km": 4.0})
+meta = scenario_meta_dict(info)
+assert meta["rf_environment"] == info.rf_environment and "rf_environment" not in scenario_meta_dict(ScenarioInfo("dry"))
+data = build_scenario_dict("wet", [], None, None, meta)
+assert data["schema_version"] == 8 and validate_scenario_dict(data) == [], validate_scenario_dict(data)
+assert scenario_info_from_dict(data, "x/wet.json").rf_environment == info.rf_environment
+bad = build_scenario_dict("bad", [], None, None, dict(meta, rf_environment={"rain": True, "rain_rate_mm_h": -1}))
+assert any("rain_rate_mm_h" in error for error in validate_scenario_dict(bad)), validate_scenario_dict(bad)
+print("ok scenario schema 8 keeps the RF Environment and rejects bad values")
+
 print("DETAILED_RF_OK")

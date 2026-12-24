@@ -24,7 +24,7 @@ from fgcore.comms.links import TX_RELAYING, LinkTick, _bandwidth_mhz, _Evaluator
 from fgcore.los.attachment_detection import blocked_toward, effective_body_mask, radar_rf_value, target_az_el_range
 from fgcore.attachments.rf_detail import gains_losses_total
 from fgcore.los.detection import free_space_path_loss_db
-from fgcore.los.rf_environment import polarization_loss_db
+from fgcore.los.rf_environment import polarization_loss_db, rain_loss_db
 from fgcore.los.radar_presets import RADAR_PRESETS
 
 
@@ -78,7 +78,7 @@ def _emitter_band(attachment: Attachment, link_tick: LinkTick):
 
 
 def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, link_tick: LinkTick,
-                 radar_eirp, label) -> dict[int, list[EsmHit]]:
+                 radar_eirp, label, env=None) -> dict[int, list[EsmHit]]:
     """Every enabled ESM receiver's hits, by its attachment id, loudest
     first. owners, attachments_by_owner, los and now_s are as for
     fgcore.comms.links.evaluate_links; link_tick is this tick's
@@ -86,8 +86,9 @@ def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, li
     esm_owner) -> EIRP dBm toward the ESM's owner, or None when the radar
     radiates nothing. label(attachment) -> "Owner / Name". Emitters on the
     ESM's own owner are not heard (an owner's own radios share its
-    airframe or site)."""
-    evaluator = _Evaluator(owners, attachments_by_owner, los, now_s)
+    airframe or site). env: the scenario's RfEnvironment (rain on each
+    emitter's path), None = no rain."""
+    evaluator = _Evaluator(owners, attachments_by_owner, los, now_s, env)
     hits: dict[int, list[EsmHit]] = {}
     for esm_owner, attachments in attachments_by_owner.items():
         esm_state = owners.get(esm_owner)
@@ -132,6 +133,7 @@ def evaluate_esm(owners: dict, attachments_by_owner: dict, los, now_s: float, li
                         # Group C: polarization mismatch and the ESM's own extra gains/losses.
                         power = (eirp + gain - free_space_path_loss_db(range_km, frequency)
                                  - polarization_loss_db(emitter_pol, settings.polarization)
+                                 - rain_loss_db(env, frequency, range_km, state.height_m, esm_state.height_m)
                                  + gains_losses_total(settings.gains_losses))
                         if power >= settings.sensitivity_dbm:
                             heard.append(EsmHit(emitter.id, owner, power, label(emitter)))
