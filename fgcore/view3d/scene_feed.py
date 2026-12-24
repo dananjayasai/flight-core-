@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from fgcore.attachments.model import Attachment
 from fgcore.los.attachment_detection import REASON_KIND, AttachmentReadout
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.object_graphics import ObjectGraphics, effective_show, label_3d_for
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,9 @@ class SceneInputs:
     routes: (owner id, [(lat, lon, alt_m), ...]) per drawn route;
     layers: the toolbar toggles (DEFAULT_LAYERS' keys);
     body_masks: marker id (or "sut") -> [{"attachment_id", "bits"}], the
-    encoded body masks of that platform's attachments."""
+    encoded body masks of that platform's attachments;
+    sut_graphics: the SUT's graphics settings (markers carry their own);
+    short_ids: marker id -> its short id ("A1"), for label modes that use it."""
     markers: list[MapMarker]
     models: dict[int, dict | None]
     sut_name: str
@@ -76,6 +79,31 @@ class SceneInputs:
     trail_seconds: float
     default_mast_height_m: float
     body_masks: dict = field(default_factory=dict)
+    sut_graphics: ObjectGraphics | None = None
+    short_ids: dict = field(default_factory=dict)
+
+
+def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | None) -> dict:
+    """The optional per-object scene fields from its graphics (group B spec,
+    section 7). Only what differs from today's look is sent: "colour" when
+    one is chosen, "visible": False when hidden in 3D, "label" when the 3D
+    label isn't just the name ("" = no label), and the contours (in metres)
+    with their label/tick switches. No graphics gives {}."""
+    if graphics is None:
+        return {}
+    out = {}
+    if graphics.colour:
+        out["colour"] = graphics.colour
+    if not effective_show(graphics, in_3d=True):
+        out["visible"] = False
+    label = label_3d_for(graphics, name, short_id)
+    if label != name:
+        out["label"] = label
+    if graphics.contours_km:
+        out["contours_m"] = [km * 1000.0 for km in graphics.contours_km]
+        out["contour_labels"] = graphics.contour_labels is not False
+        out["contour_ticks"] = graphics.contour_ticks is not False
+    return out
 
 
 @dataclass
@@ -167,13 +195,28 @@ def build_scene(inputs: SceneInputs) -> dict:
     layer toggles and the trail length."""
     objects = [{"id": "sut", "kind": "sut", "name": inputs.sut_name, "lat": None, "lon": None, "alt_m": None,
                 "mast_height_m": 0.0, "facing_deg": 0.0, "range_m": None, "model": inputs.sut_model,
-                "editable": False, "body_masks": list(inputs.body_masks.get("sut", []))}]
+                "editable": False, "body_masks": list(inputs.body_masks.get("sut", [])),
+                **graphics_fields(inputs.sut_graphics, inputs.sut_name, "SUT")}]
+    graphics_by_owner = {"sut": inputs.sut_graphics}
     for marker in inputs.markers:
         if marker.id is not None and marker.kind in KIND_NAMES:
-            objects.append(_object(marker, inputs.models.get(marker.id), inputs.default_mast_height_m,
-                                    inputs.body_masks))
-    routes = [{"owner_id": owner, "points": [{"lat": lat, "lon": lon, "alt_m": alt} for lat, lon, alt in points]}
-              for owner, points in inputs.routes if len(points) >= 2]
+            objects.append({**_object(marker, inputs.models.get(marker.id), inputs.default_mast_height_m,
+                                      inputs.body_masks),
+                            **graphics_fields(marker.graphics, marker.name, inputs.short_ids.get(marker.id))})
+            graphics_by_owner[str(marker.id)] = marker.graphics
+    routes = []
+    for owner, points in inputs.routes:
+        graphics = graphics_by_owner.get(owner)
+        # A hidden owner's route, or one with "Route line in 3D" off, isn't sent.
+        if len(points) < 2 or not effective_show(graphics, in_3d=True) or (
+                graphics is not None and graphics.route_3d is False):
+            continue
+        route = {"owner_id": owner, "points": [{"lat": lat, "lon": lon, "alt_m": alt} for lat, lon, alt in points]}
+        if graphics is not None and graphics.colour:
+            route["colour"] = graphics.colour
+        if graphics is not None and graphics.line_width:
+            route["width"] = graphics.line_width
+        routes.append(route)
     return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
             "labels_dir": inputs.labels_dir, "layers": dict(inputs.layers),
             "trail_seconds": float(inputs.trail_seconds)}

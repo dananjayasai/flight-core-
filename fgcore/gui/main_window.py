@@ -4434,6 +4434,20 @@ class MainWindow(QMainWindow):
             if state is not None and points:
                 altitude_ft = state.get("target_altitude_ft", state["altitude_ft"])
                 routes.append((str(marker_id), route_points(points, altitude_ft * 0.3048)))
+        # Planned routes (group A) at their own altitudes, unless the
+        # emitter is under live control (its live pattern is drawn above).
+        for marker_id, state in self._airborne_emitter_state.items():
+            plan = state.get("plan")
+            if plan is not None and not state.get("live_override") and marker_id not in emitter_points:
+                routes.append((str(marker_id), [(lat, lon, alt_ft * 0.3048) for lat, lon, alt_ft in plan.path_3d()]))
+        # The SUT's scenario route, start point and waypoints at their
+        # profile altitudes, while no live SUT pattern is drawn instead.
+        info = self._scenario_info
+        if not sut_points and self._scenario_route_usable(info):
+            start = info.start_position
+            corners = [(start.lat, start.lon)] + [(w.lat, w.lon) for w in info.route]
+            routes.append(("sut", [(lat, lon, altitude_ft * 0.3048) for (lat, lon), (_d, altitude_ft, _s)
+                                   in zip(corners, self._scenario_route_profile(info))]))
         basemap, labels = self._map_panel.map_view.active_tile_dirs()
         return build_scene(SceneInputs(
             markers=[self._marker_for_3d(marker) for marker in self._emitter_markers], models=models,
@@ -4441,6 +4455,9 @@ class MainWindow(QMainWindow):
             sut_model=sut_model(aircraft_id, fg_root, custom_dir),
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
+            sut_graphics=info.sut_graphics if info is not None else None,
+            short_ids={m.id: identity.label for m in self._emitter_markers
+                       if (identity := self._emitter_identity_registry.get(m.id)) is not None},
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
             body_masks={("sut" if owner is None else owner):
                         [{"attachment_id": a.id, "bits": self._body_mask_bits(a.body_mask)}

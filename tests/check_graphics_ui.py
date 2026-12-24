@@ -126,4 +126,33 @@ data = main._build_scenario_data()
 assert data["meta"]["sut_graphics"] == {"colour": "#00ffff", "label_mode": "off"}
 assert data["emitters"][0]["graphics"]["symbol"] == "square"
 
+# -- 4: the 3D scene ---------------------------------------------------------------
+from dataclasses import replace  # noqa: E402
+
+from fgcore.mapping.planned_route import PlannedRoute, PlannedWaypoint  # noqa: E402
+from fgcore.mapping.scenario_info import StartPosition  # noqa: E402
+from fgcore.mapping.scenario_route import RouteWaypoint  # noqa: E402
+from fgcore.view3d.scene_feed import DEFAULT_LAYERS  # noqa: E402
+
+jet = main._on_emitter_added(LAT + 0.5, LON, MarkerKind.EMITTER_AIRBORNE, "Jet", 40.0, None,
+                             None, None, None, None, None)
+main._apply_marker_fields(jet, {"planned_route": PlannedRoute("waypoints", (
+    PlannedWaypoint(LAT + 0.5, LON, 2000.0, 250.0), PlannedWaypoint(LAT + 0.7, LON, 6000.0, 250.0)),
+    end_action="stop")})
+main._scenario_info = replace(main._scenario_info, start_position=StartPosition(
+    mode="airborne", lat=LAT, lon=LON + 0.2, altitude_ft=3000.0, speed_kt=100.0, heading_deg=0.0),
+    route=(RouteWaypoint(LAT + 0.1, LON + 0.2, 5000.0, None),))
+scene = main.view3d_scene(dict(DEFAULT_LAYERS))
+objects = {o["id"]: o for o in scene["objects"]}
+assert objects["sut"]["colour"] == "#00ffff" and objects["sut"]["label"] == "", objects["sut"]
+assert objects[str(site)]["colour"] == "#ff00ff" and "label" not in objects[str(site)]
+routes = {r["owner_id"]: r for r in scene["routes"]}
+planned = routes[str(jet)]["points"]
+assert abs(planned[0]["alt_m"] - 2000.0 * 0.3048) < 1.0 and abs(planned[-1]["alt_m"] - 6000.0 * 0.3048) < 1.0
+sut_route = routes["sut"]
+assert [round(p["alt_m"]) for p in sut_route["points"]] == [round(3000 * 0.3048), round(5000 * 0.3048)]
+assert sut_route["colour"] == "#00ffff"
+main._apply_marker_fields(jet, {"graphics": ObjectGraphics(show=False)})
+assert str(jet) not in {r["owner_id"] for r in main.view3d_scene(dict(DEFAULT_LAYERS))["routes"]}, "hidden: no route"
+
 print("GRAPHICS_UI_OK")
