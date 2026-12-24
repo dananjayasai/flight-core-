@@ -54,7 +54,7 @@ from fgcore.attachments.model import (
 )
 from fgcore.attachments.rf_detail import waveform_value
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
-from fgcore.gui.widgets.rf_widgets import GainsLossesTable, PolarizationBox, WaveformBox
+from fgcore.gui.widgets.rf_widgets import ClutterBox, GainsLossesTable, PolarizationBox, WaveformBox
 from fgcore.los.attachment_detection import detector_for, pd_at_range, range_at_pd
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -162,7 +162,6 @@ class RadarForm(QObject):
         self._loading = False
         self._show_identity = show_identity
         # The radar's clutter dict, kept unchanged until the Clutter page edits it (group C part 2).
-        self._clutter: dict | None = None
 
         self.name_edit = QLineEdit()
         self._name_error = make_error_label()
@@ -245,6 +244,7 @@ class RadarForm(QObject):
         self.waveform_box = WaveformBox()
         self.polarization_box = PolarizationBox(show_floor=True)
         self.gains_table = GainsLossesTable("Applied once to the round trip, next to System losses.")
+        self.clutter_box = ClutterBox()
         if show_pointing:
             facing_tip = (
                 "Direction the antenna faces, relative to the aircraft's nose (0 = straight ahead)."
@@ -295,7 +295,7 @@ class RadarForm(QObject):
         self.rate_spin.valueChanged.connect(self._on_rate_typed)
         self.duty_spin.valueChanged.connect(self._on_rate_typed)
         self.frequency_spin.valueChanged.connect(self._on_frequency_for_rate)
-        for widget in (self.waveform_box, self.polarization_box, self.gains_table):
+        for widget in (self.waveform_box, self.polarization_box, self.gains_table, self.clutter_box):
             widget.changed.connect(self._update_derived_labels)
             widget.changed.connect(self._emit_changed)
         self.rate_combo.currentIndexChanged.connect(self._emit_changed)
@@ -341,6 +341,7 @@ class RadarForm(QObject):
         groups["waveform"] = self.waveform_box
         groups["polarization"] = self.polarization_box
         groups["gains"] = self.gains_table
+        groups["clutter"] = self.clutter_box
         if self.antenna_form is not None:
             groups["antenna"] = self._build_antenna_editor()
         else:
@@ -557,6 +558,9 @@ class RadarForm(QObject):
         for widget in (self.rate_combo, self.rate_spin, self.length_combo, self.duty_spin):
             widget.setEnabled(checked)
         self.waveform_box.auto_available(checked)
+        # Clutter needs the pulse width, so only a radar with real RF values has it.
+        self.clutter_box.setEnabled(checked)
+        self.clutter_box.setToolTip("" if checked else "Turn on Use real RF values: clutter needs the pulse width.")
         self._update_derived_labels()
 
     def _update_derived_labels(self, *_args) -> None:
@@ -666,7 +670,7 @@ class RadarForm(QObject):
         # Group C settings (None when left at "not modelled").
         self.waveform_box.set_inputs(self.rate_combo.currentData(), self.length_combo.currentData())
         detail = {"waveform": self.waveform_box.value(), "polarization": self.polarization_box.value(),
-                  "gains_losses": self.gains_table.value(), "clutter": copy.deepcopy(self._clutter)}
+                  "gains_losses": self.gains_table.value(), "clutter": self.clutter_box.value()}
         if self.antenna_form is not None:
             link = self.source_combo.currentData()
             if link is None:
@@ -705,7 +709,7 @@ class RadarForm(QObject):
             self.waveform_box.set_value(waveform)
             self.polarization_box.set_value(settings.polarization if settings is not None else None)
             self.gains_table.set_value(settings.gains_losses if settings is not None else None)
-            self._clutter = copy.deepcopy(settings.clutter) if settings is not None else None
+            self.clutter_box.set_value(settings.clutter if settings is not None else None)
             select_data(self.rate_combo, waveform_value(waveform, "prf_input"))
             select_data(self.length_combo, waveform_value(waveform, "pw_input"))
             self._update_derived_labels()

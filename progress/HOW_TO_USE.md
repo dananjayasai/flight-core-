@@ -2053,7 +2053,7 @@ objects attached to it, each with its own name, settings and on/off switch.
 
 ### Radar Properties pages
 
-**Basic**, **Mode**, **Antenna**, **Transmitter**, **Receiver**, **Performance**.
+**Basic**, **Mode**, **Antenna**, **Transmitter**, **Receiver**, **Clutter**, **Performance**.
 
 - Basic holds the radar type, facing and sector (sector is relative to the
   nose on an aircraft). Transmitter/Receiver hold the optional real RF values
@@ -2064,6 +2064,84 @@ objects attached to it, each with its own name, settings and on/off switch.
   range. For a platform's radar the target is the **SUT** (using its RCS
   signature); for the SUT's own radars the target is an **Aircraft** (the
   Platform Library's Aircraft signature). The page says which.
+
+### Detailed RF settings (STK-style)
+
+These settings follow STK's radar, transmitter, receiver and antenna pages.
+None of them is on until you set it, so existing radars and links give exactly
+the same results as before.
+
+**Radar > Mode > Pulses and detection**
+- **Pulse rate:** type the PRI, or pick PRF, Unambiguous range or Unambiguous
+  velocity and type that instead. The others are worked out and shown below
+  (range = c x PRI / 2, velocity = wavelength x PRF / 4). With velocity as
+  your input, changing the frequency keeps the velocity and moves the PRI, as
+  STK does.
+- **Pulse length:** pulse width, or duty factor.
+- **Number of pulses:** a number, or **Auto from the scan**. Auto counts the
+  pulses that hit the target in one look: time on target x PRF. For a
+  rotating or sector-scanning antenna the time on target comes from the
+  beamwidth and the scan speed. For a fixed or tracking antenna it is the
+  **Dwell** you type. "Pulses in use" shows the count used now. Auto needs
+  real RF values (it needs the PRF).
+- **Integration:** non-coherent or coherent. Coherent adds the pulses before
+  the detector and gains the most.
+- **Target model:** Swerling 0 (steady) to 4.
+- **False-alarm rate:** the radar type's, or your own (for example 1e-6).
+
+More pulses give longer detection ranges. Real radar spec sheets quote
+multi-pulse ranges, so set the pulse count to match a spec sheet. For example,
+16 pulses lift the test radar's 50% range from 153 km to 256 km.
+
+**Polarization** (radar Transmitter page, transmitter Signal, receiver Link)
+- Not modelled, Linear (with a tilt: 0 = horizontal, 90 = vertical, measured
+  from the horizon), Right-hand circular or Left-hand circular.
+- A mismatch between the sender and the receiver costs signal:
+  - linear against linear: cos² of the tilt difference;
+  - linear against circular: 3 dB;
+  - opposite-hand circular: everything.
+- The loss is never deeper than the receiver's **cross-pol leakage floor**
+  (-60 dB by default).
+- Applies to radar to RWR/ESM, links, jamming and interference.
+
+**Additional gains and losses** (radar Transmitter page, transmitter
+Signal, receiver Link)
+- Named rows of dB (cable, radome, LNA...). Negative is a loss. The total
+  adds to a transmitter's EIRP, a receiver's received power, or a radar's
+  round trip (once).
+- At most 20 rows. Names can be up to 40 characters.
+
+**Antenna > Model > Back lobe**
+- Tick **Absolute back-lobe gain** to give the lowest gain in any direction
+  in dBi. Without it, only the sidelobe floor (dB below peak) applies.
+
+**Radar > Clutter**
+- **Ground clutter** on, the **Ground** around the radar (sea calm/rough,
+  desert, farmland, woods, hills, mountains/city), an optional own
+  reflectivity (gamma), and the **Clutter cancellation** of its Doppler/MTI
+  processing in dB.
+- Ground echoes in the target's range cell compete with the target. This is
+  worst for low-flying targets seen at long range from a low radar.
+- Clutter needs real RF values (it uses the pulse width), and the page is
+  greyed out without them.
+- The radar's height above the ground comes from the terrain (sea level
+  where no terrain is loaded).
+
+**Scenario Properties > RF Environment** (rain)
+- **Rain** on, the **Rain rate** (mm/h) and the **Rain top** (km above sea
+  level, about the freezing level).
+- Every radar, link, jammer and ESM path above 1 GHz loses k x R^alpha dB per
+  km (ITU-R P.838-3) over the part of the path below the rain top. A radar
+  loses it on the way out and on the way back.
+- One rate covers the whole scenario and the whole of every path. That is
+  harsh for long paths: 25 mm/h at 10 GHz is about 0.7 dB/km. For widespread
+  rain, use a modest rate (2-10 mm/h).
+- Saved with the scenario (scenario file version 8; older files open with
+  no rain).
+
+**Performance page:** uses the pulses, Pfa, target model and gains/losses.
+Rain and clutter depend on where the target is, so the ranges there leave
+them out. The live Detection % includes them.
 
 ### Sensor Properties
 

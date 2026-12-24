@@ -7,6 +7,71 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-25 (session 125) - Detailed RF (STK "everything editable", group C)
+
+The user asked to "start group C detailed RF" and chose all four parts:
+- radar waveform + integration;
+- polarization;
+- extra gains/losses + back lobe;
+- rain + ground clutter.
+
+They also chose: pulses "Fixed or Auto from scan", one rain rate for the scenario, clutter picked per radar, and
+polarization measured from the horizon.
+- Spec: `docs/superpowers/specs/2026-12-25-detailed-rf-design.md`
+- Plan: `docs/superpowers/plans/2026-12-25-detailed-rf.md`
+
+**What was built**
+- `fgcore/los/pulse_integration.py`:
+  - exact pulse-integration detection with no library: the threshold from Q(N,T) = Pfa, then Pd as a weighted sum of
+    incomplete gamma terms (Poisson weights for Swerling 0, negative binomial for 1-4); coherent integration as N x
+    SNR;
+  - a `Detector` value;
+  - Auto pulse count from the beamwidth, scan speed and PRF, or the dwell.
+  - One pulse with Swerling 1 calls the old closed form, so unset radars are bit-for-bit unchanged.
+- `fgcore/attachments/rf_detail.py`: the settings shapes, defaults, ranges and checks (waveform, clutter,
+  polarization, gains/losses). `model.py` carries them on Radar/Transmitter/Receiver, plus `back_lobe_dbi` on antennas.
+- Radar detection, jamming, burn-through, Performance curve: go through the Detector; extras in the budget.
+- `fgcore/los/rf_environment.py`:
+  - polarization loss with the receiver's leakage floor;
+  - ITU-R P.838-3 rain loss over the part of a path below the rain top;
+  - constant-gamma clutter (grazing angle, pulse- or beam-limited cell, gains toward the ground patch,
+    cancellation).
+- Links, jammers, interference and ESM get polarization, both ends' extras and rain. The link report shows
+  "Polarization loss", "Extra gains and losses" and "Rain loss" rows when they are non-zero.
+- Scenario schema 8: `meta["rf_environment"]`. Versions 1-7 load with no rain.
+- MainWindow:
+  - passes the scenario's rain into the tick;
+  - gives every end its height above the ground (terrain, sea level where none is loaded) for clutter.
+- Pages:
+  - radar Mode > Pulses and detection (pulse rate typed as PRI/PRF/unambiguous range/unambiguous velocity, width or
+    duty factor);
+  - radar Transmitter polarization + gains/losses;
+  - new radar Clutter page;
+  - transmitter Signal and receiver Link polarization + gains/losses;
+  - Antenna Model back lobe;
+  - Scenario Properties > RF Environment.
+  - Shared widgets are in `fgcore/gui/widgets/rf_widgets.py`.
+- Tests:
+  - `check_pulse_integration.py`: exact maths against a seeded simulation, Swerling 0-4, N = 1/4/10, both
+    integrations;
+  - `check_detailed_rf.py`: model, wiring, unchanged-when-unset;
+  - `check_rf_environment.py`: polarization, rain against the P.838-3 table, clutter against hand-worked numbers;
+  - `check_detailed_rf_ui.py`: pages, Apply/Cancel, derived rate fields.
+
+**Rulings and limits**
+- The P.838-3 coefficients were typed from memory. The formula matches the recommendation's table at 1, 4, 10, 20
+  and 30 GHz (k within 1%, alpha within 0.001).
+- The Performance page leaves out rain and clutter: both depend on where the target is.
+- Burn-through leaves out clutter.
+- A sector antenna has no beamwidth, so its clutter cell uses 1 degree.
+- Clutter is treated like noise after integration (no per-pulse clutter statistics).
+- One rain rate over the whole of every path is harsh for long paths. The page's tooltip suggests a modest rate.
+- Not done: STK's modulator/filter tabs, SAR, polarization that rolls with the aircraft, rain cells, clutter from
+  land-cover data.
+- Live FlightGear check not run.
+
+---
+
 ## 2026-12-24 (session 124) - Per-object graphics (STK "everything editable", group B)
 
 User asked to "start group B per-object graphics" and chose all four setting groups (colour + show/hide, label,

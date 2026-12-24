@@ -6,7 +6,9 @@ the radar, transmitter and receiver Properties pages:
   circular, plus the cross-pol leakage floor for ends that receive;
 - GainsLossesTable: STK's "Additional Gains and Losses" - name + dB rows;
 - WaveformBox: a radar's pulses per look (a number, or Auto from the scan
-  with a dwell time), integration, target model and false-alarm rate.
+  with a dwell time), integration, target model and false-alarm rate;
+- ClutterBox: a radar's ground clutter (ground type, gamma, cancellation);
+- RfEnvironmentBox: the scenario's rain (on/off, rate, rain top).
 
 Each has a changed signal, value() / set_value() in the plain-dict shapes
 of fgcore.attachments.rf_detail, and returns None when left at "not
@@ -23,11 +25,12 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.attachments.rf_detail import (
-    DEFAULT_POLARIZATION, DEFAULT_WAVEFORM, GAIN_LOSS_RANGE, INTEGRATION_COHERENT, INTEGRATION_NONCOHERENT,
+    CLUTTER_RANGES, DEFAULT_CLUTTER, GROUND_GAMMA_DB, GROUND_LABELS, clutter_value, DEFAULT_POLARIZATION, DEFAULT_WAVEFORM, GAIN_LOSS_RANGE, INTEGRATION_COHERENT, INTEGRATION_NONCOHERENT,
     MAX_GAIN_LOSS_NAME, MAX_GAINS_LOSSES, POL_LHC, POL_LINEAR, POL_RHC, POLARIZATION_RANGES, WAVEFORM_RANGES,
     gains_losses_total, polarization_value, waveform_value,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.los.rf_environment import DEFAULT_RF_ENVIRONMENT, RF_ENVIRONMENT_RANGES
 
 _POL_CHOICES = ((None, "Not modelled"), (POL_LINEAR, "Linear"), (POL_RHC, "Right-hand circular"),
                 (POL_LHC, "Left-hand circular"))
@@ -353,3 +356,140 @@ class WaveformBox(QWidget):
     def show_errors(self, errors: dict[str, str]) -> None:
         set_field_error(self.pfa_edit, self.pfa_error, errors.get("waveform.pfa"))
 
+
+class ClutterBox(QWidget):
+    """A radar's ground clutter (group C spec 3.1): on/off, the kind of
+    ground around it (each with a typical reflectivity gamma that can be
+    overridden) and the clutter cancellation of its Doppler/MTI processing."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.enabled_checkbox = QCheckBox("Ground clutter")
+        self.enabled_checkbox.setToolTip(
+            "On: echoes from the ground in the target's range cell compete with the target, worst for "
+            "low-flying targets. Needs real RF values (it uses the pulse width).")
+        self.ground_combo = QComboBox()
+        for key, label in GROUND_LABELS.items():
+            self.ground_combo.addItem(f"{label} ({GROUND_GAMMA_DB[key]:g} dB)", key)
+        self.ground_combo.setToolTip("The ground around the radar; the figure is its typical reflectivity gamma.")
+        self.gamma_checkbox = QCheckBox("Own gamma (dB):")
+        self.gamma_checkbox.setToolTip("Ticked: use this reflectivity instead of the ground type's.")
+        self.gamma_spin = _spin(*CLUTTER_RANGES["gamma_db"], 1, -15.0, "Ground reflectivity gamma, in dB.")
+        self.cancellation_spin = _spin(*CLUTTER_RANGES["cancellation_db"], 1, 0.0,
+                                       "How much the radar's Doppler/MTI processing suppresses clutter.", " dB")
+        gamma_row = QWidget()
+        row = QHBoxLayout(gamma_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.gamma_checkbox)
+        row.addWidget(self.gamma_spin, 1)
+        self._form = QFormLayout(self)
+        self._form.setContentsMargins(0, 0, 0, 0)
+        self._form.addRow("", self.enabled_checkbox)
+        self._form.addRow("Ground:", self.ground_combo)
+        self._form.addRow("Reflectivity:", gamma_row)
+        self._form.addRow("Clutter cancellation:", self.cancellation_spin)
+        self._widgets = (self.enabled_checkbox, self.ground_combo, self.gamma_checkbox, self.gamma_spin,
+                         self.cancellation_spin)
+        self.enabled_checkbox.toggled.connect(self._on_edit)
+        self.ground_combo.currentIndexChanged.connect(self._on_edit)
+        self.gamma_checkbox.toggled.connect(self._on_edit)
+        self.gamma_spin.valueChanged.connect(self._on_edit)
+        self.cancellation_spin.valueChanged.connect(self._on_edit)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """Greys the settings while clutter is off, and the gamma box while
+        the ground type's own gamma is used."""
+        on = self.enabled_checkbox.isChecked()
+        for widget in (self.ground_combo, self.gamma_checkbox, self.cancellation_spin):
+            widget.setEnabled(on)
+        self.gamma_spin.setEnabled(on and self.gamma_checkbox.isChecked())
+
+    def _on_edit(self, *_args) -> None:
+        self._refresh()
+        self.changed.emit()
+
+    def value(self) -> dict | None:
+        """None while off, else {"ground", "gamma_db" (None = the ground's), "cancellation_db"}."""
+        if not self.enabled_checkbox.isChecked():
+            return None
+        return {"ground": self.ground_combo.currentData(),
+                "gamma_db": self.gamma_spin.value() if self.gamma_checkbox.isChecked() else None,
+                "cancellation_db": self.cancellation_spin.value()}
+
+    def set_value(self, clutter: dict | None) -> None:
+        """Shows a clutter dict (None = off; missing keys = the defaults) without emitting changed."""
+        for widget in self._widgets:
+            widget.blockSignals(True)
+        try:
+            self.enabled_checkbox.setChecked(clutter is not None)
+            _select(self.ground_combo, clutter_value(clutter, "ground"))
+            gamma = clutter_value(clutter, "gamma_db")
+            self.gamma_checkbox.setChecked(gamma is not None)
+            self.gamma_spin.setValue(gamma if gamma is not None else GROUND_GAMMA_DB[DEFAULT_CLUTTER["ground"]])
+            self.cancellation_spin.setValue(clutter_value(clutter, "cancellation_db"))
+        finally:
+            for widget in self._widgets:
+                widget.blockSignals(False)
+        self._refresh()
+
+
+class RfEnvironmentBox(QWidget):
+    """The scenario's RF Environment (Scenario Properties > RF Environment):
+    rain on/off, the rain rate and the height the rain reaches. One rate
+    applies over the whole scenario: every radar, link, jammer and ESM path
+    loses signal over the part of it below the rain top (above 1 GHz)."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rain_checkbox = QCheckBox("Rain")
+        self.rain_checkbox.setToolTip("On: signals above 1 GHz lose strength in rain (ITU-R P.838-3).")
+        self.rate_spin = _spin(*RF_ENVIRONMENT_RANGES["rain_rate_mm_h"], 1, DEFAULT_RF_ENVIRONMENT["rain_rate_mm_h"],
+                               "Rain rate. About 2 = light, 10 = moderate, 25 = heavy, 50+ = a storm cell. "
+                               "It applies along the whole path, so widespread rain is best given a modest rate.",
+                               " mm/h")
+        self.top_spin = _spin(*RF_ENVIRONMENT_RANGES["rain_top_km"], 1, DEFAULT_RF_ENVIRONMENT["rain_top_km"],
+                              "Height above sea level the rain reaches (roughly the freezing level). "
+                              "Only the part of a path below it is in rain.", " km")
+        form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("", self.rain_checkbox)
+        form.addRow("Rain rate:", self.rate_spin)
+        form.addRow("Rain top:", self.top_spin)
+        self._widgets = (self.rain_checkbox, self.rate_spin, self.top_spin)
+        self.rain_checkbox.toggled.connect(self._on_edit)
+        self.rate_spin.valueChanged.connect(self._on_edit)
+        self.top_spin.valueChanged.connect(self._on_edit)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        for widget in (self.rate_spin, self.top_spin):
+            widget.setEnabled(self.rain_checkbox.isChecked())
+
+    def _on_edit(self, *_args) -> None:
+        self._refresh()
+        self.changed.emit()
+
+    def value(self) -> dict:
+        """{"rain", "rain_rate_mm_h", "rain_top_km"} (kept with rain off too,
+        so turning it back on restores the rate)."""
+        return {"rain": self.rain_checkbox.isChecked(), "rain_rate_mm_h": self.rate_spin.value(),
+                "rain_top_km": self.top_spin.value()}
+
+    def set_value(self, environment: dict | None) -> None:
+        """Shows a scenario's rf_environment (None = the defaults, rain off) without emitting changed."""
+        data = {**DEFAULT_RF_ENVIRONMENT, **(environment or {})}
+        for widget in self._widgets:
+            widget.blockSignals(True)
+        try:
+            self.rain_checkbox.setChecked(bool(data["rain"]))
+            self.rate_spin.setValue(data["rain_rate_mm_h"])
+            self.top_spin.setValue(data["rain_top_km"])
+        finally:
+            for widget in self._widgets:
+                widget.blockSignals(False)
+        self._refresh()

@@ -10,6 +10,10 @@
 3. A bad Pfa text blocks Apply with a message under the box.
 4. Transmitter and receiver forms carry polarization and gains/losses;
    the antenna form carries the absolute back-lobe gain.
+5. The radar Clutter page: greyed without real RF values; ground type,
+   own gamma and cancellation reach the applied radar; off = None.
+6. Scenario Properties > RF Environment: Apply stores the rain settings in
+   the scenario, Cancel shows the stored ones again.
 
 Run from the repository root:
 
@@ -170,7 +174,63 @@ def check_comm_and_antenna_forms() -> None:
     assert antenna.settings().back_lobe_dbi is None and not antenna.back_lobe_spin.isEnabled()
 
 
+def check_clutter_page() -> None:
+    attachment = default_attachment(AttachmentType.RADAR, None, None, [])
+    attachment.id = 4
+    applied: list = []
+    window = _radar_window(attachment, applied)
+    assert ("Clutter",) in window.page_paths()
+    form = window.attachment_form
+    box = form.clutter_box
+    assert not box.isEnabled(), "clutter editable without real RF values"
+    form.enable_rf_checkbox.setChecked(True)
+    assert box.isEnabled()
+    box.enabled_checkbox.setChecked(True)
+    _select(box.ground_combo, "hills")
+    box.gamma_checkbox.setChecked(True)
+    box.gamma_spin.setValue(-8.0)
+    box.cancellation_spin.setValue(30.0)
+    assert window.apply(), form.validation_errors()
+    assert applied[-1].radar.clutter == {"ground": "hills", "gamma_db": -8.0, "cancellation_db": 30.0}
+    box.enabled_checkbox.setChecked(False)
+    assert window.apply() and applied[-1].radar.clutter is None
+    window.reject()
+
+
+def check_rf_environment_page() -> None:
+    from dataclasses import replace
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    holder = QWidget()   # where hosted pages hand their widgets back on close
+    QVBoxLayout(holder)
+    from fgcore.gui.widgets.scenario_property_pages import build_scenario_properties_window
+    from fgcore.mapping.scenario_info import ScenarioInfo
+    store = {"info": ScenarioInfo(name="Wet")}
+
+    def on_apply(info):
+        store["info"] = info
+    window = build_scenario_properties_window(lambda: store["info"], on_apply, [], lambda profiles: None,
+                                              QWidget(), [], holder)
+    assert ("RF Environment",) in window.page_paths()
+    box = window.rf_environment_box
+    assert not box.rain_checkbox.isChecked() and not box.rate_spin.isEnabled()
+    box.rain_checkbox.setChecked(True)
+    box.rate_spin.setValue(8.0)
+    box.top_spin.setValue(3.5)
+    assert window.apply()
+    assert store["info"].rf_environment == {"rain": True, "rain_rate_mm_h": 8.0, "rain_top_km": 3.5}
+    box.rate_spin.setValue(40.0)
+    window.reject()                                    # Cancel: nothing applied
+    assert store["info"].rf_environment["rain_rate_mm_h"] == 8.0
+    store["info"] = replace(store["info"], rf_environment=None)
+    reopened = build_scenario_properties_window(lambda: store["info"], on_apply, [], lambda profiles: None,
+                                                QWidget(), [], holder)
+    assert reopened.rf_environment_box.value()["rain"] is False
+    reopened.reject()
+
+
 check_radar_page()
+check_clutter_page()
+check_rf_environment_page()
 check_rate_inputs()
 check_bad_pfa()
 check_comm_and_antenna_forms()

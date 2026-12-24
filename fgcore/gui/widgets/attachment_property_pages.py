@@ -223,8 +223,12 @@ def build_radar_properties_window(
             form.group("transmitter"), titled("Polarization (transmit and receive)", form.group("polarization")),
             titled("Additional gains and losses", form.group("gains"))), binding),
         PropertyPage(("Receiver",), form.group("receiver"), binding),
+        PropertyPage(("Clutter",), form.group("clutter"), binding,
+                     note="Ground echoes in the target's range cell. Needs real RF values and is worked out "
+                          "from the radar's height above the ground and the target's range."),
         PropertyPage(("Performance",), performance,
-                     note="Read-only. Computed from this page's current values, before Apply."),
+                     note="Read-only. Computed from this page's current values, before Apply. Rain and "
+                          "ground clutter depend on where the target is, so these ranges leave them out."),
         PropertyPage(("Body Mask",), body_page, binding,
                      note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))
