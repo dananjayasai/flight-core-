@@ -61,6 +61,17 @@ osg::Matrixd toOsg(const Mat3& m);
 // orange, marine cyan, ship blue (opaque).
 osg::Vec4 kindColour(const std::string& kind);
 
+// The "#rrggbb" colour hex as an opaque colour, or fallback when hex is ""
+// (the parser keeps only valid "#rrggbb" strings or "").
+osg::Vec4 colourOr(const std::string& hex, const osg::Vec4& fallback);
+
+// The object's colour: its own "#rrggbb" colour when it has one, else the
+// kind colour.
+osg::Vec4 objectColour(const SceneObject& info);
+
+// The object's label text: its label field when sent ("" = no label), else its name.
+const std::string& labelText(const SceneObject& info);
+
 // True for "sut" and "aircraft" (positions come in state messages).
 bool isMovingKind(const std::string& kind);
 
@@ -155,7 +166,10 @@ private:
     void setModel(ObjectNode& node, const SceneObject& info);
     void placeGround(ObjectNode& node);
     void removeNode(ObjectNode& node);
-    osg::ref_ptr<osg::Node> loadModel(const std::optional<ModelRef>& ref, const std::string& kind, bool& marker);
+    // Shows the object and its label only once it has a position and while it is visible (group B "visible");
+    // the label also only when its text isn't empty.
+    void applyMask(ObjectNode& node);
+    osg::ref_ptr<osg::Node> loadModel(const SceneObject& info, bool& marker);
     // Stores a read model in the cache (after running the shader generator on it) or, for nullptr, warns once
     // that the file is missing.
     void finishModel(const std::string& path, osg::ref_ptr<osg::Node> node);

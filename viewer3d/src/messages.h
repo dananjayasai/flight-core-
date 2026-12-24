@@ -33,10 +33,24 @@ struct SceneObject {
     // E3: the encoded body masks of this platform's attachments, (attachment_id, base64 bits);
     // decodeBodyMask (masks.h) unpacks the bits. Empty when the scene has none.
     std::vector<std::pair<int, std::string>> body_masks;
+    // Group B per-object graphics, all optional (missing = today's look):
+    // colour "#rrggbb" ("" = the kind colour); visible false hides the object,
+    // its label, contours and route; label replaces the name as label text
+    // ("" = no label); contours_m are extra rings (at most kMaxContours) with
+    // a distance label and N/E/S/W ticks unless switched off.
+    std::string colour;
+    bool visible = true;
+    std::optional<std::string> label;
+    std::vector<double> contours_m;
+    bool contour_labels = true, contour_ticks = true;
 };
 
+// The most contours drawn per object (FlightCore sends at most 10 too).
+constexpr size_t kMaxContours = 10;
+
 struct RoutePoint { double lat = 0, lon = 0, alt_m = 0; };
-struct Route { std::string owner_id; std::vector<RoutePoint> points; };
+// colour "" and width 0 mean the owner's colour and the usual 2 px line.
+struct Route { std::string owner_id; std::vector<RoutePoint> points; std::string colour; double width = 0; };
 
 // The toolbar's layer toggles. rings is "off", "ring" or "dome". The E3 four (terrain fence,
 // viewshed, beams cut at terrain, access lines coloured by reason) are optional in the message, so an

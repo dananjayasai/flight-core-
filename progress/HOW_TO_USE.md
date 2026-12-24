@@ -1061,6 +1061,50 @@ little.
     masking and the 3D View use this altitude; the mast height is then
     ignored (greyed out).
 
+### Per-object graphics (2D Graphics and 3D Graphics pages)
+
+Every emitter (Facility, Aircraft, Ship, Marine) and the SUT has its own look,
+set in its **Properties**. An object nobody has touched keeps today's look.
+
+**2D Graphics > Attributes**
+- **Show on the 2D Map and in the 3D View**: untick to hide the object
+  (3D Graphics can override this for the 3D View). A hidden emitter still detects, still counts for
+  Coverage and Chains, and still feeds the RWR; only its drawing goes.
+- **Colour**: **Choose...** a colour for its symbol, label, range ring,
+  contours, trail and route line. **Automatic** goes back to the per-kind
+  colour.
+- **Symbol** and **Size** (emitters only): circle, square, diamond, triangle,
+  star or cross; Small, Medium (default) or Large.
+- **Label**: Name, Short id (e.g. A1), Short id and name (the default),
+  Custom text (up to 40 characters; empty text blocks Apply) or Off.
+- **Line width**: 1-5 px for its route and trail; Default keeps today's width.
+
+**2D Graphics > Contours** (emitters only): extra range rings round the
+object, up to 10, each 0.1-2000 km. Type a distance and press **Add**;
+select one and press **Remove**. **Style** solid or dashed; **Distance
+labels** writes "25 km" on each ring; **N/E/S/W ticks** marks the four
+directions. **Style** defaults to dashed.
+
+**3D Graphics > Attributes**
+- **Show in 3D**: Same as the 2D Map, Shown or Hidden.
+- **Label in the 3D View**: the 3D View shows the name, unless the 2D label is
+  Short id, Custom text or Off; untick for no 3D label.
+- **Route line in the 3D View**: untick to leave this object's route out of
+  the 3D View.
+
+In the **3D View**: the colour paints the label and the sphere of an object
+without a model (a model keeps its own textures), the range ring, trail,
+route line and contours. Contours are draped on the terrain round ground
+objects with distance labels, and fly level with an aircraft (without
+distance labels there). Contours show even while the toolbar's Rings
+button is off (like on the 2D Map); the Labels, Trails and Routes buttons
+still turn those layers off (Labels hides the contour distance labels too).
+The 3D View now also draws each airborne emitter's planned route and the
+SUT's scenario route at their real altitudes.
+
+The settings are saved with the scenario (scenario files from older
+versions open with today's look).
+
 ## Emitters and Patterns
 
 Both are docks, opened from **View**. Airborne Emitter Setup moved to

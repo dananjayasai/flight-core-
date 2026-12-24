@@ -270,6 +270,56 @@ void checkOverlays(App& app, Report& report) {
                "overlays", detail);
 }
 
+// Group B graphics: the test scene again with per-object graphics. The facility gets a colour, its own
+// label and two contours (draped, labelled); the SUT a colour and one contour (moving with it); the aircraft
+// a bad colour ("red", ignored), 11 contours (10 kept) and visible false, so it, its ring and its contours
+// are hidden. Then the plain scene again must undo all of it.
+void checkGraphics(App& app, Report& report) {
+    auto replaceOnce = [](std::string s, const std::string& from, const std::string& to) {
+        size_t at = s.find(from);
+        return at == std::string::npos ? s : s.replace(at, from.size(), to);
+    };
+    std::string plain = testSceneJson(app);
+    std::string styled = replaceOnce(plain, R"("editable":true},)",
+                                     R"("editable":true,"colour":"#ff0000","label":"Radar X","contours_m":[5000,10000]},)");
+    styled = replaceOnce(styled, R"("model":null,"editable":false},)",
+                         R"("model":null,"editable":false,"colour":"#00ff00","contours_m":[8000]},)");
+    styled = replaceOnce(styled, R"("model":null,"editable":false}],)",
+                         R"("model":null,"editable":false,"colour":"red","visible":false,)"
+                         R"("contours_m":[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000]}],)");
+    if (!applyJson(app, styled, report, "graphics")) return;
+    for (int i = 0; i < 10; ++i) app.viewer().frame();  // draws the draped contours and labels
+    const ObjectNode* facility = app.objects().find("1");
+    const ObjectNode* sut = app.objects().find("sut");
+    const ObjectNode* aircraft = app.objects().find("2");
+    Overlays& o = app.overlays();
+    bool objectsOk = facility && sut && aircraft && facility->info.colour == "#ff0000" &&
+                     facility->label->getText() == "Radar X" && facility->place->getNodeMask() != 0u &&
+                     sut->info.colour == "#00ff00" && sut->markerOnly && aircraft->info.colour.empty() &&
+                     aircraft->info.contours_m.size() == kMaxContours && aircraft->place->getNodeMask() == 0u &&
+                     aircraft->label->getNodeMask() == 0u;
+    char detail[300];
+    std::snprintf(detail, sizeof detail,
+                  "contours %zu (labels %zu), rings %zu, aircraft colour '%s', %zu contours kept; facility '%s' label "
+                  "'%s' shown %d; SUT '%s' marker %d; aircraft place %d label %d",
+                  o.contourCount(), o.contourLabelCount(), o.ringCount(),
+                  aircraft ? aircraft->info.colour.c_str() : "?", aircraft ? aircraft->info.contours_m.size() : 0,
+                  facility ? facility->info.colour.c_str() : "?",
+                  facility ? facility->label->getText().c_str() : "?",
+                  facility ? facility->place->getNodeMask() != 0u : -1, sut ? sut->info.colour.c_str() : "?",
+                  sut ? sut->markerOnly : -1, aircraft ? aircraft->place->getNodeMask() != 0u : -1,
+                  aircraft ? aircraft->label->getNodeMask() != 0u : -1);
+    report.add(objectsOk && o.contourCount() == 3 && o.contourLabelCount() == 2 && o.ringCount() == 1, "graphics",
+               detail);
+
+    applyJson(app, plain, report, "graphics_undo");
+    applyJson(app, testStateJson(5.0, 13.36), report, "graphics_undo");
+    for (int i = 0; i < 5; ++i) app.viewer().frame();
+    bool undone = facility->info.colour.empty() && facility->label->getText() == "Nandi radar" &&
+                  aircraft->place->getNodeMask() != 0u && o.contourCount() == 0 && o.ringCount() == 2;
+    report.add(undone, "graphics_undo", undone ? "plain scene restores today's look" : "graphics left behind");
+}
+
 // The Python-written horizon-table fixture: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight
 // north-south ridge 5 km east of it. The file is tests/data/mask_fixture.fcmask under the data root (a
 // tracked file the installer ships with the app folder), found the same way as the model files. The path
@@ -2207,6 +2257,7 @@ int runSelftest(App& app) {
     checkPick(app, report);
     checkOverlays(app, report);
     checkEdits(app, report, sent);
+    checkGraphics(app, report);
 
     // E3: the terrain viewshed draws, and what it costs with 16 emitters.
     checkViewshed(app, report, image.get());

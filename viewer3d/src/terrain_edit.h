@@ -103,4 +103,10 @@ private:
     double circleRadius_ = -1.0;
 };
 
+// One FeatureNode draped on the terrain holding every polyline in lines ((lat, lon) points), solid, in
+// colour, widthPx pixels wide. Used for the group B range contours too.
+osg::ref_ptr<osgEarth::FeatureNode> drapedLines(osgEarth::MapNode* mapNode,
+                                                const std::vector<std::vector<LatLon>>& lines,
+                                                const osg::Vec4& colour, float widthPx);
+
 }  // namespace fc3d
