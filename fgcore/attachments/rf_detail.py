@@ -67,8 +67,15 @@ GAIN_LOSS_RANGE = (-100.0, 100.0)
 
 
 def _is_number(value) -> bool:
-    """A finite int or float, and not a bool (bool is an int subclass)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """A finite int or float, and not a bool (bool is an int subclass). An
+    int too large for a float (10**400 from a file) makes math.isfinite
+    raise OverflowError, so that counts as not a number."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _value(setting: dict | None, defaults: dict, key: str):
@@ -154,7 +161,8 @@ def clutter_errors(clutter) -> dict[str, str]:
     if not isinstance(clutter, dict):
         return {"clutter": "Clutter must be an object or null."}
     errors: dict[str, str] = {}
-    if "ground" in clutter and clutter["ground"] not in GROUND_GAMMA_DB:
+    # Type first: a list or dict from a file is unhashable and would raise in the dict lookup.
+    if "ground" in clutter and not (isinstance(clutter["ground"], str) and clutter["ground"] in GROUND_GAMMA_DB):
         errors["clutter.ground"] = "Unknown ground type."
     if clutter.get("gamma_db") is not None:
         _range_error(errors, "clutter.gamma_db", clutter["gamma_db"], *CLUTTER_RANGES["gamma_db"])

@@ -47,7 +47,10 @@ fgcore.los.detection.detection_probability_from_snr.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from functools import lru_cache
+
+from fgcore.los.detection import detection_probability_from_snr, required_snr_for_pd
 
 COHERENT = "coherent"
 NONCOHERENT = "noncoherent"
@@ -163,3 +166,52 @@ def auto_pulses(antenna, frequency_mhz: float | None, pri_us: float, dwell_ms: f
         if sweep > 0.0:
             seconds = beam_az / (sweep / antenna.scan_period_s)
     return max(1, math.floor(seconds * 1e6 / pri_us))
+
+
+@dataclass(frozen=True)
+class Detector:
+    """How one radar turns SNR into a detection probability: its
+    false-alarm probability, pulses per look, integration and Swerling
+    case (spec 4.1). A single pulse against Swerling 1 - every radar
+    without a waveform - calls fgcore.los.detection's closed forms
+    directly, so those radars give exactly the numbers they always did."""
+    pfa: float
+    n: int = 1
+    integration: str = NONCOHERENT
+    swerling: int = 1
+
+    @property
+    def single_pulse(self) -> bool:
+        """True when this is today's single-pulse Swerling 1 detector."""
+        return self.n == 1 and self.swerling == 1
+
+    def pd(self, snr_linear: float) -> float:
+        """Detection probability at this per-pulse linear SNR."""
+        if self.single_pulse:
+            return detection_probability_from_snr(snr_linear, self.pfa)
+        return pd_integrated(snr_linear, self.pfa, self.n, self.integration, self.swerling)
+
+    def required_snr(self, pd: float) -> float:
+        """The per-pulse linear SNR this detector needs for pd."""
+        if self.single_pulse:
+            return required_snr_for_pd(pd, self.pfa)
+        return required_snr(pd, self.pfa, self.n, self.integration, self.swerling)
+
+
+def radar_detector(settings, antenna, preset_pfa: float, frequency_mhz: float | None) -> Detector:
+    """The Detector for a RadarSettings (spec 3.1, 4.2): its waveform's
+    Pfa (or preset_pfa), integration and Swerling case, and N - Auto
+    (auto_pulses from the antenna's scan, frequency_mhz and the RF PRI)
+    when the waveform asks for it and the radar has real RF values,
+    otherwise the typed n_pulses. No waveform = Detector(preset_pfa)."""
+    from fgcore.attachments.rf_detail import waveform_value
+
+    waveform = settings.waveform
+    if waveform is None:
+        return Detector(preset_pfa)
+    pfa = waveform_value(waveform, "pfa")
+    n = waveform_value(waveform, "n_pulses")
+    if waveform_value(waveform, "pulses_auto") and settings.rf is not None:
+        n = auto_pulses(antenna, frequency_mhz, settings.rf["pri_us"], waveform_value(waveform, "dwell_ms"))
+    return Detector(pfa if pfa is not None else preset_pfa, n, waveform_value(waveform, "integration"),
+                    waveform_value(waveform, "swerling"))

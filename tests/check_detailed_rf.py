@@ -88,6 +88,9 @@ BAD = [
     ("gains_losses", {"a": 1}), ("gains_losses", [{"name": "x" * 41, "db": 1}]),
     ("gains_losses", [{"name": "ok", "db": 1e9}]), ("gains_losses", [{"name": "ok"}]),
     ("gains_losses", [{"name": "ok", "db": True}]), ("gains_losses", [{"name": "r", "db": 0}] * 21),
+    ("clutter", {"ground": ["farmland"]}), ("clutter", {"ground": {"a": 1}}), ("waveform", {"dwell_ms": 10 ** 400}),
+    ("polarization", {"tilt_deg": 10 ** 400}), ("gains_losses", [{"name": "big", "db": 10 ** 400}]),
+    ("waveform", {"integration": ["coherent"]}), ("polarization", {"type": {"x": 1}}),
 ]
 for key, value in BAD:
     bad = attachment_to_dict(plain)
@@ -106,5 +109,69 @@ assert validate_attachment_dict(bad_antenna, "f")
 assert transmitter_field_errors(TransmitterSettings(polarization={"type": "x"}))
 assert receiver_field_errors(ReceiverSettings(gains_losses="x"))
 print("ok bad group C values rejected without raising")
+
+# 3. Radar detection: unset = exactly today's numbers; integration and
+# gains/losses move the detection range the way the radar equation says.
+from fgcore.attachments.model import SCAN_ROTATING
+from fgcore.comms.jamming import burn_through_km
+from fgcore.los import attachment_detection as ad
+from fgcore.los.detection import compute_detection_probability, compute_detection_probability_from_rf
+from fgcore.los.engine import AccessReading
+from fgcore.los.pulse_integration import Detector
+from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.mapping.geo import destination_point_deg
+
+rcs_preset = next(iter(RCS_PRESETS.values()))
+site = ad.EndState(12.0, 77.0, 30.0, None, False)
+pfa = RADAR_PRESETS[PRESET].pfa
+for range_km in (5.0, 40.0, 150.0):
+    lat, lon = destination_point_deg(12.0, 77.0, 0.0, range_km)
+    target = ad.EndState(lat, lon, 3000.0, 180.0, True)
+    reading = AccessReading(True, 1.0, 0.0, range_km)
+    rcs_m2 = ad.rcs_toward(rcs_preset, target, site)
+    rf_radar = Attachment(AttachmentType.RADAR, "RF", radar=RadarSettings(PRESET, dict(RF)))
+    expected, signal = compute_detection_probability_from_rf(range_km, rcs_m2, pfa, *(RF[k] for k in (
+        "transmit_power_dbm", "antenna_gain_dbi", "frequency_mhz", "receiver_bandwidth_mhz", "noise_figure_db",
+        "system_losses_db")))
+    got = ad.radar_detects(rf_radar, site, target, rcs_preset, reading)
+    assert got.pd == expected and got.signal_dbm == signal, (range_km, got.pd, expected)
+    abstract = Attachment(AttachmentType.RADAR, "AB", radar=RadarSettings(PRESET))
+    expected = compute_detection_probability(range_km, rcs_m2, ad._radar_k(PRESET), pfa)
+    assert ad.radar_detects(abstract, site, target, rcs_preset, reading).pd == expected
+print("ok unset radars give exactly today's Pd")
+
+base = RadarSettings(PRESET, dict(RF), default_radar_antenna())
+integrated = replace(base, waveform={"n_pulses": 16})
+r_base, r_int = ad.range_at_pd(base, 5.0, 0.5), ad.range_at_pd(integrated, 5.0, 0.5)
+assert r_int > r_base * 1.3, (r_base, r_int)
+for settings in (base, integrated, replace(base, waveform={"n_pulses": 8, "swerling": 0, "integration": "coherent"})):
+    for pd in (0.1, 0.5, 0.9):
+        assert abs(ad.pd_at_range(settings, 5.0, ad.range_at_pd(settings, 5.0, pd)) - pd) < 1e-6, (settings.waveform, pd)
+print(f"ok 16 pulses raise the 50% range from {r_base:.1f} to {r_int:.1f} km, and range/Pd agree")
+
+boosted = replace(base, gains_losses=[{"name": "LNA", "db": 4.0}])
+assert abs(ad.range_at_pd(boosted, 5.0, 0.5) / r_base - 10 ** (4.0 / 40.0)) < 1e-9
+abstract_settings = RadarSettings(PRESET)
+assert abs(ad.range_at_pd(replace(abstract_settings, gains_losses=[{"name": "x", "db": -4.0}]), 5.0, 0.5)
+           / ad.range_at_pd(abstract_settings, 5.0, 0.5) - 10 ** (-4.0 / 40.0)) < 1e-9
+print("ok gains and losses scale the range by 10^(dB/40)")
+
+# Auto pulses: a 10 s rotating antenna; abstract radars fall back to n_pulses.
+rotating = replace(default_radar_antenna(), scan=SCAN_ROTATING, scan_period_s=10.0)
+auto = replace(base, antenna=rotating, waveform={"pulses_auto": True, "n_pulses": 3})
+from fgcore.antennas.patterns import beamwidths_deg
+expected_n = int(beamwidths_deg(rotating, RF["frequency_mhz"])[0] / 36.0 * 1e6 / RF["pri_us"])
+assert ad.detector_for(auto, rotating).n == max(1, expected_n), (ad.detector_for(auto, rotating).n, expected_n)
+assert ad.detector_for(replace(auto, rf=None), rotating).n == 3
+assert ad.detector_for(replace(base, waveform={"pfa": 1e-9}), base.antenna).pfa == 1e-9
+assert ad.detector_for(base, base.antenna) == Detector(pfa)
+print("ok auto pulses and Pfa override")
+
+# Burn-through with integration reaches further than a single pulse.
+single = burn_through_km(2.0, 50.0, 20.0, 0.0, 1e-6)
+multi = burn_through_km(2.0, 50.0, 20.0, 0.0, 1e-6, Detector(1e-6, 16))
+assert single is not None and multi is not None and multi > single, (single, multi)
+assert burn_through_km(2.0, 50.0, 20.0, 0.0, 1e-6, Detector(1e-6)) == single
+print("ok burn-through uses the radar's pulses")
 
 print("DETAILED_RF_OK")

@@ -116,7 +116,7 @@ def jammed_snr(snr_linear: float, j_over_n_linear: float) -> float:
 
 
 def burn_through_km(
-    snr_now: float, range_now_km: float, jn_standoff: float, jn_self_now: float, pfa: float,
+    snr_now: float, range_now_km: float, jn_standoff: float, jn_self_now: float, pfa: float, detector=None,
 ) -> float | None:
     """The range from the radar, along the current bearing, at which its
     Pd under jamming falls to 0.5 (spec 4.4). snr_now: the unjammed
@@ -128,16 +128,21 @@ def burn_through_km(
     the unjammed 0.5-Pd range R_now * (SNR_now / SNR_required)^(1/4),
     BURN_THROUGH_ITERATIONS halvings; Pd falls monotonically with R
     because S/(N+J) does. None when there is no signal (snr_now <= 0) or
-    the Pd stays below 0.5 even at the shortest range."""
+    the Pd stays below 0.5 even at the shortest range. detector: the
+    radar's fgcore.los.pulse_integration.Detector (group C) - its pd and
+    required_snr replace the single-pulse formulas; None = single pulse at
+    pfa, as before."""
+    pd_of = detector.pd if detector is not None else (lambda snr: detection_probability_from_snr(snr, pfa))
+    snr_for = detector.required_snr if detector is not None else (lambda pd: required_snr_for_pd(pd, pfa))
     if snr_now <= 0.0 or range_now_km <= 0.0:
         return None
 
     def pd_at(range_km: float) -> float:
         ratio = range_now_km / range_km
         snr = snr_now * ratio ** 4
-        return detection_probability_from_snr(jammed_snr(snr, jn_standoff + jn_self_now * ratio ** 2), pfa)
+        return pd_of(jammed_snr(snr, jn_standoff + jn_self_now * ratio ** 2))
 
-    unjammed_km = range_now_km * (snr_now / required_snr_for_pd(BURN_THROUGH_PD, pfa)) ** 0.25
+    unjammed_km = range_now_km * (snr_now / snr_for(BURN_THROUGH_PD)) ** 0.25
     low, high = BURN_THROUGH_MIN_KM, max(2.0 * unjammed_km, BURN_THROUGH_MIN_KM)
     if pd_at(low) < BURN_THROUGH_PD:
         return None
