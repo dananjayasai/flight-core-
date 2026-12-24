@@ -87,9 +87,12 @@ User answers:
     opening QColorDialog, plus **Automatic** to unset it); Symbol and Size
     (emitters only); Label on/off and Name / Short id / Both / Custom text with a
     text box; Line width.
-  - **Contours** box, added to the existing **2D Graphics > Range** page under the
-    Detection range ring: a distance list (Add / Remove, km), Style, Distance
-    labels, N/E/S/W ticks (emitters only).
+  - **2D Graphics > Contours** (its own page, as in STK's aircraft pages; a page
+    holds one edit binding, and the Range page's ring belongs to the emitter's
+    Basic binding): a distance list (Add / Remove, km), Style, Distance labels,
+    N/E/S/W ticks (emitters only).
+  - Page order follows STK: 2D Graphics > Attributes, Range, Contours; 3D
+    Graphics > Attributes, Model.
   - **3D Graphics > Attributes**: Show in 3D, Label in 3D, Route line in 3D.
   - `graphics()` returns the edited `ObjectGraphics`; `set_graphics()` loads one;
     `validation_errors()`.

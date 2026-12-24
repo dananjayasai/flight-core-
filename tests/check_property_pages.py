@@ -232,8 +232,11 @@ def _noop(*_args):
     return None
 
 
-ground_paths = [("Basic", "Position"), ("Basic", "AzElMask"), ("Basic", "Description"), ("Attachments",),
-                ("2D Graphics", "Range"), ("3D Graphics", "Model")]
+# Graphics pages (group B): Attributes first in each group, as in STK.
+graphics_paths = [("2D Graphics", "Attributes"), ("2D Graphics", "Range"), ("2D Graphics", "Contours"),
+                  ("3D Graphics", "Attributes"), ("3D Graphics", "Model")]
+ground_paths = [("Basic", "Position"), ("Basic", "AzElMask"), ("Basic", "Description"), ("Attachments",)] \
+    + graphics_paths
 for kind in (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_SHIP, MarkerKind.EMITTER_MARINE):
     w = build_emitter_properties_window(MapMarker(kind, "E", 13.0, 77.5, id=5), "m.ac", QWidget(), _noop, _noop, _noop)
     assert w.page_paths() == ground_paths, (kind, w.page_paths())
@@ -241,7 +244,7 @@ for kind in (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_SHIP, MarkerKind.EMIT
 air = build_emitter_properties_window(
     MapMarker(MarkerKind.EMITTER_AIRBORNE, "A", 13.0, 77.5, id=6), "", QWidget(), _noop, _noop, _noop)
 assert air.page_paths() == [("Basic", "Definition"), ("Basic", "Route"), ("Basic", "Description"),
-                            ("Attachments",), ("2D Graphics", "Range"), ("3D Graphics", "Model")]
+                            ("Attachments",)] + graphics_paths
 air.reject()
 
 applied = []
@@ -292,17 +295,17 @@ tree = w._tree
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-w.select_page(("3D Graphics", "Model"))
+w.select_page(("3D Graphics", "Attributes"))
 tree.setFocus()
-assert w.current_page_path() == ("3D Graphics", "Model")
+assert w.current_page_path() == ("3D Graphics", "Attributes")
 QTest.keyClick(tree, Qt.Key_Up)
-assert w.current_page_path() != ("3D Graphics", "Model"), "Up from a group's first child leaves the group"
+assert w.current_page_path() != ("3D Graphics", "Attributes"), "Up from a group's first child leaves the group"
 QTest.keyClick(tree, Qt.Key_Down)
-assert w.current_page_path() == ("3D Graphics", "Model"), "Down still enters the group's first child"
+assert w.current_page_path() == ("3D Graphics", "Attributes"), "Down still enters the group's first child"
 header3d = tree.currentItem().parent()
 w.select_page(("Basic", "Position"))
 tree.setCurrentItem(header3d)  # what clicking a header does
-assert w.current_page_path() == ("3D Graphics", "Model"), "a header click selects its first child"
+assert w.current_page_path() == ("3D Graphics", "Attributes"), "a header click selects its first child"
 w.select_page(("Basic",))
 assert w.current_page_path() == ("Basic", "Position")
 w.reject()
@@ -479,6 +482,7 @@ main.open_sut_properties()
 sut_window = main._properties_windows.window("sut")
 assert sut_window.page_paths() == [
     ("Basic", "Start Position"), ("Basic", "Scenario Route"), ("Basic", "FlightGear Route"), ("Signature",), ("Attachments",),
+    ("2D Graphics", "Attributes"), ("3D Graphics", "Attributes"),
 ]
 main._on_object_properties_requested(mw.SUT_ROUTE_OBJECT_ID)
 assert sut_window.current_page_path() == ("Basic", "FlightGear Route")

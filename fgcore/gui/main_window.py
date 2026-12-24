@@ -9755,9 +9755,11 @@ class MainWindow(QMainWindow):
         """Draws the scenario route on the 2D Map (start point plus numbered
         waypoints with their altitudes; a blank altitude shows its filled
         value in brackets). Waypoints can be dragged while the scenario sits
-        at its start. Hidden without a usable route."""
+        at its start. Hidden without a usable route. Also hands the map the
+        SUT's 2D Graphics, which live in the same scenario settings."""
         info = self._scenario_info
         view = self._map_panel.map_view
+        view.set_sut_graphics(info.sut_graphics if info is not None else None)
         if not self._scenario_route_usable(info):
             view.set_scenario_route(None, [], False)
             return
@@ -9927,6 +9929,7 @@ class MainWindow(QMainWindow):
         File > Open from the workspace."""
         self._clear_scenario_objects()
         self._scenario_info = None
+        self._map_panel.map_view.set_sut_graphics(None)
         self._scenario_path = None
         self._scenario_start_pending = False
         self._set_scenario_modified(False)

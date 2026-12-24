@@ -28,6 +28,7 @@ from fgcore.comms.link_budget import STATUS_DOWN, STATUS_MARGINAL, STATUS_UP
 from fgcore.mapping import web_mercator
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.object_graphics import SYMBOL_SIZES, ObjectGraphics, effective_show, label_for
 
 # Coverage wedge colours (attached objects C1): radar sectors orange,
 # sensor fields of view light blue; translucent fill, firmer outline.
@@ -475,6 +476,9 @@ class MapView(QWidget):
         self._background_pixmap: QPixmap | None = None
         self._background_bounds: dict | None = None
         self._markers: list[MapMarker] = []
+        # Per-object graphics: styled emitters by id (set_markers) and the SUT's (set_sut_graphics).
+        self._graphics_by_id: dict[int, ObjectGraphics] = {}
+        self._sut_graphics: ObjectGraphics | None = None
         # Always-present, non-removable reference data (e.g. bulk-loaded
         # major airports) - kept OUT of self._markers deliberately: folding
         # them into the same list that _refresh_markers() rebuilds would
@@ -806,6 +810,9 @@ class MapView(QWidget):
 
     def set_markers(self, markers: list[MapMarker]) -> None:
         self._markers = markers
+        # Each styled object's graphics by id, for the trail, preview and
+        # route painters, which only know the owner's id.
+        self._graphics_by_id = {m.id: m.graphics for m in markers if m.id is not None and m.graphics is not None}
         if self._selected_marker_id is not None and all(m.id != self._selected_marker_id for m in markers):
             self._selected_marker_id = None
         self._invalidate_static()
@@ -870,8 +877,11 @@ class MapView(QWidget):
 
     def _planned_waypoint_at(self, pos: QPointF) -> tuple[int, int] | None:
         """(route index, waypoint index) of the planned waypoint dot nearest
-        pos within _MARKER_HIT_RADIUS_PX, or None."""
-        for route_index, (_mid, _name, _path, dots) in enumerate(self._planned_routes):
+        pos within _MARKER_HIT_RADIUS_PX, or None. A hidden emitter's
+        route isn't drawn, so its dots can't be grabbed either."""
+        for route_index, (marker_id, _name, _path, dots) in enumerate(self._planned_routes):
+            if not self._owner_shown(marker_id):
+                continue
             index = self._waypoint_index_at(pos, dots)
             if index is not None:
                 return route_index, index
@@ -880,6 +890,8 @@ class MapView(QWidget):
     def _scenario_route_waypoint_at(self, pos: QPointF) -> int | None:
         """Index of the scenario route waypoint drawn within
         _MARKER_HIT_RADIUS_PX of pos (the nearest one), or None."""
+        if not effective_show(self._sut_graphics):
+            return None  # a hidden SUT's route isn't drawn
         return self._waypoint_index_at(pos, self._scenario_route)
 
     def _waypoint_index_at(self, pos: QPointF, points: list) -> int | None:
@@ -1088,13 +1100,37 @@ class MapView(QWidget):
         self._show_replay = enabled
         self.update()
 
+    def set_sut_graphics(self, graphics: ObjectGraphics | None) -> None:
+        """The SUT's 2D Graphics settings (None = today's look): its icon
+        colour, label and show, and its trail, pattern preview and
+        scenario route colour and width."""
+        self._sut_graphics = graphics
+        self._invalidate_static()
+        self.update()
+
+    def _owner_graphics(self, marker_id: int | None) -> ObjectGraphics | None:
+        """The graphics of the emitter with this id (None = today's look)."""
+        return self._graphics_by_id.get(marker_id)
+
+    def _owner_shown(self, marker_id: int | None) -> bool:
+        """False when that emitter's graphics hide it on the 2D Map."""
+        return effective_show(self._owner_graphics(marker_id))
+
+    @staticmethod
+    def _line_width(graphics: ObjectGraphics | None, default: int = 2) -> int:
+        return graphics.line_width if graphics is not None and graphics.line_width else default
+
     def _emitter_color(self, marker_id: int | None) -> QColor:
         """The color an airborne emitter's marker glyph/trail/pattern
-        preview should paint in - its own stable per-instance color if
-        assigned, otherwise the shared kind-level default (see
+        preview should paint in - the colour chosen on its 2D Graphics page
+        when set, else its own stable per-instance color if assigned,
+        otherwise the shared kind-level default (see
         emitter_identity.py's own module docstring for why every airborne
         emitter having the same color is a real usability problem once
         several are on screen at once)."""
+        graphics = self._owner_graphics(marker_id)
+        if graphics is not None and graphics.colour:
+            return QColor(graphics.colour)
         identity = self._identity_registry.get(marker_id) if self._identity_registry is not None and marker_id is not None else None
         if identity is not None:
             return QColor(*identity.color_rgb)
@@ -2160,8 +2196,18 @@ class MapView(QWidget):
         cache[key] = pixmap
         return pixmap
 
+    def _sut_colour(self, default: QColor) -> QColor:
+        """The SUT's chosen colour, or default when it has none."""
+        graphics = self._sut_graphics
+        return QColor(graphics.colour) if graphics is not None and graphics.colour else default
+
     def _paint_trail(self, painter: QPainter) -> None:
-        self._paint_point_trail(painter, self._trail.display_points(), 255, 190, 60)
+        graphics = self._sut_graphics
+        if not effective_show(graphics):
+            return
+        colour = self._sut_colour(QColor(255, 190, 60))
+        self._paint_point_trail(painter, self._trail.display_points(), colour.red(), colour.green(), colour.blue(),
+                                self._line_width(graphics))
 
     def _paint_emitter_trails(self, painter: QPainter) -> None:
         """One independent trail per airborne emitter - same fading-line
@@ -2171,10 +2217,14 @@ class MapView(QWidget):
         trails stay distinguishable from each other, not just from the
         aircraft's."""
         for marker_id, trail in self._emitter_trails.items():
+            if not self._owner_shown(marker_id):
+                continue
             color = self._emitter_color(marker_id)
-            self._paint_point_trail(painter, trail.display_points(), color.red(), color.green(), color.blue())
+            self._paint_point_trail(painter, trail.display_points(), color.red(), color.green(), color.blue(),
+                                    self._line_width(self._owner_graphics(marker_id)))
 
-    def _paint_point_trail(self, painter: QPainter, points: list[tuple[float, float]], red: int, green: int, blue: int) -> None:
+    def _paint_point_trail(self, painter: QPainter, points: list[tuple[float, float]], red: int, green: int, blue: int,
+                           width: int = 2) -> None:
         """Shared fading-line renderer behind _paint_trail/
         _paint_emitter_trails - points is already the final, decimated
         point list (see _DecimatedTrail), so this only draws: fades from
@@ -2184,7 +2234,7 @@ class MapView(QWidget):
         if n < 2:
             return
         pen = QPen()
-        pen.setWidth(2)
+        pen.setWidth(width)
         painter.setBrush(Qt.NoBrush)
         for i in range(1, n):
             alpha = int(60 + 195 * (i / n))
@@ -2227,12 +2277,16 @@ class MapView(QWidget):
         painter.drawText(pos + QPointF(11, -11), label)
 
     def _paint_aircraft(self, painter: QPainter) -> None:
-        if not self._has_aircraft:
+        """The SUT's icon: hidden, recoloured and relabelled by its 2D
+        Graphics (white and "SUT" by default)."""
+        graphics = self._sut_graphics
+        if not self._has_aircraft or not effective_show(graphics):
             return
         pos = self._to_pixel(*self._aircraft_pos)
         self._paint_aircraft_icon(
             painter, pos, self._aircraft_heading,
-            QColor(255, 255, 255), QColor(20, 30, 40), _MAIN_AIRCRAFT_LABEL,
+            self._sut_colour(QColor(255, 255, 255)), QColor(20, 30, 40),
+            label_for(graphics, _MAIN_AIRCRAFT_LABEL, None),
         )
 
     def _paint_replay_route(self, painter: QPainter) -> None:
@@ -2336,8 +2390,10 @@ class MapView(QWidget):
         frame) - painted under everything else drawn after it in
         _rebuild_static_layer (graticule already done, markers still to
         come) so a marker glyph is never hidden underneath a preview line."""
-        if self._sut_pattern_preview:
-            self._paint_pattern_outline(painter, self._sut_pattern_preview, QColor(255, 210, 90))
+        sut_graphics = self._sut_graphics
+        if self._sut_pattern_preview and effective_show(sut_graphics):
+            self._paint_pattern_outline(painter, self._sut_pattern_preview, self._sut_colour(QColor(255, 210, 90)),
+                                        self._line_width(sut_graphics))
         if self._sut_pattern_start is not None:
             self._paint_sut_pattern_start(painter)
         # Each emitter's planned-pattern preview paints in a color tied to
@@ -2349,7 +2405,9 @@ class MapView(QWidget):
         # lightened relative to the emitter's own solid trail/marker color
         # (_emitter_color) instead of reusing it exactly.
         for marker_id, points in self._emitter_pattern_previews.items():
-            self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id))
+            if self._owner_shown(marker_id):
+                self._paint_pattern_outline(painter, points, self._pattern_preview_color(marker_id),
+                                            self._line_width(self._owner_graphics(marker_id)))
 
     def _paint_route_builder_preview(self, painter: QPainter) -> None:
         """Dashed polyline + small numbered dots for the multi-point
@@ -2375,13 +2433,15 @@ class MapView(QWidget):
         """The scenario route: a dashed cyan line from the start point (a
         small square) through each numbered waypoint (a dot with its
         label, e.g. "2 - 4500 ft"). Hidden while there are no waypoints."""
-        if self._scenario_route_start is None or not self._scenario_route:
+        graphics = self._sut_graphics
+        if self._scenario_route_start is None or not self._scenario_route or not effective_show(graphics):
             return
-        color = QColor(70, 200, 255)
+        color = self._sut_colour(QColor(70, 200, 255))
+        width = self._line_width(graphics)
         points_px = [self._to_pixel(*self._scenario_route_start)] + [
             self._to_pixel(lat, lon) for lat, lon, _label in self._scenario_route
         ]
-        painter.setPen(QPen(color, 2, Qt.DashLine))
+        painter.setPen(QPen(color, width, Qt.DashLine))
         painter.setBrush(Qt.NoBrush)
         for a, b in zip(points_px, points_px[1:]):
             painter.drawLine(a, b)
@@ -2399,18 +2459,21 @@ class MapView(QWidget):
             painter.drawText(pos + QPointF(8, -8), label)
 
     def _paint_planned_routes(self, painter: QPainter) -> None:
-        """Each planned route: its flown path as a dashed amber line, the
-        emitter's name at the path start, and numbered waypoint dots."""
-        color = QColor(255, 170, 40)
+        """Each planned route: its flown path as a dashed line (amber, or
+        the emitter's chosen colour and line width), the emitter's name at
+        the path start, and numbered waypoint dots. A hidden emitter's
+        route is not drawn."""
         font = QFont()
         font.setPointSize(8)
         font.setBold(True)
         painter.setFont(font)
-        for _marker_id, name, path, dots in self._planned_routes:
-            if len(path) < 2:
+        for marker_id, name, path, dots in self._planned_routes:
+            graphics = self._owner_graphics(marker_id)
+            if len(path) < 2 or not effective_show(graphics):
                 continue
+            color = QColor(graphics.colour) if graphics is not None and graphics.colour else QColor(255, 170, 40)
             pixels = [self._to_pixel(lat, lon) for lat, lon in path]
-            painter.setPen(QPen(color, 2, Qt.DashLine))
+            painter.setPen(QPen(color, self._line_width(graphics), Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
             for a, b in zip(pixels, pixels[1:]):
                 painter.drawLine(a, b)
@@ -2442,7 +2505,8 @@ class MapView(QWidget):
         painter.setBrush(QBrush(start_color))
         painter.drawPolygon(flag)
 
-    def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor) -> None:
+    def _paint_pattern_outline(self, painter: QPainter, points: list[tuple[float, float]], color: QColor,
+                               width: int = 2) -> None:
         if len(points) < 2:
             return
         path = QPainterPath()
@@ -2450,7 +2514,7 @@ class MapView(QWidget):
         path.moveTo(first)
         for lat, lon in points[1:]:
             path.lineTo(self._to_pixel(lat, lon))
-        pen = QPen(color, 2, Qt.DashLine)
+        pen = QPen(color, width, Qt.DashLine)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
@@ -2478,6 +2542,11 @@ class MapView(QWidget):
             # lose track of. Always drawn regardless of this toggle.
             if not marker.kind.is_emitter and not self._show_markers:
                 continue
+            # The object's 2D Graphics (None = today's look); a hidden
+            # emitter draws nothing at all here.
+            graphics = marker.graphics if marker.kind.is_emitter else None
+            if not effective_show(graphics):
+                continue
             pos = self._to_pixel(marker.lat, marker.lon)
             if not cull_rect.contains(pos.toPoint()):
                 continue
@@ -2488,6 +2557,10 @@ class MapView(QWidget):
             # color per kind instead.
             identity = self._identity_registry.get(marker.id) if self._identity_registry is not None else None
             color = QColor(*identity.color_rgb) if identity is not None else _MARKER_COLORS[marker.kind]
+            if graphics is not None and graphics.colour:
+                color = QColor(graphics.colour)
+            if graphics is not None and graphics.contours_km:
+                self._paint_contours(painter, pos, color, graphics)
 
             if marker.kind.is_emitter and marker.range_km:
                 # Approximation: uses the view's center latitude for local
@@ -2505,16 +2578,49 @@ class MapView(QWidget):
 
             painter.setPen(QPen(QColor(10, 10, 10, 180), 1))
             painter.setBrush(QBrush(color))
-            self._draw_marker_glyph(painter, marker.kind, pos)
+            # The glyph is drawn round the origin, scaled by the chosen size.
+            scale = SYMBOL_SIZES[graphics.symbol_size] if graphics is not None and graphics.symbol_size else 1.0
+            painter.save()
+            painter.translate(pos)
+            painter.scale(scale, scale)
+            if graphics is not None and graphics.symbol:
+                _draw_symbol(painter, graphics.symbol)
+            else:
+                self._draw_marker_glyph(painter, marker.kind, QPointF(0.0, 0.0))
+            painter.restore()
 
             if marker.kind is MarkerKind.AIRPORT and self._zoom < _AIRPORT_LABEL_MIN_ZOOM:
                 continue
             painter.setPen(QPen(QColor(230, 230, 230)))
-            # "<label> <name>" (e.g. "A1 Bandit") for any emitter with an
-            # assigned identity, so identity doesn't rely on color alone -
-            # just the name for a waypoint/destination/airport.
-            label = f"{identity.label} {marker.name}" if identity is not None else marker.name
-            painter.drawText(pos + QPointF(9, 4), label)
+            # Emitters: "<short id> <name>" (e.g. "A1 Bandit") by default,
+            # so identity doesn't rely on color alone, or what the 2D
+            # Graphics label setting says; a waypoint/destination/airport
+            # shows its name.
+            label = label_for(graphics, marker.name, identity.label if identity is not None else None) \
+                if marker.kind.is_emitter else marker.name
+            if label:
+                painter.drawText(pos + QPointF(9 * scale, 4), label)
+
+    def _paint_contours(self, painter: QPainter, pos: QPointF, color: QColor, graphics: ObjectGraphics) -> None:
+        """The object's range contours: a ring per distance (dashed unless
+        the style is solid), with "25 km" written above the ring and short
+        ticks across it at north, east, south and west, unless those are
+        switched off. Uses the view-centre scale, like the range ring."""
+        meters_per_px = web_mercator.meters_per_pixel(self._center_lat, self._zoom)
+        style = Qt.SolidLine if graphics.contour_style == "solid" else Qt.DashLine
+        painter.setBrush(Qt.NoBrush)
+        for km in graphics.contours_km:
+            radius = km * 1000.0 / meters_per_px
+            painter.setPen(QPen(color, 1, style))
+            painter.drawEllipse(pos, radius, radius)
+            if graphics.contour_ticks is not False:
+                painter.setPen(QPen(color, 1))
+                for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                    painter.drawLine(QPointF(pos.x() + dx * (radius - 4), pos.y() + dy * (radius - 4)),
+                                     QPointF(pos.x() + dx * (radius + 4), pos.y() + dy * (radius + 4)))
+            if graphics.contour_labels is not False:
+                painter.setPen(QPen(color))
+                painter.drawText(QPointF(pos.x() + 3, pos.y() - radius - 3), f"{km:g} km")
 
     @staticmethod
     def _draw_marker_glyph(painter: QPainter, kind: MarkerKind, pos: QPointF) -> None:
@@ -2681,6 +2787,27 @@ class MapView(QWidget):
                 painter.drawText(QPointF(x0 + padding + swatch_w + 6, y), text)
             y += line_h
         painter.restore()
+
+
+def _draw_symbol(painter: QPainter, symbol: str) -> None:
+    """One of object_graphics.SYMBOLS, about 14 px across, centred on the
+    painter's origin, in the painter's current pen and brush."""
+    if symbol == "circle":
+        painter.drawEllipse(QPointF(0.0, 0.0), 7, 7)
+    elif symbol == "square":
+        painter.drawRect(QRectF(-6, -6, 12, 12))
+    elif symbol == "diamond":
+        painter.drawPolygon(QPolygonF([QPointF(0, -8), QPointF(8, 0), QPointF(0, 8), QPointF(-8, 0)]))
+    elif symbol == "triangle":
+        painter.drawPolygon(QPolygonF([QPointF(0, -8), QPointF(7, 6), QPointF(-7, 6)]))
+    elif symbol == "star":
+        painter.drawPolygon(_star_polygon(0.0, 0.0, 9, 3.6))
+    elif symbol == "cross":
+        painter.drawPolygon(QPolygonF([
+            QPointF(-2.5, -8), QPointF(2.5, -8), QPointF(2.5, -2.5), QPointF(8, -2.5), QPointF(8, 2.5),
+            QPointF(2.5, 2.5), QPointF(2.5, 8), QPointF(-2.5, 8), QPointF(-2.5, 2.5), QPointF(-8, 2.5),
+            QPointF(-8, -2.5), QPointF(-2.5, -2.5),
+        ]))
 
 
 def _star_polygon(cx: float, cy: float, outer_r: float, inner_r: float, points: int = 5) -> QPolygonF:
