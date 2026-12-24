@@ -158,6 +158,52 @@ assert route_points([(13.0, 77.0)], 100.0) == [(13.0, 77.0, 100.0)]
 assert sut_route_alt_m(5240.0) == 5000.0 * 0.3048 and sut_route_alt_m(5260.0) == 5500.0 * 0.3048
 print("ok scene message")
 
+# -- 3b. Per-object graphics in the scene (group B spec, section 7) -------------
+
+from fgcore.mapping.object_graphics import ObjectGraphics  # noqa: E402
+from fgcore.mapping.planned_route import PlannedRoute, PlannedWaypoint, build_timeline  # noqa: E402
+
+styled = [
+    MapMarker(MarkerKind.EMITTER_STATIC, "SAM", 13.1, 77.2, range_km=40.0, id=5,
+              graphics=ObjectGraphics(colour="#ff0000", label_mode="short_id", label_3d=True,
+                                      contours_km=(10.0, 25.0), contour_ticks=False)),
+    MapMarker(MarkerKind.EMITTER_AIRBORNE, "Bandit", 13.3, 77.4, id=6,
+              graphics=ObjectGraphics(show=False)),
+    MapMarker(MarkerKind.EMITTER_MARINE, "Boat", 12.9, 74.6, id=7,
+              graphics=ObjectGraphics(colour="#00ff00", line_width=3, label_3d=False)),
+    MapMarker(MarkerKind.EMITTER_SHIP, "Frigate", 12.8, 74.5, id=8,
+              graphics=ObjectGraphics(route_3d=False)),
+]
+two = [(13.0, 77.0, 100.0), (13.1, 77.1, 100.0)]
+styled_scene = build_scene(SceneInputs(
+    markers=styled, models={}, sut_name="SUT", sut_model=None,
+    routes=[("sut", two), ("6", two), ("7", two), ("8", two)], basemap=None, labels_dir=None,
+    layers=dict(DEFAULT_LAYERS), trail_seconds=300.0, default_mast_height_m=10.0,
+    sut_graphics=ObjectGraphics(colour="#0000ff"), short_ids={5: "F1"},
+))
+by_id = {o["id"]: o for o in styled_scene["objects"]}
+assert by_id["sut"]["colour"] == "#0000ff" and "label" not in by_id["sut"]
+sam_o = by_id["5"]
+assert sam_o["colour"] == "#ff0000" and sam_o["label"] == "F1", sam_o
+assert sam_o["contours_m"] == [10000.0, 25000.0] and sam_o["contour_labels"] and not sam_o["contour_ticks"]
+assert by_id["6"]["visible"] is False and "colour" not in by_id["6"]
+assert by_id["7"]["label"] == "" and by_id["7"]["colour"] == "#00ff00"
+assert set(by_id["8"]) == keys  # route_3d only affects routes: no object fields
+# Unset graphics: no new fields at all (old viewer and old look).
+assert all(set(o) == keys for o in scene["objects"])
+owners = [r["owner_id"] for r in styled_scene["routes"]]
+assert owners == ["sut", "7"], owners  # 6 hidden, 8 has its route line off
+assert styled_scene["routes"][0]["colour"] == "#0000ff" and "width" not in styled_scene["routes"][0]
+assert styled_scene["routes"][1]["colour"] == "#00ff00" and styled_scene["routes"][1]["width"] == 3
+plan = build_timeline(PlannedRoute("waypoints", (PlannedWaypoint(13.0, 77.0, 2000.0, 250.0),
+                                                 PlannedWaypoint(13.2, 77.0, 6000.0, 250.0)), end_action="stop"))
+path = plan.path_3d(samples=10)
+assert len(path) == 11 and path is plan.path_3d(samples=10)  # kept after the first call
+assert abs(path[0][0] - 13.0) < 1e-6 and abs(path[0][2] - 2000.0) < 1.0, path[0]
+assert abs(path[-1][0] - 13.2) < 1e-3 and abs(path[-1][2] - 6000.0) < 1.0, path[-1]
+assert all(a[2] <= b[2] + 1e-6 for a, b in zip(path, path[1:]))  # climbs steadily
+print("ok scene graphics")
+
 # -- 4. The state message ------------------------------------------------------
 
 state = build_state(StateInputs(

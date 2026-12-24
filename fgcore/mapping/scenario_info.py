@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from fgcore.mapping.scenario import sanitize_scenario_name
+from fgcore.mapping.object_graphics import ObjectGraphics, graphics_from_dict, graphics_to_dict
 from fgcore.mapping.scenario_route import RouteWaypoint, route_from_list, route_to_list, validate_route
 
 DEFAULT_PERIOD = timedelta(hours=2)
@@ -69,6 +70,8 @@ class ScenarioInfo:
     # The SUT's route after the airborne start (scenario_route.py). Empty
     # = no route: Start Scenario only un-pauses.
     route: tuple[RouteWaypoint, ...] = ()
+    # The SUT's 2D/3D Graphics settings (object_graphics.py); None = today's look.
+    sut_graphics: ObjectGraphics | None = None
 
     def file_path(self) -> str:
         """The .json file this scenario saves to: its folder plus its name
@@ -140,6 +143,7 @@ def scenario_meta_dict(info: ScenarioInfo) -> dict:
             "speed_kt": position.speed_kt, "heading_deg": position.heading_deg,
         },
         "route": route_to_list(info.route),
+        **({"sut_graphics": graphics_to_dict(info.sut_graphics)} if info.sut_graphics is not None else {}),
     }
 
 
@@ -189,6 +193,7 @@ def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
             start_utc=start_utc, stop_utc=stop_utc,
             sut_aircraft=_text(meta.get("sut_aircraft")), start_position=start_position,
             route=route_from_list(meta.get("route")),
+            sut_graphics=graphics_from_dict(meta.get("sut_graphics")),
         )
     start = default_start_utc()
     sut = data.get("sut")

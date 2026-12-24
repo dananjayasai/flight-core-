@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
+from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
@@ -348,6 +349,13 @@ def build_sut_properties_window(
     start = _InfoFormBinding(start_form, _START_ERROR_KEYS, get_info, on_apply_info)
     route_form = ScenarioRouteForm()
     route = _InfoFormBinding(route_form, _ROUTE_ERROR_KEYS, get_info, on_apply_info)
+    # The SUT's graphics (group B spec, section 5) live in the scenario's
+    # sut_graphics; no symbol (its aircraft icon stays) and no contours.
+    graphics_form = GraphicsForm(with_symbol=False, with_contours=False)
+    graphics = GraphicsBinding(
+        graphics_form, lambda: get_info().sut_graphics,
+        lambda value: on_apply_info(replace(get_info(), sut_graphics=value)),
+    )
     window = PropertiesWindow("SUT Properties", [
         PropertyPage(
             ("Basic", "Start Position"), start_form, start,
@@ -362,9 +370,15 @@ def build_sut_properties_window(
         HostedWidgetPage(("Signature",), [signature_widget], holder, note=_LIVE_NOTE),
         PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on the SUT. "
                      "Add and Remove take effect at once; each one has its own Properties window."),
+        PropertyPage(("2D Graphics", "Attributes"), graphics_form.attributes_2d, graphics,
+                     note="The SUT's short id is \"SUT\"."),
+        PropertyPage(("3D Graphics", "Attributes"), graphics_form.attributes_3d, graphics),
     ], parent)
     start.setParent(window)
     route.setParent(window)
+    graphics_form.setParent(window)
+    graphics.setParent(window)
+    window.graphics_form = graphics_form
     # MainWindow reaches these through the window: Pick on Map sends the
     # clicked points to the form, and a waypoint dragged on the map
     # refreshes the page (reload_if_clean).

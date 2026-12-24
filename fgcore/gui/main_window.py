@@ -199,6 +199,7 @@ from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
@@ -4433,6 +4434,20 @@ class MainWindow(QMainWindow):
             if state is not None and points:
                 altitude_ft = state.get("target_altitude_ft", state["altitude_ft"])
                 routes.append((str(marker_id), route_points(points, altitude_ft * 0.3048)))
+        # Planned routes (group A) at their own altitudes, unless the
+        # emitter is under live control (its live pattern is drawn above).
+        for marker_id, state in self._airborne_emitter_state.items():
+            plan = state.get("plan")
+            if plan is not None and not state.get("live_override") and marker_id not in emitter_points:
+                routes.append((str(marker_id), [(lat, lon, alt_ft * 0.3048) for lat, lon, alt_ft in plan.path_3d()]))
+        # The SUT's scenario route, start point and waypoints at their
+        # profile altitudes, while no live SUT pattern is drawn instead.
+        info = self._scenario_info
+        if not sut_points and self._scenario_route_usable(info):
+            start = info.start_position
+            corners = [(start.lat, start.lon)] + [(w.lat, w.lon) for w in info.route]
+            routes.append(("sut", [(lat, lon, altitude_ft * 0.3048) for (lat, lon), (_d, altitude_ft, _s)
+                                   in zip(corners, self._scenario_route_profile(info))]))
         basemap, labels = self._map_panel.map_view.active_tile_dirs()
         return build_scene(SceneInputs(
             markers=[self._marker_for_3d(marker) for marker in self._emitter_markers], models=models,
@@ -4440,6 +4455,9 @@ class MainWindow(QMainWindow):
             sut_model=sut_model(aircraft_id, fg_root, custom_dir),
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
+            sut_graphics=info.sut_graphics if info is not None else None,
+            short_ids={m.id: identity.label for m in self._emitter_markers
+                       if (identity := self._emitter_identity_registry.get(m.id)) is not None},
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
             body_masks={("sut" if owner is None else owner):
                         [{"attachment_id": a.id, "bits": self._body_mask_bits(a.body_mask)}
@@ -9147,6 +9165,9 @@ class MainWindow(QMainWindow):
                 emitters[-1]["planned_route"] = planned_route_to_dict(marker.planned_route)
             if marker.altitude_msl_m is not None:
                 emitters[-1]["altitude_msl_m"] = marker.altitude_msl_m
+            # Schema 7: written only when the object has graphics settings.
+            if marker.graphics is not None:
+                emitters[-1]["graphics"] = graphics_to_dict(marker.graphics)
 
         sut = None
         if self._last_aircraft_position is not None:
@@ -9724,6 +9745,8 @@ class MainWindow(QMainWindow):
             fields["planned_route"] = planned_route_from_dict(emitter["planned_route"])
         if emitter.get("altitude_msl_m") is not None:
             fields["altitude_msl_m"] = emitter["altitude_msl_m"]
+        if emitter.get("graphics") is not None:  # schema 7
+            fields["graphics"] = graphics_from_dict(emitter["graphics"])
         if fields:
             self._marker_store.update_fields(marker_id, **fields)
             self._refresh_markers()
@@ -9749,9 +9772,11 @@ class MainWindow(QMainWindow):
         """Draws the scenario route on the 2D Map (start point plus numbered
         waypoints with their altitudes; a blank altitude shows its filled
         value in brackets). Waypoints can be dragged while the scenario sits
-        at its start. Hidden without a usable route."""
+        at its start. Hidden without a usable route. Also hands the map the
+        SUT's 2D Graphics, which live in the same scenario settings."""
         info = self._scenario_info
         view = self._map_panel.map_view
+        view.set_sut_graphics(info.sut_graphics if info is not None else None)
         if not self._scenario_route_usable(info):
             view.set_scenario_route(None, [], False)
             return
@@ -9921,6 +9946,7 @@ class MainWindow(QMainWindow):
         File > Open from the workspace."""
         self._clear_scenario_objects()
         self._scenario_info = None
+        self._map_panel.map_view.set_sut_graphics(None)
         self._scenario_path = None
         self._scenario_start_pending = False
         self._set_scenario_modified(False)

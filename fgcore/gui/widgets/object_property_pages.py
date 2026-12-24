@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.emitter_form import EmitterForm
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.planned_route_form import PlannedRouteBinding, PlannedRouteForm
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
@@ -279,7 +280,24 @@ def build_emitter_properties_window(
         PropertyPage(("Basic", "Description"), form.group("description"), binding),
         PropertyPage(("Attachments",), attachments_page, note="Radars and sensors on this platform. "
                      "Add and Remove take effect at once; each one has its own Properties window."),
+    ]
+    # Per-object graphics (group B spec, section 5): Attributes and Contours
+    # in 2D, Attributes in 3D, all through one binding. stored[0] is the
+    # last applied settings, which Cancel goes back to.
+    graphics_form = GraphicsForm(with_symbol=True, with_contours=True)
+    stored = [marker.graphics]
+
+    def apply_graphics(graphics) -> None:
+        stored[0] = graphics
+        on_apply(marker.id, {"graphics": graphics})
+
+    graphics_binding = GraphicsBinding(graphics_form, lambda: stored[0], apply_graphics)
+    # STK's order: Attributes first in each group.
+    pages += [
+        PropertyPage(("2D Graphics", "Attributes"), graphics_form.attributes_2d, graphics_binding),
         PropertyPage(("2D Graphics", "Range"), form.group("range"), binding),
+        PropertyPage(("2D Graphics", "Contours"), graphics_form.contours, graphics_binding),
+        PropertyPage(("3D Graphics", "Attributes"), graphics_form.attributes_3d, graphics_binding),
     ]
     get_model_path = model_path if callable(model_path) else lambda: model_path
 
@@ -296,6 +314,9 @@ def build_emitter_properties_window(
     )
     binding.setParent(window)
     form.setParent(window)
+    graphics_form.setParent(window)
+    graphics_binding.setParent(window)
+    window.graphics_form = graphics_form
     if route_binding is not None:
         route_binding.setParent(window)
     # The Route page's form and binding (None for a ground platform), for

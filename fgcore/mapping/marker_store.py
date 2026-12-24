@@ -26,7 +26,13 @@ from pathlib import Path
 from fgcore.attachments.model import Attachment, attachment_from_dict, attachment_to_dict
 from fgcore.flightlog import database
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.planned_route import planned_route_from_dict, planned_route_to_dict
+
+
+def _graphics_json(graphics) -> str | None:
+    """The graphics column value: the settings' dict as JSON text, None = today's look."""
+    return json.dumps(graphics_to_dict(graphics)) if graphics is not None else None
 
 
 def _planned_route_json(route) -> str | None:
@@ -55,6 +61,7 @@ class MarkerStore:
                 viewshed=json.loads(row["viewshed"]) if row["viewshed"] else None,
                 planned_route=planned_route_from_dict(json.loads(row["planned_route"])) if row["planned_route"] else None,
                 altitude_msl_m=row["altitude_msl_m"],
+                graphics=graphics_from_dict(json.loads(row["graphics"])) if row["graphics"] else None,
             )
             for row in rows
         ]
@@ -65,7 +72,7 @@ class MarkerStore:
             marker.range_km, marker.mast_height_agl_m,
             marker.facing_deg, marker.description,
             json.dumps(marker.viewshed) if marker.viewshed is not None else None,
-            _planned_route_json(marker.planned_route), marker.altitude_msl_m,
+            _planned_route_json(marker.planned_route), marker.altitude_msl_m, _graphics_json(marker.graphics),
         )
         marker.id = marker_id
         return marker
@@ -87,6 +94,8 @@ class MarkerStore:
             fields = {**fields, "viewshed": json.dumps(fields["viewshed"])}
         if "planned_route" in fields:  # a PlannedRoute (or None), stored as JSON text
             fields = {**fields, "planned_route": _planned_route_json(fields["planned_route"])}
+        if "graphics" in fields:  # ObjectGraphics (or None), stored as JSON text
+            fields = {**fields, "graphics": _graphics_json(fields["graphics"])}
         database.update_marker_fields(self._conn, marker_id, fields)
 
     def update_positions_batch(self, updates: list[tuple[int, float, float]]) -> None:

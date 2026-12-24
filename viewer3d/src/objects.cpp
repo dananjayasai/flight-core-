@@ -37,18 +37,30 @@ osg::Vec4 kindColour(const std::string& kind) {
     return {0.25f, 0.45f, 1.0f, 1.0f};  // ship
 }
 
+osg::Vec4 colourOr(const std::string& hex, const osg::Vec4& fallback) {
+    if (hex.size() != 7) return fallback;
+    auto channel = [&](int at) { return std::stoi(hex.substr(at, 2), nullptr, 16) / 255.0f; };
+    return {channel(1), channel(3), channel(5), 1.0f};
+}
+
+osg::Vec4 objectColour(const SceneObject& info) { return colourOr(info.colour, kindColour(info.kind)); }
+
+const std::string& labelText(const SceneObject& info) { return info.label ? *info.label : info.name; }
+
 // Moving kinds take their position from state messages.
 bool isMovingKind(const std::string& kind) { return kind == "sut" || kind == "aircraft"; }
 
 namespace {
 
-// The name label's look: white 14 px text with a black halo, centred
-// 24 px above the object's position, never hidden by decluttering.
-osgEarth::Style labelStyle() {
+// The name label's look: 14 px text with a black halo, centred 24 px above
+// the object's position, never hidden by decluttering. White, or the
+// object's own colour when it has one.
+osgEarth::Style labelStyle(const SceneObject& info) {
     osgEarth::Style style;
     osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
     text->size() = 14.0f;
-    text->fill().mutable_value().color() = osgEarth::Color::White;
+    text->fill().mutable_value().color() =
+        info.colour.empty() ? osgEarth::Color::White : osgEarth::Color(objectColour(info));
     text->halo().mutable_value().color() = osgEarth::Color::Black;
     text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_BOTTOM;
     text->pixelOffset() = osg::Vec2s(0, 24);
@@ -56,11 +68,11 @@ osgEarth::Style labelStyle() {
     return style;
 }
 
-// A sphere of 8 m radius in the kind's colour, drawn when a model is
+// A sphere of 8 m radius in the given colour, drawn when a model is
 // missing. The scaler keeps it visible from any distance.
-osg::ref_ptr<osg::Node> makeMarker(const std::string& kind) {
+osg::ref_ptr<osg::Node> makeMarker(const osg::Vec4& colour) {
     osg::ref_ptr<osg::ShapeDrawable> sphere = new osg::ShapeDrawable(new osg::Sphere(osg::Vec3(), 8.0f));
-    sphere->setColor(kindColour(kind));
+    sphere->setColor(colour);
     osg::ref_ptr<osg::Geode> geode = new osg::Geode();
     geode->addDrawable(sphere.get());
     osgEarth::Registry::shaderGenerator().run(geode.get());
@@ -154,9 +166,9 @@ ObjectSet::ObjectSet(osgEarth::MapNode* mapNode)
 
 // Returns the cached model for ref->path. Not cached yet: reads it now, or with async models on starts a
 // background read (one at a time per path) and gives the marker for now. A missing or unreadable file (warned once)
-// gives the kind's marker sphere. marker is true whenever the marker is returned.
-osg::ref_ptr<osg::Node> ObjectSet::loadModel(const std::optional<ModelRef>& ref, const std::string& kind,
-                                             bool& marker) {
+// gives the marker sphere in the object's colour. marker is true whenever the marker is returned.
+osg::ref_ptr<osg::Node> ObjectSet::loadModel(const SceneObject& info, bool& marker) {
+    const std::optional<ModelRef>& ref = info.model;
     marker = false;
     if (ref && !ref->path.empty()) {
         const std::string& path = ref->path;
@@ -173,7 +185,7 @@ osg::ref_ptr<osg::Node> ObjectSet::loadModel(const std::optional<ModelRef>& ref,
         }
     }
     marker = true;
-    return makeMarker(kind);
+    return makeMarker(objectColour(info));
 }
 
 void ObjectSet::finishModel(const std::string& path, osg::ref_ptr<osg::Node> node) {
@@ -212,7 +224,7 @@ void ObjectSet::collectModels() {
 void ObjectSet::setModel(ObjectNode& node, const SceneObject& info) {
     node.offsets->removeChildren(0, node.offsets->getNumChildren());
     bool marker = false;
-    node.offsets->addChild(loadModel(info.model, info.kind, marker).get());
+    node.offsets->addChild(loadModel(info, marker).get());
     node.markerOnly = marker;
     osg::Matrixd offsets;  // identity for markers
     if (info.model && !marker) {
@@ -255,12 +267,14 @@ ObjectNode ObjectSet::createNode(const SceneObject& info) {
     }
     setModel(node, info);
 
-    node.label = new osgEarth::LabelNode(info.name, labelStyle());
+    node.label = new osgEarth::LabelNode(labelText(info), labelStyle(info));
+    // Its text and colour change after creation (a rename, group B label and colour). osgEarth refuses
+    // setText/setStyle on a label that isn't dynamic (it only logs a warning), so before this a renamed
+    // object kept its old name in the 3D View.
+    node.label->setDynamic(true);
     node.label->setMapNode(mapNode_);
 
-    bool moving = isMovingKind(info.kind);
-    node.place->setNodeMask(moving ? 0u : ~0u);
-    node.label->setNodeMask(moving ? 0u : ~0u);
+    applyMask(node);  // hidden until placed (ground objects are placed right after)
     objectsRoot_->addChild(node.place.get());
     labelsRoot_->addChild(node.label.get());
     return node;
@@ -277,6 +291,13 @@ void ObjectSet::placeGround(ObjectNode& node) {
     node.label->setPosition(point);
     node.pose = Pose{*info.lat, *info.lon, info.mast_height_m, info.facing_deg, 0.0, 0.0};
     node.placed = true;
+    applyMask(node);
+}
+
+void ObjectSet::applyMask(ObjectNode& node) {
+    bool shown = node.placed && node.info.visible;
+    node.place->setNodeMask(shown ? ~0u : 0u);
+    node.label->setNodeMask(shown && !labelText(node.info).empty() ? ~0u : 0u);
 }
 
 // Runs placeGround on every ground object again: setPosition re-reads the ground height under each one.
@@ -307,12 +328,15 @@ void ObjectSet::applyScene(const SceneMsg& scene) {
         }
         if (it == objects_.end()) {
             it = objects_.emplace(info.id, createNode(info)).first;
-        } else if (!sameModel(it->second.info.model, info.model)) {
-            setModel(it->second, info);
+        } else if (!sameModel(it->second.info.model, info.model) ||
+                   (it->second.markerOnly && it->second.info.colour != info.colour)) {
+            setModel(it->second, info);  // a new model, or a marker sphere in a new colour
         }
         ObjectNode& node = it->second;
-        if (node.info.name != info.name) node.label->setText(info.name);
+        if (node.info.colour != info.colour) node.label->setStyle(labelStyle(info));
+        if (labelText(node.info) != labelText(info)) node.label->setText(labelText(info));
         node.info = info;
+        applyMask(node);
         if (!isMovingKind(info.kind)) placeGround(node);
     }
     for (auto it = objects_.begin(); it != objects_.end();) {
@@ -357,8 +381,7 @@ void ObjectSet::update(double draw_t, const osg::Camera* camera) {
             node.label->setPosition(point);
             if (!node.placed) {
                 node.placed = true;
-                node.place->setNodeMask(~0u);
-                node.label->setNodeMask(~0u);
+                applyMask(node);
             }
         }
         if (!node.placed) continue;

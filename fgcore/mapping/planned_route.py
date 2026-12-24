@@ -294,6 +294,17 @@ class Timeline:
         is the start)."""
         return self._state(max(0.0, t_sec))
 
+    def path_3d(self, samples: int = 200) -> list[tuple[float, float, float]]:
+        """The flown path with altitudes, (lat, lon, altitude_ft), for the 3D
+        View's route line: state_at sampled evenly over one lap (or the
+        whole route when it doesn't repeat). Worked out on the first call
+        and kept, since the 3D scene asks for it every half second."""
+        if getattr(self, "_path_3d", None) is None:
+            end = self.lap_time_sec or (self.arrival_times_sec[-1] if self.arrival_times_sec else 0.0)
+            states = [self.state_at(end * i / samples) for i in range(samples + 1)] if end > 0.0 else []
+            self._path_3d = [(s.lat, s.lon, s.altitude_ft) for s in states]
+        return self._path_3d
+
 
 def _filled_values(
     route: PlannedRoute, default_altitude_ft: float,

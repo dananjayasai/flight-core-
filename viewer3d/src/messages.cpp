@@ -76,6 +76,16 @@ const json& array(const json& j, const char* key, const std::string& where) {
     return v;
 }
 
+// A "#rrggbb" colour at j[key], or "" when it is missing or isn't one: a bad
+// colour is ignored (the object keeps today's colour), not an error.
+std::string optColour(const json& j, const char* key) {
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_string()) return "";
+    std::string s = it->get<std::string>();
+    bool hex = s.size() == 7 && s[0] == '#' && s.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+    return hex ? s : "";
+}
+
 // Checks a latitude/longitude pair is on the Earth.
 void checkLatLon(double lat, double lon, const std::string& where) {
     if (lat < -90.0 || lat > 90.0) throw FieldError(where + ".lat: out of range");
@@ -130,6 +140,22 @@ SceneMsg parseScene(const json& j) {
                                             str(masks[k], "bits", mw));
             }
         }
+        // Group B graphics: lenient, since they only change the look.
+        obj.colour = optColour(o, "colour");
+        obj.visible = optBoolean(o, "visible", where, true);
+        if (o.contains("label") && o["label"].is_string()) obj.label = o["label"].get<std::string>();
+        if (o.contains("contours_m") && o["contours_m"].is_array()) {
+            // Keeps finite distances from 1 m to 5,000 km, at most kMaxContours of them.
+            for (const json& d : o["contours_m"]) {
+                if (obj.contours_m.size() >= kMaxContours) break;
+                if (d.is_number() && std::isfinite(d.get<double>()) && d.get<double>() >= 1.0 &&
+                    d.get<double>() <= 5.0e6) {
+                    obj.contours_m.push_back(d.get<double>());
+                }
+            }
+        }
+        obj.contour_labels = optBoolean(o, "contour_labels", where, true);
+        obj.contour_ticks = optBoolean(o, "contour_ticks", where, true);
         scene.objects.push_back(std::move(obj));
     }
     const json& routes = array(j, "routes", "scene");
@@ -144,6 +170,11 @@ SceneMsg parseScene(const json& j) {
             checkLatLon(p.lat, p.lon, pw);
             route.points.push_back(p);
         }
+        route.colour = optColour(routes[i], "colour");
+        // A width outside 1-5 px is ignored (the usual 2 px line).
+        std::optional<double> width = routes[i].contains("width") && routes[i]["width"].is_number()
+                                          ? std::optional<double>(routes[i]["width"].get<double>()) : std::nullopt;
+        if (width && *width >= 1.0 && *width <= 5.0) route.width = *width;
         scene.routes.push_back(std::move(route));
     }
     scene.basemap = optStr(j, "basemap", "scene");

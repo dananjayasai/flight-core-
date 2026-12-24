@@ -27,7 +27,10 @@
 //             draw's first index), never rebuilt.
 //   routes  - the SUT's and aircraft's routes as 3D lines with a point at
 //             each waypoint.
-// Rings, domes and routes are rebuilt only when the scene changes them.
+//   contours - each object's own extra range rings (group B), drawn
+//             whatever the rings layer says (like the 2D Map's contours).
+// Rings, domes, routes and contours are rebuilt only when the scene changes them.
+// A hidden object (group B "visible": false) gets no ring, contours or trail.
 #pragma once
 #include <algorithm>
 #include <deque>
@@ -111,6 +114,9 @@ public:
     size_t accessCount() const { return access_.size(); }
     size_t ringCount() const { return draped_.size() + following_.size(); }
     size_t routeCount() const { return routesRoot_->getNumChildren(); }
+    // Group B: contour rings drawn over all objects, and their distance labels.
+    size_t contourCount() const { return contourCount_; }
+    size_t contourLabelCount() const { return contourLabels_; }
     // Total vertices over all route lines (0 when no route has points).
     size_t routeVertexCount() const;
     // The fill alpha of the domes as last built (0 when there are none).
@@ -187,6 +193,10 @@ private:
     void rebuildFences();
     void rebuildRings(const SceneMsg& scene);
     void rebuildRoutes(const SceneMsg& scene);
+    // Group B range contours of every visible object with contours_m: around a ground object, rings and
+    // N/E/S/W ticks draped on the terrain with a "25 km" label at each ring's north point; around an
+    // aircraft, level rings and ticks moving with it. Rebuilt only when what they depend on changes.
+    void rebuildContours(const SceneMsg& scene);
     void updateAccess();
     void updateTrails(double draw_t);
     Trail& trailFor(const std::string& id, const osg::Vec4& colour);
@@ -194,7 +204,8 @@ private:
     osgEarth::MapNode* mapNode_;
     const osgEarth::SpatialReference* geoSrs_;
     const ObjectSet& objects_;
-    osg::ref_ptr<osg::Group> beamsRoot_, accessRoot_, ringsRoot_, trailsRoot_, routesRoot_, fenceRoot_;
+    osg::ref_ptr<osg::Group> beamsRoot_, accessRoot_, ringsRoot_, trailsRoot_, routesRoot_, fenceRoot_,
+        contoursRoot_;
     std::map<std::string, osg::ref_ptr<osg::Geode>> meshCache_;
     std::vector<BeamDraw> beams_;
     std::vector<Access> access_;
@@ -205,8 +216,10 @@ private:
     std::vector<osg::ref_ptr<osgEarth::LabelNode>> ridgeLabels_;  // pooled like accessLabels_
     std::vector<osg::ref_ptr<osgEarth::CircleNode>> draped_;
     std::vector<Follower> following_;
+    std::vector<Follower> contourFollowers_;  // a moving object's contours, one follower per object
+    size_t contourCount_ = 0, contourLabels_ = 0;
     std::map<std::string, Trail> trails_;
-    std::string ringsKey_, routesKey_;
+    std::string ringsKey_, routesKey_, contoursKey_;
     double trailSeconds_ = 300.0;
     float domeAlpha_ = 0.0f;  // set whenever the rings are rebuilt
     float beamAlpha_ = 0.0f;  // set whenever the beam list is replaced

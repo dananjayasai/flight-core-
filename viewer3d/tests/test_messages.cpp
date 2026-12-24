@@ -143,6 +143,58 @@ TEST_CASE("E3 layer keys default when missing and body masks parse") {
     CHECK_THAT(error, ContainsSubstring("fence"));
 }
 
+TEST_CASE("group B graphics fields parse leniently and default when missing") {
+    std::string error;
+    const std::string line =
+        R"({"type":"scene","objects":[{"id":"sut","kind":"sut","name":"SUT","lat":null,"lon":null,"alt_m":null,)"
+        R"("mast_height_m":0,"facing_deg":0,"range_m":null,"model":null,"editable":false%s}],)"
+        R"("routes":[{"owner_id":"sut","points":[{"lat":13,"lon":77,"alt_m":900}]%s}],)"
+        R"("basemap":null,"labels_dir":null,"layers":{"beams":true,"access":true,"rings":"off","trails":true,)"
+        R"("routes":true,"labels":true,"edit":false},"trail_seconds":300})";
+    auto fill = [&](const char* object, const char* route) {
+        char text[1400];
+        std::snprintf(text, sizeof text, line.c_str(), object, route);
+        return std::string(text);
+    };
+    auto old = fc3d::parseLine(fill("", ""), error);
+    REQUIRE(old.has_value());
+    const auto& a = std::get<fc3d::SceneMsg>(*old);
+    CHECK(a.objects[0].colour.empty());
+    CHECK(a.objects[0].visible);
+    CHECK_FALSE(a.objects[0].label.has_value());
+    CHECK(a.objects[0].contours_m.empty());
+    CHECK(a.objects[0].contour_labels);
+    CHECK(a.routes[0].colour.empty());
+    CHECK(a.routes[0].width == 0.0);
+
+    auto now = fc3d::parseLine(
+        fill(R"(,"colour":"#FF8800","visible":false,"label":"","contours_m":[5000,-1,"x",1e9,)"
+             R"(1,2,3,4,5,6,7,8,9,10],"contour_labels":false,"contour_ticks":false)",
+             R"(,"colour":"#00ff00","width":3)"),
+        error);
+    REQUIRE(now.has_value());
+    const auto& b = std::get<fc3d::SceneMsg>(*now);
+    CHECK(b.objects[0].colour == "#FF8800");
+    CHECK_FALSE(b.objects[0].visible);
+    CHECK(b.objects[0].label.value() == "");
+    // -1, "x" and 1e9 are dropped; of the rest only the first 10 are kept.
+    REQUIRE(b.objects[0].contours_m.size() == fc3d::kMaxContours);
+    CHECK(b.objects[0].contours_m[0] == 5000.0);
+    CHECK(b.objects[0].contours_m[9] == 9.0);
+    CHECK_FALSE(b.objects[0].contour_labels);
+    CHECK_FALSE(b.objects[0].contour_ticks);
+    CHECK(b.routes[0].colour == "#00ff00");
+    CHECK(b.routes[0].width == 3.0);
+
+    // A bad colour or width is ignored, not an error.
+    auto bad = fc3d::parseLine(fill(R"(,"colour":"red")", R"(,"colour":"#12345","width":9)"), error);
+    REQUIRE(bad.has_value());
+    const auto& c = std::get<fc3d::SceneMsg>(*bad);
+    CHECK(c.objects[0].colour.empty());
+    CHECK(c.routes[0].colour.empty());
+    CHECK(c.routes[0].width == 0.0);
+}
+
 TEST_CASE("masks lines parse and a bad mode is refused") {
     std::string error;
     auto msg = fc3d::parseLine(

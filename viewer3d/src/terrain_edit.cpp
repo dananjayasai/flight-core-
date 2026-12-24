@@ -110,6 +110,12 @@ double segmentDistance(const osg::Vec2d& p, const osg::Vec2d& a, const osg::Vec2
 
 }  // namespace
 
+osg::ref_ptr<osgEarth::FeatureNode> drapedLines(osgEarth::MapNode* mapNode,
+                                                const std::vector<std::vector<LatLon>>& lines,
+                                                const osg::Vec4& colour, float widthPx) {
+    return lineNode(mapNode, lines, colour, widthPx, 0);
+}
+
 TerrainEditHandler::TerrainEditHandler(osgEarth::MapNode* mapNode, std::function<void(const std::string&)> send)
     : mapNode_(mapNode), send_(std::move(send)) {
     root_ = new osg::Group();

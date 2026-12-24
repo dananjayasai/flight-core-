@@ -95,4 +95,8 @@ class MapMarker:
     """A Facility's antenna altitude above sea level in metres, set on the
     Position page's "Fixed altitude above sea level". None = on the
     terrain plus mast_height_agl_m (the default)."""
+    graphics: "ObjectGraphics | None" = None
+    """The object's 2D/3D Graphics settings (fgcore/mapping/object_graphics.py):
+    colour, show, label, symbol, line width, range contours. None = today's
+    look. Display only."""
     id: int | None = None

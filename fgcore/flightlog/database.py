@@ -289,6 +289,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE map_markers ADD COLUMN planned_route TEXT")
     if "altitude_msl_m" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN altitude_msl_m REAL")
+    # graphics: the object's 2D/3D Graphics settings as one JSON text
+    # (fgcore/mapping/object_graphics.graphics_to_dict), NULL = today's look.
+    if "graphics" not in marker_columns:
+        conn.execute("ALTER TABLE map_markers ADD COLUMN graphics TEXT")
     if "sector_width_deg" not in marker_columns:
         conn.execute("ALTER TABLE map_markers ADD COLUMN sector_width_deg REAL")
     # transmit_power_dbm/antenna_gain_dbi/frequency_mhz/pulse_width_us/
@@ -554,12 +558,13 @@ def insert_marker(
     viewshed: str | None = None,
     planned_route: str | None = None,
     altitude_msl_m: float | None = None,
+    graphics: str | None = None,
 ) -> int:
     cur = conn.execute(
         "INSERT INTO map_markers (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, "
-        "viewshed, planned_route, altitude_msl_m) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "viewshed, planned_route, altitude_msl_m, graphics) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (kind, name, lat, lon, range_km, mast_height_agl_m, facing_deg, description, viewshed, planned_route,
-         altitude_msl_m),
+         altitude_msl_m, graphics),
     )
     conn.commit()
     return cur.lastrowid
@@ -593,7 +598,7 @@ def update_marker(conn: sqlite3.Connection, marker_id: int, lat: float, lon: flo
 # FlightGear model/slot it owns, so a different kind means delete + insert.
 EDITABLE_MARKER_COLUMNS = frozenset({
     "name", "lat", "lon", "range_km", "mast_height_agl_m", "facing_deg", "description", "viewshed",
-    "planned_route", "altitude_msl_m",
+    "planned_route", "altitude_msl_m", "graphics",
 })
 
 
@@ -729,7 +734,7 @@ def list_markers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     conn.row_factory = sqlite3.Row
     return conn.execute(
         "SELECT id, kind, name, lat, lon, range_km, mast_height_agl_m, "
-        "facing_deg, description, viewshed, planned_route, altitude_msl_m FROM map_markers ORDER BY id"
+        "facing_deg, description, viewshed, planned_route, altitude_msl_m, graphics FROM map_markers ORDER BY id"
     ).fetchall()
 
 

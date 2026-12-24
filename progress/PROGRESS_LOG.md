@@ -7,6 +7,64 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-24 (session 124) - Per-object graphics (STK "everything editable", group B)
+
+User asked to "start group B per-object graphics" and chose all four setting groups (colour + show/hide, label,
+range contours, symbol + line width), both 2D and 3D (viewer rebuild), for emitters and the SUT. Spec:
+`docs/superpowers/specs/2026-12-24-object-graphics-design.md`, plan: `docs/superpowers/plans/2026-12-24-object-graphics.md`.
+
+**What was built**
+- `fgcore/mapping/object_graphics.py`: an `ObjectGraphics` record, all optional. Unset means today's look. It is read
+  leniently with bounds (colour `#rrggbb`, up to 10 contours of 0.1-2000 km, label at most 40 characters, line
+  width 1-5).
+- Storage:
+  - a `graphics` column on markers (database migration);
+  - scenario schema 7, with each emitter's `graphics` and `meta.sut_graphics`;
+  - schema 1-6 files still load.
+- Pages:
+  - Emitter Properties: 2D Graphics > Attributes, Range, Contours; 3D Graphics > Attributes, Model (STK order).
+  - SUT Properties: 2D Graphics > Attributes and 3D Graphics > Attributes.
+- 2D Map: colour, show/hide, symbol and size, label mode, line width, and contours (dashed or solid, "25 km"
+  labels, N/E/S/W ticks). A hidden emitter still detects (display only).
+- 3D feed: optional `colour`, `visible`, `label`, `contours_m`, `contour_labels` and `contour_ticks` per object;
+  `colour` and `width` per route; all left out when unset. A hidden owner's route, or one with Route line in 3D
+  off, is not sent. Also new: each airborne emitter's planned route and the SUT's scenario route, both at their
+  altitudes (`Timeline.path_3d`).
+- Viewer (`viewer3d/src`):
+  - parses the fields leniently (a bad colour or width is ignored);
+  - sphere and label in the object's colour;
+  - hidden objects masked;
+  - label text from the feed;
+  - contours draped on the terrain round ground objects (rings and ticks in one draped node, a distance label per
+    ring) and level with an aircraft (no distance labels there);
+  - rings, trails and routes in the object's colour;
+  - routes in their width.
+
+**Bug found and fixed in the viewer (it predates group B):** object labels were never `setDynamic(true)`, so osgEarth
+refused every later `setText`/`setStyle`. It only logged "cannot change a LabelNode that is not dynamic". A renamed
+object kept its old name in the 3D View. The new self-test check caught it.
+
+**Rulings**
+- 3D contours are drawn even while the toolbar's Rings button is off, as on the 2D Map, where contours don't
+  depend on the range ring. The Labels button hides their distance labels.
+- An aircraft's contours have no distance labels: each label would need moving every frame. Marked
+  `ponytail:` in `overlays.cpp`.
+
+**Checks**
+- New `tests/check_object_graphics.py` and `tests/check_graphics_ui.py`. The UI check also covers `view3d_scene()`
+  carrying SUT graphics, short ids, planned and scenario routes, and dropping a hidden owner's route.
+- `check_view3d_feed.py` extended (fields, defaults, route filtering, `path_3d`).
+- Viewer:
+  - Catch2 test for the new fields;
+  - self-test `graphics` and `graphics_undo` checks;
+  - full self-test SELFTEST_OK.
+- All 42 `tests/check_*.py` pass.
+
+**Gotcha for running these checks in a worktree:** `fgcore/data/tile_cache` exists only in the main checkout. With a
+viewer build in the worktree, the self-test (and `check_installer_selfcheck.py`) fail `imagery`, `viewshed`,
+`terrain_picture_hill` and `terrain_seam` for want of the basemap. Run them against the main checkout's data (or a
+temporary junction to its tile cache); they pass there.
+
 ## 2026-12-24 (session 123, part 5) - Planned-route input bounds (security review follow-up)
 
 An automated security review of the pushed routes work found two real gaps in reading planned routes from a scenario

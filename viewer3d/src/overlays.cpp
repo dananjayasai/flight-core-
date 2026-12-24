@@ -1,5 +1,6 @@
 // See overlays.h.
 #include "overlays.h"
+#include "terrain_edit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,35 @@ osgEarth::Style accessLabelStyle() {
     text->declutter() = false;
     text->encoding() = osgEarth::TextSymbol::ENCODING_UTF8;  // the "·" in "Pd 0.20 · terrain"
     return style;
+}
+
+// A contour's distance label: 12 px text in the object's colour with a black halo, just above its point.
+osgEarth::Style contourLabelStyle(const osg::Vec4& colour) {
+    osgEarth::Style style = accessLabelStyle();
+    osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
+    text->fill().mutable_value().color() = osgEarth::Color(colour);
+    text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_BOTTOM;
+    return style;
+}
+
+// The point north_m north and east_m east of (lat, lon) on a spherical Earth, as (lat, lon). Good to a
+// fraction of a percent at contour distances; it only places drawn lines and labels.
+LatLon offsetLatLon(double lat, double lon, double north_m, double east_m) {
+    const double earthRadius = 6371000.0;
+    double dLat = north_m / earthRadius * 180.0 / kPi;
+    double dLon = east_m / (earthRadius * std::max(1.0e-6, std::cos(lat * kPi / 180.0))) * 180.0 / kPi;
+    return {lat + dLat, lon + dLon};
+}
+
+// A contour distance as text: "25 km", "2.5 km", "800 m".
+std::string distanceText(double metres) {
+    char text[32];
+    if (metres < 1000.0) {
+        std::snprintf(text, sizeof text, "%.0f m", metres);
+    } else {
+        std::snprintf(text, sizeof text, "%g km", std::round(metres / 100.0) / 10.0);
+    }
+    return text;
 }
 
 // The ridge marker look: the access label style with a red fill, 16 px.
@@ -185,6 +215,7 @@ Overlays::Overlays(osgEarth::MapNode* mapNode, const ObjectSet& objects)
     ringsRoot_ = makeGroup("fc3d-rings");
     trailsRoot_ = makeGroup("fc3d-trails");
     routesRoot_ = makeGroup("fc3d-routes");
+    contoursRoot_ = makeGroup("fc3d-contours");
     fenceRoot_ = makeGroup("fc3d-fence");
     fenceRoot_->setNodeMask(0u);  // the fence layer is off until a scene turns it on
 
@@ -307,6 +338,7 @@ void Overlays::applyScene(const SceneMsg& scene) {
     trailSeconds_ = std::max(1.0, scene.trail_seconds);
     rebuildRings(scene);
     rebuildRoutes(scene);
+    rebuildContours(scene);
     std::set<std::string> moving;
     for (const SceneObject& o : scene.objects) {
         if (isMovingKind(o.kind)) moving.insert(o.id);
@@ -471,9 +503,9 @@ void Overlays::rebuildRings(const SceneMsg& scene) {
     std::string key = scene.layers.rings;
     char part[160];
     for (const SceneObject& o : scene.objects) {
-        if (!o.range_m || *o.range_m <= 0.0) continue;
-        std::snprintf(part, sizeof part, "|%s %s %.6f %.6f %.0f %.1f", o.id.c_str(), o.kind.c_str(),
-                      o.lat.value_or(0.0), o.lon.value_or(0.0), *o.range_m, o.mast_height_m);
+        if (!o.range_m || *o.range_m <= 0.0 || !o.visible) continue;
+        std::snprintf(part, sizeof part, "|%s %s %.6f %.6f %.0f %.1f %s", o.id.c_str(), o.kind.c_str(),
+                      o.lat.value_or(0.0), o.lon.value_or(0.0), *o.range_m, o.mast_height_m, o.colour.c_str());
         key += part;
     }
     if (key == ringsKey_) return;
@@ -489,14 +521,14 @@ void Overlays::rebuildRings(const SceneMsg& scene) {
     if (scene.layers.rings == "dome") {
         size_t domes = 0;
         for (const SceneObject& o : scene.objects) {
-            if (o.range_m && *o.range_m > 0.0) ++domes;
+            if (o.range_m && *o.range_m > 0.0 && o.visible) ++domes;
         }
         if (domes > 0) domeAlpha_ = stackedAlpha(kDomeAlphaMax, domes);
     }
 
     for (const SceneObject& o : scene.objects) {
-        if (!o.range_m || *o.range_m <= 0.0) continue;
-        osg::Vec4 colour = kindColour(o.kind);
+        if (!o.range_m || *o.range_m <= 0.0 || !o.visible) continue;
+        osg::Vec4 colour = objectColour(o);
         if (scene.layers.rings != "dome" && !isMovingKind(o.kind) && !(o.lat && o.lon)) continue;  // nowhere to drape
         if (scene.layers.rings == "dome") {
             colour.a() = domeAlpha_;
@@ -564,7 +596,7 @@ void Overlays::rebuildRoutes(const SceneMsg& scene) {
     std::string key;
     char part[96];
     for (const Route& route : scene.routes) {
-        key += "|" + route.owner_id;
+        key += "|" + route.owner_id + " " + route.colour + " " + std::to_string(route.width);
         for (const RoutePoint& p : route.points) {
             std::snprintf(part, sizeof part, " %.6f %.6f %.0f", p.lat, p.lon, p.alt_m);
             key += part;
@@ -576,7 +608,8 @@ void Overlays::rebuildRoutes(const SceneMsg& scene) {
     for (const Route& route : scene.routes) {
         if (route.points.empty()) continue;
         const ObjectNode* owner = objects_.find(route.owner_id);
-        osg::Vec4 colour = owner ? kindColour(owner->info.kind) : osg::Vec4(1, 1, 1, 1);
+        // The route's own colour, else its owner's (own or kind) colour.
+        osg::Vec4 colour = colourOr(route.colour, owner ? objectColour(owner->info) : osg::Vec4(1, 1, 1, 1));
         osg::Vec3d anchor = worldOf(geoSrs_, route.points[0].lat, route.points[0].lon, route.points[0].alt_m);
         osg::ref_ptr<osg::Geometry> lines = makeLines(GL_LINE_STRIP, false, colour);
         auto* vertices = static_cast<osg::Vec3Array*>(lines->getVertexArray());
@@ -587,11 +620,97 @@ void Overlays::rebuildRoutes(const SceneMsg& scene) {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode();
         geode->addDrawable(lines.get());
         lineState(geode->getOrCreateStateSet());
+        if (route.width > 0.0) geode->getStateSet()->setAttributeAndModes(new osg::LineWidth(route.width));
         geode->getOrCreateStateSet()->setAttributeAndModes(new osg::Point(6.0f));
         osgEarth::Registry::shaderGenerator().run(geode.get());
         osg::ref_ptr<osg::MatrixTransform> transform = new osg::MatrixTransform(osg::Matrixd::translate(anchor));
         transform->addChild(geode.get());
         routesRoot_->addChild(transform.get());
+    }
+}
+
+void Overlays::rebuildContours(const SceneMsg& scene) {
+    // The key holds everything the contours depend on; equal key, same contours. The Labels layer is in it:
+    // its button hides the distance labels too.
+    std::string key = scene.layers.labels ? "L" : "-";
+    char part[160];
+    for (const SceneObject& o : scene.objects) {
+        if (!o.visible || o.contours_m.empty()) continue;
+        std::snprintf(part, sizeof part, "|%s %s %s %.6f %.6f %d%d", o.id.c_str(), o.kind.c_str(), o.colour.c_str(),
+                      o.lat.value_or(0.0), o.lon.value_or(0.0), o.contour_labels ? 1 : 0, o.contour_ticks ? 1 : 0);
+        key += part;
+        for (double r : o.contours_m) key += " " + std::to_string(static_cast<long long>(r));
+    }
+    if (key == contoursKey_) return;
+    contoursKey_ = key;
+    contoursRoot_->removeChildren(0, contoursRoot_->getNumChildren());
+    contourFollowers_.clear();
+    contourCount_ = contourLabels_ = 0;
+    const double ticks[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};  // N, E, S, W as (north, east)
+    for (const SceneObject& o : scene.objects) {
+        if (!o.visible || o.contours_m.empty()) continue;
+        bool moving = isMovingKind(o.kind);
+        if (!moving && !(o.lat && o.lon)) continue;  // nowhere to drape
+        osg::Vec4 colour = objectColour(o);
+        size_t count = std::min(o.contours_m.size(), kMaxContours);
+        if (moving) {
+            // Level rings and ticks as line segments in the aircraft's East-North-Up frame (x east, y north).
+            // ponytail: no distance labels on a moving object's contours (each would need moving every
+            // frame); add LabelNodes positioned in update() if they are wanted.
+            osg::ref_ptr<osg::Geometry> lines = makeLines(GL_LINES, false, colour);
+            auto* vertices = static_cast<osg::Vec3Array*>(lines->getVertexArray());
+            for (size_t k = 0; k < count; ++k) {
+                double r = o.contours_m[k];
+                for (int i = 0; i < 72; ++i) {
+                    double a = 2.0 * kPi * i / 72.0, b = 2.0 * kPi * (i + 1) / 72.0;
+                    vertices->push_back(osg::Vec3(r * std::sin(a), r * std::cos(a), 0.0f));
+                    vertices->push_back(osg::Vec3(r * std::sin(b), r * std::cos(b), 0.0f));
+                }
+                for (const auto& t : ticks) {
+                    if (!o.contour_ticks) break;
+                    vertices->push_back(osg::Vec3(t[1] * r * 0.96, t[0] * r * 0.96, 0.0f));
+                    vertices->push_back(osg::Vec3(t[1] * r * 1.04, t[0] * r * 1.04, 0.0f));
+                }
+            }
+            static_cast<osg::DrawArrays*>(lines->getPrimitiveSet(0))->setCount(vertices->size());
+            osg::ref_ptr<osg::Geode> geode = new osg::Geode();
+            geode->addDrawable(lines.get());
+            lineState(geode->getOrCreateStateSet());
+            osgEarth::Registry::shaderGenerator().run(geode.get());
+            Follower follower{o.id, new osg::MatrixTransform()};
+            follower.transform->addChild(geode.get());
+            follower.transform->setNodeMask(0u);  // until update() finds the aircraft
+            contoursRoot_->addChild(follower.transform.get());
+            contourFollowers_.push_back(follower);
+        } else {
+            // Rings (73-point polylines) and ticks (2-point lines) in one node draped on the terrain.
+            std::vector<std::vector<LatLon>> lines;
+            for (size_t k = 0; k < count; ++k) {
+                double r = o.contours_m[k];
+                std::vector<LatLon> ring;
+                for (int i = 0; i <= 72; ++i) {
+                    double a = 2.0 * kPi * i / 72.0;
+                    ring.push_back(offsetLatLon(*o.lat, *o.lon, r * std::cos(a), r * std::sin(a)));
+                }
+                lines.push_back(std::move(ring));
+                for (const auto& t : ticks) {
+                    if (!o.contour_ticks) break;
+                    lines.push_back({offsetLatLon(*o.lat, *o.lon, t[0] * r * 0.96, t[1] * r * 0.96),
+                                     offsetLatLon(*o.lat, *o.lon, t[0] * r * 1.04, t[1] * r * 1.04)});
+                }
+                if (o.contour_labels && scene.layers.labels) {
+                    LatLon top = offsetLatLon(*o.lat, *o.lon, r, 0.0);
+                    osg::ref_ptr<osgEarth::LabelNode> label =
+                        new osgEarth::LabelNode(distanceText(r), contourLabelStyle(colour));
+                    label->setMapNode(mapNode_);
+                    label->setPosition(osgEarth::GeoPoint(geoSrs_, top[1], top[0], 0.0, osgEarth::ALTMODE_RELATIVE));
+                    contoursRoot_->addChild(label.get());
+                    ++contourLabels_;
+                }
+            }
+            contoursRoot_->addChild(drapedLines(mapNode_, lines, colour, 2.0f).get());
+        }
+        contourCount_ += count;
     }
 }
 
@@ -695,7 +814,16 @@ void Overlays::updateTrails(double draw_t) {
     for (const auto& entry : objects_.all()) {
         const ObjectNode& node = entry.second;
         if (!isMovingKind(node.info.kind) || !node.placed) continue;
-        Trail& trail = trailFor(entry.first, kindColour(node.info.kind));
+        osg::Vec4 colour = objectColour(node.info);
+        Trail& trail = trailFor(entry.first, colour);
+        // A colour change recolours the trail; a hidden object's trail is hidden but keeps growing.
+        auto* colours = static_cast<osg::Vec4Array*>(trail.geometry->getColorArray());
+        osg::Vec4 wanted(colour.r(), colour.g(), colour.b(), 0.9f);
+        if ((*colours)[0] != wanted) {
+            (*colours)[0] = wanted;
+            colours->dirty();
+        }
+        trail.anchor->setNodeMask(node.info.visible ? ~0u : 0u);
         osg::Vec3d world = node.place->getMatrix().getTrans();
         if (trail.times.empty() && trail.vertices->empty()) {
             trail.anchorWorld = world;
@@ -763,6 +891,15 @@ void Overlays::update(double draw_t) {
             beam.transform->setNodeMask(~0u);
         } else {
             beam.transform->setNodeMask(0u);
+        }
+    }
+    for (Follower& follower : contourFollowers_) {
+        osg::Matrixd frame;
+        if (objects_.frame(follower.owner, frame)) {
+            follower.transform->setMatrix(frame);
+            follower.transform->setNodeMask(~0u);
+        } else {
+            follower.transform->setNodeMask(0u);
         }
     }
     for (Follower& follower : following_) {
