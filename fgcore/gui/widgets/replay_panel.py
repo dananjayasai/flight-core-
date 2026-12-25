@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from fgcore.units import fmt, fmt_position
+
 
 class ReplayPanel(QGroupBox):
     refresh_sessions_requested = Signal()
@@ -106,8 +108,8 @@ class ReplayPanel(QGroupBox):
 
     def update_readout(self, lat: float, lon: float, altitude_ft: float, heading_deg: float, speed_kt: float) -> None:
         self._readout_label.setText(
-            f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, "
-            f"Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
+            f"{fmt_position(lat, lon)}, Alt {fmt(altitude_ft, 'altitude', 'ft')}, "
+            f"Hdg {heading_deg:.0f} deg, Speed {fmt(speed_kt, 'speed', 'kt')}"
         )
 
     def clear_readout(self) -> None:

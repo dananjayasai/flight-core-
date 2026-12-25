@@ -216,6 +216,30 @@ _TABLE_COLUMN_TOOLTIPS = {
     "where it is. \"--\" when no jammer is in its band.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
+_COL_TURN_RADIUS_FT = _TABLE_COLUMNS.index("Turn Radius (ft)")
+# The tree's numeric columns written in the scenario's units (group D), by
+# column index; _TABLE_COLUMNS keeps the original titles as stable keys (the
+# tooltips and _COL_* indexes use them), _tree_headers() shows these.
+_TREE_UNIT_COLUMNS = {
+    _TABLE_COLUMNS.index("Altitude (ft)"): UnitColumn("Altitude", "altitude", "ft"),
+    _TABLE_COLUMNS.index("Speed (kt)"): UnitColumn("Speed", "speed", "kt"),
+    _TABLE_COLUMNS.index("Range (km)"): UnitColumn("Range", "distance", "km", 2),
+    _TABLE_COLUMNS.index("Turn Radius (km)"): UnitColumn("Turn Radius", "distance", "km", 3),
+    _COL_TURN_RADIUS_FT: UnitColumn("Turn Radius", "short", "ft", 0),
+    _TABLE_COLUMNS.index("Burn-through (km)"): UnitColumn("Burn-through", "distance", "km", 1),
+}
+_CROSS_RANGE_COLUMN = UnitColumn("Range", "distance", "km", 2)
+
+
+def _tree_headers() -> list[str]:
+    """The results tree's titles, the numeric ones with the current units."""
+    return [_TREE_UNIT_COLUMNS[i].header() if i in _TREE_UNIT_COLUMNS else title
+            for i, title in enumerate(_TABLE_COLUMNS)]
+
+
+def _unit_text(col: int, value: float | None) -> str:
+    """A results-tree cell for one of _TREE_UNIT_COLUMNS ("--" for None)."""
+    return "--" if value is None else _TREE_UNIT_COLUMNS[col].text(value)
 
 
 def reason_text(reason: str, blocked_at, owner_lat: float | None, owner_lon: float | None) -> str:
@@ -225,7 +249,8 @@ def reason_text(reason: str, blocked_at, owner_lat: float | None, owner_lon: flo
     if reason != REASON_TERRAIN or blocked_at is None or owner_lat is None or owner_lon is None:
         return reason
     distance_km = haversine_distance_km(owner_lat, owner_lon, blocked_at[0], blocked_at[1])
-    return f"{reason} (ridge {distance_km:.1f} km, {blocked_at[2]:.0f} m)"
+    return (f"{reason} (ridge {fmt(distance_km, 'distance', 'km', places=1)}, "
+            f"{fmt(blocked_at[2], 'height', 'm', places=0)})")
 
 
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
@@ -287,6 +312,10 @@ _CROSS_READING_COLUMNS = (
     "Detection %",
 )
 _CHAIN_LOG_COLUMNS = ("Emitter", "Started", "Ended", "Duration")
+
+
+def _cross_headers() -> list[str]:
+    return [_CROSS_RANGE_COLUMN.header() if i == 2 else title for i, title in enumerate(_CROSS_READING_COLUMNS)]
 
 
 def _unit_spin(quantity: str, stored_in: str, maximum: float, value: float, minimum: float = 0.0) -> UnitSpin:
@@ -851,7 +880,7 @@ class EmittersPanel(QWidget):
         # so an expanded platform stays expanded.
         self._tree = QTreeWidget()
         self._tree.setColumnCount(len(_TABLE_COLUMNS))
-        self._tree.setHeaderLabels(list(_TABLE_COLUMNS))
+        self._tree.setHeaderLabels(_tree_headers())
         for col, label in enumerate(_TABLE_COLUMNS):
             tooltip = _TABLE_COLUMN_TOOLTIPS.get(label)
             if tooltip:
@@ -906,7 +935,7 @@ class EmittersPanel(QWidget):
         cross_hint.setWordWrap(True)
         cross_hint.setObjectName("hoverReadout")
         self._cross_table = QTableWidget(0, len(_CROSS_READING_COLUMNS))
-        self._cross_table.setHorizontalHeaderLabels(_CROSS_READING_COLUMNS)
+        self._cross_table.setHorizontalHeaderLabels(_cross_headers())
         self._cross_table.verticalHeader().setVisible(False)
         self._cross_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._cross_table.setSelectionMode(QTableWidget.NoSelection)
@@ -1214,10 +1243,10 @@ class EmittersPanel(QWidget):
             set_tree_cell(item, 2, marker.name)
             set_tree_cell(item, 3, f"{marker.lat:.5f}")
             set_tree_cell(item, 4, f"{marker.lon:.5f}")
-            set_tree_cell(item, 5, f"{state['altitude_ft']:.0f}" if state else "--")
+            set_tree_cell(item, 5, _unit_text(5, state["altitude_ft"] if state else None))
             set_tree_cell(item, 6, f"{state['heading_deg']:.0f}" if state else "--")
-            set_tree_cell(item, 7, f"{state['speed_kt']:.0f}" if state else "--")
-            set_tree_cell(item, 8, f"{reading.range_km:.2f}")
+            set_tree_cell(item, 7, _unit_text(7, state["speed_kt"] if state else None))
+            set_tree_cell(item, 8, _unit_text(8, reading.range_km))
             set_tree_cell(item, 9, f"{reading.aoa_deg:+.1f}")
             # Roll/turn radius are first-class columns here (not only in a
             # control dialog's text blob) but are only meaningful for an
@@ -1235,7 +1264,7 @@ class EmittersPanel(QWidget):
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
             set_tree_cell(item, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
             set_tree_cell(item, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
-            set_tree_cell(item, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            set_tree_cell(item, 12, _unit_text(12, turn_radius_km))
             # Real telnet round-trip latency (see
             # MainWindow._on_command_timed) - "--" for a static/marine/
             # ship row (state is None - never goes through telnet at all)
@@ -1259,7 +1288,7 @@ class EmittersPanel(QWidget):
                 pattern_text = "--"
             set_tree_cell(item, 15, pattern_text)
             turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt) if bank_deg is not None else None
-            set_tree_cell(item, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
+            set_tree_cell(item, _COL_TURN_RADIUS_FT, _unit_text(_COL_TURN_RADIUS_FT, turn_radius_ft))
             marker_id = marker.id
             set_tree_cell(item, _COL_DETECTION, _percent(detection_by_marker_id.get(marker_id)))
             signal_dbm = signal_dbm_by_marker_id.get(marker_id)
@@ -1355,7 +1384,7 @@ class EmittersPanel(QWidget):
             if js is not None:
                 set_tree_cell(child, _COL_JS, f"{js:.1f}")
             if burn is not None:
-                set_tree_cell(child, _COL_BURN_THROUGH, f"{burn:.1f}")
+                set_tree_cell(child, _COL_BURN_THROUGH, _unit_text(_COL_BURN_THROUGH, burn))
             set_tree_cell(child, _COL_DETECTION, _percent(readout.pd if readout else None))
             signal = readout.signal_dbm if readout else None
             set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
@@ -1606,9 +1635,11 @@ class EmittersPanel(QWidget):
             self._open_control_dialog(marker)
 
     def _on_routes_units_changed(self, _units=None) -> None:
-        """The scenario's units changed: new active-routes headers (the cells
-        follow on the next tick)."""
+        """The scenario's units changed: new headers for the results tree,
+        active routes and cross readings (the cells follow on the next tick)."""
         self._active_routes_table.setHorizontalHeaderLabels(_active_routes_headers())
+        self._tree.setHeaderLabels(_tree_headers())
+        self._cross_table.setHorizontalHeaderLabels(_cross_headers())
 
     def refresh_active_routes(self, active_routes: list[dict]) -> None:
         """Populates a live, at-a-glance list of every airborne emitter
@@ -1654,7 +1685,7 @@ class EmittersPanel(QWidget):
             identity_b = self._identity_registry.get(reading.marker_b.id) if self._identity_registry is not None else None
             set_cell(self._cross_table, row, 0, reading.marker_a.name, identity_a.color_rgb if identity_a else None)
             set_cell(self._cross_table, row, 1, reading.marker_b.name, identity_b.color_rgb if identity_b else None)
-            set_cell(self._cross_table, row, 2, f"{reading.range_km:.2f}")
+            set_cell(self._cross_table, row, 2, _CROSS_RANGE_COLUMN.text(reading.range_km))
             set_cell(self._cross_table, row, 3, f"{reading.bearing_a_to_b_deg:.1f}")
             set_cell(self._cross_table, row, 4, f"{reading.bearing_b_to_a_deg:.1f}")
             aoa_a = reading.aoa_from_a_deg

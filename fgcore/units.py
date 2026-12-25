@@ -157,6 +157,13 @@ def fmt(value: float | None, quantity: str, stored_in: str, units: Units | None 
     return f"{shown:.{decimals(unit) if places is None else places}f} {unit}"
 
 
+def fmt_round(value: float, quantity: str, stored_in: str, units: Units | None = None) -> str:
+    """A round stored number (a ring or range preset) written with at most
+    two decimals and no trailing zeros: "10 km", "5.4 nmi"."""
+    unit = unit_of(quantity, units)
+    return f"{round(convert(value, stored_in, unit, quantity), 2):g} {unit}"
+
+
 def fmt_position(lat: float, lon: float, units: Units | None = None) -> str:
     """A position written in the Position choice: "12.97123, 77.59456"
     (decimal), "12°58'16.4\"N, 77°35'40.4\"E" (dms) or an MGRS reference

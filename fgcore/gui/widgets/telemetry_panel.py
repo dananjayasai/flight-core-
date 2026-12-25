@@ -1,23 +1,28 @@
 from PySide6.QtWidgets import QGridLayout, QGroupBox, QLabel
 
 from fgcore.models.telemetry import TelemetrySample
+from fgcore.units import fmt, fmt_position
 
+# (field, title, formatter) per reading. Position, altitudes, speeds, the
+# vertical speed and the turn radius are written in the scenario's units
+# (group D); the readings refresh with every sample, so a units switch shows
+# on the next one.
 _ROWS = (
-    ("latitude_deg", "Latitude", "{:.6f} deg"),
-    ("longitude_deg", "Longitude", "{:.6f} deg"),
-    ("altitude_ft", "Altitude (MSL)", "{:.0f} ft"),
-    ("altitude_agl_ft", "Altitude (AGL)", "{:.0f} ft"),
-    ("airspeed_kt", "Airspeed", "{:.1f} kt"),
-    ("groundspeed_kt", "Groundspeed", "{:.1f} kt"),
-    ("vertical_speed_fps", "Vertical Speed", "{:.1f} fps"),
-    ("heading_deg", "Heading", "{:.1f} deg"),
-    ("pitch_deg", "Pitch", "{:.1f} deg"),
-    ("roll_deg", "Roll", "{:.1f} deg"),
-    ("turn_radius_ft", "Turn Radius", "{:,.0f} ft"),
-    ("throttle", "Throttle", "{:.0%}"),
-    ("rpm", "RPM", "{:.0f}"),
-    ("fuel_lbs", "Fuel", "{:.1f} lbs"),
-    ("on_ground", "On Ground", "{}"),
+    ("latitude_deg", "Position", lambda s: fmt_position(s.latitude_deg, s.longitude_deg)),
+    ("altitude_ft", "Altitude (MSL)", lambda s: fmt(s.altitude_ft, "altitude", "ft")),
+    ("altitude_agl_ft", "Altitude (AGL)", lambda s: fmt(s.altitude_agl_ft, "altitude", "ft")),
+    ("airspeed_kt", "Airspeed", lambda s: fmt(s.airspeed_kt, "speed", "kt", places=1)),
+    ("groundspeed_kt", "Groundspeed", lambda s: fmt(s.groundspeed_kt, "speed", "kt", places=1)),
+    ("vertical_speed_fps", "Vertical Speed", lambda s: fmt(s.vertical_speed_fps * 60.0, "climb", "ft/min")),
+    ("heading_deg", "Heading", lambda s: f"{s.heading_deg:.1f} deg"),
+    ("pitch_deg", "Pitch", lambda s: f"{s.pitch_deg:.1f} deg"),
+    ("roll_deg", "Roll", lambda s: f"{s.roll_deg:.1f} deg"),
+    ("turn_radius_ft", "Turn Radius",
+     lambda s: "level" if s.turn_radius_ft is None else fmt(s.turn_radius_ft, "short", "ft", places=0)),
+    ("throttle", "Throttle", lambda s: f"{s.throttle:.0%}"),
+    ("rpm", "RPM", lambda s: f"{s.rpm:.0f}"),
+    ("fuel_lbs", "Fuel", lambda s: f"{s.fuel_lbs:.1f} lbs"),
+    ("on_ground", "On Ground", lambda s: f"{s.on_ground}"),
 )
 
 
@@ -62,10 +67,8 @@ class TelemetryPanel(QGroupBox):
         grid.addWidget(self._latency_label, rows_per_column, 0, 1, 4)
 
     def update_sample(self, sample: TelemetrySample) -> None:
-        for field, _title, fmt in _ROWS:
-            value = getattr(sample, field)
-            text = "level" if field == "turn_radius_ft" and value is None else fmt.format(value)
-            self._labels[field].setText(text)
+        for field, _title, formatter in _ROWS:
+            self._labels[field].setText(formatter(sample))
 
     def update_latency(
         self, packet_interval_ms: float | None, data_age_ms: float | None, ap_command_rtt_ms: float | None

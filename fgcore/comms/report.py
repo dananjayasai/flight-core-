@@ -8,6 +8,7 @@ interference. Plain Python, no Qt."""
 
 from fgcore.comms.link_budget import BOLTZMANN_DBM_PER_K_HZ
 from fgcore.comms.links import HopResult, LinkResult
+from fgcore.units import fmt
 
 
 def format_ber(value: float | None) -> str:
@@ -39,7 +40,7 @@ def _hop_lines(hop: HopResult, label_for) -> list[str]:
     jammer whose J/N alone is above 0 dB (label_for(None, jammer id))."""
     lines = [
         f"{label_for(hop.transmitter_owner, hop.transmitter_id)} -> {label_for(hop.receiver_owner, hop.receiver_id)}",
-        _row("Range", f"{hop.range_km:.2f} km"),
+        _row("Range", fmt(hop.range_km, "distance", "km")),
         _row("Frequency", f"{hop.frequency_mhz:.3f} MHz"),
     ]
     if hop.power_dbm is not None:

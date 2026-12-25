@@ -26,6 +26,8 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from fgcore.comms.link_budget import STATUS_DOWN, STATUS_MARGINAL, STATUS_UP
 from fgcore.mapping import web_mercator
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER
+from fgcore.units import convert, fmt_round, unit_of
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.object_graphics import SYMBOL_SIZES, ObjectGraphics, effective_show, label_for
@@ -340,15 +342,21 @@ SCALE_BAR_MAX_PX = 200.0  # the scale bar is the longest 1, 2 or 5 x 10^n metres
 
 
 def scale_bar_length(meters_per_px: float) -> tuple[float, str]:
-    """(length in metres, label) of the 2D map's scale bar: the longest 1, 2 or 5 x 10^n metres that is at
-    most SCALE_BAR_MAX_PX pixels long. Consecutive choices differ by at most 2.5x, so the bar is always
-    between 80 and 200 px. The label is in metres below 1 km ("500 m") and in kilometres from 1 km up
-    ("2 km")."""
-    longest = max(meters_per_px, 1e-9) * SCALE_BAR_MAX_PX
+    """(length in metres, label) of the 2D map's scale bar: the longest 1, 2 or 5 x 10^n of the
+    scenario's distance unit (km, nmi or mi; group D) that is at most SCALE_BAR_MAX_PX pixels long,
+    or of its short unit (m or ft) when even 1 of the distance unit doesn't fit. Consecutive choices
+    differ by at most 2.5x, so the bar is always between 80 and 200 px. Labels read "500 m", "2 km",
+    "5 nmi", "1000 ft"."""
+    longest_m = max(meters_per_px, 1e-9) * SCALE_BAR_MAX_PX
+    unit = unit_of("distance")
+    if longest_m < convert(1.0, unit, "m"):
+        unit = unit_of("short")
+    per_unit_m = convert(1.0, unit, "m")
+    longest = longest_m / per_unit_m
     power = 10.0 ** math.floor(math.log10(longest))
     length = max(m * power for m in (1.0, 2.0, 5.0) if m * power <= longest * (1 + 1e-9))
-    label = f"{length / 1000.0:g} km" if length >= 1000.0 else f"{length:g} m"
-    return length, label
+    return length * per_unit_m, f"{length:g} {unit}"
+
 
 class MapView(QWidget):
     hover_position_changed = Signal(float, float)
@@ -421,6 +429,8 @@ class MapView(QWidget):
         super().__init__(parent)
         self.setMinimumSize(400, 300)
         self.setMouseTracking(True)
+        # Scale bar and ring labels use the scenario's units: repaint when they change.
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(True)
         # The marker the selection ring is drawn around, or None.
@@ -2620,7 +2630,10 @@ class MapView(QWidget):
                                      QPointF(pos.x() + dx * (radius + 4), pos.y() + dy * (radius + 4)))
             if graphics.contour_labels is not False:
                 painter.setPen(QPen(color))
-                painter.drawText(QPointF(pos.x() + 3, pos.y() - radius - 3), f"{km:g} km")
+                painter.drawText(QPointF(pos.x() + 3, pos.y() - radius - 3), fmt_round(km, 'distance', 'km'))
+
+    def _on_units_changed(self, _units=None) -> None:
+        self.update()
 
     @staticmethod
     def _draw_marker_glyph(painter: QPainter, kind: MarkerKind, pos: QPointF) -> None:

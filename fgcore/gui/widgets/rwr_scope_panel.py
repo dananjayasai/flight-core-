@@ -29,7 +29,9 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QToolTip, QVBoxLayout, QWidget
 
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER
 from fgcore.mapping.models import MarkerKind
+from fgcore.units import fmt, fmt_round
 
 # Classic radar doubling-range-ring presets, capped at the 640 km the
 # user asked for as the widest useful scope range for this app's scale
@@ -171,7 +173,7 @@ class _RadarCanvas(QWidget):
             if point is None:
                 continue
             if math.hypot(pos.x() - point.x(), pos.y() - point.y()) <= 6.0:
-                hit_text = f"{blip.label} - {blip.range_km:.1f} km"
+                hit_text = f"{blip.label} - {fmt(blip.range_km, 'distance', 'km', places=1)}"
                 break
         if hit_text:
             QToolTip.showText(event.globalPosition().toPoint(), hit_text, self)
@@ -198,7 +200,8 @@ class RwrScopePanel(QWidget):
         controls.addWidget(QLabel("Range:"))
         self._range_combo = QComboBox()
         for preset_km in RANGE_PRESETS_KM:
-            self._range_combo.addItem(f"{preset_km:.0f} km", preset_km)
+            self._range_combo.addItem(fmt_round(preset_km, "distance", "km"), preset_km)
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._range_combo.setCurrentIndex(RANGE_PRESETS_KM.index(DEFAULT_RANGE_KM))
         self._range_combo.currentIndexChanged.connect(self._on_combo_changed)
         controls.addWidget(self._range_combo)
@@ -224,6 +227,11 @@ class RwrScopePanel(QWidget):
             self._range_combo.setCurrentIndex(RANGE_PRESETS_KM.index(range_km))
         self._range_combo.blockSignals(False)
         self._canvas.set_range_km(range_km)
+
+    def _on_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: the range presets relabelled."""
+        for index, preset_km in enumerate(RANGE_PRESETS_KM):
+            self._range_combo.setItemText(index, fmt_round(preset_km, "distance", "km"))
 
     def _on_combo_changed(self, _index: int) -> None:
         range_km = self._range_combo.currentData()

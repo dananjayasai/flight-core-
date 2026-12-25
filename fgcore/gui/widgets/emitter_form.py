@@ -241,7 +241,8 @@ class EmitterForm(QObject):
         for value, text in COORDINATE_FORMATS:
             self.format_combo.addItem(text, value)
         select_data(self.format_combo, coordinate_format)
-        self.format_combo.setToolTip("How latitude and longitude are shown and typed. Remembered for the whole app.")
+        self.format_combo.setToolTip("How latitude and longitude are shown and typed: the scenario's position "
+                                     "setting (Scenario Properties > Basic > Units), so choosing here changes it.")
         self.lat_text = QLineEdit()
         self.lat_text.setPlaceholderText("e.g. 12°58'21.4\"N")
         self.lon_text = QLineEdit()
@@ -359,7 +360,15 @@ class EmitterForm(QObject):
         if not self._loading:
             self.changed.emit()
 
-    def _on_units_changed(self, _units=None) -> None:
+    def _on_units_changed(self, units=None) -> None:
+        """The scenario's units changed: the format combo follows its
+        position choice (without re-reporting it) and owners re-write their
+        derived text."""
+        if self.format_combo is not None and units is not None and self.format_combo.currentData() != units.position:
+            self.format_combo.blockSignals(True)
+            select_data(self.format_combo, units.position)
+            self.format_combo.blockSignals(False)
+            self._show_format_rows()
         self.units_changed.emit()
 
     def _spin_edited(self, key: str, by_typing: bool) -> None:

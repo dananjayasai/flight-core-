@@ -95,6 +95,12 @@ assert abs(column.parse("1000") - 1000.0 / 0.3048) < 1e-6
 apply_units(u.DEFAULT_UNITS)
 assert column.text(1000.0) == "1000"
 
+# fmt_position in each format (task 4).
+assert u.fmt_position(12.5, 77.25) == "12.50000, 77.25000"
+assert u.fmt_position(12.5, 77.25, u.Units(position="dms")) == "12°30'00.0\"N, 77°15'00.0\"E"
+assert u.fmt_position(12.5, 77.25, u.Units(position="mgrs")).startswith("43P")
+assert u.fmt_position(85.0, 0.0, u.Units(position="mgrs")) == "85.00000, 0.00000"  # outside MGRS: decimal
+
 # 4. The Units page box.
 box = UnitsBox()
 changes = []
@@ -262,6 +268,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     assert len(seen) == 1, "unchanged units don't re-tell every widget"
     main._scenario_info = None
     assert u.current() == u.DEFAULT_UNITS and len(seen) == 2
+    # 7. Readouts (task 4): the map's hover readout and the telemetry panel
+    # use the scenario's units; a Position page's format choice becomes the
+    # scenario's position setting and the default for scenarios without units.
+    import dataclasses  # noqa: E402
+    from fgcore.models.telemetry import TelemetrySample  # noqa: E402
+    main._scenario_info = ScenarioInfo(name="Metric", units={"distance": "nmi", "altitude": "metres",
+                                                             "position": "dms"})
+    main._map_panel._on_hover(12.5, 77.25)
+    assert main._map_panel._hover_label.text() == u.fmt_position(12.5, 77.25) and "°" in main._map_panel._hover_label.text()
+    sample = TelemetrySample(**{f.name: 0.0 for f in dataclasses.fields(TelemetrySample) if f.init})
+    main._telemetry_panel.update_sample(dataclasses.replace(sample, altitude_ft=1000.0, airspeed_kt=100.0))
+    assert main._telemetry_panel._labels["altitude_ft"].text() == "305 m"
+    main._on_position_format_chosen("mgrs")
+    assert main._scenario_info.units == {"distance": "nmi", "altitude": "metres", "speed": "kt", "position": "mgrs"}
+    assert u.current().position == "mgrs" and main.isWindowModified()
+    main._scenario_info = ScenarioInfo(name="No units yet")
+    assert u.current() == u.Units(position="mgrs"), u.current()
+    main._scenario_info = None
     UNITS_NOTIFIER.changed.disconnect(seen.append)
     main.close()
     main.deleteLater()

@@ -44,6 +44,7 @@ from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from fgcore.attachments.model import Attachment, AttachmentType, antenna_settings_holder
+from fgcore.units import fmt_position
 from fgcore.gui.icons import icon
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -75,7 +76,7 @@ _ROW_SPECIAL, _ROW_OBJECT, _ROW_ATTACHMENT, _ROW_GROUP = "special", "object", "a
 
 
 def _position_text(lat: float, lon: float) -> str:
-    return f"{lat:.5f}, {lon:.5f}"
+    return fmt_position(lat, lon)  # the scenario's position format
 
 
 def _sut_position_text(aircraft_position: tuple[float, float] | None) -> str:

@@ -47,6 +47,7 @@ from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn, UnitSpin, unit_l
 from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import bank_to_turn_radius_km, format_cycle_duration
+from fgcore.units import fmt_position
 
 # The live table's numeric columns shown in the scenario's units (group D),
 # by column index; the header strings below are replaced by their titles.
@@ -679,7 +680,7 @@ class PatternsPanel(QWidget):
             )
             set_cell(self._live_table, row, 0, entry["name"], identity.color_rgb if identity else None)
             set_cell(self._live_table, row, 1, entry["kind_label"])
-            set_cell(self._live_table, row, 2, f"{entry['center_lat']:.5f}, {entry['center_lon']:.5f}")
+            set_cell(self._live_table, row, 2, fmt_position(entry["center_lat"], entry["center_lon"]))
             columns = _LIVE_UNIT_COLUMNS
             set_cell(self._live_table, row, 3, columns[3].text(entry["altitude_ft"]))
             set_cell(self._live_table, row, 4, entry["dimensions_text"])
