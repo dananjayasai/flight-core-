@@ -158,6 +158,7 @@ from fgcore.los.layered_terrain import LayeredTerrain
 from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
+from fgcore.los.rf_environment import RfEnvironment
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -4264,6 +4265,20 @@ class MainWindow(QMainWindow):
                             roll_deg=state.get("bank_deg", 0.0) if state else 0.0)
         return EndState(lat, lon, height_m, None, False, facing_deg=marker.facing_deg)
 
+    def _rf_environment(self) -> RfEnvironment | None:
+        """The open scenario's RF Environment (rain), None with no scenario
+        or rain off."""
+        return RfEnvironment.from_dict(self._scenario_info.rf_environment if self._scenario_info else None)
+
+    @staticmethod
+    def _with_agl(state: EndState, elevation_grid) -> EndState:
+        """state with its height above the local ground (for radar ground
+        clutter): its height above sea level minus the terrain under it,
+        sea level where no terrain is loaded (as every other height here)."""
+        has_ground = elevation_grid.has_coverage(state.lat, state.lon)
+        ground_m = elevation_grid.height_m(state.lat, state.lon) if has_ground else 0.0
+        return replace(state, agl_m=state.height_m - ground_m)
+
     def _sut_end_state(self) -> EndState | None:
         """The SUT as a detection end, or None before its first telemetry.
         Its heading is the last telemetry heading, which can still be None;
@@ -4804,7 +4819,9 @@ class MainWindow(QMainWindow):
             return
 
         sut = self._sut_end_state()
+        rf_environment = self._rf_environment()
         if sut is not None:
+            sut = self._with_agl(sut, elevation_grid)
             sut_lat, sut_lon, sut_height_m = sut.lat, sut.lon, sut.height_m
             # The SUT's detecting attachments (radars, sensors, antennas as
             # before); its transmitters and receivers detect nothing, so a
@@ -4828,7 +4845,7 @@ class MainWindow(QMainWindow):
                 pos = self._emitter_lat_lon_height_m(marker, elevation_grid)
                 if pos is None:
                     continue
-                state = self._platform_end_state(marker, *pos)
+                state = self._with_agl(self._platform_end_state(marker, *pos), elevation_grid)
                 platforms[marker.id] = state
                 placed.append((marker, state))
             # Every owner's end state (None = the SUT) and one line-of-sight
@@ -4887,7 +4904,7 @@ class MainWindow(QMainWindow):
                 # the SUT (C3 spec 4.2): a jammer on the SUT is
                 # self-protection, any other stand-off.
                 platform_jammers = jammer_sources(owners, self._attachments_by_owner, line_of_sight, now_s,
-                                                  marker.id, None) if any(
+                                                  marker.id, None, rf_environment) if any(
                     a.type is AttachmentType.RADAR for a in attachments) else []
                 # Directions 1 and 2: each platform attachment detects the
                 # SUT; the SUT's RWR hears each radiating platform radar.
@@ -4908,7 +4925,7 @@ class MainWindow(QMainWindow):
                                 attachment,
                                 lambda: radar_result(attachment, antenna, platform, sut_as_target, "sut", sut_rcs,
                                                      reading, now_s, track, self._sweep_tracker, platform_jammers,
-                                                     effective_body_mask(attachment, attachments)),
+                                                     effective_body_mask(attachment, attachments), rf_environment),
                                 _INVALID_ATTACHMENT_RESULT,
                             )
                         radar_jam_pairs.update((source.owner, marker.id) for source in platform_jammers
@@ -5008,7 +5025,7 @@ class MainWindow(QMainWindow):
                     # The jammers the SUT's radars hear while looking at
                     # this platform: one on this platform is self-protection.
                     sut_jammers = jammer_sources(owners, self._attachments_by_owner, line_of_sight, now_s,
-                                                 None, marker.id) if sut_radars else []
+                                                 None, marker.id, rf_environment) if sut_radars else []
                     for attachment in sut_attachments:
                         if attachment.type is AttachmentType.RADAR:
                             if platform_rcs is not None:
@@ -5020,7 +5037,8 @@ class MainWindow(QMainWindow):
                                     attachment,
                                     lambda: radar_result(attachment, sut_antenna, sut, platform, marker.id,
                                                          platform_rcs, reading, now_s, sut_track, self._sweep_tracker,
-                                                         sut_jammers, effective_body_mask(attachment, sut_attachments)),
+                                                         sut_jammers, effective_body_mask(attachment, sut_attachments),
+                                                         rf_environment),
                                     _INVALID_ATTACHMENT_RESULT,
                                 )
                                 radar_jam_pairs.update((source.owner, None) for source in sut_jammers
@@ -5166,7 +5184,8 @@ class MainWindow(QMainWindow):
         mapped to the ids of the emitters its ESM receivers hear; an owner
         whose every ESM receiver failed (maths raised) is left out, so it
         uses the RWR model (fgcore.comms.esm.evaluate_esm)."""
-        tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s)
+        rf_environment = self._rf_environment()
+        tick = evaluate_links(owners, self._attachments_by_owner, line_of_sight, now_s, rf_environment)
         for receiver_id in tick.invalid_ids - self._logged_invalid_link_ids:
             self._logged_invalid_link_ids.add(receiver_id)
             receiver = self._attachment_by_id(receiver_id)
@@ -5185,7 +5204,7 @@ class MainWindow(QMainWindow):
             )
 
         tick.esm = evaluate_esm(owners, self._attachments_by_owner, line_of_sight, now_s, tick, radar_eirp,
-                                lambda a: f"{self._owner_label(a.owner_marker_id)} / {a.name}")
+                                lambda a: f"{self._owner_label(a.owner_marker_id)} / {a.name}", rf_environment)
         self._log_dangling_comm_references()
         self._comm_links_failed = False
         self._link_tick = tick

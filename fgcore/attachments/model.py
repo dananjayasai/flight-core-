@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from fgcore.comms.modulation import MODULATIONS
+from fgcore.attachments.rf_detail import clutter_errors, gains_losses_errors, polarization_errors, waveform_errors
 from fgcore.los.body_mask import BodyMask, body_mask_dict_errors, body_mask_from_dict, body_mask_to_dict
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -217,7 +218,12 @@ class AntennaSettings:
     scan_width_deg: float = 90.0
     target_ref: str = TARGET_SUT
     frequency_mhz: float | None = None
+    # STK's absolute back-lobe gain (group C spec 3.3): None = the floor is
+    # peak - floor_db (today); a value = no direction gets less than this dBi.
+    back_lobe_dbi: float | None = None
 
+
+BACK_LOBE_RANGE_DBI = (-60.0, 30.0)
 
 # (field, minimum, maximum), inclusive: antenna_field_errors' range table
 # (spec section 1.5). Integer fields are checked as integers.
@@ -303,6 +309,10 @@ def antenna_field_errors(settings: AntennaSettings) -> dict[str, str]:
         errors["sector_width_deg"] = "Sector width must be above 0° and at most 360°."
     if settings.model == MODEL_FILE and not isinstance(settings.pattern, dict):
         errors["pattern"] = "Import a pattern file first."
+    if settings.back_lobe_dbi is not None and not (
+        _is_number(settings.back_lobe_dbi) and BACK_LOBE_RANGE_DBI[0] <= settings.back_lobe_dbi <= BACK_LOBE_RANGE_DBI[1]
+    ):
+        errors["back_lobe_dbi"] = f"Must be between {BACK_LOBE_RANGE_DBI[0]:g} and {BACK_LOBE_RANGE_DBI[1]:g} dBi."
     return errors
 
 
@@ -435,7 +445,7 @@ def _antenna_dict_type_errors(data: object, prefix: str) -> list[str]:
         return [f"{prefix} is not a JSON object"]
     errors = []
     known = AntennaSettings.__dataclass_fields__
-    nullable_numbers = ("peak_gain_dbi", "sector_facing_deg", "sector_width_deg", "frequency_mhz")
+    nullable_numbers = ("peak_gain_dbi", "sector_facing_deg", "sector_width_deg", "frequency_mhz", "back_lobe_dbi")
     for key, value in data.items():
         if key not in known:
             continue
@@ -491,6 +501,16 @@ class RadarSettings:
     rf: dict | None = None
     antenna: AntennaSettings | None = field(default_factory=lambda: sector_antenna(None, None))
     antenna_link: str | None = None
+    # Group C (spec 3.1, fgcore.attachments.rf_detail): None = today's
+    # single-pulse, no-clutter, no-polarization, no-extra-loss radar.
+    waveform: dict | None = None
+    clutter: dict | None = None
+    polarization: dict | None = None
+    gains_losses: list | None = None
+
+
+# The RadarSettings fields group C added (spec 3.1), saved under the radar dict.
+_RADAR_DETAIL_KEYS = ("waveform", "clutter", "polarization", "gains_losses")
 
 
 @dataclass
@@ -561,6 +581,9 @@ class TransmitterSettings:
     antenna_link: str | None = None
     jammer_technique: str = "barrage"
     jammer_bandwidth_mhz: float = 4000.0
+    # Group C (spec 3.2): None = not modelled / no extra gains or losses.
+    polarization: dict | None = None
+    gains_losses: list | None = None
 
 
 @dataclass
@@ -601,6 +624,9 @@ class ReceiverSettings:
     esm_min_mhz: float = 500.0
     esm_max_mhz: float = 18000.0
     gain_dbi: float = 0.0
+    # Group C (spec 3.2): None = not modelled / no extra gains or losses.
+    polarization: dict | None = None
+    gains_losses: list | None = None
 
 
 @dataclass
@@ -652,6 +678,10 @@ def attachment_to_dict(attachment: Attachment) -> dict:
             "antenna": antenna_to_dict(radar.antenna) if radar.antenna is not None else None,
             "antenna_link": radar.antenna_link,
         }
+        # Group C settings, written only when set so older readers see the dict they know.
+        for key in _RADAR_DETAIL_KEYS:
+            if getattr(radar, key) is not None:
+                data["radar"][key] = copy.deepcopy(getattr(radar, key))
     elif attachment.type is AttachmentType.ANTENNA:
         data["antenna"] = antenna_to_dict(attachment.antenna)
     elif attachment.type in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER):
@@ -672,6 +702,8 @@ def _comm_to_dict(settings) -> dict:
     it."""
     data = dict(vars(settings))
     data["antenna"] = antenna_to_dict(settings.antenna) if settings.antenna is not None else None
+    for key in ("polarization", "gains_losses"):
+        data[key] = copy.deepcopy(data[key])
     if "link_from" in data and data["link_from"] is not None:
         data["link_from"] = dict(data["link_from"])
     return data
@@ -685,6 +717,9 @@ def _comm_from_dict(cls, data: dict):
     links instead. Call validate_attachment_dict first."""
     known = cls.__dataclass_fields__
     values = {key: value for key, value in data.items() if key in known and key != "antenna"}
+    for key in ("polarization", "gains_losses"):
+        if key in values:
+            values[key] = copy.deepcopy(values[key])
     if isinstance(values.get("link_from"), dict):
         values["link_from"] = dict(values["link_from"])
     antenna_data = data.get("antenna")
@@ -731,6 +766,7 @@ def _attachment_from_dict_base(data: dict) -> Attachment:
             radar=RadarSettings(
                 preset_id=radar_data["preset_id"], rf=dict(rf) if rf is not None else None,
                 antenna=antenna, antenna_link=link if antenna is None else None,
+                **{key: copy.deepcopy(radar_data.get(key)) for key in _RADAR_DETAIL_KEYS},
             ),
         )
     if kind is AttachmentType.ANTENNA:
@@ -801,6 +837,10 @@ def radar_field_errors(settings: RadarSettings) -> dict[str, str]:
                                  "or give the antenna its own frequency.")
     elif not isinstance(settings.antenna_link, str) or not settings.antenna_link.strip():
         errors["antenna_link"] = "The linked antenna's name is empty."
+    errors.update(waveform_errors(settings.waveform))
+    errors.update(clutter_errors(settings.clutter))
+    errors.update(polarization_errors(settings.polarization))
+    errors.update(gains_losses_errors(settings.gains_losses))
     return errors
 
 
@@ -896,6 +936,8 @@ def transmitter_field_errors(settings: TransmitterSettings) -> dict[str, str]:
     if settings.relay_mode not in (RELAY_BENT_PIPE, RELAY_REGENERATIVE):
         errors["relay_mode"] = "Relay mode must be bent-pipe or regenerative."
     errors.update(_comm_antenna_errors(settings))
+    errors.update(polarization_errors(settings.polarization))
+    errors.update(gains_losses_errors(settings.gains_losses))
     return errors
 
 
@@ -938,6 +980,8 @@ def receiver_field_errors(settings: ReceiverSettings) -> dict[str, str]:
     if message is not None:
         errors["link_from"] = message
     errors.update(_comm_antenna_errors(settings))
+    errors.update(polarization_errors(settings.polarization))
+    errors.update(gains_losses_errors(settings.gains_losses))
     return errors
 
 
@@ -1030,7 +1074,8 @@ def _validate_attachment_fields(data: object, prefix: str) -> list[str]:
             antenna, antenna_link = None, link
         else:
             antenna, antenna_link = sector_antenna(radar.get("facing_deg"), radar.get("sector_width_deg")), None
-        settings = RadarSettings(radar["preset_id"], rf, antenna, antenna_link)
+        settings = RadarSettings(radar["preset_id"], rf, antenna, antenna_link,
+                                 **{key: radar.get(key) for key in _RADAR_DETAIL_KEYS})
         errors.extend(f"{prefix}.radar.{key}: {message}" for key, message in radar_field_errors(settings).items())
         return errors
     if type_value == AttachmentType.ANTENNA.value:

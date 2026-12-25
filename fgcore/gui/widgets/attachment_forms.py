@@ -34,8 +34,8 @@ from typing import Callable
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
-    QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QSpinBox, QVBoxLayout, QWidget,
 )
 
 from fgcore.antennas.pattern_files import PatternFileError, read_csv, read_msi
@@ -43,6 +43,7 @@ from fgcore.antennas.patterns import (
     beamwidths_deg, first_sidelobe_db, gaussian_diameter_m, grating_lobe_warning, pattern_cuts, peak_gain_dbi,
 )
 from fgcore.attachments.model import (
+    BACK_LOBE_RANGE_DBI,
     ANTENNA_FIELD_RANGES, ANTENNA_MODEL_LABELS, ANTENNA_MODELS, DEFAULT_ANTENNA_FREQUENCY_MHZ, DETECT_EOIR,
     DETECT_GEOMETRY, FOV_CONIC, FOV_RECTANGULAR, GAUSSIAN_INPUT_BEAMWIDTH, GAUSSIAN_INPUT_DIAMETER,
     GAUSSIAN_INPUT_GAIN, MODEL_COSINE, MODEL_CSC2, MODEL_DIPOLE, MODEL_FILE, MODEL_GAUSSIAN,
@@ -51,8 +52,10 @@ from fgcore.attachments.model import (
     SIZE_BEAMWIDTH, SIZE_PHYSICAL, TARGET_SUT, UNSTEERED_MODELS, AntennaSettings, RadarSettings, SensorSettings,
     antenna_field_errors, antenna_sector, default_radar_antenna, radar_field_errors, radar_warnings, sector_antenna, sensor_field_errors,
 )
+from fgcore.attachments.rf_detail import waveform_value
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
-from fgcore.los.attachment_detection import pd_at_range, range_at_pd
+from fgcore.gui.widgets.rf_widgets import ClutterBox, GainsLossesTable, PolarizationBox, WaveformBox
+from fgcore.los.attachment_detection import detector_for, pd_at_range, range_at_pd
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
 
@@ -93,6 +96,34 @@ def form_widget() -> tuple[QWidget, QFormLayout]:
     return widget, form
 
 
+# Group C (spec 6): the ways STK lets a radar's pulse rate and length be
+# typed. "pri" keeps only the PRI box (as before).
+_RATE_CHOICES = (("pri", "PRI"), ("prf", "PRF"), ("range", "Unambiguous range"), ("velocity", "Unambiguous velocity"))
+_RATE_LABELS = (("pri", "Pulse rate:"), ("prf", "PRF (kHz):"), ("range", "Unambiguous range (km):"),
+                ("velocity", "Unambiguous velocity (m/s):"))
+_LENGTH_CHOICES = (("width", "Pulse width"), ("duty", "Duty factor"))
+_LIGHT_M_S = 299792458.0
+
+
+def _rate_from_pri(kind: str, pri_us: float, frequency_mhz: float) -> float:
+    """A PRI in microseconds as PRF in kHz (1000 / PRI), unambiguous range
+    in km (c * PRI / 2) or unambiguous velocity in m/s (wavelength * PRF / 4)."""
+    if kind == "prf":
+        return 1000.0 / pri_us
+    if kind == "range":
+        return _LIGHT_M_S * pri_us * 1e-6 / 2.0 / 1000.0
+    return _LIGHT_M_S / (4.0 * frequency_mhz * pri_us)
+
+
+def _pri_from_rate(kind: str, value: float, frequency_mhz: float) -> float:
+    """The inverse of _rate_from_pri: the PRI in microseconds."""
+    if kind == "prf":
+        return 1000.0 / value
+    if kind == "range":
+        return value * 1000.0 * 2.0 / _LIGHT_M_S * 1e6
+    return _LIGHT_M_S / (4.0 * frequency_mhz * value)
+
+
 class RadarForm(QObject):
     """Every setting of one attached radar. airborne: the owner is an
     aircraft or the SUT, so Facing is relative to the nose. allow_none:
@@ -130,6 +161,7 @@ class RadarForm(QObject):
             show_pointing = False
         self._loading = False
         self._show_identity = show_identity
+        # The radar's clutter dict, kept unchanged until the Clutter page edits it (group C part 2).
 
         self.name_edit = QLineEdit()
         self._name_error = make_error_label()
@@ -194,6 +226,25 @@ class RadarForm(QObject):
         self.warning_label = QLabel()
         self.warning_label.setObjectName("mutedLabel")
         self.warning_label.setWordWrap(True)
+        # Group C (spec 6): STK's other ways to give the pulse rate and
+        # length. The PRI and pulse width spins stay the stored values; the
+        # "given as" box below each writes into them (and follows them), and
+        # the choice is remembered in the waveform as prf_input / pw_input.
+        self.rate_combo = QComboBox()
+        for data, text in _RATE_CHOICES:
+            self.rate_combo.addItem(text, data)
+        self.rate_combo.setToolTip("Which figure you type for the pulse rate; the others are worked out from it.")
+        self.rate_spin = make_spin(0.0001, 1e9, 4, 1.0, "The pulse rate in the units chosen beside it.")
+        self.length_combo = QComboBox()
+        for data, text in _LENGTH_CHOICES:
+            self.length_combo.addItem(text, data)
+        self.length_combo.setToolTip("Type the pulse width, or the duty factor (pulse width / PRI).")
+        self.duty_spin = make_spin(0.000001, 0.999999, 6, 0.001, "Duty factor: pulse width / PRI.")
+        self._syncing_rate = False
+        self.waveform_box = WaveformBox()
+        self.polarization_box = PolarizationBox(show_floor=True)
+        self.gains_table = GainsLossesTable("Applied once to the round trip, next to System losses.")
+        self.clutter_box = ClutterBox()
         if show_pointing:
             facing_tip = (
                 "Direction the antenna faces, relative to the aircraft's nose (0 = straight ahead)."
@@ -239,6 +290,16 @@ class RadarForm(QObject):
         self.frequency_spin.valueChanged.connect(self._push_radar_frequency)
         self.pri_spin.valueChanged.connect(self._update_derived_labels)
         self.pulse_width_spin.valueChanged.connect(self._update_derived_labels)
+        self.rate_combo.currentIndexChanged.connect(self._on_rate_choice)
+        self.length_combo.currentIndexChanged.connect(self._on_rate_choice)
+        self.rate_spin.valueChanged.connect(self._on_rate_typed)
+        self.duty_spin.valueChanged.connect(self._on_rate_typed)
+        self.frequency_spin.valueChanged.connect(self._on_frequency_for_rate)
+        for widget in (self.waveform_box, self.polarization_box, self.gains_table, self.clutter_box):
+            widget.changed.connect(self._update_derived_labels)
+            widget.changed.connect(self._emit_changed)
+        self.rate_combo.currentIndexChanged.connect(self._emit_changed)
+        self.length_combo.currentIndexChanged.connect(self._emit_changed)
         self.name_edit.textChanged.connect(self._emit_changed)
         self.enabled_checkbox.toggled.connect(self._emit_changed)
         self.preset_combo.currentIndexChanged.connect(self._emit_changed)
@@ -266,12 +327,21 @@ class RadarForm(QObject):
         form.addRow("Waveform:", QLabel("Pulsed, fixed PRF (search/track)"))
         form.addRow("Pulse width (µs):", self.pulse_width_spin)
         form.addRow("", self._rf_errors["pulse_width_us"])
+        form.addRow("Pulse length given as:", self.length_combo)
+        form.addRow("Duty factor:", self.duty_spin)
         form.addRow("PRI (µs):", self.pri_spin)
         form.addRow("", self._rf_errors["pri_us"])
-        form.addRow("PRF:", self.prf_label)
+        form.addRow("Pulse rate given as:", self.rate_combo)
+        form.addRow("Pulse rate:", self.rate_spin)
+        form.addRow("Worked out:", self.prf_label)
         form.addRow("Probability of false alarm:", self.pfa_label)
         form.addRow("", self.warning_label)
+        self._mode_form = form
         groups["mode"] = widget
+        groups["waveform"] = self.waveform_box
+        groups["polarization"] = self.polarization_box
+        groups["gains"] = self.gains_table
+        groups["clutter"] = self.clutter_box
         if self.antenna_form is not None:
             groups["antenna"] = self._build_antenna_editor()
         else:
@@ -485,17 +555,82 @@ class RadarForm(QObject):
             spin.setEnabled(checked)
             description = self._rf_tooltips[spin]
             spin.setToolTip(description if checked else f"{description} - turn on Use real RF values to edit")
+        for widget in (self.rate_combo, self.rate_spin, self.length_combo, self.duty_spin):
+            widget.setEnabled(checked)
+        self.waveform_box.auto_available(checked)
+        # Clutter needs the pulse width, so only a radar with real RF values has it.
+        self.clutter_box.setEnabled(checked)
+        self.clutter_box.setToolTip("" if checked else "Turn on Use real RF values: clutter needs the pulse width.")
         self._update_derived_labels()
 
     def _update_derived_labels(self, *_args) -> None:
         """PRF = 1 / PRI (PRI in µs, so PRF in Hz = 1e6 / PRI), the
         selected type's Pfa, and radar_warnings' message (duty cycle above
         50%), which never blocks Apply."""
-        self.prf_label.setText(f"{1e6 / self.pri_spin.value():.1f} Hz")
+        pri, width, frequency = self.pri_spin.value(), self.pulse_width_spin.value(), self.frequency_spin.value()
+        self.prf_label.setText(
+            f"PRF {1e6 / pri:.1f} Hz, unambiguous range {_rate_from_pri('range', pri, frequency):.1f} km, "
+            f"unambiguous velocity {_rate_from_pri('velocity', pri, frequency):.1f} m/s, duty factor {width / pri:.6f}")
+        if hasattr(self, "_mode_form"):
+            self._show_rate_inputs()
         selected = self.preset_combo.currentData()
         self.pfa_label.setText(f"{RADAR_PRESETS[selected].pfa:g}" if selected is not None else "- (no radar type)")
         settings = self.settings()
         self.warning_label.setText(" ".join(radar_warnings(settings)) if settings is not None else "")
+        if settings is not None:
+            try:
+                self.waveform_box.set_pulses_in_use(detector_for(settings, self.resolved_antenna()).n)
+            except (ValueError, KeyError):
+                # A physical-size antenna with no frequency yet: no beamwidth to count with.
+                self.waveform_box.set_pulses_in_use(waveform_value(settings.waveform, "n_pulses"))
+
+    def _show_rate_inputs(self) -> None:
+        """Shows the rate box in the chosen units (hidden for "PRI", which
+        is its own box) and the duty box only for "duty factor", both
+        following the stored PRI and pulse width."""
+        kind = self.rate_combo.currentData()
+        self._mode_form.labelForField(self.rate_spin).setText(dict(_RATE_LABELS)[kind])
+        self._mode_form.setRowVisible(self.rate_spin, kind != "pri")
+        self._mode_form.setRowVisible(self.duty_spin, self.length_combo.currentData() == "duty")
+        self._syncing_rate = True
+        try:
+            pri = self.pri_spin.value()
+            if kind != "pri":
+                self.rate_spin.setValue(_rate_from_pri(kind, pri, self.frequency_spin.value()))
+            self.duty_spin.setValue(self.pulse_width_spin.value() / pri)
+        finally:
+            self._syncing_rate = False
+
+    def _on_rate_choice(self, *_args) -> None:
+        self._show_rate_inputs()
+
+    def _on_rate_typed(self, *_args) -> None:
+        """A typed PRF / range / velocity or duty factor writes the PRI or
+        pulse width it means (the spins clamp to their allowed range)."""
+        if self._syncing_rate or self._loading:
+            return
+        kind = self.rate_combo.currentData()
+        self._syncing_rate = True
+        try:
+            if kind != "pri":
+                self.pri_spin.setValue(_pri_from_rate(kind, self.rate_spin.value(), self.frequency_spin.value()))
+            if self.length_combo.currentData() == "duty":
+                self.pulse_width_spin.setValue(self.duty_spin.value() * self.pri_spin.value())
+        finally:
+            self._syncing_rate = False
+        self._update_derived_labels()
+
+    def _on_frequency_for_rate(self, *_args) -> None:
+        """With the velocity as the input, a new frequency keeps the
+        velocity and moves the PRI (as STK does); otherwise only the
+        worked-out figures change."""
+        if not self._loading and self.rate_combo.currentData() == "velocity":
+            self._syncing_rate = True
+            try:
+                self.pri_spin.setValue(_pri_from_rate("velocity", self.rate_spin.value(), self.frequency_spin.value()))
+            finally:
+                self._syncing_rate = False
+        self._update_derived_labels()
 
     # -- values ------------------------------------------------------------------
 
@@ -532,15 +667,19 @@ class RadarForm(QObject):
         preset_id = self.preset_combo.currentData()
         if preset_id is None:
             return None
+        # Group C settings (None when left at "not modelled").
+        self.waveform_box.set_inputs(self.rate_combo.currentData(), self.length_combo.currentData())
+        detail = {"waveform": self.waveform_box.value(), "polarization": self.polarization_box.value(),
+                  "gains_losses": self.gains_table.value(), "clutter": self.clutter_box.value()}
         if self.antenna_form is not None:
             link = self.source_combo.currentData()
             if link is None:
-                return RadarSettings(preset_id, self.rf_params(), self.antenna_form.settings(), None)
-            return RadarSettings(preset_id, self.rf_params(), None, link)
+                return RadarSettings(preset_id, self.rf_params(), self.antenna_form.settings(), None, **detail)
+            return RadarSettings(preset_id, self.rf_params(), None, link, **detail)
         facing = sector = None
         if self.sector_width_spin is not None and self.sector_width_spin.value() < 360.0:
             facing, sector = self.facing_spin.value(), self.sector_width_spin.value()
-        return RadarSettings(preset_id, self.rf_params(), sector_antenna(facing, sector))
+        return RadarSettings(preset_id, self.rf_params(), sector_antenna(facing, sector), **detail)
 
     def set_settings(self, settings: RadarSettings | None) -> None:
         """Shows settings (None selects the "None" type). The type is
@@ -566,6 +705,13 @@ class RadarForm(QObject):
                 all_round = sector is None
                 self.facing_spin.setValue(0.0 if all_round else sector[0])
                 self.sector_width_spin.setValue(360.0 if all_round else sector[1])
+            waveform = settings.waveform if settings is not None else None
+            self.waveform_box.set_value(waveform)
+            self.polarization_box.set_value(settings.polarization if settings is not None else None)
+            self.gains_table.set_value(settings.gains_losses if settings is not None else None)
+            self.clutter_box.set_value(settings.clutter if settings is not None else None)
+            select_data(self.rate_combo, waveform_value(waveform, "prf_input"))
+            select_data(self.length_combo, waveform_value(waveform, "pw_input"))
             self._update_derived_labels()
         finally:
             self._loading = False
@@ -577,6 +723,9 @@ class RadarForm(QObject):
         errors = {}
         if self._show_identity and not self.name():
             errors["name"] = "Enter a name."
+        _pfa, pfa_error = self.waveform_box.pfa()
+        if pfa_error:
+            errors["waveform.pfa"] = pfa_error
         settings = self.settings()
         if settings is None:
             return errors
@@ -601,6 +750,8 @@ class RadarForm(QObject):
             )
             set_field_error(self.source_combo, self._link_error, errors.get("antenna_link"))
         set_field_error(self.name_edit, self._name_error, errors.get("name"))
+        self.waveform_box.show_errors(errors)
+        self.gains_table.show_error(errors.get("gains_losses"))
         for key, spin in (("frequency_mhz", self.frequency_spin), ("pulse_width_us", self.pulse_width_spin),
                           ("pri_us", self.pri_spin)):
             set_field_error(spin, self._rf_errors[key], errors.get(key))
@@ -1024,6 +1175,12 @@ class AntennaForm(QObject):
                 spin = make_spin(low, high, decimals, low, tooltip)
             self._number_spins[name] = spin
         self._csc2_error = make_error_label()
+        # STK's back-lobe gain: an absolute dBi level that no direction's
+        # gain drops below (ticked), instead of only "floor dB below peak".
+        self.back_lobe_checkbox = QCheckBox("Absolute back-lobe gain (dBi):")
+        self.back_lobe_checkbox.setToolTip("Ticked: no direction, behind the antenna included, gets less gain "
+                                           "than this. Off: only the sidelobe floor (dB below peak) applies.")
+        self.back_lobe_spin = make_spin(*BACK_LOBE_RANGE_DBI, 1, -20.0, "Lowest gain in any direction, in dBi.")
         self.import_button = QPushButton("Import pattern...")
         self.import_button.setToolTip("Read an MSI Planet (.msi, .pln) or CSV antenna pattern file.")
         self.pattern_label = QLabel("No pattern imported")
@@ -1068,6 +1225,7 @@ class AntennaForm(QObject):
             self.model_combo.currentIndexChanged, self.size_combo.currentIndexChanged,
             self.gaussian_combo.currentIndexChanged,
             self.peak_gain_checkbox.toggled, self.scan_combo.currentIndexChanged, self.az_spin.valueChanged,
+            self.back_lobe_checkbox.toggled, self.back_lobe_spin.valueChanged,
             self.el_spin.valueChanged, self.period_spin.valueChanged, self.scan_width_spin.valueChanged,
             self.clockwise_checkbox.toggled, self.target_combo.currentIndexChanged, self.facing_spin.valueChanged,
             self.sector_width_spin.valueChanged, *(spin.valueChanged for spin in self._number_spins.values()),
@@ -1095,6 +1253,12 @@ class AntennaForm(QObject):
             self._model_form.addRow(label, self._number_spins[name])
             if name == "csc2_el_min_deg":
                 self._model_form.addRow("", self._csc2_error)
+        back_lobe_row = QWidget()
+        row = QHBoxLayout(back_lobe_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.back_lobe_checkbox)
+        row.addWidget(self.back_lobe_spin, 1)
+        self._model_form.addRow("Back lobe:", back_lobe_row)
         self._model_form.addRow("", self.import_button)
         self._model_form.addRow("Pattern:", self.pattern_label)
         self._model_form.addRow("", self._pattern_error_label)
@@ -1157,6 +1321,8 @@ class AntennaForm(QObject):
         )
         self._number_spins["peak_gain_dbi"].setEnabled(self.peak_gain_checkbox.isChecked() or self._gain_is_input())
         self._model_form.setRowVisible(self._csc2_error, model == MODEL_CSC2)
+        # The back-lobe level is only typed in while its tick box is on.
+        self.back_lobe_spin.setEnabled(self.back_lobe_checkbox.isChecked())
         for widget in (self.import_button, self.pattern_label, self._pattern_error_label):
             self._model_form.setRowVisible(widget, model == MODEL_FILE)
         if self._pattern is not None:
@@ -1282,6 +1448,7 @@ class AntennaForm(QObject):
         settings.scan_clockwise = self.clockwise_checkbox.isChecked()
         settings.target_ref = self.target_combo.currentData() or TARGET_SUT
         settings.pattern = copy.deepcopy(self._pattern) if model == MODEL_FILE else None
+        settings.back_lobe_dbi = self.back_lobe_spin.value() if self.back_lobe_checkbox.isChecked() else None
         if model == MODEL_SECTOR:
             width = self.sector_width_spin.value()
             if width < 360.0:
@@ -1308,6 +1475,9 @@ class AntennaForm(QObject):
                     value = value if value is not None else _PEAK_GAIN_DEFAULT_DBI
                 spin.setValue(value)
             select_data(self.scan_combo, settings.scan)
+            self.back_lobe_checkbox.setChecked(settings.back_lobe_dbi is not None)
+            if settings.back_lobe_dbi is not None:
+                self.back_lobe_spin.setValue(settings.back_lobe_dbi)
             # antenna_field_errors accepts any finite azimuth; one outside
             # the spin's -180..360 is shown folded into 0..360 (the same
             # direction, as SensorForm does for fixed_az_deg) instead of

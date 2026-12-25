@@ -28,7 +28,7 @@ from dataclasses import replace
 from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
 from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType, DETECT_EOIR
 from fgcore.gui.icons import icon
@@ -180,6 +180,14 @@ def _stack(*widgets: QWidget) -> QWidget:
     return body
 
 
+def titled(title: str, widget: QWidget) -> QGroupBox:
+    """widget inside a group box with a title, for a page with several parts."""
+    box = QGroupBox(title)
+    layout = QVBoxLayout(box)
+    layout.addWidget(widget)
+    return box
+
+
 def build_radar_properties_window(
     attachment: Attachment, owner_label: str, airborne: bool, target_label: str, target_rcs_m2: float,
     on_apply: ApplyAttachment, parent=None, *, antenna_targets=None, antenna_choices=None,
@@ -208,12 +216,19 @@ def build_radar_properties_window(
     update_performance()
     window = PropertiesWindow(_title(binding, owner_label), [
         PropertyPage(("Basic",), _stack(form.group("identity"), form.group("radar")), binding),
-        PropertyPage(("Mode",), form.group("mode"), binding),
+        PropertyPage(("Mode",), _stack(form.group("mode"), titled("Pulses and detection", form.group("waveform"))),
+                     binding),
         PropertyPage(("Antenna",), form.group("antenna"), binding),
-        PropertyPage(("Transmitter",), form.group("transmitter"), binding),
+        PropertyPage(("Transmitter",), _stack(
+            form.group("transmitter"), titled("Polarization (transmit and receive)", form.group("polarization")),
+            titled("Additional gains and losses", form.group("gains"))), binding),
         PropertyPage(("Receiver",), form.group("receiver"), binding),
+        PropertyPage(("Clutter",), form.group("clutter"), binding,
+                     note="Ground echoes in the target's range cell. Needs real RF values and is worked out "
+                          "from the radar's height above the ground and the target's range."),
         PropertyPage(("Performance",), performance,
-                     note="Read-only. Computed from this page's current values, before Apply."),
+                     note="Read-only. Computed from this page's current values, before Apply. Rain and "
+                          "ground clutter depend on where the target is, so these ranges leave them out."),
         PropertyPage(("Body Mask",), body_page, binding,
                      note="Optional. Blocked directions count as no line of sight for this attachment."),
     ], parent, title_for=lambda: _title(binding, owner_label))

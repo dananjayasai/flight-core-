@@ -51,6 +51,10 @@ def _hop_lines(hop: HopResult, label_for) -> list[str]:
     lines += [
         _row("EIRP", f"{hop.eirp_dbm:.2f} dBm"),
         _row("Free-space path loss", f"{hop.fspl_db:.2f} dB"),
+        # Group C lines, only when that effect is in the budget.
+        *([_row("Polarization loss", f"{hop.pol_loss_db:.2f} dB")] if hop.pol_loss_db else []),
+        *([_row("Extra gains and losses", f"{hop.extra_db:+.2f} dB")] if hop.extra_db else []),
+        *([_row("Rain loss", f"{hop.rain_db:.2f} dB")] if hop.rain_db else []),
         _row("Received isotropic power", f"{hop.rip_dbm:.2f} dBm"),
     ]
     if hop.rx_gain_dbi is not None:

@@ -43,6 +43,8 @@ class JammerSource:
     frequency_mhz: float
     bandwidth_mhz: float
     self_protection: bool = False
+    # Group C (spec 4.3): the jammer's polarization dict (None = not modelled).
+    polarization: dict | None = None
 
 
 @dataclass
@@ -83,13 +85,17 @@ def jammer_dbm(
             + 10.0 * math.log10(overlap_mhz / jammer_bandwidth_mhz))
 
 
-def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: float, gain_toward) -> JamTotal | None:
+def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: float, gain_toward,
+                    victim_polarization: dict | None = None) -> JamTotal | None:
     """The total jamming in a victim's band [f +- B/2] from every source
     whose band [f_j +- B_j/2] overlaps it; gain_toward(azimuth_deg,
     elevation_deg) gives the victim antenna's gain in dBi toward a
     jammer. Sources that don't overlap the band add nothing. None when
     no source overlaps, so callers can keep their unjammed path exactly
-    as it was."""
+    as it was. victim_polarization: the victim's polarization dict (group C);
+    each jammer loses polarization_loss_db(its polarization, the victim's)."""
+    from fgcore.los.rf_environment import polarization_loss_db
+
     by_jammer: dict[int, float] = {}
     self_mw = standoff_mw = 0.0
     for source in sources:
@@ -99,6 +105,7 @@ def jamming_in_band(sources, victim_frequency_mhz: float, victim_bandwidth_mhz: 
             continue
         j = jammer_dbm(source.erp_dbm, source.range_km, victim_frequency_mhz,
                        gain_toward(source.azimuth_deg, source.elevation_deg), overlap, source.bandwidth_mhz)
+        j -= polarization_loss_db(source.polarization, victim_polarization)
         by_jammer[source.attachment_id] = j
         if source.self_protection:
             self_mw += dbm_to_mw(j)
@@ -116,7 +123,7 @@ def jammed_snr(snr_linear: float, j_over_n_linear: float) -> float:
 
 
 def burn_through_km(
-    snr_now: float, range_now_km: float, jn_standoff: float, jn_self_now: float, pfa: float,
+    snr_now: float, range_now_km: float, jn_standoff: float, jn_self_now: float, pfa: float, detector=None,
 ) -> float | None:
     """The range from the radar, along the current bearing, at which its
     Pd under jamming falls to 0.5 (spec 4.4). snr_now: the unjammed
@@ -128,16 +135,21 @@ def burn_through_km(
     the unjammed 0.5-Pd range R_now * (SNR_now / SNR_required)^(1/4),
     BURN_THROUGH_ITERATIONS halvings; Pd falls monotonically with R
     because S/(N+J) does. None when there is no signal (snr_now <= 0) or
-    the Pd stays below 0.5 even at the shortest range."""
+    the Pd stays below 0.5 even at the shortest range. detector: the
+    radar's fgcore.los.pulse_integration.Detector (group C) - its pd and
+    required_snr replace the single-pulse formulas; None = single pulse at
+    pfa, as before."""
+    pd_of = detector.pd if detector is not None else (lambda snr: detection_probability_from_snr(snr, pfa))
+    snr_for = detector.required_snr if detector is not None else (lambda pd: required_snr_for_pd(pd, pfa))
     if snr_now <= 0.0 or range_now_km <= 0.0:
         return None
 
     def pd_at(range_km: float) -> float:
         ratio = range_now_km / range_km
         snr = snr_now * ratio ** 4
-        return detection_probability_from_snr(jammed_snr(snr, jn_standoff + jn_self_now * ratio ** 2), pfa)
+        return pd_of(jammed_snr(snr, jn_standoff + jn_self_now * ratio ** 2))
 
-    unjammed_km = range_now_km * (snr_now / required_snr_for_pd(BURN_THROUGH_PD, pfa)) ** 0.25
+    unjammed_km = range_now_km * (snr_now / snr_for(BURN_THROUGH_PD)) ** 0.25
     low, high = BURN_THROUGH_MIN_KM, max(2.0 * unjammed_km, BURN_THROUGH_MIN_KM)
     if pd_at(low) < BURN_THROUGH_PD:
         return None

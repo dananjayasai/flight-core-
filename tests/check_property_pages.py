@@ -135,7 +135,7 @@ assert validate_scenario_dict(build_scenario_dict("S", [base_emitter], None, Non
 assert validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description="notes")], None, None)) == []
 errors = validate_scenario_dict(build_scenario_dict("S", [dict(base_emitter, description=5)], None, None))
 assert errors == ["emitters[0]: 'description' must be a string if present"], errors
-assert SCHEMA_VERSION == 7, "scenario files are at version 7 (per-object graphics)"
+assert SCHEMA_VERSION == 8, "scenario files are at version 8 (detailed RF)"
 assert "description" in database.EDITABLE_MARKER_COLUMNS
 
 
@@ -451,7 +451,7 @@ main.open_scenario_properties()
 scenario_window = main._properties_windows.window("scenario")
 assert scenario_window.page_paths() == [
     ("Basic", "Time"), ("Basic", "Terrain"), ("Basic", "Description"), ("2D Graphics", "Global Attributes"),
-    ("3D Graphics", "Models"), ("Environment",), ("FlightGear",)]
+    ("3D Graphics", "Models"), ("Environment",), ("RF Environment",), ("FlightGear",)]
 main._on_platform_library_requested()
 assert scenario_window.current_page_path() == ("3D Graphics", "Models")
 main.open_scenario_properties(page=("FlightGear",))

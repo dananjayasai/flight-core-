@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
+from fgcore.gui.widgets.rf_widgets import RfEnvironmentBox
 from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, level_name
@@ -301,6 +302,25 @@ class GlobalAttributesPage(QWidget):
         layout.addStretch(1)
 
 
+class _RfEnvironmentBinding(EditBinding):
+    """Commits the RF Environment page into the scenario's rf_environment;
+    Cancel shows the stored one again."""
+
+    def __init__(self, box: RfEnvironmentBox, get_info: GetInfo, on_apply_info: ApplyInfo, parent=None):
+        super().__init__(parent)
+        self._box, self._get_info, self._on_apply_info = box, get_info, on_apply_info
+        box.set_value(get_info().rf_environment)
+        box.changed.connect(lambda: self.set_dirty(True))
+
+    def apply(self) -> None:
+        self._on_apply_info(replace(self._get_info(), rf_environment=self._box.value()))
+        self.set_dirty(False)
+
+    def revert(self) -> None:
+        self._box.set_value(self._get_info().rf_environment)
+        self.set_dirty(False)
+
+
 def build_scenario_properties_window(
     get_info: GetInfo, on_apply_info: ApplyInfo, profiles: list[PlatformProfile],
     on_apply_profiles: Callable[[list[PlatformProfile]], None], environment_widget: QWidget,
@@ -316,6 +336,8 @@ def build_scenario_properties_window(
                              error_pages=_BASIC_ERROR_PAGES)
     library_form = PlatformLibraryForm(profiles)
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
+    rf_box = RfEnvironmentBox()
+    rf_binding = _RfEnvironmentBinding(rf_box, get_info, on_apply_info)
     if terrain is None:
         terrain = (lambda: None, lambda: None, lambda: None, lambda: None)
 
@@ -331,12 +353,17 @@ def build_scenario_properties_window(
         PropertyPage(("2D Graphics", "Global Attributes"), GlobalAttributesPage(list(map_toggles)), note=_LIVE_NOTE),
         PropertyPage(("3D Graphics", "Models"), library_form, library),
         HostedWidgetPage(("Environment",), [environment_widget], holder, note=_LIVE_NOTE),
+        PropertyPage(("RF Environment",), rf_box, rf_binding,
+                     note="Rain for every radar, link, jammer and ESM path (signals above 1 GHz), over the "
+                          "part of each path below the rain top."),
         HostedWidgetPage(("FlightGear",), flightgear_widgets, holder, note=_LIVE_NOTE),
     ], parent, title_for=title)
     basic.setParent(window)
     basic_form.setParent(window)
     basic_form.hide()
     library.setParent(window)
+    rf_binding.setParent(window)
+    window.rf_environment_box = rf_box
     return window
 
 

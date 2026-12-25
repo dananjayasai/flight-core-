@@ -97,10 +97,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:  # the s
     assert added.id is not None
 
 # 5. Scenario files.
-from fgcore.mapping.scenario import SCHEMA_VERSION, build_scenario_dict, validate_scenario_dict  # noqa: E402
+from fgcore.mapping.scenario import SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, build_scenario_dict, validate_scenario_dict  # noqa: E402
 from fgcore.mapping.scenario_info import ScenarioInfo, scenario_info_from_dict, scenario_meta_dict  # noqa: E402
 
-assert SCHEMA_VERSION == 7
+assert SCHEMA_VERSION >= 7 and 7 in SUPPORTED_SCHEMA_VERSIONS
 info = ScenarioInfo(name="g", sut_graphics=ObjectGraphics(colour="#123abc", label_mode="off"))
 entry = {"kind": "emitter_static", "name": "F", "lat": 1.0, "lon": 2.0, "attachments": [],
          "graphics": graphics_to_dict(styled)}
