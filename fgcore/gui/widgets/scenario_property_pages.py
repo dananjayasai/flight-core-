@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
+from fgcore.gui.unit_widgets import UnitsBox
 from fgcore.gui.widgets.rf_widgets import RfEnvironmentBox
 from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
@@ -321,6 +322,25 @@ class _RfEnvironmentBinding(EditBinding):
         self.set_dirty(False)
 
 
+class _UnitsBinding(EditBinding):
+    """Commits the Units page into the scenario's units (MainWindow then
+    applies them everywhere); Cancel shows the stored ones again."""
+
+    def __init__(self, box: UnitsBox, get_info: GetInfo, on_apply_info: ApplyInfo, parent=None):
+        super().__init__(parent)
+        self._box, self._get_info, self._on_apply_info = box, get_info, on_apply_info
+        box.set_value(get_info().units)
+        box.changed.connect(lambda: self.set_dirty(True))
+
+    def apply(self) -> None:
+        self._on_apply_info(replace(self._get_info(), units=self._box.value()))
+        self.set_dirty(False)
+
+    def revert(self) -> None:
+        self._box.set_value(self._get_info().units)
+        self.set_dirty(False)
+
+
 def build_scenario_properties_window(
     get_info: GetInfo, on_apply_info: ApplyInfo, profiles: list[PlatformProfile],
     on_apply_profiles: Callable[[list[PlatformProfile]], None], environment_widget: QWidget,
@@ -338,6 +358,8 @@ def build_scenario_properties_window(
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
     rf_box = RfEnvironmentBox()
     rf_binding = _RfEnvironmentBinding(rf_box, get_info, on_apply_info)
+    units_box = UnitsBox()
+    units_binding = _UnitsBinding(units_box, get_info, on_apply_info)
     if terrain is None:
         terrain = (lambda: None, lambda: None, lambda: None, lambda: None)
 
@@ -347,6 +369,9 @@ def build_scenario_properties_window(
     window = PropertiesWindow(title(), [
         PropertyPage(("Basic", "Time"), basic_form.group("time"), basic,
                      note="A changed start time is used when the scenario starts or is reset to its start."),
+        PropertyPage(("Basic", "Units"), units_box, units_binding,
+                     note="How distances, altitudes, speeds and positions are shown and typed everywhere. "
+                          "Stored values don't change, so switching back loses nothing."),
         PropertyPage(("Basic", "Terrain"), TerrainSourcesPage(*terrain),
                      note="The terrain line of sight, detection, RWR and coverage use."),
         PropertyPage(("Basic", "Description"), basic_form.group("description"), basic),

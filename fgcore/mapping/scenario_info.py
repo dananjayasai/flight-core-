@@ -75,6 +75,10 @@ class ScenarioInfo:
     # The scenario's RF Environment (Scenario Properties > RF Environment):
     # {"rain": bool, "rain_rate_mm_h", "rain_top_km"}; None = never set (no rain).
     rf_environment: dict | None = None
+    # The scenario's display units (Scenario Properties > Basic > Units,
+    # fgcore/units.py): {"distance", "altitude", "speed", "position"};
+    # None = never set (today's km / ft-and-m / kt / decimal degrees).
+    units: dict | None = None
 
     def file_path(self) -> str:
         """The .json file this scenario saves to: its folder plus its name
@@ -148,6 +152,7 @@ def scenario_meta_dict(info: ScenarioInfo) -> dict:
         "route": route_to_list(info.route),
         **({"sut_graphics": graphics_to_dict(info.sut_graphics)} if info.sut_graphics is not None else {}),
         **({"rf_environment": dict(info.rf_environment)} if info.rf_environment is not None else {}),
+        **({"units": dict(info.units)} if info.units is not None else {}),
     }
 
 
@@ -199,6 +204,7 @@ def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
             route=route_from_list(meta.get("route")),
             sut_graphics=graphics_from_dict(meta.get("sut_graphics")),
             rf_environment=dict(meta["rf_environment"]) if isinstance(meta.get("rf_environment"), dict) else None,
+            units=dict(meta["units"]) if isinstance(meta.get("units"), dict) else None,
         )
     start = default_start_utc()
     sut = data.get("sut")

@@ -84,6 +84,7 @@ from fgcore.gui.widgets.environment_panel import EnvironmentPanel
 from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
 from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.icons import icon
+from fgcore.gui.unit_widgets import apply_units
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.map_panel import MapPanel
@@ -159,6 +160,8 @@ from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.los.rf_environment import RfEnvironment
+from fgcore.units import Units
+from fgcore.units import current as current_units
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -898,6 +901,22 @@ class MainWindow(QMainWindow):
     # Emitted when the Terrain Editor dock opens (True) or closes (False): the map and 3D View show
     # the edit outlines only while it is open.
     terrain_editing_changed = Signal(bool)
+
+    @property
+    def _scenario_info(self) -> ScenarioInfo | None:
+        """The open scenario's settings (None while no scenario is open)."""
+        return self._scenario_info_value
+
+    @_scenario_info.setter
+    def _scenario_info(self, info: ScenarioInfo | None) -> None:
+        """Stores the open scenario's settings and, when they bring other
+        units (opening, closing or a Units page Apply), applies those units
+        everywhere. Every place that sets self._scenario_info goes through
+        here, so none of them has to remember the units."""
+        self._scenario_info_value = info
+        units = Units.from_dict(info.units if info is not None else None)
+        if units != current_units():
+            apply_units(units)
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
