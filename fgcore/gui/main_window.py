@@ -923,6 +923,15 @@ class MainWindow(QMainWindow):
             apply_units(units)
             if getattr(self, "_map_panel", None) is not None:
                 self._refresh_scenario_route_map()  # its waypoint labels carry altitudes
+        view3d = getattr(self, "_view3d", None)
+        if info is not None and info.view3d_layers is not None and view3d is not None:
+            # The scenario's 3D Global Attributes: shown on the 3D toolbar
+            # (Edit stays as it is) and sent to the viewer. The emit reaches
+            # _on_view3d_layers_changed too, which finds them unchanged.
+            layers = {**view3d.panel.layers(), **info.view3d_layers}
+            if layers != view3d.panel.layers():
+                view3d.panel.set_layers(layers)
+                view3d.panel.layers_changed.emit(layers)
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -1804,6 +1813,7 @@ class MainWindow(QMainWindow):
         # The 3D View dock to the right of the 2D Map, sharing the width.
         # It stays hidden until the 3D View opens (showEvent opens it if it
         # was open last time, or on a first run).
+        self._view3d.panel.layers_changed.connect(self._on_view3d_layers_changed)
         view3d_dock = self._view3d.dock()
         self._view_area.splitDockWidget(self._map_dock, view3d_dock, Qt.Horizontal)
         self._view_area.resizeDocks([self._map_dock, view3d_dock], [1, 1], Qt.Horizontal)
@@ -3739,6 +3749,20 @@ class MainWindow(QMainWindow):
             window.planned_route_form.pick_on_map_requested.connect(lambda: self._on_pick_planned_route(marker.id, False))
             window.planned_route_form.pattern_pick_requested.connect(lambda: self._on_pick_planned_route(marker.id, True))
         return window
+
+    def _on_view3d_layers_changed(self, layers: dict) -> None:
+        """A 3D toolbar switch (or the 3D Global Attributes page, which
+        drives the same toolbar) changed: the switches, minus Edit, become
+        the open scenario's view3d_layers, marking it modified when they
+        differ from what it has. No scenario: nothing to store (the 3D View
+        still remembers them app-wide)."""
+        info = self._scenario_info
+        if info is None:
+            return
+        stored = {key: value for key, value in layers.items() if key != "edit"}
+        if stored != info.view3d_layers:
+            self._scenario_info = replace(info, view3d_layers=stored)
+            self._set_scenario_modified(True)
 
     def _on_position_format_chosen(self, choice: str) -> None:
         """A Position page's format combo is the scenario's position setting
@@ -8759,6 +8783,7 @@ class MainWindow(QMainWindow):
                 ("Sensor coverage (radar sectors and sensor fields of view)", self._show_coverage_action),
                 ("Comm links", self._show_comm_links_action),
             ],
+            view3d_toggles=(self._view3d.panel.toggle_actions(), self._view3d.panel.rings_combo()),
         ), page)
 
     def open_sut_properties(self, page: tuple[str, ...] | None = None) -> None:

@@ -48,6 +48,7 @@ _TOGGLES = (
                              "(green 1, yellow 2, cyan 3+, dark red none). Choose emitters in their Properties"),
     ("trails", "Trails", "The path the SUT and each aircraft flew in the last 5 minutes"),
     ("routes", "Routes", "The planned routes of the SUT and the airborne emitters"),
+    ("contours", "Contours", "Each object's extra range rings (its 2D/3D Graphics > Range Contours)"),
     ("labels", "Labels", "Each object's name above it"),
     ("edit", "Edit", "Drag a ground or sea emitter to move it; drag the ring around it to turn it. "
                      "The change goes to its Properties like an Apply"),
@@ -242,6 +243,15 @@ class View3DPanel(QWidget):
         layers = {key: action.isChecked() for key, action in self._toggles.items()}
         layers["rings"] = self._rings.currentData()
         return layers
+
+    def toggle_actions(self) -> list[tuple[str, object]]:
+        """[(label, checkable QAction), ...] for every toolbar toggle but
+        Edit: the 3D Global Attributes page mirrors these (group D2)."""
+        return [(action.text(), action) for key, action in self._toggles.items() if key != "edit"]
+
+    def rings_combo(self) -> QComboBox:
+        """The toolbar's Rings combo (the 3D Global Attributes page mirrors it)."""
+        return self._rings
 
     def set_layers(self, layers: dict) -> None:
         """Shows these toggles (missing keys keep their default) without

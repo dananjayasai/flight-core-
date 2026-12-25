@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
@@ -279,20 +279,33 @@ class TerrainSourcesPage(QWidget):
 
 
 class GlobalAttributesPage(QWidget):
-    """Scenario > 2D Graphics > Global Attributes (spec 4.2): one checkbox
-    per map display switch, mirrored both ways with the control that
-    already owns it (a map panel QCheckBox or a View menu QAction; both
+    """Scenario > 2D Graphics > Global Attributes (spec 4.2) and 3D
+    Graphics > Global Attributes (group D2): one checkbox per display
+    switch, mirrored both ways with the control that already owns it (a
+    map panel QCheckBox, a View menu QAction or a 3D toolbar QAction; all
     have isChecked, setChecked and toggled). toggles is [(label,
-    control), ...]. The page's connections from each control end with
-    the page, because the receiving checkbox is deleted with it."""
+    control), ...]; rings, for the 3D page, is the 3D toolbar's Rings
+    combo, mirrored by a copy of it. The page's connections from each
+    control end with the page, because the receiving widget is deleted
+    with it."""
 
-    def __init__(self, toggles: list[tuple[str, object]], parent=None):
+    def __init__(self, toggles: list[tuple[str, object]], parent=None, heading: str = "Show on the 2D map:",
+                 rings: QComboBox | None = None):
         super().__init__(parent)
         self.boxes: dict[str, QCheckBox] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("Show on the 2D map:"))
+        layout.addWidget(QLabel(heading))
+        self.rings_combo = None
+        if rings is not None:
+            self.rings_combo = QComboBox()
+            for index in range(rings.count()):
+                self.rings_combo.addItem(rings.itemText(index), rings.itemData(index))
+            self.rings_combo.setCurrentIndex(rings.currentIndex())
+            self.rings_combo.currentIndexChanged.connect(rings.setCurrentIndex)
+            rings.currentIndexChanged.connect(self.rings_combo.setCurrentIndex)
+            layout.addWidget(self.rings_combo)
         for label, control in toggles:
             box = QCheckBox(label)
             box.setChecked(control.isChecked())
@@ -356,10 +369,13 @@ def build_scenario_properties_window(
     flightgear_widgets: list[QWidget], holder: QWidget, parent=None,
     terrain: tuple[Callable[[], object], Callable[[], None], Callable[[], None], Callable[[], None]] | None = None,
     map_toggles: list[tuple[str, object]] = (),
+    view3d_toggles: tuple[list[tuple[str, object]], QComboBox] | None = None,
 ) -> PropertiesWindow:
     """terrain is (get_library, reload, on_import, on_download) for the
     Terrain page (TerrainSourcesPage); None shows an empty table.
-    map_toggles is the Global Attributes page's [(label, control), ...]."""
+    map_toggles is the 2D Global Attributes page's [(label, control), ...];
+    view3d_toggles is the 3D page's (toggles, Rings combo), from the 3D
+    View's toolbar (None: no 3D page)."""
     basic_form = ScenarioBasicForm(show_folder=False)
     basic = _InfoFormBinding(basic_form, _BASIC_ERROR_KEYS, get_info, on_apply_info,
                              error_pages=_BASIC_ERROR_PAGES)
@@ -389,6 +405,11 @@ def build_scenario_properties_window(
                      note="The terrain line of sight, detection, RWR and coverage use."),
         PropertyPage(("Basic", "Description"), basic_form.group("description"), basic),
         PropertyPage(("2D Graphics", "Global Attributes"), GlobalAttributesPage(list(map_toggles)), note=_LIVE_NOTE),
+        *([PropertyPage(("3D Graphics", "Global Attributes"),
+                        GlobalAttributesPage(list(view3d_toggles[0]), heading="Show in the 3D View:",
+                                             rings=view3d_toggles[1]),
+                        note="Saved with the scenario; the 3D View's toolbar shows the same switches.")]
+          if view3d_toggles is not None else []),
         PropertyPage(("3D Graphics", "Models"), library_form, library),
         HostedWidgetPage(("Environment",), [environment_widget], holder, note=_LIVE_NOTE),
         PropertyPage(("RF", "Environment"), rf_box, rf_binding,

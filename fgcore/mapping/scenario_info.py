@@ -79,6 +79,10 @@ class ScenarioInfo:
     # fgcore/units.py): {"distance", "altitude", "speed", "position"};
     # None = never set (today's km / ft-and-m / kt / decimal degrees).
     units: dict | None = None
+    # The 3D View's layer switches (Scenario Properties > 3D Graphics >
+    # Global Attributes, scene_feed.DEFAULT_LAYERS minus "edit"); None =
+    # never set (the 3D toolbar keeps its last app-wide switches).
+    view3d_layers: dict | None = None
 
     def file_path(self) -> str:
         """The .json file this scenario saves to: its folder plus its name
@@ -153,6 +157,7 @@ def scenario_meta_dict(info: ScenarioInfo) -> dict:
         **({"sut_graphics": graphics_to_dict(info.sut_graphics)} if info.sut_graphics is not None else {}),
         **({"rf_environment": dict(info.rf_environment)} if info.rf_environment is not None else {}),
         **({"units": dict(info.units)} if info.units is not None else {}),
+        **({"view3d_layers": dict(info.view3d_layers)} if info.view3d_layers is not None else {}),
     }
 
 
@@ -205,6 +210,7 @@ def scenario_info_from_dict(data: dict, path: str) -> ScenarioInfo:
             sut_graphics=graphics_from_dict(meta.get("sut_graphics")),
             rf_environment=dict(meta["rf_environment"]) if isinstance(meta.get("rf_environment"), dict) else None,
             units=dict(meta["units"]) if isinstance(meta.get("units"), dict) else None,
+            view3d_layers=dict(meta["view3d_layers"]) if isinstance(meta.get("view3d_layers"), dict) else None,
         )
     start = default_start_utc()
     sut = data.get("sut")

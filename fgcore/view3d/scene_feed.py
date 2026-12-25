@@ -36,7 +36,31 @@ KIND_NAMES = {
 EDITABLE_KINDS = frozenset({"facility", "marine", "ship"})
 # The toolbar's toggles before the user changes any.
 DEFAULT_LAYERS = {"beams": True, "access": True, "rings": "off", "trails": True, "routes": True, "labels": True,
-                  "edit": False, "fence": False, "viewshed": False, "cut_beams": True, "access_reasons": True}
+                  "edit": False, "fence": False, "viewshed": False, "cut_beams": True, "access_reasons": True,
+                  "contours": True}
+# The ring choices of the "rings" layer.
+RING_MODES = ("off", "ring", "dome")
+
+
+def view3d_layers_errors(layers) -> dict[str, str]:
+    """Problems in a scenario's view3d_layers (3D Graphics > Global
+    Attributes, group D2): None, or a dict of DEFAULT_LAYERS keys other
+    than "edit" (edit mode is never saved with a scenario), each on/off,
+    with "rings" one of RING_MODES."""
+    if layers is None:
+        return {}
+    if not isinstance(layers, dict):
+        return {"view3d_layers": "Must be a table of switches."}
+    errors = {}
+    for key, value in layers.items():
+        if key not in DEFAULT_LAYERS or key == "edit":
+            errors[f"view3d_layers.{key}"] = "Unknown switch."
+        elif key == "rings":
+            if value not in RING_MODES:
+                errors["view3d_layers.rings"] = "Must be off, ring or dome."
+        elif not isinstance(value, bool):
+            errors[f"view3d_layers.{key}"] = "Must be on or off."
+    return errors
 # The SUT route is drawn at the SUT's altitude rounded to this (plan ruling 6).
 SUT_ROUTE_ALT_STEP_FT = 500.0
 
@@ -204,6 +228,11 @@ def build_scene(inputs: SceneInputs) -> dict:
                                       inputs.body_masks),
                             **graphics_fields(marker.graphics, marker.name, inputs.short_ids.get(marker.id))})
             graphics_by_owner[str(marker.id)] = marker.graphics
+    if inputs.layers.get("contours") is False:
+        # Global Attributes > Contours off: no object sends its contour rings.
+        for obj in objects:
+            for key in ("contours_m", "contour_labels", "contour_ticks"):
+                obj.pop(key, None)
     routes = []
     for owner, points in inputs.routes:
         graphics = graphics_by_owner.get(owner)
