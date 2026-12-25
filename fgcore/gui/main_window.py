@@ -158,7 +158,7 @@ from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_str
 from fgcore.los.layered_terrain import LayeredTerrain
 from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
-from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
+from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect, resolve_rcs
 from fgcore.los.rf_environment import RfEnvironment
 from fgcore.units import Units, fmt, fmt_position
 from fgcore.units import current as current_units
@@ -4305,8 +4305,8 @@ class MainWindow(QMainWindow):
         return EndState(lat, lon, height_m, None, False, facing_deg=marker.facing_deg)
 
     def _rf_environment(self) -> RfEnvironment | None:
-        """The open scenario's RF Environment (rain), None with no scenario
-        or rain off."""
+        """The open scenario's RF settings (rain, scenario RCS and clutter
+        ground), None with no scenario or none ever set."""
         return RfEnvironment.from_dict(self._scenario_info.rf_environment if self._scenario_info else None)
 
     @staticmethod
@@ -4868,7 +4868,9 @@ class MainWindow(QMainWindow):
             sut_attachments = [a for a in self._attachments_by_owner.get(None, [])
                                if a.type not in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)]
             sut_radars = [a for a in sut_attachments if a.type is AttachmentType.RADAR]
-            sut_rcs = RCS_PRESETS.get(self._settings_store.get_sut_rcs_preset_id())
+            # "Scenario default" or an unknown preset: the scenario's RCS.
+            scenario_rcs = rf_environment.rcs if rf_environment is not None else None
+            sut_rcs = resolve_rcs(self._settings_store.get_sut_rcs_preset_id(), scenario_rcs)
             sut_ir = EOIR_SIGNATURE_PRESETS.get(self._settings_store.get_sut_eoir_signature_preset_id())
             profiles = {kind: self._platform_profile_store.get(kind) for kind in
                         (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_AIRBORNE, MarkerKind.EMITTER_MARINE,
@@ -5058,7 +5060,7 @@ class MainWindow(QMainWindow):
                 # using the platform type's RCS / IR signature.
                 if sut_attachments:
                     profile = profiles[marker.kind]
-                    platform_rcs = RCS_PRESETS.get(profile.rcs_preset_id)
+                    platform_rcs = resolve_rcs(profile.rcs_preset_id, scenario_rcs)
                     platform_ir = EOIR_SIGNATURE_PRESETS.get(profile.ir_signature_preset_id)
                     detects = False
                     # The jammers the SUT's radars hear while looking at

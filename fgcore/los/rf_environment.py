@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from fgcore.attachments.rf_detail import POL_LINEAR, polarization_value
+from fgcore.attachments.rf_detail import POL_LINEAR, clutter_errors, polarization_value
+from fgcore.los.rcs_presets import scenario_rcs_errors
 
 
 def polarization_loss_db(sender: dict | None, receiver: dict | None) -> float:
@@ -65,19 +66,25 @@ _ALPHA_M, _ALPHA_C = 0.67849, -1.95537
 
 @dataclass(frozen=True)
 class RfEnvironment:
-    """The scenario's RF Environment (Scenario Properties): one rain rate
-    over the whole scenario up to a rain top height."""
+    """The scenario's RF settings (Scenario Properties > RF): one rain rate
+    over the whole scenario up to a rain top height (rate 0 = no rain),
+    plus the scenario defaults of group D2 - rcs, the scenario RCS dict
+    (rcs_presets.resolve_rcs), and clutter, the ground a radar on
+    "Scenario default" uses (rf_detail.clutter_gamma_db); None = never set."""
     rain_rate_mm_h: float
     rain_top_km: float
+    rcs: dict | None = None
+    clutter: dict | None = None
 
     @staticmethod
     def from_dict(data: dict | None) -> "RfEnvironment | None":
         """The environment from a scenario's meta["rf_environment"] dict, or
-        None when there is none or rain is off (None = no rain anywhere)."""
-        if not data or not data.get("rain"):
+        None when there is none. Rain off gives a rain rate of 0."""
+        if not data:
             return None
-        return RfEnvironment(float(data.get("rain_rate_mm_h", DEFAULT_RF_ENVIRONMENT["rain_rate_mm_h"])),
-                             float(data.get("rain_top_km", DEFAULT_RF_ENVIRONMENT["rain_top_km"])))
+        rate = float(data.get("rain_rate_mm_h", DEFAULT_RF_ENVIRONMENT["rain_rate_mm_h"])) if data.get("rain") else 0.0
+        return RfEnvironment(rate, float(data.get("rain_top_km", DEFAULT_RF_ENVIRONMENT["rain_top_km"])),
+                             data.get("rcs"), data.get("clutter"))
 
 
 def rf_environment_errors(data: dict | None) -> dict[str, str]:
@@ -94,6 +101,9 @@ def rf_environment_errors(data: dict | None) -> dict[str, str]:
         value = data.get(key, DEFAULT_RF_ENVIRONMENT[key])
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
             errors[f"rf_environment.{key}"] = f"Must be between {low:g} and {high:g}."
+    errors.update({f"rf_environment.{key}": message for key, message in scenario_rcs_errors(data.get("rcs")).items()})
+    errors.update({f"rf_environment.{key}": message
+                   for key, message in clutter_errors(data.get("clutter"), scenario=True).items()})
     return errors
 
 

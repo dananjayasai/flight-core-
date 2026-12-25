@@ -51,7 +51,12 @@ GROUND_LABELS = {
     "sea_calm": "Sea, calm", "sea_rough": "Sea, rough", "desert": "Desert", "farmland": "Farmland",
     "woods": "Woods", "hills": "Hills", "mountains_city": "Mountains / city",
 }
-DEFAULT_CLUTTER = {"ground": "farmland", "gamma_db": None, "cancellation_db": 0.0}
+# A radar on GROUND_SCENARIO uses the scenario's ground (Scenario
+# Properties > RF > Radar Clutter, group D2); new radars start on it.
+GROUND_SCENARIO = "scenario"
+# The ground a scenario that never set one uses.
+SCENARIO_DEFAULT_GROUND = "farmland"
+DEFAULT_CLUTTER = {"ground": GROUND_SCENARIO, "gamma_db": None, "cancellation_db": 0.0}
 CLUTTER_RANGES = {"gamma_db": (-60.0, 10.0), "cancellation_db": (0.0, 80.0)}
 
 POL_LINEAR = "linear"
@@ -100,10 +105,21 @@ def polarization_value(polarization: dict | None, key: str):
     return _value(polarization, DEFAULT_POLARIZATION, key)
 
 
-def clutter_gamma_db(clutter: dict) -> float:
-    """The clutter's gamma in dB: its override, else its ground type's."""
+def clutter_gamma_db(clutter: dict, scenario: dict | None = None) -> float:
+    """The clutter's gamma in dB: its own override, else its ground type's.
+    A radar on GROUND_SCENARIO takes the scenario's clutter instead
+    (scenario = rf_environment["clutter"]: its override, else its ground;
+    None = SCENARIO_DEFAULT_GROUND)."""
     gamma = clutter_value(clutter, "gamma_db")
-    return gamma if gamma is not None else GROUND_GAMMA_DB[clutter_value(clutter, "ground")]
+    if gamma is not None:
+        return gamma
+    ground = clutter_value(clutter, "ground")
+    if ground == GROUND_SCENARIO:
+        scenario = scenario or {}
+        if scenario.get("gamma_db") is not None:
+            return scenario["gamma_db"]
+        ground = scenario.get("ground", SCENARIO_DEFAULT_GROUND)
+    return GROUND_GAMMA_DB[ground]
 
 
 def gains_losses_total(rows: list | None) -> float:
@@ -152,17 +168,19 @@ def waveform_errors(waveform) -> dict[str, str]:
     return errors
 
 
-def clutter_errors(clutter) -> dict[str, str]:
+def clutter_errors(clutter, scenario: bool = False) -> dict[str, str]:
     """Problems in a radar's clutter: None, or a dict whose present keys
-    are ground (a GROUND_GAMMA_DB key), gamma_db null or -60..10 and
-    cancellation_db 0..80."""
+    are ground (a GROUND_GAMMA_DB key, or GROUND_SCENARIO for a radar),
+    gamma_db null or -60..10 and cancellation_db 0..80. scenario=True
+    checks the scenario's own clutter, which can't point at itself."""
     if clutter is None:
         return {}
     if not isinstance(clutter, dict):
         return {"clutter": "Clutter must be an object or null."}
     errors: dict[str, str] = {}
     # Type first: a list or dict from a file is unhashable and would raise in the dict lookup.
-    if "ground" in clutter and not (isinstance(clutter["ground"], str) and clutter["ground"] in GROUND_GAMMA_DB):
+    grounds = GROUND_GAMMA_DB if scenario else (*GROUND_GAMMA_DB, GROUND_SCENARIO)
+    if "ground" in clutter and not (isinstance(clutter["ground"], str) and clutter["ground"] in grounds):
         errors["clutter.ground"] = "Unknown ground type."
     if clutter.get("gamma_db") is not None:
         _range_error(errors, "clutter.gamma_db", clutter["gamma_db"], *CLUTTER_RANGES["gamma_db"])

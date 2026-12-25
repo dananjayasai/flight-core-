@@ -106,3 +106,46 @@ def rcs_at_aspect(preset: RcsPreset, aspect_deg: float) -> float:
             t = (aspect_deg - a0) / (a1 - a0)
             return r0 + t * (r1 - r0)
     return curve[-1][1]  # unreachable given the bounds checks above, kept as a safe fallback
+
+
+# -- scenario default (group D2, scenario-settings spec section 6) ------------
+
+# The first entry of the SUT's and each Platform Profile's RCS list: "use
+# the scenario's RCS" (Scenario Properties > RF > Radar Cross Section).
+SCENARIO_RCS_ID = "Scenario default"
+# A scenario that never set its RCS: a constant 1 m2 at every aspect.
+DEFAULT_SCENARIO_RCS = {"preset": None, "m2": 1.0}
+SCENARIO_RCS_M2_RANGE = (0.0001, 100000.0)
+
+
+def scenario_rcs_errors(rcs) -> dict[str, str]:
+    """Problems in a scenario's rf_environment["rcs"]: None, or a dict with
+    preset (None = constant, else an RCS_PRESETS name) and m2 within
+    SCENARIO_RCS_M2_RANGE."""
+    if rcs is None:
+        return {}
+    if not isinstance(rcs, dict):
+        return {"rcs": "Must be a table of settings."}
+    errors = {}
+    preset = rcs.get("preset")
+    if preset is not None and not (isinstance(preset, str) and preset in RCS_PRESETS):
+        errors["rcs.preset"] = "Unknown RCS preset."
+    m2 = rcs.get("m2", DEFAULT_SCENARIO_RCS["m2"])
+    low, high = SCENARIO_RCS_M2_RANGE
+    if isinstance(m2, bool) or not isinstance(m2, (int, float)) or not low <= m2 <= high:
+        errors["rcs.m2"] = f"Must be between {low:g} and {high:g} m²."
+    return errors
+
+
+def resolve_rcs(preset_id: str | None, scenario_rcs: dict | None) -> RcsPreset:
+    """The RCS an object is seen with: its own preset when it is a known
+    one; otherwise (SCENARIO_RCS_ID, None, or a saved name FlightCore no
+    longer knows) the scenario's RCS - its preset, or a constant m2 as a
+    flat aspect curve."""
+    if preset_id in RCS_PRESETS:
+        return RCS_PRESETS[preset_id]
+    rcs = {**DEFAULT_SCENARIO_RCS, **(scenario_rcs or {})}
+    if rcs["preset"] in RCS_PRESETS:
+        return RCS_PRESETS[rcs["preset"]]
+    m2 = float(rcs["m2"])
+    return RcsPreset(name=f"Constant {m2:g} m²", aspect_curve=[(0.0, m2), (180.0, m2)])

@@ -39,7 +39,7 @@ from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
 from fgcore.gui.unit_widgets import UnitsBox
-from fgcore.gui.widgets.rf_widgets import RfEnvironmentBox
+from fgcore.gui.widgets.rf_widgets import ClutterBox, RcsDefaultBox, RfEnvironmentBox
 from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, level_name
@@ -304,21 +304,30 @@ class GlobalAttributesPage(QWidget):
 
 
 class _RfEnvironmentBinding(EditBinding):
-    """Commits the RF Environment page into the scenario's rf_environment;
-    Cancel shows the stored one again."""
+    """Commits one RF page into the scenario's rf_environment; Cancel shows
+    the stored one again. key None: the box edits the top-level rain keys
+    (RfEnvironmentBox); otherwise the box edits rf_environment[key] (the
+    Radar Cross Section and Radar Clutter pages). Either way the other
+    pages' keys are kept, so the three pages never wipe each other."""
 
-    def __init__(self, box: RfEnvironmentBox, get_info: GetInfo, on_apply_info: ApplyInfo, parent=None):
+    def __init__(self, box, get_info: GetInfo, on_apply_info: ApplyInfo, key: str | None = None, parent=None):
         super().__init__(parent)
-        self._box, self._get_info, self._on_apply_info = box, get_info, on_apply_info
-        box.set_value(get_info().rf_environment)
+        self._box, self._get_info, self._on_apply_info, self._key = box, get_info, on_apply_info, key
+        self.revert()
         box.changed.connect(lambda: self.set_dirty(True))
 
+    def _stored(self) -> dict:
+        return dict(self._get_info().rf_environment or {})
+
     def apply(self) -> None:
-        self._on_apply_info(replace(self._get_info(), rf_environment=self._box.value()))
+        value = self._box.value()
+        environment = {**self._stored(), **(value if self._key is None else {self._key: value})}
+        self._on_apply_info(replace(self._get_info(), rf_environment=environment))
         self.set_dirty(False)
 
     def revert(self) -> None:
-        self._box.set_value(self._get_info().rf_environment)
+        stored = self._stored()
+        self._box.set_value(stored if self._key is None else stored.get(self._key))
         self.set_dirty(False)
 
 
@@ -358,6 +367,10 @@ def build_scenario_properties_window(
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
     rf_box = RfEnvironmentBox()
     rf_binding = _RfEnvironmentBinding(rf_box, get_info, on_apply_info)
+    rcs_box = RcsDefaultBox()
+    rcs_binding = _RfEnvironmentBinding(rcs_box, get_info, on_apply_info, "rcs")
+    clutter_box = ClutterBox(scenario=True)
+    clutter_binding = _RfEnvironmentBinding(clutter_box, get_info, on_apply_info, "clutter")
     units_box = UnitsBox()
     units_binding = _UnitsBinding(units_box, get_info, on_apply_info)
     if terrain is None:
@@ -378,17 +391,26 @@ def build_scenario_properties_window(
         PropertyPage(("2D Graphics", "Global Attributes"), GlobalAttributesPage(list(map_toggles)), note=_LIVE_NOTE),
         PropertyPage(("3D Graphics", "Models"), library_form, library),
         HostedWidgetPage(("Environment",), [environment_widget], holder, note=_LIVE_NOTE),
-        PropertyPage(("RF Environment",), rf_box, rf_binding,
+        PropertyPage(("RF", "Environment"), rf_box, rf_binding,
                      note="Rain for every radar, link, jammer and ESM path (signals above 1 GHz), over the "
                           "part of each path below the rain top."),
+        PropertyPage(("RF", "Radar Cross Section"), rcs_box, rcs_binding,
+                     note="The RCS of the SUT and every platform type whose RCS is 'Scenario default'. "
+                          "A radar's Performance page keeps its own typed target RCS."),
+        PropertyPage(("RF", "Radar Clutter"), clutter_box, clutter_binding,
+                     note="The ground every radar whose clutter ground is 'Scenario default' sees. "
+                          "Each radar keeps its own clutter on/off and cancellation."),
         HostedWidgetPage(("FlightGear",), flightgear_widgets, holder, note=_LIVE_NOTE),
     ], parent, title_for=title)
     basic.setParent(window)
     basic_form.setParent(window)
     basic_form.hide()
     library.setParent(window)
-    rf_binding.setParent(window)
+    for binding in (rf_binding, rcs_binding, clutter_binding):
+        binding.setParent(window)
     window.rf_environment_box = rf_box
+    window.rcs_default_box = rcs_box
+    window.clutter_default_box = clutter_box
     return window
 
 

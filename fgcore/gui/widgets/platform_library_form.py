@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS, EOIR_SIGNATURE_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
-from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS, SCENARIO_RCS_ID
 from fgcore.mapping.models import MarkerKind
 from fgcore.platform_models.ac3d import AcFormatError, validate_ac_file
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfile, default_profile
@@ -115,7 +115,7 @@ class PlatformLibraryForm(QWidget):
             row["eoir_combo"] = _preset_combo("None (no EOIR sensor)", EOIR_SENSOR_PRESETS, profile.eoir_preset_id)
             grid.addWidget(row["radar_combo"], row_index, 2)
             grid.addWidget(row["eoir_combo"], row_index, 3)
-            row["rcs_combo"] = _signature_combo(RCS_PRESETS, profile.rcs_preset_id)
+            row["rcs_combo"] = _signature_combo([SCENARIO_RCS_ID, *RCS_PRESETS], profile.rcs_preset_id)
             row["ir_combo"] = _signature_combo(EOIR_SIGNATURE_PRESETS, profile.ir_signature_preset_id)
             row["rcs_combo"].setToolTip("How strongly this type reflects radar when the SUT's own radars look at it.")
             row["ir_combo"].setToolTip("This type's IR/visual signature when the SUT's own EOIR sensors look at it.")

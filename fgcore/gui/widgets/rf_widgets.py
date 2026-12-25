@@ -26,11 +26,13 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.unit_widgets import UnitSpin
 from fgcore.attachments.rf_detail import (
-    CLUTTER_RANGES, DEFAULT_CLUTTER, GROUND_GAMMA_DB, GROUND_LABELS, clutter_value, DEFAULT_POLARIZATION, DEFAULT_WAVEFORM, GAIN_LOSS_RANGE, INTEGRATION_COHERENT, INTEGRATION_NONCOHERENT,
+    CLUTTER_RANGES, GROUND_GAMMA_DB, GROUND_LABELS, clutter_value, DEFAULT_POLARIZATION, DEFAULT_WAVEFORM, GAIN_LOSS_RANGE, INTEGRATION_COHERENT, INTEGRATION_NONCOHERENT,
     MAX_GAIN_LOSS_NAME, MAX_GAINS_LOSSES, POL_LHC, POL_LINEAR, POL_RHC, POLARIZATION_RANGES, WAVEFORM_RANGES,
     gains_losses_total, polarization_value, waveform_value,
 )
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.attachments.rf_detail import GROUND_SCENARIO, SCENARIO_DEFAULT_GROUND
+from fgcore.los.rcs_presets import DEFAULT_SCENARIO_RCS, RCS_PRESETS, SCENARIO_RCS_M2_RANGE
 from fgcore.los.rf_environment import DEFAULT_RF_ENVIRONMENT, RF_ENVIRONMENT_RANGES
 
 _POL_CHOICES = ((None, "Not modelled"), (POL_LINEAR, "Linear"), (POL_RHC, "Right-hand circular"),
@@ -365,13 +367,19 @@ class ClutterBox(QWidget):
 
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, scenario: bool = False, parent=None):
+        """scenario=True is the scenario's Radar Clutter page (group D2):
+        just the ground and its gamma, always on, no "Scenario default"
+        entry and no cancellation (that stays per radar)."""
         super().__init__(parent)
+        self._scenario = scenario
         self.enabled_checkbox = QCheckBox("Ground clutter")
         self.enabled_checkbox.setToolTip(
             "On: echoes from the ground in the target's range cell compete with the target, worst for "
             "low-flying targets. Needs real RF values (it uses the pulse width).")
         self.ground_combo = QComboBox()
+        if not scenario:
+            self.ground_combo.addItem("Scenario default (RF > Radar Clutter)", GROUND_SCENARIO)
         for key, label in GROUND_LABELS.items():
             self.ground_combo.addItem(f"{label} ({GROUND_GAMMA_DB[key]:g} dB)", key)
         self.ground_combo.setToolTip("The ground around the radar; the figure is its typical reflectivity gamma.")
@@ -391,6 +399,11 @@ class ClutterBox(QWidget):
         self._form.addRow("Ground:", self.ground_combo)
         self._form.addRow("Reflectivity:", gamma_row)
         self._form.addRow("Clutter cancellation:", self.cancellation_spin)
+        if scenario:
+            # Always on, and the cancellation is each radar's own.
+            self.enabled_checkbox.setChecked(True)
+            self._form.setRowVisible(self.enabled_checkbox, False)
+            self._form.setRowVisible(self.cancellation_spin, False)
         self._widgets = (self.enabled_checkbox, self.ground_combo, self.gamma_checkbox, self.gamma_spin,
                          self.cancellation_spin)
         self.enabled_checkbox.toggled.connect(self._on_edit)
@@ -413,23 +426,28 @@ class ClutterBox(QWidget):
         self.changed.emit()
 
     def value(self) -> dict | None:
-        """None while off, else {"ground", "gamma_db" (None = the ground's), "cancellation_db"}."""
+        """None while off, else {"ground", "gamma_db" (None = the ground's),
+        "cancellation_db"}; the scenario page leaves out cancellation_db."""
         if not self.enabled_checkbox.isChecked():
             return None
-        return {"ground": self.ground_combo.currentData(),
-                "gamma_db": self.gamma_spin.value() if self.gamma_checkbox.isChecked() else None,
-                "cancellation_db": self.cancellation_spin.value()}
+        value = {"ground": self.ground_combo.currentData(),
+                 "gamma_db": self.gamma_spin.value() if self.gamma_checkbox.isChecked() else None}
+        if not self._scenario:
+            value["cancellation_db"] = self.cancellation_spin.value()
+        return value
 
     def set_value(self, clutter: dict | None) -> None:
         """Shows a clutter dict (None = off; missing keys = the defaults) without emitting changed."""
         for widget in self._widgets:
             widget.blockSignals(True)
         try:
-            self.enabled_checkbox.setChecked(clutter is not None)
-            _select(self.ground_combo, clutter_value(clutter, "ground"))
+            self.enabled_checkbox.setChecked(self._scenario or clutter is not None)
+            ground = clutter_value(clutter, "ground")
+            _select(self.ground_combo, SCENARIO_DEFAULT_GROUND if self._scenario and ground == GROUND_SCENARIO
+                    else ground)
             gamma = clutter_value(clutter, "gamma_db")
             self.gamma_checkbox.setChecked(gamma is not None)
-            self.gamma_spin.setValue(gamma if gamma is not None else GROUND_GAMMA_DB[DEFAULT_CLUTTER["ground"]])
+            self.gamma_spin.setValue(gamma if gamma is not None else GROUND_GAMMA_DB[SCENARIO_DEFAULT_GROUND])
             self.cancellation_spin.setValue(clutter_value(clutter, "cancellation_db"))
         finally:
             for widget in self._widgets:
@@ -495,5 +513,57 @@ class RfEnvironmentBox(QWidget):
             self.top_spin.set_value_stored(data["rain_top_km"])
         finally:
             for widget in self._widgets:
+                widget.blockSignals(False)
+        self._refresh()
+
+
+class RcsDefaultBox(QWidget):
+    """The scenario's Radar Cross Section (Scenario Properties > RF > Radar
+    Cross Section, group D2): an RCS preset, or a constant RCS in m2 at
+    every aspect. Used by the SUT and every platform type whose RCS is
+    "Scenario default" (or a preset FlightCore no longer knows)."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItem("Constant (same at every aspect)", None)
+        for name in RCS_PRESETS:
+            self.preset_combo.addItem(name, name)
+        self.preset_combo.setToolTip("An aspect-dependent RCS preset, or one constant value.")
+        self.m2_spin = _spin(*SCENARIO_RCS_M2_RANGE, 4, DEFAULT_SCENARIO_RCS["m2"],
+                             "The constant radar cross-section. About 0.01 = small drone, 1 = small aircraft, "
+                             "10 = fighter side-on, 100 = airliner.", " m²")
+        form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("RCS:", self.preset_combo)
+        form.addRow("Constant RCS:", self.m2_spin)
+        self.preset_combo.currentIndexChanged.connect(self._on_edit)
+        self.m2_spin.valueChanged.connect(self._on_edit)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """The m2 box is only used for a constant RCS."""
+        self.m2_spin.setEnabled(self.preset_combo.currentData() is None)
+
+    def _on_edit(self, *_args) -> None:
+        self._refresh()
+        self.changed.emit()
+
+    def value(self) -> dict:
+        """{"preset": None (constant) or a preset name, "m2": the constant}."""
+        return {"preset": self.preset_combo.currentData(), "m2": self.m2_spin.value()}
+
+    def set_value(self, rcs: dict | None) -> None:
+        """Shows a scenario RCS dict (None = constant 1 m2) without emitting changed."""
+        rcs = {**DEFAULT_SCENARIO_RCS, **(rcs or {})}
+        for widget in (self.preset_combo, self.m2_spin):
+            widget.blockSignals(True)
+        try:
+            _select(self.preset_combo, rcs["preset"])
+            self.m2_spin.setValue(rcs["m2"])
+        finally:
+            for widget in (self.preset_combo, self.m2_spin):
                 widget.blockSignals(False)
         self._refresh()
