@@ -53,11 +53,13 @@ from fgcore.attachments.model import (
     antenna_field_errors, antenna_sector, default_radar_antenna, radar_field_errors, radar_warnings, sector_antenna, sensor_field_errors,
 )
 from fgcore.attachments.rf_detail import waveform_value
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitSpin, unit_label
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.rf_widgets import ClutterBox, GainsLossesTable, PolarizationBox, WaveformBox
 from fgcore.los.attachment_detection import detector_for, pd_at_range, range_at_pd
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
+from fgcore.units import fmt, from_display, to_display, unit_of
 
 FALLBACK_RF_PRESET_NAME = "Fire-control radar"
 SPEED_OF_LIGHT_M_S = 299792458.0
@@ -107,11 +109,12 @@ _LIGHT_M_S = 299792458.0
 
 def _rate_from_pri(kind: str, pri_us: float, frequency_mhz: float) -> float:
     """A PRI in microseconds as PRF in kHz (1000 / PRI), unambiguous range
-    in km (c * PRI / 2) or unambiguous velocity in m/s (wavelength * PRF / 4)."""
+    (c * PRI / 2, in km, shown in the scenario's distance unit) or
+    unambiguous velocity in m/s (wavelength * PRF / 4)."""
     if kind == "prf":
         return 1000.0 / pri_us
     if kind == "range":
-        return _LIGHT_M_S * pri_us * 1e-6 / 2.0 / 1000.0
+        return to_display(_LIGHT_M_S * pri_us * 1e-6 / 2.0 / 1000.0, "distance", "km")
     return _LIGHT_M_S / (4.0 * frequency_mhz * pri_us)
 
 
@@ -120,7 +123,7 @@ def _pri_from_rate(kind: str, value: float, frequency_mhz: float) -> float:
     if kind == "prf":
         return 1000.0 / value
     if kind == "range":
-        return value * 1000.0 * 2.0 / _LIGHT_M_S * 1e6
+        return from_display(value, "distance", "km") * 1000.0 * 2.0 / _LIGHT_M_S * 1e6
     return _LIGHT_M_S / (4.0 * frequency_mhz * value)
 
 
@@ -291,6 +294,9 @@ class RadarForm(QObject):
         self.pri_spin.valueChanged.connect(self._update_derived_labels)
         self.pulse_width_spin.valueChanged.connect(self._update_derived_labels)
         self.rate_combo.currentIndexChanged.connect(self._on_rate_choice)
+        # A units switch re-writes the worked-out figures and the rate box
+        # (an unambiguous range is shown in the scenario's distance unit).
+        UNITS_NOTIFIER.changed.connect(self._update_derived_labels)
         self.length_combo.currentIndexChanged.connect(self._on_rate_choice)
         self.rate_spin.valueChanged.connect(self._on_rate_typed)
         self.duty_spin.valueChanged.connect(self._on_rate_typed)
@@ -569,7 +575,7 @@ class RadarForm(QObject):
         50%), which never blocks Apply."""
         pri, width, frequency = self.pri_spin.value(), self.pulse_width_spin.value(), self.frequency_spin.value()
         self.prf_label.setText(
-            f"PRF {1e6 / pri:.1f} Hz, unambiguous range {_rate_from_pri('range', pri, frequency):.1f} km, "
+            f"PRF {1e6 / pri:.1f} Hz, unambiguous range {fmt(_LIGHT_M_S * pri * 1e-6 / 2000.0, 'distance', 'km', places=1)}, "
             f"unambiguous velocity {_rate_from_pri('velocity', pri, frequency):.1f} m/s, duty factor {width / pri:.6f}")
         if hasattr(self, "_mode_form"):
             self._show_rate_inputs()
@@ -589,7 +595,10 @@ class RadarForm(QObject):
         is its own box) and the duty box only for "duty factor", both
         following the stored PRI and pulse width."""
         kind = self.rate_combo.currentData()
-        self._mode_form.labelForField(self.rate_spin).setText(dict(_RATE_LABELS)[kind])
+        label = dict(_RATE_LABELS)[kind]
+        if kind == "range":
+            label = f"Unambiguous range ({unit_of('distance')}):"
+        self._mode_form.labelForField(self.rate_spin).setText(label)
         self._mode_form.setRowVisible(self.rate_spin, kind != "pri")
         self._mode_form.setRowVisible(self.duty_spin, self.length_combo.currentData() == "duty")
         self._syncing_rate = True
@@ -771,9 +780,12 @@ class SensorForm(QObject):
     hidden (QFormLayout.setRowVisible), not just greyed out."""
 
     changed = Signal()
+    # The scenario's units changed: the owner re-writes the EOIR range text.
+    units_changed = Signal()
 
     def __init__(self, airborne: bool, targets: list[tuple[str, str]], parent=None):
         super().__init__(parent)
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._loading = False
         self.name_edit = QLineEdit()
         self._name_error = make_error_label()
@@ -808,9 +820,12 @@ class SensorForm(QObject):
                                         "(negative = anticlockwise). Turns with scenario time.")
         self.spin_el_spin = make_spin(-90.0, 90.0, 1, 0.0, "Boresight elevation while spinning.")
 
-        self.min_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 0.0, "Nothing closer than this is detected, km.")
+        self.min_range_spin = UnitSpin("distance", "km", 0.0, _SENSOR_SPIN_LIMIT)
+        self.min_range_spin.setToolTip("Nothing closer than this is detected.")
         self.max_range_check = QCheckBox("Limit maximum range")
-        self.max_range_spin = make_spin(0.0, _SENSOR_SPIN_LIMIT, 2, 50.0, "Nothing farther than this is detected, km.")
+        self.max_range_spin = UnitSpin("distance", "km", 0.0, _SENSOR_SPIN_LIMIT)
+        self.max_range_spin.set_value_stored(50.0)
+        self.max_range_spin.setToolTip("Nothing farther than this is detected.")
         self._max_range_error = make_error_label()
 
         self.detection_combo = QComboBox()
@@ -864,9 +879,9 @@ class SensorForm(QObject):
         form.addRow("Spin elevation (°):", self.spin_el_spin)
         self._groups["pointing"], self._forms["pointing"] = widget, form
         widget, form = form_widget()
-        form.addRow("Minimum range (km):", self.min_range_spin)
+        form.addRow(unit_label("Minimum range", "distance"), self.min_range_spin)
         form.addRow("", self.max_range_check)
-        form.addRow("Maximum range (km):", self.max_range_spin)
+        form.addRow(unit_label("Maximum range", "distance"), self.max_range_spin)
         form.addRow("", self._max_range_error)
         form.addRow("", self.warning_label)
         self._groups["constraints"], self._forms["constraints"] = widget, form
@@ -933,8 +948,8 @@ class SensorForm(QObject):
             target_ref=self.target_combo.currentData() or "",
             spin_rate_deg_s=self.spin_rate_spin.value(),
             spin_el_deg=self.spin_el_spin.value(),
-            min_range_km=self.min_range_spin.value(),
-            max_range_km=self.max_range_spin.value() if self.max_range_check.isChecked() else None,
+            min_range_km=self.min_range_spin.value_stored(),
+            max_range_km=self.max_range_spin.value_stored() if self.max_range_check.isChecked() else None,
             detection=self.detection_combo.currentData(),
             eoir_preset_id=self.eoir_combo.currentData() if self.detection_combo.currentData() == DETECT_EOIR
             else None,
@@ -958,16 +973,19 @@ class SensorForm(QObject):
             self.fixed_el_spin.setValue(settings.fixed_el_deg)
             self.spin_rate_spin.setValue(settings.spin_rate_deg_s)
             self.spin_el_spin.setValue(settings.spin_el_deg)
-            self.min_range_spin.setValue(settings.min_range_km)
+            self.min_range_spin.set_value_stored(settings.min_range_km)
             self.max_range_check.setChecked(settings.max_range_km is not None)
             if settings.max_range_km is not None:
-                self.max_range_spin.setValue(settings.max_range_km)
+                self.max_range_spin.set_value_stored(settings.max_range_km)
             select_data(self.detection_combo, settings.detection)
             if settings.eoir_preset_id is not None:
                 select_data(self.eoir_combo, settings.eoir_preset_id)
             self._update_visible_rows()
         finally:
             self._loading = False
+
+    def _on_units_changed(self, _units=None) -> None:
+        self.units_changed.emit()
 
     def set_eoir_range_text(self, text: str) -> None:
         self.eoir_range_label.setText(text)
@@ -1650,7 +1668,7 @@ class PdRangeGraph(QWidget):
         if not (math.isfinite(max_range) and max_range > 0.0):
             painter.drawText(plot, Qt.AlignCenter, "No curve")
             return
-        painter.drawText(QPointF(plot.right() - 60, plot.bottom() + 16), f"{max_range:.1f} km")
+        painter.drawText(QPointF(plot.right() - 60, plot.bottom() + 16), fmt(max_range, "distance", "km", places=1))
 
         def to_px(range_km: float, pd: float) -> QPointF:
             return QPointF(plot.left() + plot.width() * range_km / max_range, plot.bottom() - plot.height() * pd)
@@ -1697,6 +1715,13 @@ class RadarPerformancePanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(self._form)
         layout.addWidget(self._graph, stretch=1)
+        self._last_update = None
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
+
+    def _on_units_changed(self, _units=None) -> None:
+        """Writes the last figures again in the new units."""
+        if self._last_update is not None:
+            self.update_from(*self._last_update)
 
     def _set(self, key: str, text: str) -> None:
         self.values[key] = text
@@ -1718,8 +1743,8 @@ class RadarPerformancePanel(QWidget):
             self._set("prf", f"{1.0 / pri_s:.1f} Hz")
             self._set("duty", f"{duty * 100:.3f}%")
             self._set("average_power", f"{rf['transmit_power_dbm'] + 10 * math.log10(duty):.1f} dBm")
-            self._set("unambiguous_range", f"{SPEED_OF_LIGHT_M_S * pri_s / 2 / 1000:.1f} km")
-            self._set("range_resolution", f"{SPEED_OF_LIGHT_M_S * tau_s / 2:.1f} m")
+            self._set("unambiguous_range", fmt(SPEED_OF_LIGHT_M_S * pri_s / 2 / 1000, "distance", "km", places=1))
+            self._set("range_resolution", fmt(SPEED_OF_LIGHT_M_S * tau_s / 2, "short", "m", places=1))
         except (ZeroDivisionError, ValueError):
             for key in self._RF_ONLY:
                 self._set(key, "--")
@@ -1738,6 +1763,8 @@ class RadarPerformancePanel(QWidget):
 
     def update_from(self, settings: RadarSettings | None, target_rcs_m2: float, target_label: str,
                     antenna: AntennaSettings | None = None) -> None:
+        # Kept so a units switch can write the same figures again in the new units.
+        self._last_update = (settings, target_rcs_m2, target_label, antenna)
         self._set_rf_rows(settings.rf if settings is not None else None)
         if settings is None:
             self._set("range_pd50", "")
@@ -1770,6 +1797,6 @@ class RadarPerformancePanel(QWidget):
             self._set("range_pd90", "--")
             self._graph.set_curve([], [])
             return
-        self._set("range_pd50", f"{r50:.1f} km against {target_label}")
-        self._set("range_pd90", f"{r90:.1f} km against {target_label}")
+        self._set("range_pd50", f"{fmt(r50, 'distance', 'km', places=1)} against {target_label}")
+        self._set("range_pd90", f"{fmt(r90, 'distance', 'km', places=1)} against {target_label}")
         self._graph.set_curve(points, [(r90, "Pd 90%"), (r50, "Pd 50%")])

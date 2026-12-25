@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from fgcore.gui.unit_widgets import UnitSpin
+from fgcore.units import unit_of
 from fgcore.attachments import library
 from fgcore.attachments.model import ROLE_JAMMER, Attachment, AttachmentType
 from fgcore.gui.icons import icon
@@ -257,12 +259,10 @@ class InsertObjectDialog(QDialog):
                           (METHOD_ATTACH_FILE, file_page)):
             self._page_index[key] = self._pages.addWidget(page)
 
-        self._altitude_spin = QDoubleSpinBox()
-        self._altitude_spin.setRange(100.0, 60000.0)
-        self._altitude_spin.setDecimals(0)
-        self._altitude_spin.setSingleStep(500.0)
-        self._altitude_spin.setSuffix(" ft")
-        self._altitude_spin.setValue(DEFAULT_AIRBORNE_ALTITUDE_FT)
+        # Shown in the scenario's altitude unit, stored in ft.
+        self._altitude_spin = UnitSpin("altitude", "ft", 100.0, 60000.0)
+        self._altitude_spin.setSingleStep(500.0 if unit_of("altitude") == "ft" else 100.0)
+        self._altitude_spin.set_value_stored(DEFAULT_AIRBORNE_ALTITUDE_FT)
         self._altitude_spin.setToolTip(_ALTITUDE_TOOLTIP)
         self._attach_combo = QComboBox()
         for label, object_id in attach_targets or [("SUT", SUT_OBJECT_ID)]:
@@ -361,7 +361,7 @@ class InsertObjectDialog(QDialog):
         """The Altitude (aircraft) value in feet. The caller uses it only
         for an aircraft; it keeps its value while greyed out for other
         types."""
-        return self._altitude_spin.value()
+        return self._altitude_spin.value_stored()
 
     def airport(self) -> AirportChoice | None:
         """The airport whose list label, or just ICAO code, is typed in the

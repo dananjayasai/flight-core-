@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QListWidget, QListWidgetIt
 
 from fgcore.attachments.model import ROLE_ESM, ROLE_JAMMER, Attachment, AttachmentType, DETECT_EOIR
 from fgcore.gui.icons import icon
+from fgcore.units import fmt
 from fgcore.gui.widgets.body_mask_page import BodyMaskPage
 from fgcore.gui.widgets.attachment_forms import (
     AntennaForm, PatternPlot, RadarForm, RadarPerformancePanel, SensorForm,
@@ -381,16 +382,18 @@ def build_sensor_properties_window(
             range_cache[settings.eoir_preset_id] = eoir_range_at_pd(settings.eoir_preset_id, target_ir, 0.5)
         eoir_range = range_cache[settings.eoir_preset_id]
         form.set_eoir_range_text(
-            f"{eoir_range:.1f} km against {target_label}" if eoir_range is not None
+            f"{fmt(eoir_range, 'distance', 'km', places=1)} against {target_label}" if eoir_range is not None
             else f"below 50% at every range against {target_label}"
         )
         limited = settings.max_range_km is not None and eoir_range is not None and settings.max_range_km < eoir_range
         form.set_warning(
-            f"Maximum range ({settings.max_range_km:g} km) is shorter than the EOIR range at Pd 50% "
-            f"({eoir_range:.1f} km), so the range limit decides detection." if limited else ""
+            f"Maximum range ({fmt(settings.max_range_km, 'distance', 'km')}) is shorter than the EOIR range at "
+            f"Pd 50% ({fmt(eoir_range, 'distance', 'km', places=1)}), so the range limit decides detection."
+            if limited else ""
         )
 
     form.changed.connect(update_eoir)
+    form.units_changed.connect(update_eoir)
     update_eoir()
     window = PropertiesWindow(_title(binding, owner_label), [
         PropertyPage(("Basic",), form.group("identity"), binding),

@@ -124,6 +124,63 @@ assert "units" not in old["meta"] and scenario.validate_scenario_dict(old) == []
 assert scenario_info_from_dict(old, "old.json").units is None
 assert u.Units.from_dict(scenario_info_from_dict(old, "old.json").units) == u.DEFAULT_UNITS
 
+# 5. Forms (task 2): set, switch units, read back - identical stored values;
+# the fields show the new units.
+from fgcore.attachments.model import SensorSettings  # noqa: E402
+from fgcore.gui.widgets.attachment_forms import RadarForm, SensorForm  # noqa: E402
+from fgcore.gui.widgets.emitter_form import EmitterForm  # noqa: E402
+from fgcore.gui.widgets.graphics_form import GraphicsForm  # noqa: E402
+from fgcore.gui.widgets.rf_widgets import RfEnvironmentBox  # noqa: E402
+from fgcore.mapping.models import MapMarker, MarkerKind  # noqa: E402
+from fgcore.mapping.object_graphics import ObjectGraphics  # noqa: E402
+
+other = u.Units(distance="nmi", altitude="feet", speed="m/s")
+sensor_form = SensorForm(False, [("SUT", "sut")])
+sensor = SensorSettings(min_range_km=1.234567, max_range_km=48.765432)
+sensor_form.set_settings(sensor)
+before = sensor_form.settings()
+apply_units(other)
+assert sensor_form.min_range_spin.suffix() == " nmi"
+assert sensor_form.settings() == before, (sensor_form.settings(), before)
+apply_units(u.DEFAULT_UNITS)
+
+site = MapMarker(MarkerKind.EMITTER_STATIC, "SAM", 13.0, 77.5, range_km=40.123, mast_height_agl_m=15.25,
+                 altitude_msl_m=912.4, id=9)
+emitter_form = EmitterForm(MarkerKind.EMITTER_STATIC, show_position=True)
+emitter_form.set_from_marker(site)
+fields = emitter_form.marker_fields()
+apply_units(other)
+assert emitter_form.mast_height_spin.suffix() == " ft" and emitter_form.range_spin.suffix() == " nmi"
+assert emitter_form.marker_fields() == fields, (emitter_form.marker_fields(), fields)
+assert emitter_form.touched() == set(), "showing other units isn't an edit"
+emitter_form.mast_height_spin.setValue(100.0)  # the user types 100 ft
+assert abs(emitter_form.mast_height_agl_m() - 30.48) < 1e-9
+apply_units(u.DEFAULT_UNITS)
+
+radar_form = RadarForm(False)
+radar_form.rate_combo.setCurrentIndex(radar_form.rate_combo.findData("range"))
+radar_settings = radar_form.settings()
+apply_units(other)
+assert "nmi" in radar_form._mode_form.labelForField(radar_form.rate_spin).text()
+assert radar_form.settings() == radar_settings
+assert "nmi" in radar_form.prf_label.text()
+apply_units(u.DEFAULT_UNITS)
+
+rain = RfEnvironmentBox()
+rain.set_value({"rain": True, "rain_rate_mm_h": 10.0, "rain_top_km": 4.321})
+stored_rain = rain.value()
+apply_units(u.Units(altitude="metres"))
+assert rain.top_spin.suffix() == " m" and rain.value() == stored_rain
+apply_units(u.DEFAULT_UNITS)
+
+graphics_form = GraphicsForm()
+graphics_form.set_graphics(ObjectGraphics(contours_km=(9.26, 25.0)))
+stored_graphics = graphics_form.graphics()
+apply_units(other)
+assert graphics_form.contour_list.item(0).text() == "5.00 nmi", graphics_form.contour_list.item(0).text()
+assert graphics_form.graphics() == stored_graphics
+apply_units(u.DEFAULT_UNITS)
+
 # MainWindow applies a scenario's units whenever its settings change, and
 # back to the defaults when the scenario closes (temporary database).
 import tempfile  # noqa: E402

@@ -39,6 +39,7 @@ from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QPushButton,
 
 from fgcore.attachments.model import RF_FIELD_NAMES, RadarSettings
 from fgcore.gui.widgets.attachment_forms import FALLBACK_RF_PRESET_NAME, RadarForm, form_widget, make_spin, select_data
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitSpin, unit_label
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.los.eoir_presets import EOIR_SENSOR_PRESETS
 from fgcore.los.radar_presets import RADAR_PRESETS
@@ -69,6 +70,8 @@ class EmitterForm(QObject):
     the host to remember app-wide)."""
 
     changed = Signal()
+    # The scenario's units changed: owners re-write text built from these fields.
+    units_changed = Signal()
     pick_position_requested = Signal()
     coordinate_format_changed = Signal(str)
 
@@ -78,6 +81,7 @@ class EmitterForm(QObject):
         coordinate_format: str = "decimal",
     ):
         super().__init__(parent)
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._kind = kind
         # True while set_from_marker fills the fields, so that isn't
         # reported as a user change.
@@ -111,13 +115,14 @@ class EmitterForm(QObject):
         else:
             self.heading_spin = None
         self._build_position_extras(kind, show_position and not airborne, coordinate_format)
-        self.range_spin = make_spin(
-            0.0, 2000.0, 1, DEFAULT_EMITTER_RANGE_KM, "Detection range ring shown on the map and 3D view. 0 = no ring."
-        )
-        self.mast_height_spin = make_spin(
-            0.0, 500.0, 1, DEFAULT_EMITTER_MAST_HEIGHT_M,
-            "Antenna/mast height above ground - used for real line-of-sight calculations.",
-        )
+        # Range, mast height and fixed altitude follow the scenario's units
+        # (UnitSpin); they still read and write km and m.
+        self.range_spin = UnitSpin("distance", "km", 0.0, 2000.0)
+        self.range_spin.set_value_stored(DEFAULT_EMITTER_RANGE_KM)
+        self.range_spin.setToolTip("Detection range ring shown on the map and 3D view. 0 = no ring.")
+        self.mast_height_spin = UnitSpin("height", "m", 0.0, 500.0, decimals=1)
+        self.mast_height_spin.set_value_stored(DEFAULT_EMITTER_MAST_HEIGHT_M)
+        self.mast_height_spin.setToolTip("Antenna/mast height above ground - used for real line-of-sight calculations.")
         self.description_edit = QPlainTextEdit()
         self.description_edit.setPlaceholderText("Optional notes about this object")
         self.description_edit.setMinimumHeight(120)
@@ -189,8 +194,8 @@ class EmitterForm(QObject):
             form.addRow("Heading (°):", self.heading_spin)
         if self.altitude_combo is not None:
             form.addRow("Altitude:", self.altitude_combo)
-            form.addRow("Altitude above sea level (m):", self.altitude_msl_spin)
-        form.addRow("Mast/antenna height (m AGL):", self.mast_height_spin)
+            form.addRow(unit_label("Altitude above sea level", "height"), self.altitude_msl_spin)
+        form.addRow(unit_label("Mast/antenna height above ground", "height"), self.mast_height_spin)
         self._basic_form = form
         groups["basic"] = widget
 
@@ -198,7 +203,7 @@ class EmitterForm(QObject):
         # Properties window (sub-project D), and the Add Emitter dialog's
         # "Range Ring" box.
         widget, form = form_widget()
-        form.addRow("Detection range ring (km):", self.range_spin)
+        form.addRow(unit_label("Detection range ring", "distance"), self.range_spin)
         groups["range"] = widget
 
         widget, form = form_widget()
@@ -261,10 +266,10 @@ class EmitterForm(QObject):
                 "On terrain: the antenna is the mast height above the ground. Fixed: the antenna is at the "
                 "altitude below (a radar on a building or a hilltop, or when no terrain is loaded)."
             )
-            self.altitude_msl_spin = make_spin(
-                -500.0, 30000.0, 1, 0.0, "The antenna's altitude above sea level, used by detection, line of "
-                "sight, masking and the 3D View instead of ground + mast."
-            )
+            self.altitude_msl_spin = UnitSpin("height", "m", -500.0, 30000.0, decimals=1)
+            self.altitude_msl_spin.setToolTip(
+                "The antenna's altitude above sea level, used by detection, line of sight, masking and the 3D "
+                "View instead of ground + mast.")
             self.altitude_msl_spin.setEnabled(False)
             self.altitude_combo.currentIndexChanged.connect(self._altitude_mode_changed)
 
@@ -354,6 +359,9 @@ class EmitterForm(QObject):
         if not self._loading:
             self.changed.emit()
 
+    def _on_units_changed(self, _units=None) -> None:
+        self.units_changed.emit()
+
     def _spin_edited(self, key: str, by_typing: bool) -> None:
         """A spin's value changed or the user typed in it: unless the form
         is loading, records the key as touched and reports a change.
@@ -384,11 +392,11 @@ class EmitterForm(QObject):
         return self.lon_spin.value() if self.lon_spin is not None else None
 
     def range_km(self) -> float | None:
-        value = self.range_spin.value()
+        value = self.range_spin.value_stored()
         return value if value > 0.0 else None
 
     def mast_height_agl_m(self) -> float:
-        return self.mast_height_spin.value()
+        return self.mast_height_spin.value_stored()
 
     def radar_preset_id(self) -> str | None:
         return self.radar_form.preset_combo.currentData()
@@ -427,14 +435,14 @@ class EmitterForm(QObject):
                 self.lon_spin.setValue(marker.lon)
             if self.heading_spin is not None:
                 self.heading_spin.setValue(marker.facing_deg or 0.0)
-            self.range_spin.setValue(marker.range_km or 0.0)
+            self.range_spin.set_value_stored(marker.range_km or 0.0)
             self.description_edit.setPlainText(marker.description)
-            self.mast_height_spin.setValue(
+            self.mast_height_spin.set_value_stored(
                 marker.mast_height_agl_m if marker.mast_height_agl_m is not None else DEFAULT_EMITTER_MAST_HEIGHT_M
             )
             if self.altitude_combo is not None:
                 fixed = marker.altitude_msl_m is not None
-                self.altitude_msl_spin.setValue(marker.altitude_msl_m if fixed else 0.0)
+                self.altitude_msl_spin.set_value_stored(marker.altitude_msl_m if fixed else 0.0)
                 self.altitude_combo.setCurrentIndex(1 if fixed else 0)
                 self._altitude_mode_changed()
             self._refresh_coord_text()
@@ -487,7 +495,7 @@ class EmitterForm(QObject):
             fields["lon"] = self.lon()
         if self.altitude_combo is not None:
             # None = on the terrain plus the mast (the default placement).
-            fields["altitude_msl_m"] = self.altitude_msl_spin.value() if self._fixed_altitude() else None
+            fields["altitude_msl_m"] = self.altitude_msl_spin.value_stored() if self._fixed_altitude() else None
         return fields
 
     def validation_errors(self) -> dict[str, str]:

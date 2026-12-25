@@ -19,17 +19,17 @@ graphics) and the SUT (the scenario's sut_graphics)."""
 
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
-    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -37,8 +37,10 @@ from PySide6.QtWidgets import (
 )
 
 from fgcore.gui.widgets.attachment_forms import form_widget, select_data
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitSpin
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.properties_window import EditBinding
+from fgcore.units import fmt
 from fgcore.mapping.object_graphics import (
     CONTOUR_KM_RANGE,
     MAX_CONTOURS,
@@ -110,11 +112,10 @@ class GraphicsForm(QObject):
         if with_contours:
             self.contour_list = QListWidget()
             self.contour_list.setMaximumHeight(140)
-            self.contour_spin = QDoubleSpinBox()
-            self.contour_spin.setRange(*CONTOUR_KM_RANGE)
-            self.contour_spin.setDecimals(1)
-            self.contour_spin.setValue(10.0)
-            self.contour_spin.setSuffix(" km")
+            # The distance to add, in the scenario's distance unit (stored in km).
+            self.contour_spin = UnitSpin("distance", "km", *CONTOUR_KM_RANGE)
+            self.contour_spin.set_value_stored(10.0)
+            UNITS_NOTIFIER.changed.connect(self._on_units_changed)
             self.add_contour_button = QPushButton("Add")
             self.remove_contour_button = QPushButton("Remove")
             self.contour_style_combo = _combo(_STYLE_CHOICES)
@@ -225,17 +226,27 @@ class GraphicsForm(QObject):
         self._edited()
 
     def _contours(self) -> tuple[float, ...]:
-        return tuple(float(self.contour_list.item(i).text().split()[0]) for i in range(self.contour_list.count()))
+        """The listed distances in km (each item keeps its km in UserRole;
+        its text is the distance in the scenario's unit)."""
+        return tuple(float(self.contour_list.item(i).data(Qt.UserRole)) for i in range(self.contour_list.count()))
 
     def _set_contours(self, contours) -> None:
         self.contour_list.clear()
         for km in sorted(contours):
-            self.contour_list.addItem(f"{km:g} km")
+            item = QListWidgetItem(fmt(km, "distance", "km"))
+            item.setData(Qt.UserRole, float(km))
+            self.contour_list.addItem(item)
         self.add_contour_button.setEnabled(self.contour_list.count() < MAX_CONTOURS)
 
+    def _on_units_changed(self, _units=None) -> None:
+        """Re-writes the listed distances in the new unit (same km)."""
+        row = self.contour_list.currentRow()
+        self._set_contours(self._contours())
+        self.contour_list.setCurrentRow(row)
+
     def _add_contour(self) -> None:
-        """Adds the spin's distance (a distance already listed is ignored)."""
-        km = round(self.contour_spin.value(), 1)
+        """Adds the spin's distance, to the metre (a distance already listed is ignored)."""
+        km = round(self.contour_spin.value_stored(), 3)
         if km not in self._contours() and self.contour_list.count() < MAX_CONTOURS:
             self._set_contours(self._contours() + (km,))
             self._edited()

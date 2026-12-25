@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QTableWidget, QVBoxLayout, QWidget,
 )
 
+from fgcore.gui.unit_widgets import UnitSpin
 from fgcore.attachments.rf_detail import (
     CLUTTER_RANGES, DEFAULT_CLUTTER, GROUND_GAMMA_DB, GROUND_LABELS, clutter_value, DEFAULT_POLARIZATION, DEFAULT_WAVEFORM, GAIN_LOSS_RANGE, INTEGRATION_COHERENT, INTEGRATION_NONCOHERENT,
     MAX_GAIN_LOSS_NAME, MAX_GAINS_LOSSES, POL_LHC, POL_LINEAR, POL_RHC, POLARIZATION_RANGES, WAVEFORM_RANGES,
@@ -452,9 +453,12 @@ class RfEnvironmentBox(QWidget):
                                "Rain rate. About 2 = light, 10 = moderate, 25 = heavy, 50+ = a storm cell. "
                                "It applies along the whole path, so widespread rain is best given a modest rate.",
                                " mm/h")
-        self.top_spin = _spin(*RF_ENVIRONMENT_RANGES["rain_top_km"], 1, DEFAULT_RF_ENVIRONMENT["rain_top_km"],
-                              "Height above sea level the rain reaches (roughly the freezing level). "
-                              "Only the part of a path below it is in rain.", " km")
+        # The rain top is a flight-altitude figure, shown in the scenario's
+        # altitude unit and stored in km.
+        self.top_spin = UnitSpin("altitude", "km", *RF_ENVIRONMENT_RANGES["rain_top_km"])
+        self.top_spin.set_value_stored(DEFAULT_RF_ENVIRONMENT["rain_top_km"])
+        self.top_spin.setToolTip("Height above sea level the rain reaches (roughly the freezing level). "
+                                 "Only the part of a path below it is in rain.")
         form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
         form.addRow("", self.rain_checkbox)
@@ -478,7 +482,7 @@ class RfEnvironmentBox(QWidget):
         """{"rain", "rain_rate_mm_h", "rain_top_km"} (kept with rain off too,
         so turning it back on restores the rate)."""
         return {"rain": self.rain_checkbox.isChecked(), "rain_rate_mm_h": self.rate_spin.value(),
-                "rain_top_km": self.top_spin.value()}
+                "rain_top_km": self.top_spin.value_stored()}
 
     def set_value(self, environment: dict | None) -> None:
         """Shows a scenario's rf_environment (None = the defaults, rain off) without emitting changed."""
@@ -488,7 +492,7 @@ class RfEnvironmentBox(QWidget):
         try:
             self.rain_checkbox.setChecked(bool(data["rain"]))
             self.rate_spin.setValue(data["rain_rate_mm_h"])
-            self.top_spin.setValue(data["rain_top_km"])
+            self.top_spin.set_value_stored(data["rain_top_km"])
         finally:
             for widget in self._widgets:
                 widget.blockSignals(False)
