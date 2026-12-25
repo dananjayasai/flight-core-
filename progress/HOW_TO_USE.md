@@ -256,7 +256,7 @@ move the map and open several at once. Each has a page tree on the left and
 the page on the right, grouped the way STK groups them (**Basic**, **2D
 Graphics**, **3D Graphics**). Clicking a group name shows its first page.
 - Scenario Properties (Scenario menu): **Basic** > **Time** (start and stop),
-  **Terrain** and **Description** (name and notes); **2D Graphics** >
+  **Units** (see below), **Terrain** and **Description** (name and notes); **2D Graphics** >
   **Global Attributes**; **3D Graphics** > **Models** (the Platform
   Library); **Environment**; **FlightGear**.
 - SUT Properties (Scenario menu): **Basic** > **Start Position** and
@@ -269,6 +269,52 @@ Graphics**, **3D Graphics**). Clicking a group name shows its first page.
 - Radars, sensors, antennas, transmitters and receivers each have their own
   window (see their sections below).
 - Map points (waypoint, destination, airport) have a small name-only window.
+
+### Units (Scenario Properties > Basic > Units)
+
+Each scenario chooses how numbers are shown and typed, like STK's
+Basic > Units. The choice is saved in the scenario file and applies as soon
+as you press Apply or OK, everywhere at once: property pages, route tables,
+dialogs, the map's cursor readout, scale bar and range-ring labels, the
+Telemetry panel, the Emitters results, the RWR scope, status messages and
+reports.
+
+| Choice | Options (first is the default) |
+|---|---|
+| Distance | km, nautical miles (nmi), statute miles (mi) |
+| Altitude | Feet in the air, metres on the ground; All metres; All feet |
+| Speed | kt, km/h, m/s, mph |
+| Position | Decimal degrees, degrees-minutes-seconds, MGRS |
+
+- **Altitude** covers flight altitudes (the SUT, routes, waypoints,
+  aircraft, patterns, cloud bases, rain top). **Heights on the ground**
+  (mast height, ground elevation, terrain heights, fixed antenna altitude,
+  viewshed height) use metres unless you pick All feet. **Climb** follows
+  altitude: ft/min with feet, m/s with metres.
+- **Short distances** (visibility, "within 120 m", cross-track error,
+  terrain-edit widths, turn radius in the Telemetry panel) use metres with
+  km and feet with nautical or statute miles.
+- **Position**: the format combo on a Facility/Ship/Marine **Position** page
+  is the same setting, so changing it there changes the scenario's choice
+  (and marks the scenario modified). A scenario saved before Units existed
+  starts with the format you last chose on a Position page.
+- **Nothing is converted in the file.** Ranges stay in km, flight altitudes
+  in ft, ground heights in m and speeds in kt inside the scenario, the
+  database and FlightGear commands, so switching units back and forth never
+  changes a stored number, and a scenario with nautical miles opens the same
+  on another PC.
+- **Not switched** (as in STK): dB, dBm, dBi, frequencies, pulse times,
+  angles in degrees, antenna sizes and body-mask mount offsets (equipment
+  sizes in metres), radar unambiguous velocity (m/s), the terrain import
+  dialog's height unit (it describes the file), the Autopilot panel's
+  target box (FlightGear's own value for the chosen mode: ft, ft/min,
+  degrees, kt or Mach), and the pattern "Dimensions" text kept in the flight
+  log (km). Latitude/longitude columns in tables stay decimal degrees.
+- With the defaults a scenario looks as before, except: the Telemetry
+  panel shows vertical speed in ft/min (was fps) and its turn radius in
+  metres (was feet), latitude/longitude as one **Position** line; the Route
+  Manager's distance column shows km (was FlightGear's nm); the rain top is
+  shown in feet (was km).
 
 **What the new pages show:**
 - **Terrain** lists every DTED tile line of sight uses (file, level, corners,

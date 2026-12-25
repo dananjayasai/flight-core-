@@ -7,6 +7,60 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-25 (session 127) - Scenario units (STK "everything editable", group D1)
+
+Group D (scenario-wide settings) was designed with the user (spec
+`docs/superpowers/specs/2026-12-25-scenario-settings-design.md`) and is
+built in two parts; this is D1, Units (plan
+`docs/superpowers/plans/2026-12-25-scenario-units-d1.md`). D2 (fonts, 3D
+Global Attributes, scenario RF defaults) gets its own plan after D1 merges.
+
+- **Core** (`fgcore/units.py`): the four choices, conversions, `fmt()`,
+  `fmt_round()` (ring and preset labels), `fmt_position()` (decimal, DMS,
+  MGRS with a decimal fallback outside MGRS's latitudes) and the current
+  units. Scenario files are schema 9 with an optional `units` block
+  (validated; older files load with the defaults).
+- **Widgets** (`fgcore/gui/unit_widgets.py`): `UNITS_NOTIFIER`,
+  `UnitSpin` (keeps the exact stored value; a units switch only re-renders,
+  only a user edit changes the value), `unit_label`, `UnitColumn` (table
+  cells that remember their exact stored number, the text shown and the
+  units it was shown in, so an untouched cell reads back unrounded and a
+  typed cell is read in the units the user saw) and the Units page box.
+- **Converted**: every property page and attachment form, the route tables
+  (planned route, scenario route, emitter control route, Route Manager),
+  patterns panel, emitter control dialog, Move SUT Here, waypoint target,
+  environment panel, insert-object and terrain-edit fields, and the
+  readouts (map hover/scale bar/ring labels, telemetry, emitters results
+  and cross readings, RWR scope, navigation, replay, object browser, link
+  report, MainWindow status messages).
+- **Checks**: `tests/check_units.py` sections 1-7 (conversion tables, the
+  widgets, form round trips across a switch, route tables, panels, the
+  MainWindow wiring and position format). Full suite: all OK except the
+  three timing checks under 6-way parallel load (each passes alone) and
+  `check_installer_selfcheck`, which needs the git-ignored map tiles a
+  worktree doesn't have (run in the main checkout after merging).
+
+Rulings I made (each is easy to change if wrong):
+1. Rain top is an "altitude" (the spec lists it), so with the defaults it
+   now shows in feet instead of km.
+2. Following the spec's "every number has exactly one unit": with the
+   defaults the Telemetry vertical speed shows ft/min (was fps), its turn
+   radius metres (was ft), and the Route Manager distance km (was nm).
+3. Telemetry latitude and longitude became one Position line, so DMS and
+   MGRS fit; table Lat/Lon columns stay decimal degrees.
+4. The pattern "Dimensions" text stays in km because it is also written to
+   the flight log; the live table's numeric columns follow the units.
+5. The Autopilot panel's target box is left in FlightGear's units (its
+   meaning changes with the mode: ft, ft/min, deg, kt, Mach).
+6. Antenna sizes, body-mask offsets, radar unambiguous velocity and the
+   terrain import's height unit are not switched (equipment sizes, an RF
+   quantity, and a description of the file).
+7. With no scenario open, and for scenarios without units, the position
+   format is the one last chosen on a Position page.
+
+Not live-checked yet: open a scenario, switch Units to nmi / All metres /
+km/h / MGRS, and look over the property pages, route tables and readouts.
+
 ## 2026-12-25 (session 126) - Splash screen and icon fixes
 
 The user asked (while group D was being designed; group D is paused after
