@@ -110,6 +110,7 @@ fixed = replace(beam, scan=SCAN_FIXED)
 assert auto_pulses(fixed, 3000.0, 1000.0, 50.0) == 50           # 50 ms dwell * 1000 Hz
 assert auto_pulses(None, 3000.0, 1000.0, 50.0) == 50
 assert auto_pulses(fixed, 3000.0, 1e6, 0.5) == 1                # never below one pulse
+assert auto_pulses(fixed, 3000.0, 0.01, 100000.0) == 10000      # capped like a typed count
 print("ok auto pulse counts")
 
 # 5. Speed: 3000 calls (many radars x targets per tick) in well under 2 s.
