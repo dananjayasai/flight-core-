@@ -923,6 +923,9 @@ class MainWindow(QMainWindow):
             apply_units(units)
             if getattr(self, "_map_panel", None) is not None:
                 self._refresh_scenario_route_map()  # its waypoint labels carry altitudes
+        if getattr(self, "_map_panel", None) is not None:
+            # The scenario's 2D fonts (None: no scenario or never set = the defaults).
+            self._map_panel.map_view.set_fonts(info.fonts if info is not None else None)
         view3d = getattr(self, "_view3d", None)
         if info is not None and info.view3d_layers is not None and view3d is not None:
             # The scenario's 3D Global Attributes: shown on the 3D toolbar

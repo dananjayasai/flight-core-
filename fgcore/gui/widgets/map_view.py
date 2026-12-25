@@ -30,6 +30,7 @@ from fgcore.gui.unit_widgets import UNITS_NOTIFIER
 from fgcore.units import convert, fmt_round, unit_of
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.fonts import font_value, smaller
 from fgcore.mapping.object_graphics import SYMBOL_SIZES, ObjectGraphics, effective_show, label_for
 
 # Coverage wedge colours (attached objects C1): radar sectors orange,
@@ -489,6 +490,8 @@ class MapView(QWidget):
         # Per-object graphics: styled emitters by id (set_markers) and the SUT's (set_sut_graphics).
         self._graphics_by_id: dict[int, ObjectGraphics] = {}
         self._sut_graphics: ObjectGraphics | None = None
+        # The scenario's 2D fonts (ScenarioInfo.fonts, fgcore/fonts.py); None = the defaults.
+        self._fonts: dict | None = None
         # Always-present, non-removable reference data (e.g. bulk-loaded
         # major airports) - kept OUT of self._markers deliberately: folding
         # them into the same list that _refresh_markers() rebuilds would
@@ -1109,6 +1112,26 @@ class MapView(QWidget):
         update() (not _invalidate_static) is enough."""
         self._show_replay = enabled
         self.update()
+
+    def set_fonts(self, fonts: dict | None) -> None:
+        """The scenario's fonts (ScenarioInfo.fonts; None = the defaults):
+        Small for the grid and contour labels, Medium for labels, routes
+        and the legend, Large for the no-map message, and each object's
+        label in its own Label font."""
+        if fonts != self._fonts:
+            self._fonts = fonts
+            self._invalidate_static()
+            self.update()
+
+    def _font(self, size: str | None) -> QFont:
+        """The scenario's 2D font of a size ("small"/"medium"/"large", None =
+        Medium) as a QFont. A caller may still make it bold on top."""
+        spec = font_value(self._fonts, "2d", size)
+        font = QFont(spec["family"])
+        font.setPointSize(spec["size"])
+        font.setBold(spec["bold"])
+        font.setItalic(spec["italic"])
+        return font
 
     def set_sut_graphics(self, graphics: ObjectGraphics | None) -> None:
         """The SUT's 2D Graphics settings (None = today's look): its icon
@@ -2019,8 +2042,7 @@ class MapView(QWidget):
         pen = QPen(QColor(255, 255, 255, 22))
         pen.setWidth(1)
         painter.setPen(pen)
-        font = QFont()
-        font.setPointSize(7)
+        font = self._font("small")
         painter.setFont(font)
 
         # iterate a lat/lon grid every 5 degrees, sized to whatever map is
@@ -2063,8 +2085,7 @@ class MapView(QWidget):
 
     def _paint_no_map_message(self, painter: QPainter, message: str | None = None) -> None:
         painter.setPen(QPen(QColor(255, 255, 255, 140)))
-        font = QFont()
-        font.setPointSize(11)
+        font = self._font("large")
         painter.setFont(font)
         painter.drawText(
             self.rect(), Qt.AlignCenter,
@@ -2255,7 +2276,8 @@ class MapView(QWidget):
             painter.drawLine(p1, p2)
 
     def _paint_aircraft_icon(
-        self, painter: QPainter, pos: QPointF, heading_deg: float, fill_color: QColor, outline_color: QColor, label: str
+        self, painter: QPainter, pos: QPointF, heading_deg: float, fill_color: QColor, outline_color: QColor, label: str,
+        label_font: str | None = None,
     ) -> None:
         """Shared "rotated airplane glyph + halo + upright label" renderer
         behind _paint_aircraft (the live main aircraft) and
@@ -2279,8 +2301,7 @@ class MapView(QWidget):
 
         # Drawn after restore() (unrotated, in absolute coordinates) so the
         # label stays upright regardless of heading - same as marker labels.
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font(label_font)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QPen(fill_color))
@@ -2296,7 +2317,7 @@ class MapView(QWidget):
         self._paint_aircraft_icon(
             painter, pos, self._aircraft_heading,
             self._sut_colour(QColor(255, 255, 255)), QColor(20, 30, 40),
-            label_for(graphics, _MAIN_AIRCRAFT_LABEL, None),
+            label_for(graphics, _MAIN_AIRCRAFT_LABEL, None), graphics.label_font if graphics is not None else None,
         )
 
     def _paint_replay_route(self, painter: QPainter) -> None:
@@ -2344,8 +2365,7 @@ class MapView(QWidget):
         painted needlessly."""
         if not self._replay_emitters:
             return
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         painter.setFont(font)
         cull_rect = self.rect().adjusted(
             -_CULL_MARGIN_PX, -_CULL_MARGIN_PX, _CULL_MARGIN_PX, _CULL_MARGIN_PX
@@ -2384,8 +2404,7 @@ class MapView(QWidget):
         painter.drawLine(start, end)
 
         painter.setPen(QPen(QColor(90, 230, 130)))
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         font.setBold(True)
         painter.setFont(font)
         mid = QPointF((start.x() + end.x()) / 2, (start.y() + end.y()) / 2)
@@ -2459,8 +2478,7 @@ class MapView(QWidget):
         painter.setBrush(QBrush(color))
         start = points_px[0]
         painter.drawRect(QRectF(start.x() - 5, start.y() - 5, 10, 10))
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         font.setBold(True)
         painter.setFont(font)
         painter.drawText(start + QPointF(8, -8), "Start")
@@ -2473,8 +2491,7 @@ class MapView(QWidget):
         the emitter's chosen colour and line width), the emitter's name at
         the path start, and numbered waypoint dots. A hidden emitter's
         route is not drawn."""
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         font.setBold(True)
         painter.setFont(font)
         for marker_id, name, path, dots in self._planned_routes:
@@ -2530,8 +2547,7 @@ class MapView(QWidget):
         painter.drawPath(path)
 
     def _paint_markers(self, painter: QPainter) -> None:
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         painter.setFont(font)
 
         cull_rect = self.rect().adjusted(
@@ -2609,6 +2625,7 @@ class MapView(QWidget):
             label = label_for(graphics, marker.name, identity.label if identity is not None else None) \
                 if marker.kind.is_emitter else marker.name
             if label:
+                painter.setFont(self._font(graphics.label_font if graphics is not None else None))
                 painter.drawText(pos + QPointF(9 * scale, 4), label)
 
     def _paint_contours(self, painter: QPainter, pos: QPointF, color: QColor, graphics: ObjectGraphics) -> None:
@@ -2630,6 +2647,7 @@ class MapView(QWidget):
                                      QPointF(pos.x() + dx * (radius + 4), pos.y() + dy * (radius + 4)))
             if graphics.contour_labels is not False:
                 painter.setPen(QPen(color))
+                painter.setFont(self._font(smaller(graphics.label_font)))
                 painter.drawText(QPointF(pos.x() + 3, pos.y() - radius - 3), fmt_round(km, 'distance', 'km'))
 
     def _on_units_changed(self, _units=None) -> None:
@@ -2735,8 +2753,7 @@ class MapView(QWidget):
         if not any(emitters_by_kind.values()) and not self._has_aircraft:
             return
 
-        font = QFont()
-        font.setPointSize(8)
+        font = self._font("medium")
         header_font = QFont(font)
         header_font.setBold(True)
 
