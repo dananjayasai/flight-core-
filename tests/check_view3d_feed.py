@@ -136,7 +136,8 @@ inputs = SceneInputs(
 )
 scene = build_scene(inputs)
 assert scene["type"] == "scene"
-assert set(scene) == {"type", "objects", "routes", "basemap", "labels_dir", "layers", "trail_seconds"}
+assert set(scene) == {"type", "objects", "routes", "basemap", "labels_dir", "layers", "trail_seconds", "fonts",
+                      "outline"}
 ids = [o["id"] for o in scene["objects"]]
 assert ids == ["sut", "5", "6", "7", "8"], ids
 keys = {"id", "kind", "name", "lat", "lon", "alt_m", "mast_height_m", "facing_deg", "range_m", "model", "editable",

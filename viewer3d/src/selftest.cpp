@@ -318,6 +318,31 @@ void checkGraphics(App& app, Report& report) {
     bool undone = facility->info.colour.empty() && facility->label->getText() == "Nandi radar" &&
                   aircraft->place->getNodeMask() != 0u && o.contourCount() == 0 && o.ringCount() == 2;
     report.add(undone, "graphics_undo", undone ? "plain scene restores today's look" : "graphics left behind");
+
+    // Group D2 fonts: the plain scene with a Medium font file, a thick white outline and the facility's
+    // label in Large. The facility label then has the Large size (20 px default), the SUT label the given
+    // Medium file and 22 px, both a thick white halo; the plain scene again restores the thin black halo.
+    std::string fonted = replaceOnce(plain, R"("editable":true},)", R"("editable":true,"label_font":"large"},)");
+    fonted = replaceOnce(fonted, R"("trail_seconds":300})",
+                         R"("trail_seconds":300,"fonts":{"medium":{"file":"C:/Windows/Fonts/arialbd.ttf",)"
+                         R"("size_px":22}},"outline":{"style":"thick","colour":"#ffffff"}})");
+    if (!applyJson(app, fonted, report, "fonts")) return;
+    app.viewer().frame();
+    auto textOf = [](const ObjectNode* node) { return node->label->getStyle().get<osgEarth::TextSymbol>(); };
+    const osgEarth::TextSymbol* big = textOf(facility);
+    const osgEarth::TextSymbol* medium = textOf(sut);
+    bool fontsOk = big && medium && big->size()->literal() == 20.0 && medium->size()->literal() == 22.0 &&
+                   medium->font().isSet() && medium->font().get() == "C:/Windows/Fonts/arialbd.ttf" &&
+                   big->haloOffset().get() == 0.14f && big->halo()->color().r() > 0.9f;
+    std::snprintf(detail, sizeof detail, "facility %.0f px offset %.2f; SUT %.0f px font '%s'",
+                  big ? big->size()->literal() : -1.0, big ? big->haloOffset().get() : -1.0f,
+                  medium ? medium->size()->literal() : -1.0, medium && medium->font().isSet() ? medium->font()->c_str() : "");
+    report.add(fontsOk, "fonts", detail);
+    applyJson(app, plain, report, "fonts_undo");
+    big = textOf(facility);
+    bool fontsUndone = big && big->size()->literal() == 14.0 && big->haloOffset().get() == 0.07f &&
+                       big->halo()->color().r() < 0.1f;
+    report.add(fontsUndone, "fonts_undo", fontsUndone ? "plain scene restores 14 px, thin black halo" : "fonts left behind");
 }
 
 // The Python-written horizon-table fixture: an antenna 25 m above MSL at 12.0 N, 77.0 E, with a straight

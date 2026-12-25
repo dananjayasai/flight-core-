@@ -35,6 +35,7 @@
 #include <osgEarth/GeoTransform>
 #include <osgEarth/LabelNode>
 #include <osgEarth/MapNode>
+#include <osgEarth/TextSymbol>
 
 #include "geometry.h"
 #include "messages.h"
@@ -64,6 +65,10 @@ osg::Vec4 kindColour(const std::string& kind);
 // The "#rrggbb" colour hex as an opaque colour, or fallback when hex is ""
 // (the parser keeps only valid "#rrggbb" strings or "").
 osg::Vec4 colourOr(const std::string& hex, const osg::Vec4& fallback);
+// Group D2: gives a label text the scene font of a size ("small"/"medium"/"large") - its file (unless
+// "" = osgEarth's default) and pixel size - and the scene's outline: no halo for "none", otherwise a
+// halo in the outline colour, thin (0.07) or thick (0.14).
+void applyLabelFont(osgEarth::TextSymbol& text, const LabelFonts& fonts, const std::string& size);
 
 // The object's colour: its own "#rrggbb" colour when it has one, else the
 // kind colour.
@@ -181,6 +186,9 @@ private:
     const osgEarth::SpatialReference* geoSrs_;
     osg::ref_ptr<osg::Group> objectsRoot_, labelsRoot_;
     std::map<std::string, ObjectNode> objects_;
+    // The last scene's label fonts (group D2) and their fontsKey, to restyle every label when they change.
+    LabelFonts fonts_;
+    std::string fontsKey_ = fontsKey(LabelFonts{});
     std::map<std::string, osg::ref_ptr<osg::Node>> modelCache_;  // by file path
     std::set<std::string> warnedModels_;                         // one warning per missing file
     std::map<std::string, std::future<osg::ref_ptr<osg::Node>>> pending_;  // background reads by file path

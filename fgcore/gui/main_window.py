@@ -4537,6 +4537,7 @@ class MainWindow(QMainWindow):
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
             sut_graphics=info.sut_graphics if info is not None else None,
+            fonts=info.fonts if info is not None else None,
             short_ids={m.id: identity.label for m in self._emitter_markers
                        if (identity := self._emitter_identity_registry.get(m.id)) is not None},
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.

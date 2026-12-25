@@ -43,6 +43,9 @@ struct SceneObject {
     std::optional<std::string> label;
     std::vector<double> contours_m;
     bool contour_labels = true, contour_ticks = true;
+    // Group D2: which of the scene's fonts the label uses ("small", "medium" or "large"); its contour
+    // labels use one size smaller.
+    std::string label_font = "medium";
 };
 
 // The most contours drawn per object (FlightCore sends at most 10 too).
@@ -62,12 +65,32 @@ struct Layers {
     bool fence = false, viewshed = false, cut_beams = true, access_reasons = true;
 };
 
+// Group D2 label fonts (Scenario Properties > 3D Graphics > Fonts): a font file on disk ("" =
+// osgEarth's own default font) and its size in screen pixels.
+struct FontSpec {
+    std::string file;
+    double size_px = 14;
+};
+// The scene's three label fonts and the label outline: "none", "thin" or "thick", in outline_colour
+// ("#rrggbb"). A scene without fonts keeps these defaults (today's 12/14/20 px with a black halo).
+struct LabelFonts {
+    FontSpec small{"", 12}, medium{"", 14}, large{"", 20};
+    std::string outline = "thin", outline_colour = "#000000";
+};
+// The font of a size name ("small", "medium", "large"; anything else is medium).
+const FontSpec& fontOf(const LabelFonts& fonts, const std::string& size);
+// The size one step smaller: "large" -> "medium", "medium" and "small" -> "small".
+std::string smallerFont(const std::string& size);
+// Everything a label's look depends on, as one string: equal keys mean equal looks.
+std::string fontsKey(const LabelFonts& fonts);
+
 struct SceneMsg {
     std::vector<SceneObject> objects;
     std::vector<Route> routes;
     std::string basemap, labels_dir;  // empty when null
     Layers layers;
     double trail_seconds = 300;
+    LabelFonts fonts;
 };
 
 struct MovingPose {

@@ -67,24 +67,26 @@ osg::Vec3d worldOf(const osgEarth::SpatialReference* geoSrs, double lat, double 
     return world;
 }
 
-// The access label look: 12 px white text with a black halo, centred.
-osgEarth::Style accessLabelStyle() {
+// The access label look: white text in the scene's Small font (12 px by
+// default) with the scene's outline (a thin black halo by default), centred.
+osgEarth::Style accessLabelStyle(const LabelFonts& fonts) {
     osgEarth::Style style;
     osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
-    text->size() = 12.0f;
     text->fill().mutable_value().color() = osgEarth::Color::White;
-    text->halo().mutable_value().color() = osgEarth::Color::Black;
+    applyLabelFont(*text, fonts, "small");
     text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_CENTER;
     text->declutter() = false;
     text->encoding() = osgEarth::TextSymbol::ENCODING_UTF8;  // the "·" in "Pd 0.20 · terrain"
     return style;
 }
 
-// A contour's distance label: 12 px text in the object's colour with a black halo, just above its point.
-osgEarth::Style contourLabelStyle(const osg::Vec4& colour) {
-    osgEarth::Style style = accessLabelStyle();
+// A contour's distance label: text in the object's colour, one font size
+// below its name label (Small, 12 px, by default), just above its point.
+osgEarth::Style contourLabelStyle(const osg::Vec4& colour, const LabelFonts& fonts, const std::string& size) {
+    osgEarth::Style style = accessLabelStyle(fonts);
     osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
     text->fill().mutable_value().color() = osgEarth::Color(colour);
+    applyLabelFont(*text, fonts, smallerFont(size));
     text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_BOTTOM;
     return style;
 }
@@ -109,9 +111,10 @@ std::string distanceText(double metres) {
     return text;
 }
 
-// The ridge marker look: the access label style with a red fill, 16 px.
+// The ridge marker look: the access label style with a red fill, 16 px, in
+// osgEarth's default font whatever the scene's fonts (its "×" glyph is in it).
 osgEarth::Style ridgeLabelStyle() {
-    osgEarth::Style style = accessLabelStyle();
+    osgEarth::Style style = accessLabelStyle(LabelFonts{});
     osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
     text->fill().mutable_value().color() = osgEarth::Color(0.95f, 0.15f, 0.1f, 1.0f);
     text->size() = 16.0f;
@@ -336,6 +339,13 @@ void Overlays::applyScene(const SceneMsg& scene) {
         }
     }
     trailSeconds_ = std::max(1.0, scene.trail_seconds);
+    // New fonts (group D2): the pooled access labels take them now; contours rebuild (their key has them).
+    std::string fontsNow = fontsKey(scene.fonts);
+    fonts_ = scene.fonts;
+    if (fontsNow != fontsKey_) {
+        fontsKey_ = fontsNow;
+        for (auto& label : accessLabels_) label->setStyle(accessLabelStyle(fonts_));
+    }
     rebuildRings(scene);
     rebuildRoutes(scene);
     rebuildContours(scene);
@@ -632,13 +642,13 @@ void Overlays::rebuildRoutes(const SceneMsg& scene) {
 void Overlays::rebuildContours(const SceneMsg& scene) {
     // The key holds everything the contours depend on; equal key, same contours. The Labels layer is in it:
     // its button hides the distance labels too.
-    std::string key = scene.layers.labels ? "L" : "-";
+    std::string key = (scene.layers.labels ? "L" : "-") + fontsKey(scene.fonts);
     char part[160];
     for (const SceneObject& o : scene.objects) {
         if (!o.visible || o.contours_m.empty()) continue;
         std::snprintf(part, sizeof part, "|%s %s %s %.6f %.6f %d%d", o.id.c_str(), o.kind.c_str(), o.colour.c_str(),
                       o.lat.value_or(0.0), o.lon.value_or(0.0), o.contour_labels ? 1 : 0, o.contour_ticks ? 1 : 0);
-        key += part;
+        key += part + (" " + o.label_font);
         for (double r : o.contours_m) key += " " + std::to_string(static_cast<long long>(r));
     }
     if (key == contoursKey_) return;
@@ -701,7 +711,7 @@ void Overlays::rebuildContours(const SceneMsg& scene) {
                 if (o.contour_labels && scene.layers.labels) {
                     LatLon top = offsetLatLon(*o.lat, *o.lon, r, 0.0);
                     osg::ref_ptr<osgEarth::LabelNode> label =
-                        new osgEarth::LabelNode(distanceText(r), contourLabelStyle(colour));
+                        new osgEarth::LabelNode(distanceText(r), contourLabelStyle(colour, fonts_, o.label_font));
                     label->setMapNode(mapNode_);
                     label->setPosition(osgEarth::GeoPoint(geoSrs_, top[1], top[0], 0.0, osgEarth::ALTMODE_RELATIVE));
                     contoursRoot_->addChild(label.get());
@@ -760,7 +770,7 @@ void Overlays::updateAccess() {
         if (!a.pd) continue;
         // A pooled label at the line's midpoint; text set only when it changes.
         if (labelsUsed == accessLabels_.size()) {
-            osg::ref_ptr<osgEarth::LabelNode> label = new osgEarth::LabelNode("", accessLabelStyle());
+            osg::ref_ptr<osgEarth::LabelNode> label = new osgEarth::LabelNode("", accessLabelStyle(fonts_));
             label->setDynamic(true);  // its text and position change after creation
             label->setMapNode(mapNode_);
             accessRoot_->addChild(label.get());

@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass, field
 
 from fgcore.attachments.model import Attachment
+from fgcore.fonts import scene_fonts
 from fgcore.los.attachment_detection import REASON_KIND, AttachmentReadout
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.object_graphics import ObjectGraphics, effective_show, label_3d_for
@@ -91,7 +92,8 @@ class SceneInputs:
     body_masks: marker id (or "sut") -> [{"attachment_id", "bits"}], the
     encoded body masks of that platform's attachments;
     sut_graphics: the SUT's graphics settings (markers carry their own);
-    short_ids: marker id -> its short id ("A1"), for label modes that use it."""
+    short_ids: marker id -> its short id ("A1"), for label modes that use it;
+    fonts: the scenario's fonts (ScenarioInfo.fonts, None = the defaults)."""
     markers: list[MapMarker]
     models: dict[int, dict | None]
     sut_name: str
@@ -105,6 +107,7 @@ class SceneInputs:
     body_masks: dict = field(default_factory=dict)
     sut_graphics: ObjectGraphics | None = None
     short_ids: dict = field(default_factory=dict)
+    fonts: dict | None = None
 
 
 def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | None) -> dict:
@@ -123,6 +126,8 @@ def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | 
     label = label_3d_for(graphics, name, short_id)
     if label != name:
         out["label"] = label
+    if graphics.label_font:
+        out["label_font"] = graphics.label_font
     if graphics.contours_km:
         out["contours_m"] = [km * 1000.0 for km in graphics.contours_km]
         out["contour_labels"] = graphics.contour_labels is not False
@@ -216,7 +221,8 @@ def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float,
 def build_scene(inputs: SceneInputs) -> dict:
     """The scene message: the SUT first, then every emitter marker with an
     id, the routes with at least two points, the imagery folders, the
-    layer toggles and the trail length."""
+    layer toggles, the trail length and the label fonts (font files and
+    pixel sizes) and outline."""
     objects = [{"id": "sut", "kind": "sut", "name": inputs.sut_name, "lat": None, "lon": None, "alt_m": None,
                 "mast_height_m": 0.0, "facing_deg": 0.0, "range_m": None, "model": inputs.sut_model,
                 "editable": False, "body_masks": list(inputs.body_masks.get("sut", [])),
@@ -248,7 +254,7 @@ def build_scene(inputs: SceneInputs) -> dict:
         routes.append(route)
     return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
             "labels_dir": inputs.labels_dir, "layers": dict(inputs.layers),
-            "trail_seconds": float(inputs.trail_seconds)}
+            "trail_seconds": float(inputs.trail_seconds), **scene_fonts(inputs.fonts)}
 
 
 def build_state(inputs: StateInputs) -> dict:

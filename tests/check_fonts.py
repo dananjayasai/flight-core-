@@ -52,12 +52,27 @@ if sys.platform == "win32":
         assert os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")), (args, path)
     assert font_file("Arial", True, False) != font_file("Arial", False, False), "a real bold face"
 
+# The 3D scene carries the font files, pixel sizes and outline; an object
+# with its own Label font says so.
+from fgcore.view3d.scene_feed import DEFAULT_LAYERS, SceneInputs, build_scene  # noqa: E402
+from fgcore.mapping.models import MapMarker, MarkerKind  # noqa: E402
+
+scene = build_scene(SceneInputs(
+    markers=[MapMarker(MarkerKind.EMITTER_STATIC, "SAM", 13.0, 77.0, id=1, graphics=ObjectGraphics(label_font="small"))],
+    models={1: None}, sut_name="SUT", sut_model=None, routes=[], basemap=None, labels_dir=None,
+    layers=dict(DEFAULT_LAYERS), trail_seconds=300.0, default_mast_height_m=10.0,
+    fonts={"3d": {"large": {"size": 30}, "outline": {"style": "thick", "colour": "#ffffff"}}}))
+assert scene["fonts"]["large"]["size_px"] == 30 and scene["fonts"]["medium"]["size_px"] == 14
+assert scene["outline"] == {"style": "thick", "colour": "#ffffff"}
+assert scene["objects"][1]["label_font"] == "small" and "label_font" not in scene["objects"][0]
+if sys.platform == "win32":
+    assert all(os.path.isfile(f["file"]) for f in scene["fonts"].values()), scene["fonts"]
+
 # 5. The Fonts pages and the map view (temporary database).
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 from fgcore.gui import main_window as mw  # noqa: E402
-from fgcore.mapping.models import MapMarker, MarkerKind  # noqa: E402
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     main = mw.MainWindow(db_path=str(Path(folder) / "fonts.sqlite3"))

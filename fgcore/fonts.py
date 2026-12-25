@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+from functools import lru_cache
 
 FONT_SIZES = ("small", "medium", "large")
 OUTLINE_STYLES = ("none", "thin", "thick")
@@ -110,11 +111,12 @@ def fonts_errors(data) -> dict[str, str]:
 _FONTS_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
 
 
+@lru_cache(maxsize=1)
 def _registry_fonts() -> dict[str, str]:
     """Registry name -> font file path for every installed font: the
     machine-wide key, then the per-user one (Windows 10+ per-user installs).
     A relative value is a file in the Windows Fonts folder. Empty off
-    Windows."""
+    Windows. Read once per run (fonts installed meanwhile need a restart)."""
     try:
         import winreg
     except ImportError:
@@ -151,3 +153,15 @@ def font_file(family: str, bold: bool, italic: bool, _fonts: dict[str, str] | No
             if path and os.path.isfile(path):
                 return path
     return os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arial.ttf")
+
+
+def scene_fonts(fonts: dict | None) -> dict:
+    """The 3D scene message's font fields from a scenario's fonts (None =
+    the defaults): {"fonts": {"small"/"medium"/"large": {"file", "size_px"}},
+    "outline": {"style", "colour"}}, each font's file found on disk by
+    font_file."""
+    out = {}
+    for size in FONT_SIZES:
+        spec = font_value(fonts, "3d", size)
+        out[size] = {"file": font_file(spec["family"], spec["bold"], spec["italic"]), "size_px": spec["size"]}
+    return {"fonts": out, "outline": outline_value(fonts)}
