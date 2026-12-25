@@ -257,8 +257,10 @@ the page on the right, grouped the way STK groups them (**Basic**, **2D
 Graphics**, **3D Graphics**). Clicking a group name shows its first page.
 - Scenario Properties (Scenario menu): **Basic** > **Time** (start and stop),
   **Units** (see below), **Terrain** and **Description** (name and notes); **2D Graphics** >
-  **Global Attributes**; **3D Graphics** > **Models** (the Platform
-  Library); **Environment**; **FlightGear**.
+  **Global Attributes** and **Fonts**; **3D Graphics** > **Global
+  Attributes**, **Fonts** and **Models** (the Platform Library);
+  **Environment**; **RF** > **Environment** (rain), **Radar Cross Section**
+  and **Radar Clutter**; **FlightGear**.
 - SUT Properties (Scenario menu): **Basic** > **Start Position** and
   **Route**; **Signature**; **Attachments**.
 - Facility, Ship and Marine craft: **Basic** > **Position**, **AzElMask** and
@@ -326,6 +328,24 @@ reports.
   trail, emitter trails, points on map, planned patterns, replay, sensor
   coverage, comm links). They are the same switches as the map's Show boxes
   and the View menu: change one and the other follows.
+- **3D Graphics > Global Attributes** has the 3D View's toolbar switches
+  (beams, access, reasons, cut beams, fence, viewshed, trails, routes,
+  contours, labels) and the Rings choice. The page and the toolbar are the
+  same switches. They are saved with the scenario and come back when it
+  opens; a scenario saved before this keeps the toolbar as you last left
+  it. **Contours** hides every object's extra range rings in 3D (their 2D
+  rings stay). Edit mode is not saved.
+- **2D Graphics > Fonts** and **3D Graphics > Fonts** set the **Small**,
+  **Medium** and **Large** fonts: font, size (points on the map, screen
+  pixels in 3D), Bold, Italic. The fonts come from those installed in
+  Windows. On the map, Small is the grid labels, Medium the object labels,
+  route labels and legend, Large the "No map loaded" message. In 3D,
+  object labels use Medium and access labels Small. The 3D page also has
+  the **Text outline** (None, Thin, Thick) and its colour, the halo that
+  keeps labels readable over terrain. Saved with the scenario.
+- Each object's **2D Graphics > Attributes > Label font** (Medium by
+  default) picks Small or Large for its label, on the map and in 3D. Its
+  contour distance labels use one size smaller.
 - **Position** (Facility, Ship, Marine craft) shows the **ground height**
   under the site from DTED (or says there is no terrain data, so sea level is
   used) and the **antenna height above sea level** (ground plus mast). Both
@@ -2175,6 +2195,9 @@ Signal, receiver Link)
   desert, farmland, woods, hills, mountains/city), an optional own
   reflectivity (gamma), and the **Clutter cancellation** of its Doppler/MTI
   processing in dB.
+- **Ground: Scenario default** (new radars start on it) uses the ground set
+  in **Scenario Properties > RF > Radar Clutter**. A saved radar keeps the
+  ground it had. Clutter on/off and cancellation stay each radar's own.
 - Ground echoes in the target's range cell compete with the target. This is
   worst for low-flying targets seen at long range from a low radar.
 - Clutter needs real RF values (it uses the pulse width), and the page is
@@ -2182,7 +2205,21 @@ Signal, receiver Link)
 - The radar's height above the ground comes from the terrain (sea level
   where no terrain is loaded).
 
-**Scenario Properties > RF Environment** (rain)
+**Scenario Properties > RF > Radar Cross Section**
+- An **RCS** preset, or **Constant** with an RCS in m² (0.0001-100000) that
+  is the same at every aspect. A scenario that never set one uses a constant
+  1 m².
+- It is the RCS of the SUT and of every platform type whose RCS is
+  **Scenario default** (the first entry in the SUT's Signature list and in
+  each Platform Library row). A saved preset name FlightCore no longer knows
+  also uses it, instead of the object having no radar signature.
+- A radar's Performance page keeps its own typed target RCS.
+
+**Scenario Properties > RF > Radar Clutter**
+- The **Ground** and an optional own reflectivity for every radar whose
+  clutter ground is **Scenario default**.
+
+**Scenario Properties > RF > Environment** (rain)
 - **Rain** on, the **Rain rate** (mm/h) and the **Rain top** (km above sea
   level, about the freezing level).
 - Every radar, link, jammer and ESM path above 1 GHz loses k x R^alpha dB per
