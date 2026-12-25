@@ -52,7 +52,7 @@ from functools import lru_cache
 
 from fgcore.antennas.patterns import beamwidths_deg
 from fgcore.attachments.model import SCAN_ROTATING, SCAN_SECTOR
-from fgcore.attachments.rf_detail import waveform_value
+from fgcore.attachments.rf_detail import WAVEFORM_RANGES, waveform_value
 from fgcore.los.detection import detection_probability_from_snr, required_snr_for_pd
 
 COHERENT = "coherent"
@@ -158,14 +158,16 @@ def auto_pulses(antenna, frequency_mhz: float | None, pri_us: float, dwell_ms: f
     scan period) seconds; a sector scan (-w to +w and back once per period,
     fgcore.antennas.scan) for beamwidth / (2 * sector width / period).
     Anything else - fixed or tracking pointing, or no antenna - uses the
-    typed dwell time."""
+    typed dwell time. The count is capped at the same 10,000 a typed
+    pulse count may be, so a tiny PRI with a long dwell cannot ask the
+    detection maths for billions of pulses and freeze the app."""
     seconds = dwell_ms / 1000.0
     if antenna is not None and antenna.scan in (SCAN_ROTATING, SCAN_SECTOR) and antenna.scan_period_s > 0.0:
         beam_az = beamwidths_deg(antenna, frequency_mhz)[0]
         sweep = 360.0 if antenna.scan == SCAN_ROTATING else 2.0 * antenna.scan_width_deg
         if sweep > 0.0:
             seconds = beam_az / (sweep / antenna.scan_period_s)
-    return max(1, math.floor(seconds * 1e6 / pri_us))
+    return min(WAVEFORM_RANGES["n_pulses"][1], max(1, math.floor(seconds * 1e6 / pri_us)))
 
 
 @dataclass(frozen=True)
