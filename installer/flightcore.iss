@@ -29,6 +29,10 @@ DiskSliceSize=max
 ChangesEnvironment=yes
 SetupLogging=yes
 UninstallDisplayName=FlightCore
+; The FlightCore logo for the setup program itself and for its entry in
+; Windows' installed-apps list (instead of Inno Setup's default icon).
+SetupIconFile={#AppDir}\fgcore\gui\icons\flightcore_logo.ico
+UninstallDisplayIcon={app}\fgcore\gui\icons\flightcore_logo.ico
 WizardStyle=modern
 
 [Types]
@@ -63,11 +67,15 @@ Root: HKCU; Subkey: "Environment"; ValueType: string; ValueName: "PYTHON_VLC_LIB
 Root: HKCU; Subkey: "Environment"; ValueType: string; ValueName: "PYTHON_VLC_MODULE_PATH"; ValueData: "{app}\runtime\vlc\plugins"; Flags: uninsdeletevalue; Components: core
 
 [Icons]
-Name: "{autoprograms}\FlightCore\FlightCore"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"
-Name: "{autoprograms}\FlightCore\FlightCore (console)"; Filename: "{app}\python\python.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"
+; The shortcuts start pythonw.exe, so without IconFilename they would show
+; the Python logo. AppUserModelID matches fgcore/gui/app.py's
+; APP_USER_MODEL_ID, so the running app and a pinned shortcut share one
+; taskbar button with the FlightCore logo.
+Name: "{autoprograms}\FlightCore\FlightCore"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; IconFilename: "{app}\fgcore\gui\icons\flightcore_logo.ico"; AppUserModelID: "FlightCore.FlightCore"
+Name: "{autoprograms}\FlightCore\FlightCore (console)"; Filename: "{app}\python\python.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; IconFilename: "{app}\fgcore\gui\icons\flightcore_logo.ico"
 Name: "{autoprograms}\FlightCore\Check FlightCore installation"; Filename: "{cmd}"; Parameters: "/k """"{app}\python\python.exe"" ""{app}\installer\selfcheck.py"""""; WorkingDir: "{app}"
 Name: "{autoprograms}\FlightCore\FlightCore install guide"; Filename: "{app}\INSTALL.md"
-Name: "{autodesktop}\FlightCore"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\FlightCore"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\main.py"""; WorkingDir: "{app}"; IconFilename: "{app}\fgcore\gui\icons\flightcore_logo.ico"; AppUserModelID: "FlightCore.FlightCore"; Tasks: desktopicon
 
 [UninstallDelete]
 ; pip-installed libraries, the install log and the 3D View's log are not

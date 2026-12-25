@@ -1,2 +1,7 @@
 // Embeds fc3d.manifest in fc3d.exe (resource 1 of type 24, RT_MANIFEST), replacing the toolchain's default.
 1 24 "fc3d.manifest"
+// The FlightCore logo as fc3d.exe's program icon (the first ICON resource
+// is what Explorer, Task Manager and the taskbar show), so the viewer stops
+// showing Windows' blank program icon. The path is relative to this file:
+// the one logo FlightCore's own windows use, not a copy.
+1 ICON "../../fgcore/gui/icons/flightcore_logo.ico"

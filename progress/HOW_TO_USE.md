@@ -42,7 +42,12 @@ that right now - it's an intentional trade for always starting clean.
 
 ## Startup: the Welcome window
 
-FlightCore opens on a **Welcome** window instead of the workspace. It
+While FlightCore loads (a few seconds, longer on the first start after a
+reboot) a **splash screen** shows the FlightCore logo, what it is loading
+and a progress bar. It closes by itself when the Welcome window appears;
+clicking it just hides it early.
+
+FlightCore then opens on a **Welcome** window instead of the workspace. It
 checks whether FlightGear is already running, starts it if not, and offers
 these buttons:
 
@@ -416,7 +421,11 @@ A dock along the bottom with one row per emitter on the scenario's time axis.
 One theme file (`fgcore/gui/theme.qss`) styles the whole app, with a dark
 background and a cyan accent. Text is Segoe UI; live numbers (telemetry,
 readouts, the clock) are Cascadia Mono, falling back to Consolas. The icons
-are FlightCore's own. A field with a problem is outlined in red with the
+are FlightCore's own, drawn with a thin dark outline so they stay readable
+on a light background too. The Start menu and desktop shortcuts, the
+taskbar button (also when pinned), the setup program, its entry in
+Windows' installed apps and the 3D viewer (fc3d.exe) all show the
+FlightCore logo, not Python's or a blank program icon. A field with a problem is outlined in red with the
 reason written underneath it, and a greyed-out control says why in its
 tooltip.
 

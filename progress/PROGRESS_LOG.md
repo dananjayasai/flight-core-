@@ -7,6 +7,45 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-25 (session 126) - Splash screen and icon fixes
+
+The user asked (while group D was being designed; group D is paused after
+its section 4) to "do a splashscreen for loading and also fix all the
+icons correctly", and chose the splash at start-up only and all four icon
+fixes I found.
+
+- **Splash** (`fgcore/gui/splash.py`): logo, name, status line and a
+  progress bar in the theme's colours, shown as soon as QApplication exists.
+  `fgcore/gui/app.py` now imports the Welcome window (which pulls in about
+  680 modules, ~1.1 s warm and several seconds cold) inside
+  `track_imports()`: a watch-only `sys.meta_path` finder that moves the bar
+  every ten new modules (measured: 50 steps, 2% to 95%) and repaints with
+  user input excluded. `splash.finish(welcome)` closes it.
+- **What was wrong with the icons** (found by rendering all 43 SVGs on dark
+  and light sheets; they all loaded fine in the app):
+  1. Start menu/desktop shortcuts start `pythonw.exe` with no
+     `IconFilename`, so they showed the Python logo.
+  2. No Windows app ID, so the taskbar grouped FlightCore under Python
+     (pinned: Python logo). Fixed with
+     `SetCurrentProcessExplicitAppUserModelID("FlightCore.FlightCore")` in
+     `app.py` and the same `AppUserModelID` on the shortcuts.
+  3. The setup program and its installed-apps entry used Inno's default
+     icon: `SetupIconFile` / `UninstallDisplayIcon` added. Checked by
+     compiling a tiny test setup with the same lines (ISCC 7 accepted them).
+  4. fc3d.exe had no icon resource: `1 ICON` added to `viewer3d/src/fc3d.rc`
+     (pointing at the one logo file), viewer rebuilt.
+  5. The glyphs are hard-coded light grey and nearly vanished on light
+     backgrounds: `icons.icon()` now pre-draws each at 16-48 px with a 1 px
+     outline in the theme's window colour (invisible on the dark theme).
+- **Check**: new `tests/check_splash.py` (picture, bar follows imports and
+  never passes 95%, finder removed even after a failed import, clamping,
+  every SVG loads and has a dark outline on white but stays light on the
+  theme). Window-building checks re-run and pass.
+- **Not checked live**: the installer was not rebuilt, so the shortcut,
+  taskbar and setup icons need a rebuilt installer and a look by the user.
+
+---
+
 ## 2026-12-25 (session 125) - Detailed RF (STK "everything editable", group C)
 
 The user asked to "start group C detailed RF" and chose all four parts:
