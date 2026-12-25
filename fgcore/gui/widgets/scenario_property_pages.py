@@ -31,15 +31,19 @@ from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Callable
 
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QColorDialog, QComboBox, QFontComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from fgcore.fonts import DEFAULT_FONTS, FONT_SIZES, OUTLINE_STYLES, SIZE_RANGES, font_value, outline_value
 from fgcore.gui.widgets.platform_library_form import PlatformLibraryForm
 from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.properties_window import EditBinding, HostedWidgetPage, PropertiesWindow, PropertyPage
 from fgcore.gui.unit_widgets import UnitsBox
-from fgcore.gui.widgets.rf_widgets import RfEnvironmentBox
+from fgcore.gui.widgets.rf_widgets import ClutterBox, RcsDefaultBox, RfEnvironmentBox
 from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm
 from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, level_name
@@ -278,21 +282,131 @@ class TerrainSourcesPage(QWidget):
         self.skipped.setVisible(bool(skipped))
 
 
-class GlobalAttributesPage(QWidget):
-    """Scenario > 2D Graphics > Global Attributes (spec 4.2): one checkbox
-    per map display switch, mirrored both ways with the control that
-    already owns it (a map panel QCheckBox or a View menu QAction; both
-    have isChecked, setChecked and toggled). toggles is [(label,
-    control), ...]. The page's connections from each control end with
-    the page, because the receiving checkbox is deleted with it."""
+class FontsBox(QWidget):
+    """Scenario > 2D Graphics > Fonts or 3D Graphics > Fonts (group D2,
+    fgcore/fonts.py): a row each for the Small, Medium and Large fonts -
+    font family, size (points in 2D, pixels in 3D), Bold and Italic - and
+    in 3D the label text outline's style and colour. The families come
+    from the fonts installed in Windows."""
 
-    def __init__(self, toggles: list[tuple[str, object]], parent=None):
+    changed = Signal()
+
+    def __init__(self, view: str, parent=None):
+        super().__init__(parent)
+        self._view = view
+        self._rows: dict[str, tuple[QFontComboBox, QSpinBox, QCheckBox, QCheckBox]] = {}
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        for column, heading in enumerate(("", "Font", "Size", "", "")):
+            grid.addWidget(QLabel(heading), 0, column)
+        low, high = SIZE_RANGES[view]
+        for row, size in enumerate(FONT_SIZES, start=1):
+            family = QFontComboBox()
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setSuffix(" pt" if view == "2d" else " px")
+            bold, italic = QCheckBox("Bold"), QCheckBox("Italic")
+            label = size.capitalize() + (" (default object font)" if size == "medium" else "")
+            for column, widget in enumerate((QLabel(label + ":"), family, spin, bold, italic)):
+                grid.addWidget(widget, row, column)
+            family.currentFontChanged.connect(self._on_edit)
+            spin.valueChanged.connect(self._on_edit)
+            bold.toggled.connect(self._on_edit)
+            italic.toggled.connect(self._on_edit)
+            self._rows[size] = (family, spin, bold, italic)
+        self.outline_combo = self.outline_colour_button = None
+        self._outline_colour = DEFAULT_FONTS["3d"]["outline"]["colour"]
+        if view == "3d":
+            self.outline_combo = QComboBox()
+            for style in OUTLINE_STYLES:
+                self.outline_combo.addItem(style.capitalize(), style)
+            self.outline_combo.setToolTip("A halo round each 3D label so it stays readable over terrain.")
+            self.outline_colour_button = QPushButton()
+            self.outline_colour_button.setToolTip("The outline's colour.")
+            self.outline_colour_button.clicked.connect(self._choose_outline_colour)
+            self.outline_combo.currentIndexChanged.connect(self._on_edit)
+            grid.addWidget(QLabel("Text outline:"), len(FONT_SIZES) + 1, 0)
+            grid.addWidget(self.outline_combo, len(FONT_SIZES) + 1, 1)
+            grid.addWidget(self.outline_colour_button, len(FONT_SIZES) + 1, 2)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(len(FONT_SIZES) + 2, 1)
+        self._loading = False
+        self.set_value(None)
+
+    def _on_edit(self, *_args) -> None:
+        if not self._loading:
+            self.changed.emit()
+
+    def _show_outline_colour(self) -> None:
+        self.outline_colour_button.setText(self._outline_colour)
+        self.outline_colour_button.setStyleSheet(f"background: {self._outline_colour};"
+                                                 f" color: {'#000' if QColor(self._outline_colour).lightness() > 127 else '#fff'};")
+
+    def _choose_outline_colour(self) -> None:
+        colour = QColorDialog.getColor(QColor(self._outline_colour), self, "Outline colour")
+        if colour.isValid():
+            self._outline_colour = colour.name()
+            self._show_outline_colour()
+            self._on_edit()
+
+    def value(self) -> dict:
+        """{"small"/"medium"/"large": {"family", "size", "bold", "italic"}}
+        plus, in 3D, "outline": {"style", "colour"}."""
+        value = {size: {"family": family.currentFont().family(), "size": spin.value(),
+                        "bold": bold.isChecked(), "italic": italic.isChecked()}
+                 for size, (family, spin, bold, italic) in self._rows.items()}
+        if self._view == "3d":
+            value["outline"] = {"style": self.outline_combo.currentData(), "colour": self._outline_colour}
+        return value
+
+    def set_value(self, fonts: dict | None) -> None:
+        """Shows one view's fonts (None = the defaults) without emitting changed."""
+        whole = {self._view: fonts} if fonts else None
+        self._loading = True
+        try:
+            for size, (family, spin, bold, italic) in self._rows.items():
+                spec = font_value(whole, self._view, size)
+                family.setCurrentFont(QFont(spec["family"]))
+                spin.setValue(spec["size"])
+                bold.setChecked(spec["bold"])
+                italic.setChecked(spec["italic"])
+            if self._view == "3d":
+                outline = outline_value(whole)
+                self.outline_combo.setCurrentIndex(max(self.outline_combo.findData(outline["style"]), 0))
+                self._outline_colour = outline["colour"]
+                self._show_outline_colour()
+        finally:
+            self._loading = False
+
+
+class GlobalAttributesPage(QWidget):
+    """Scenario > 2D Graphics > Global Attributes (spec 4.2) and 3D
+    Graphics > Global Attributes (group D2): one checkbox per display
+    switch, mirrored both ways with the control that already owns it (a
+    map panel QCheckBox, a View menu QAction or a 3D toolbar QAction; all
+    have isChecked, setChecked and toggled). toggles is [(label,
+    control), ...]; rings, for the 3D page, is the 3D toolbar's Rings
+    combo, mirrored by a copy of it. The page's connections from each
+    control end with the page, because the receiving widget is deleted
+    with it."""
+
+    def __init__(self, toggles: list[tuple[str, object]], parent=None, heading: str = "Show on the 2D map:",
+                 rings: QComboBox | None = None):
         super().__init__(parent)
         self.boxes: dict[str, QCheckBox] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("Show on the 2D map:"))
+        layout.addWidget(QLabel(heading))
+        self.rings_combo = None
+        if rings is not None:
+            self.rings_combo = QComboBox()
+            for index in range(rings.count()):
+                self.rings_combo.addItem(rings.itemText(index), rings.itemData(index))
+            self.rings_combo.setCurrentIndex(rings.currentIndex())
+            self.rings_combo.currentIndexChanged.connect(rings.setCurrentIndex)
+            rings.currentIndexChanged.connect(self.rings_combo.setCurrentIndex)
+            layout.addWidget(self.rings_combo)
         for label, control in toggles:
             box = QCheckBox(label)
             box.setChecked(control.isChecked())
@@ -303,22 +417,34 @@ class GlobalAttributesPage(QWidget):
         layout.addStretch(1)
 
 
-class _RfEnvironmentBinding(EditBinding):
-    """Commits the RF Environment page into the scenario's rf_environment;
-    Cancel shows the stored one again."""
+class _MetaBlockBinding(EditBinding):
+    """Commits one page into a dict field of the scenario's settings
+    (attr: "rf_environment" or "fonts"); Cancel shows the stored one
+    again. key None: the box edits the block's top-level keys (the RF
+    Environment page's rain keys); otherwise the box edits block[key] (RF
+    "rcs" and "clutter", Fonts "2d" and "3d"). Either way the other pages'
+    keys are kept, so pages sharing a block never wipe each other."""
 
-    def __init__(self, box: RfEnvironmentBox, get_info: GetInfo, on_apply_info: ApplyInfo, parent=None):
+    def __init__(self, box, get_info: GetInfo, on_apply_info: ApplyInfo, attr: str, key: str | None = None,
+                 parent=None):
         super().__init__(parent)
         self._box, self._get_info, self._on_apply_info = box, get_info, on_apply_info
-        box.set_value(get_info().rf_environment)
+        self._attr, self._key = attr, key
+        self.revert()
         box.changed.connect(lambda: self.set_dirty(True))
 
+    def _stored(self) -> dict:
+        return dict(getattr(self._get_info(), self._attr) or {})
+
     def apply(self) -> None:
-        self._on_apply_info(replace(self._get_info(), rf_environment=self._box.value()))
+        value = self._box.value()
+        block = {**self._stored(), **(value if self._key is None else {self._key: value})}
+        self._on_apply_info(replace(self._get_info(), **{self._attr: block}))
         self.set_dirty(False)
 
     def revert(self) -> None:
-        self._box.set_value(self._get_info().rf_environment)
+        stored = self._stored()
+        self._box.set_value(stored if self._key is None else stored.get(self._key))
         self.set_dirty(False)
 
 
@@ -347,17 +473,27 @@ def build_scenario_properties_window(
     flightgear_widgets: list[QWidget], holder: QWidget, parent=None,
     terrain: tuple[Callable[[], object], Callable[[], None], Callable[[], None], Callable[[], None]] | None = None,
     map_toggles: list[tuple[str, object]] = (),
+    view3d_toggles: tuple[list[tuple[str, object]], QComboBox] | None = None,
 ) -> PropertiesWindow:
     """terrain is (get_library, reload, on_import, on_download) for the
     Terrain page (TerrainSourcesPage); None shows an empty table.
-    map_toggles is the Global Attributes page's [(label, control), ...]."""
+    map_toggles is the 2D Global Attributes page's [(label, control), ...];
+    view3d_toggles is the 3D page's (toggles, Rings combo), from the 3D
+    View's toolbar (None: no 3D page)."""
     basic_form = ScenarioBasicForm(show_folder=False)
     basic = _InfoFormBinding(basic_form, _BASIC_ERROR_KEYS, get_info, on_apply_info,
                              error_pages=_BASIC_ERROR_PAGES)
     library_form = PlatformLibraryForm(profiles)
     library = _PlatformLibraryBinding(library_form, profiles, on_apply_profiles)
     rf_box = RfEnvironmentBox()
-    rf_binding = _RfEnvironmentBinding(rf_box, get_info, on_apply_info)
+    rf_binding = _MetaBlockBinding(rf_box, get_info, on_apply_info, "rf_environment")
+    rcs_box = RcsDefaultBox()
+    rcs_binding = _MetaBlockBinding(rcs_box, get_info, on_apply_info, "rf_environment", "rcs")
+    clutter_box = ClutterBox(scenario=True)
+    clutter_binding = _MetaBlockBinding(clutter_box, get_info, on_apply_info, "rf_environment", "clutter")
+    fonts_2d, fonts_3d = FontsBox("2d"), FontsBox("3d")
+    fonts_2d_binding = _MetaBlockBinding(fonts_2d, get_info, on_apply_info, "fonts", "2d")
+    fonts_3d_binding = _MetaBlockBinding(fonts_3d, get_info, on_apply_info, "fonts", "3d")
     units_box = UnitsBox()
     units_binding = _UnitsBinding(units_box, get_info, on_apply_info)
     if terrain is None:
@@ -376,19 +512,40 @@ def build_scenario_properties_window(
                      note="The terrain line of sight, detection, RWR and coverage use."),
         PropertyPage(("Basic", "Description"), basic_form.group("description"), basic),
         PropertyPage(("2D Graphics", "Global Attributes"), GlobalAttributesPage(list(map_toggles)), note=_LIVE_NOTE),
+        PropertyPage(("2D Graphics", "Fonts"), fonts_2d, fonts_2d_binding,
+                     note="Small: grid and contour labels. Medium: object labels, routes and the legend. "
+                          "Large: map messages. An object's Label font picks its own size."),
+        *([PropertyPage(("3D Graphics", "Global Attributes"),
+                        GlobalAttributesPage(list(view3d_toggles[0]), heading="Show in the 3D View:",
+                                             rings=view3d_toggles[1]),
+                        note="Saved with the scenario; the 3D View's toolbar shows the same switches.")]
+          if view3d_toggles is not None else []),
+        PropertyPage(("3D Graphics", "Fonts"), fonts_3d, fonts_3d_binding,
+                     note="Labels in the 3D View: objects use Medium (or their own Label font), contour "
+                          "labels one size smaller, access labels Small. Sizes are in screen pixels."),
         PropertyPage(("3D Graphics", "Models"), library_form, library),
         HostedWidgetPage(("Environment",), [environment_widget], holder, note=_LIVE_NOTE),
-        PropertyPage(("RF Environment",), rf_box, rf_binding,
+        PropertyPage(("RF", "Environment"), rf_box, rf_binding,
                      note="Rain for every radar, link, jammer and ESM path (signals above 1 GHz), over the "
                           "part of each path below the rain top."),
+        PropertyPage(("RF", "Radar Cross Section"), rcs_box, rcs_binding,
+                     note="The RCS of the SUT and every platform type whose RCS is 'Scenario default'. "
+                          "A radar's Performance page keeps its own typed target RCS."),
+        PropertyPage(("RF", "Radar Clutter"), clutter_box, clutter_binding,
+                     note="The ground every radar whose clutter ground is 'Scenario default' sees. "
+                          "Each radar keeps its own clutter on/off and cancellation."),
         HostedWidgetPage(("FlightGear",), flightgear_widgets, holder, note=_LIVE_NOTE),
     ], parent, title_for=title)
     basic.setParent(window)
     basic_form.setParent(window)
     basic_form.hide()
     library.setParent(window)
-    rf_binding.setParent(window)
+    for binding in (rf_binding, rcs_binding, clutter_binding, fonts_2d_binding, fonts_3d_binding):
+        binding.setParent(window)
     window.rf_environment_box = rf_box
+    window.rcs_default_box = rcs_box
+    window.clutter_default_box = clutter_box
+    window.fonts_boxes = {"2d": fonts_2d, "3d": fonts_3d}
     return window
 
 

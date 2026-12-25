@@ -210,7 +210,7 @@ def check_rf_environment_page() -> None:
         store["info"] = info
     window = build_scenario_properties_window(lambda: store["info"], on_apply, [], lambda profiles: None,
                                               QWidget(), [], holder)
-    assert ("RF Environment",) in window.page_paths()
+    assert ("RF", "Environment") in window.page_paths()
     box = window.rf_environment_box
     assert not box.rain_checkbox.isChecked() and not box.rate_spin.isEnabled()
     box.rain_checkbox.setChecked(True)

@@ -451,7 +451,8 @@ main.open_scenario_properties()
 scenario_window = main._properties_windows.window("scenario")
 assert scenario_window.page_paths() == [
     ("Basic", "Time"), ("Basic", "Units"), ("Basic", "Terrain"), ("Basic", "Description"), ("2D Graphics", "Global Attributes"),
-    ("3D Graphics", "Models"), ("Environment",), ("RF Environment",), ("FlightGear",)]
+    ("2D Graphics", "Fonts"), ("3D Graphics", "Global Attributes"), ("3D Graphics", "Fonts"), ("3D Graphics", "Models"), ("Environment",), ("RF", "Environment"),
+    ("RF", "Radar Cross Section"), ("RF", "Radar Clutter"), ("FlightGear",)]
 main._on_platform_library_requested()
 assert scenario_window.current_page_path() == ("3D Graphics", "Models")
 main.open_scenario_properties(page=("FlightGear",))

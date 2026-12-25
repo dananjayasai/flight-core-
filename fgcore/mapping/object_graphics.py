@@ -20,6 +20,8 @@ import math
 import re
 from dataclasses import dataclass, fields, replace
 
+from fgcore.fonts import FONT_SIZES
+
 LABEL_MODES = ("name", "short_id", "both", "custom", "off")
 SYMBOLS = ("circle", "square", "diamond", "triangle", "star", "cross")
 SYMBOL_SIZES = {"small": 0.7, "medium": 1.0, "large": 1.4}  # glyph scale factor
@@ -46,7 +48,10 @@ class ObjectGraphics:
     contours_km: extra range rings, sorted, distinct; contour_style,
       contour_labels and contour_ticks say how they are drawn.
     show_3d / label_3d / route_3d: the 3D View's own switches (show_3d None
-      follows show; label_3d and route_3d None mean on)."""
+      follows show; label_3d and route_3d None mean on).
+    label_font: which scenario font the label uses, "small" / "medium" /
+      "large" (fgcore/fonts.py, group D2); None = Medium. Contour labels
+      use one size smaller."""
 
     colour: str | None = None
     show: bool | None = None
@@ -62,10 +67,11 @@ class ObjectGraphics:
     show_3d: bool | None = None
     label_3d: bool | None = None
     route_3d: bool | None = None
+    label_font: str | None = None
 
 
 _ENUMS = {"label_mode": LABEL_MODES, "symbol": SYMBOLS, "symbol_size": tuple(SYMBOL_SIZES),
-          "contour_style": CONTOUR_STYLES}
+          "contour_style": CONTOUR_STYLES, "label_font": FONT_SIZES}
 _BOOLS = ("show", "contour_labels", "contour_ticks", "show_3d", "label_3d", "route_3d")
 
 

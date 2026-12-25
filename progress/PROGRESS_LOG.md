@@ -7,6 +7,56 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-25 (session 128) - Scenario fonts, 3D Global Attributes, RF defaults (group D2)
+
+Second half of group D (spec
+`docs/superpowers/specs/2026-12-25-scenario-settings-design.md` sections
+4-6, plan `docs/superpowers/plans/2026-12-25-scenario-settings-d2.md`).
+
+- **RF defaults**: Scenario Properties > RF > Radar Cross Section (a preset or
+  a constant m²) and Radar Clutter (ground + optional gamma). The old RF
+  Environment page is now RF > Environment. `resolve_rcs()` gives the SUT and
+  platform types on "Scenario default", or an unknown saved preset, the
+  scenario RCS. `clutter_gamma_db()` takes the scenario clutter for a radar on
+  the "scenario" ground; new radars start there.
+- **3D Global Attributes**: the 2D page's mirror class pointed at the 3D
+  toolbar's actions plus a copy of the Rings combo. The switches are saved as
+  the scenario's `view3d_layers` (Edit left out), applied to the toolbar when
+  the scenario opens, and written back (marking it modified) when changed. A
+  new **Contours** switch drops `contours_m` from the scene in Python, so the
+  viewer needed no change for it.
+- **Fonts** (`fgcore/fonts.py`): Small / Medium / Large per view plus the 3D
+  outline, saved as the scenario's `fonts`. The map view draws with them;
+  `ObjectGraphics.label_font` picks an object's label size, and its contour
+  labels go one size smaller. 3D font files come from the Windows fonts
+  registry key (machine and per-user), falling back to Arial. The scene
+  message carries `fonts` (file, size_px), `outline` and each object's
+  `label_font`. The viewer's object, contour and access labels follow them;
+  the ridge "×" keeps osgEarth's default font, because its glyph is known to
+  be there. Viewer rebuilt; self-test gained `fonts` / `fonts_undo`.
+- **Rulings**:
+  1. The RF Environment page and the two new RF pages share one binding
+     class (`_MetaBlockBinding`), which merges keys so no page wipes
+     another's. The Fonts pages use it too.
+  2. `RfEnvironment.from_dict` now returns an environment whenever the
+     scenario has any RF settings. Rain off gives a rate of 0, so the RCS and
+     clutter defaults reach detection without rain.
+     `tests/check_rf_environment.py`'s old "rain off is None" assertion was
+     updated to match.
+  3. The Platform Library keeps its existing fallback (an unknown saved RCS
+     id becomes the kind's default when loading). "Scenario default" is
+     accepted as a stored id.
+  4. Fonts are read from the registry once per run (`lru_cache`). A font
+     installed while FlightCore runs needs a restart.
+  5. A scenario's layers applied while its Properties window is open don't
+     re-tick that window's boxes, because the toolbar actions' signals are
+     blocked during `set_layers`. Reopening the window shows them.
+- **Checks**: `check_scenario_rf_defaults`, `check_view3d_layers`,
+  `check_fonts` (new). `check_property_pages`, `check_detailed_rf_ui` and
+  `check_view3d_feed` were updated for the new pages and scene keys.
+
+---
+
 ## 2026-12-25 (session 127) - Scenario units (STK "everything editable", group D1)
 
 Group D (scenario-wide settings) was designed with the user (spec

@@ -23,7 +23,9 @@ from datetime import datetime
 from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
 from fgcore.los.rf_environment import rf_environment_errors
+from fgcore.fonts import fonts_errors
 from fgcore.units import units_errors
+from fgcore.view3d.scene_feed import view3d_layers_errors
 from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.planned_route import planned_route_from_dict
@@ -438,6 +440,8 @@ def _validate_meta(meta: object) -> list[str]:
     errors.extend(_validate_graphics(meta.get("sut_graphics"), "meta: sut_graphics"))
     errors.extend(f"meta: {key}: {message}" for key, message in rf_environment_errors(meta.get("rf_environment")).items())
     errors.extend(f"meta: units: {key}: {message}" for key, message in units_errors(meta.get("units")).items())
+    errors.extend(f"meta: {key}: {message}" for key, message in view3d_layers_errors(meta.get("view3d_layers")).items())
+    errors.extend(f"meta: {key}: {message}" for key, message in fonts_errors(meta.get("fonts")).items())
     # The free-text fields must be strings when present.
     for key in ("description", "sut_aircraft"):
         if key in meta and not isinstance(meta[key], str):

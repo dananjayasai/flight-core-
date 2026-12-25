@@ -50,18 +50,30 @@ const std::string& labelText(const SceneObject& info) { return info.label ? *inf
 // Moving kinds take their position from state messages.
 bool isMovingKind(const std::string& kind) { return kind == "sut" || kind == "aircraft"; }
 
+void applyLabelFont(osgEarth::TextSymbol& text, const LabelFonts& fonts, const std::string& size) {
+    const FontSpec& font = fontOf(fonts, size);
+    text.size() = static_cast<float>(font.size_px);
+    if (!font.file.empty()) text.font() = font.file;
+    if (fonts.outline == "none") {
+        text.halo().unset();
+        return;
+    }
+    text.halo().mutable_value().color() = osgEarth::Color(colourOr(fonts.outline_colour, osg::Vec4(0, 0, 0, 1)));
+    text.haloOffset() = fonts.outline == "thick" ? 0.14f : 0.07f;
+}
+
 namespace {
 
-// The name label's look: 14 px text with a black halo, centred 24 px above
-// the object's position, never hidden by decluttering. White, or the
-// object's own colour when it has one.
-osgEarth::Style labelStyle(const SceneObject& info) {
+// The name label's look: the scene's font for the object's label size
+// (Medium, 14 px, by default) with the scene's outline (a thin black halo
+// by default), centred 24 px above the object's position, never hidden by
+// decluttering. White, or the object's own colour when it has one.
+osgEarth::Style labelStyle(const SceneObject& info, const LabelFonts& fonts) {
     osgEarth::Style style;
     osgEarth::TextSymbol* text = style.getOrCreate<osgEarth::TextSymbol>();
-    text->size() = 14.0f;
     text->fill().mutable_value().color() =
         info.colour.empty() ? osgEarth::Color::White : osgEarth::Color(objectColour(info));
-    text->halo().mutable_value().color() = osgEarth::Color::Black;
+    applyLabelFont(*text, fonts, info.label_font);
     text->alignment() = osgEarth::TextSymbol::ALIGN_CENTER_BOTTOM;
     text->pixelOffset() = osg::Vec2s(0, 24);
     text->declutter() = false;
@@ -267,7 +279,7 @@ ObjectNode ObjectSet::createNode(const SceneObject& info) {
     }
     setModel(node, info);
 
-    node.label = new osgEarth::LabelNode(labelText(info), labelStyle(info));
+    node.label = new osgEarth::LabelNode(labelText(info), labelStyle(info, fonts_));
     // Its text and colour change after creation (a rename, group B label and colour). osgEarth refuses
     // setText/setStyle on a label that isn't dynamic (it only logs a warning), so before this a renamed
     // object kept its old name in the 3D View.
@@ -317,6 +329,11 @@ void ObjectSet::removeNode(ObjectNode& node) {
 // change, reload a changed model, refresh name and ground position, and
 // remove objects no longer listed.
 void ObjectSet::applyScene(const SceneMsg& scene) {
+    // New fonts (group D2) restyle every existing label below; new labels take them in createNode.
+    std::string key = fontsKey(scene.fonts);
+    bool fontsChanged = key != fontsKey_;
+    fonts_ = scene.fonts;
+    fontsKey_ = key;
     std::set<std::string> seen;
     for (const SceneObject& info : scene.objects) {
         seen.insert(info.id);
@@ -333,7 +350,9 @@ void ObjectSet::applyScene(const SceneMsg& scene) {
             setModel(it->second, info);  // a new model, or a marker sphere in a new colour
         }
         ObjectNode& node = it->second;
-        if (node.info.colour != info.colour) node.label->setStyle(labelStyle(info));
+        if (fontsChanged || node.info.colour != info.colour || node.info.label_font != info.label_font) {
+            node.label->setStyle(labelStyle(info, fonts_));
+        }
         if (labelText(node.info) != labelText(info)) node.label->setText(labelText(info));
         node.info = info;
         applyMask(node);

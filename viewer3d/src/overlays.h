@@ -221,6 +221,9 @@ private:
     std::map<std::string, Trail> trails_;
     std::string ringsKey_, routesKey_, contoursKey_;
     double trailSeconds_ = 300.0;
+    // The last scene's label fonts (group D2) and their fontsKey.
+    LabelFonts fonts_;
+    std::string fontsKey_ = fontsKey(LabelFonts{});
     float domeAlpha_ = 0.0f;  // set whenever the rings are rebuilt
     float beamAlpha_ = 0.0f;  // set whenever the beam list is replaced
     size_t beamCount_ = 0;    // beams in the current list, the N of stackedAlpha

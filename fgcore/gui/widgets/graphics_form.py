@@ -55,6 +55,8 @@ _LABEL_CHOICES = (("Default (short id and name)", None), ("Name", "name"), ("Sho
                   ("Short id and name", "both"), ("Custom text", "custom"), ("Off", "off"))
 _SIZE_CHOICES = (("Medium (default)", None), ("Small", "small"), ("Large", "large"))
 _STYLE_CHOICES = (("Dashed (default)", None), ("Solid", "solid"), ("Dashed", "dashed"))
+# The label's scenario font (Scenario Properties > 2D/3D Graphics > Fonts).
+_LABEL_FONT_CHOICES = (("Medium (default)", None), ("Small", "small"), ("Large", "large"))
 _SHOW_3D_CHOICES = (("Same as the 2D Map", None), ("Shown", True), ("Hidden", False))
 
 
@@ -100,6 +102,10 @@ class GraphicsForm(QObject):
         self.label_text.setMaxLength(MAX_LABEL_CHARS)
         self.label_text.setPlaceholderText("Label text")
         self._label_error = make_error_label()
+        self.label_font_combo = _combo(_LABEL_FONT_CHOICES)
+        self.label_font_combo.setToolTip("Which of the scenario's fonts (Scenario Properties > 2D/3D Graphics > "
+                                         "Fonts) the label uses, on the map and in the 3D View. Contour labels "
+                                         "use one size smaller.")
         self.line_width_spin = QSpinBox()
         self.line_width_spin.setRange(0, 5)
         self.line_width_spin.setSpecialValueText("Default")
@@ -149,6 +155,7 @@ class GraphicsForm(QObject):
         form.addRow("Label:", self.label_combo)
         form.addRow("", self.label_text)
         form.addRow("", self._label_error)
+        form.addRow("Label font:", self.label_font_combo)
         form.addRow("Line width:", self.line_width_spin)
         return widget
 
@@ -186,7 +193,7 @@ class GraphicsForm(QObject):
             if check is not None:
                 check.toggled.connect(self._edited)
         for combo in (self.symbol_combo, self.size_combo, self.label_combo, self.contour_style_combo,
-                      self.show_3d_combo):
+                      self.show_3d_combo, self.label_font_combo):
             if combo is not None:
                 combo.currentIndexChanged.connect(self._edited)
         self.label_combo.currentIndexChanged.connect(self._update_label_text_enabled)
@@ -274,6 +281,7 @@ class GraphicsForm(QObject):
             select_data(self.label_combo, g.label_mode)
             self.label_text.setText(g.label_text or "")
             self._update_label_text_enabled()
+            select_data(self.label_font_combo, g.label_font)
             self.line_width_spin.setValue(g.line_width or 0)
             if self.contour_list is not None:
                 self._set_contours(g.contours_km or ())
@@ -303,6 +311,7 @@ class GraphicsForm(QObject):
             contour_labels=_on_or_none(self.contour_labels_check) if self.contour_list is not None else None,
             contour_ticks=_on_or_none(self.contour_ticks_check) if self.contour_list is not None else None,
             show_3d=self.show_3d_combo.currentData(),
+            label_font=self.label_font_combo.currentData(),
             label_3d=_on_or_none(self.label_3d_check),
             route_3d=_on_or_none(self.route_3d_check),
         )

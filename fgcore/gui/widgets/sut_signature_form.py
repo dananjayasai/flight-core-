@@ -20,7 +20,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QFormLayout, QWidget
 
 from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
-from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS, SCENARIO_RCS_ID
 from fgcore.los.sut_platform_presets import SUT_PLATFORM_PRESETS, match_sut_platform
 
 _logger = logging.getLogger(__name__)
@@ -34,7 +34,8 @@ class SutSignatureForm(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rcs_combo = QComboBox()
-        self.rcs_combo.addItems(list(RCS_PRESETS))
+        # "Scenario default" first: the scenario's RF > Radar Cross Section.
+        self.rcs_combo.addItems([SCENARIO_RCS_ID, *RCS_PRESETS])
         self.rcs_combo.setToolTip(
             "The SUT's radar cross-section preset, used by the Emitters dock's Detection % column to model how "
             "detectable this aircraft is."

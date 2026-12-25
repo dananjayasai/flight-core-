@@ -53,7 +53,9 @@ assert rain_loss_db(env, 10000.0, 40.0, 6000.0, 9000.0) == 0.0                  
 assert close(rain_loss_db(env, 10000.0, 40.0, 1000.0, 9000.0), gamma * 40.0 * 0.5)     # half the climb below 5 km
 assert rain_loss_db(None, 10000.0, 40.0, 0.0, 0.0) == 0.0
 assert rain_loss_db(env, 900.0, 40.0, 0.0, 0.0) == 0.0                                 # under 1 GHz: none
-assert RfEnvironment.from_dict(None) is None and RfEnvironment.from_dict({"rain": False, "rain_rate_mm_h": 9}) is None
+# Rain off still gives an environment (it carries the scenario RCS and
+# clutter defaults, group D2) with no rain in it.
+assert RfEnvironment.from_dict(None) is None and RfEnvironment.from_dict({"rain": False, "rain_rate_mm_h": 9}).rain_rate_mm_h == 0.0
 assert RfEnvironment.from_dict({"rain": True, "rain_rate_mm_h": 12.5, "rain_top_km": 3}) == RfEnvironment(12.5, 3.0)
 assert rf_environment_errors(None) == {} and rf_environment_errors({"rain": True, "rain_rate_mm_h": 25.0}) == {}
 assert set(rf_environment_errors({"rain": "yes", "rain_rate_mm_h": 400, "rain_top_km": True})) == {

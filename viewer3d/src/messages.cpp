@@ -156,6 +156,11 @@ SceneMsg parseScene(const json& j) {
         }
         obj.contour_labels = optBoolean(o, "contour_labels", where, true);
         obj.contour_ticks = optBoolean(o, "contour_ticks", where, true);
+        // Group D2 label font: lenient, an unknown size keeps Medium.
+        if (o.contains("label_font") && o["label_font"].is_string()) {
+            std::string size = o["label_font"].get<std::string>();
+            if (size == "small" || size == "large") obj.label_font = size;
+        }
         scene.objects.push_back(std::move(obj));
     }
     const json& routes = array(j, "routes", "scene");
@@ -195,6 +200,31 @@ SceneMsg parseScene(const json& j) {
     scene.layers.cut_beams = optBoolean(layers, "cut_beams", "scene.layers", true);
     scene.layers.access_reasons = optBoolean(layers, "access_reasons", "scene.layers", true);
     scene.trail_seconds = num(j, "trail_seconds", "scene");
+    // Group D2 fonts and outline: lenient (a missing or odd value keeps its default), since they only
+    // change the look. A size outside 4-200 px is ignored.
+    if (j.contains("fonts") && j["fonts"].is_object()) {
+        const json& fonts = j["fonts"];
+        const std::pair<const char*, FontSpec*> sizes[] = {
+            {"small", &scene.fonts.small}, {"medium", &scene.fonts.medium}, {"large", &scene.fonts.large}};
+        for (const auto& [name, spec] : sizes) {
+            if (!fonts.contains(name) || !fonts[name].is_object()) continue;
+            const json& f = fonts[name];
+            if (f.contains("file") && f["file"].is_string()) spec->file = f["file"].get<std::string>();
+            if (f.contains("size_px") && f["size_px"].is_number()) {
+                double px = f["size_px"].get<double>();
+                if (std::isfinite(px) && px >= 4.0 && px <= 200.0) spec->size_px = px;
+            }
+        }
+    }
+    if (j.contains("outline") && j["outline"].is_object()) {
+        const json& outline = j["outline"];
+        if (outline.contains("style") && outline["style"].is_string()) {
+            std::string style = outline["style"].get<std::string>();
+            if (style == "none" || style == "thin" || style == "thick") scene.fonts.outline = style;
+        }
+        std::string colour = optColour(outline, "colour");
+        if (!colour.empty()) scene.fonts.outline_colour = colour;
+    }
     return scene;
 }
 
@@ -421,6 +451,22 @@ CameraMsg parseCamera(const json& j) {
 }
 
 }  // namespace
+
+const FontSpec& fontOf(const LabelFonts& fonts, const std::string& size) {
+    if (size == "small") return fonts.small;
+    if (size == "large") return fonts.large;
+    return fonts.medium;
+}
+
+std::string smallerFont(const std::string& size) { return size == "large" ? "medium" : "small"; }
+
+std::string fontsKey(const LabelFonts& fonts) {
+    std::string key = fonts.outline + " " + fonts.outline_colour;
+    for (const FontSpec* spec : {&fonts.small, &fonts.medium, &fonts.large}) {
+        key += "|" + spec->file + " " + std::to_string(spec->size_px);
+    }
+    return key;
+}
 
 std::optional<Incoming> parseLine(const std::string& line, std::string& error) {
     json j;

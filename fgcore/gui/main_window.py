@@ -158,7 +158,7 @@ from fgcore.los.engine import AzElMask, check_access_from_mask, check_access_str
 from fgcore.los.layered_terrain import LayeredTerrain
 from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
-from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
+from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect, resolve_rcs
 from fgcore.los.rf_environment import RfEnvironment
 from fgcore.units import Units, fmt, fmt_position
 from fgcore.units import current as current_units
@@ -923,6 +923,18 @@ class MainWindow(QMainWindow):
             apply_units(units)
             if getattr(self, "_map_panel", None) is not None:
                 self._refresh_scenario_route_map()  # its waypoint labels carry altitudes
+        if getattr(self, "_map_panel", None) is not None:
+            # The scenario's 2D fonts (None: no scenario or never set = the defaults).
+            self._map_panel.map_view.set_fonts(info.fonts if info is not None else None)
+        view3d = getattr(self, "_view3d", None)
+        if info is not None and info.view3d_layers is not None and view3d is not None:
+            # The scenario's 3D Global Attributes: shown on the 3D toolbar
+            # (Edit stays as it is) and sent to the viewer. The emit reaches
+            # _on_view3d_layers_changed too, which finds them unchanged.
+            layers = {**view3d.panel.layers(), **info.view3d_layers}
+            if layers != view3d.panel.layers():
+                view3d.panel.set_layers(layers)
+                view3d.panel.layers_changed.emit(layers)
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -1804,6 +1816,7 @@ class MainWindow(QMainWindow):
         # The 3D View dock to the right of the 2D Map, sharing the width.
         # It stays hidden until the 3D View opens (showEvent opens it if it
         # was open last time, or on a first run).
+        self._view3d.panel.layers_changed.connect(self._on_view3d_layers_changed)
         view3d_dock = self._view3d.dock()
         self._view_area.splitDockWidget(self._map_dock, view3d_dock, Qt.Horizontal)
         self._view_area.resizeDocks([self._map_dock, view3d_dock], [1, 1], Qt.Horizontal)
@@ -3740,6 +3753,20 @@ class MainWindow(QMainWindow):
             window.planned_route_form.pattern_pick_requested.connect(lambda: self._on_pick_planned_route(marker.id, True))
         return window
 
+    def _on_view3d_layers_changed(self, layers: dict) -> None:
+        """A 3D toolbar switch (or the 3D Global Attributes page, which
+        drives the same toolbar) changed: the switches, minus Edit, become
+        the open scenario's view3d_layers, marking it modified when they
+        differ from what it has. No scenario: nothing to store (the 3D View
+        still remembers them app-wide)."""
+        info = self._scenario_info
+        if info is None:
+            return
+        stored = {key: value for key, value in layers.items() if key != "edit"}
+        if stored != info.view3d_layers:
+            self._scenario_info = replace(info, view3d_layers=stored)
+            self._set_scenario_modified(True)
+
     def _on_position_format_chosen(self, choice: str) -> None:
         """A Position page's format combo is the scenario's position setting
         (group D): the choice goes into the scenario's units (marking it
@@ -4305,8 +4332,8 @@ class MainWindow(QMainWindow):
         return EndState(lat, lon, height_m, None, False, facing_deg=marker.facing_deg)
 
     def _rf_environment(self) -> RfEnvironment | None:
-        """The open scenario's RF Environment (rain), None with no scenario
-        or rain off."""
+        """The open scenario's RF settings (rain, scenario RCS and clutter
+        ground), None with no scenario or none ever set."""
         return RfEnvironment.from_dict(self._scenario_info.rf_environment if self._scenario_info else None)
 
     @staticmethod
@@ -4510,6 +4537,7 @@ class MainWindow(QMainWindow):
             routes=routes, basemap=basemap, labels_dir=labels, layers=layers,
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
             sut_graphics=info.sut_graphics if info is not None else None,
+            fonts=info.fonts if info is not None else None,
             short_ids={m.id: identity.label for m in self._emitter_markers
                        if (identity := self._emitter_identity_registry.get(m.id)) is not None},
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
@@ -4868,7 +4896,9 @@ class MainWindow(QMainWindow):
             sut_attachments = [a for a in self._attachments_by_owner.get(None, [])
                                if a.type not in (AttachmentType.TRANSMITTER, AttachmentType.RECEIVER)]
             sut_radars = [a for a in sut_attachments if a.type is AttachmentType.RADAR]
-            sut_rcs = RCS_PRESETS.get(self._settings_store.get_sut_rcs_preset_id())
+            # "Scenario default" or an unknown preset: the scenario's RCS.
+            scenario_rcs = rf_environment.rcs if rf_environment is not None else None
+            sut_rcs = resolve_rcs(self._settings_store.get_sut_rcs_preset_id(), scenario_rcs)
             sut_ir = EOIR_SIGNATURE_PRESETS.get(self._settings_store.get_sut_eoir_signature_preset_id())
             profiles = {kind: self._platform_profile_store.get(kind) for kind in
                         (MarkerKind.EMITTER_STATIC, MarkerKind.EMITTER_AIRBORNE, MarkerKind.EMITTER_MARINE,
@@ -5058,7 +5088,7 @@ class MainWindow(QMainWindow):
                 # using the platform type's RCS / IR signature.
                 if sut_attachments:
                     profile = profiles[marker.kind]
-                    platform_rcs = RCS_PRESETS.get(profile.rcs_preset_id)
+                    platform_rcs = resolve_rcs(profile.rcs_preset_id, scenario_rcs)
                     platform_ir = EOIR_SIGNATURE_PRESETS.get(profile.ir_signature_preset_id)
                     detects = False
                     # The jammers the SUT's radars hear while looking at
@@ -8757,6 +8787,7 @@ class MainWindow(QMainWindow):
                 ("Sensor coverage (radar sectors and sensor fields of view)", self._show_coverage_action),
                 ("Comm links", self._show_comm_links_action),
             ],
+            view3d_toggles=(self._view3d.panel.toggle_actions(), self._view3d.panel.rings_combo()),
         ), page)
 
     def open_sut_properties(self, page: tuple[str, ...] | None = None) -> None:

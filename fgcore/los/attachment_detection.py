@@ -364,7 +364,7 @@ def radar_environment(settings: RadarSettings, antenna: AntennaSettings | None, 
         # stands in. Link a pattern antenna for a real clutter cell.
         beam_az = beam_el = 1.0
     target_az = target_az_el_range(observer, target)[0]
-    cs = clutter_to_signal(clutter_gamma_db(clutter), observer.agl_m, range_km, beam_az, beam_el,
+    cs = clutter_to_signal(clutter_gamma_db(clutter, env.clutter if env is not None else None), observer.agl_m, range_km, beam_az, beam_el,
                            settings.rf["pulse_width_us"], gain_toward(target_az, -grazing), target_gain_dbi, rcs_m2)
     return rain_db, cs / 10.0 ** (clutter_value(clutter, "cancellation_db") / 10.0)
 

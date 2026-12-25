@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from fgcore.flightlog import database
 from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
-from fgcore.los.rcs_presets import RCS_PRESETS
+from fgcore.los.rcs_presets import RCS_PRESETS, SCENARIO_RCS_ID
 from fgcore.mapping.models import MarkerKind
 from fgcore.platform_models.generate_static_emitter import ASSET_PATH as STATIC_EMITTER_MODEL_PATH
 
@@ -88,7 +88,7 @@ class PlatformProfileStore:
                 # NULL or an id no longer in the preset tables falls back
                 # to this kind's default signature.
                 default_rcs, default_ir = DEFAULT_SIGNATURES[kind]
-                rcs = row["rcs_preset_id"] if row["rcs_preset_id"] in RCS_PRESETS else default_rcs
+                rcs = row["rcs_preset_id"] if row["rcs_preset_id"] in (*RCS_PRESETS, SCENARIO_RCS_ID) else default_rcs
                 ir = row["ir_signature_preset_id"] if row["ir_signature_preset_id"] in EOIR_SIGNATURE_PRESETS else default_ir
                 return PlatformProfile(
                     kind=kind,

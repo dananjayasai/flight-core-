@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass, field
 
 from fgcore.attachments.model import Attachment
+from fgcore.fonts import scene_fonts
 from fgcore.los.attachment_detection import REASON_KIND, AttachmentReadout
 from fgcore.mapping.models import MapMarker, MarkerKind
 from fgcore.mapping.object_graphics import ObjectGraphics, effective_show, label_3d_for
@@ -36,7 +37,31 @@ KIND_NAMES = {
 EDITABLE_KINDS = frozenset({"facility", "marine", "ship"})
 # The toolbar's toggles before the user changes any.
 DEFAULT_LAYERS = {"beams": True, "access": True, "rings": "off", "trails": True, "routes": True, "labels": True,
-                  "edit": False, "fence": False, "viewshed": False, "cut_beams": True, "access_reasons": True}
+                  "edit": False, "fence": False, "viewshed": False, "cut_beams": True, "access_reasons": True,
+                  "contours": True}
+# The ring choices of the "rings" layer.
+RING_MODES = ("off", "ring", "dome")
+
+
+def view3d_layers_errors(layers) -> dict[str, str]:
+    """Problems in a scenario's view3d_layers (3D Graphics > Global
+    Attributes, group D2): None, or a dict of DEFAULT_LAYERS keys other
+    than "edit" (edit mode is never saved with a scenario), each on/off,
+    with "rings" one of RING_MODES."""
+    if layers is None:
+        return {}
+    if not isinstance(layers, dict):
+        return {"view3d_layers": "Must be a table of switches."}
+    errors = {}
+    for key, value in layers.items():
+        if key not in DEFAULT_LAYERS or key == "edit":
+            errors[f"view3d_layers.{key}"] = "Unknown switch."
+        elif key == "rings":
+            if value not in RING_MODES:
+                errors["view3d_layers.rings"] = "Must be off, ring or dome."
+        elif not isinstance(value, bool):
+            errors[f"view3d_layers.{key}"] = "Must be on or off."
+    return errors
 # The SUT route is drawn at the SUT's altitude rounded to this (plan ruling 6).
 SUT_ROUTE_ALT_STEP_FT = 500.0
 
@@ -67,7 +92,8 @@ class SceneInputs:
     body_masks: marker id (or "sut") -> [{"attachment_id", "bits"}], the
     encoded body masks of that platform's attachments;
     sut_graphics: the SUT's graphics settings (markers carry their own);
-    short_ids: marker id -> its short id ("A1"), for label modes that use it."""
+    short_ids: marker id -> its short id ("A1"), for label modes that use it;
+    fonts: the scenario's fonts (ScenarioInfo.fonts, None = the defaults)."""
     markers: list[MapMarker]
     models: dict[int, dict | None]
     sut_name: str
@@ -81,6 +107,7 @@ class SceneInputs:
     body_masks: dict = field(default_factory=dict)
     sut_graphics: ObjectGraphics | None = None
     short_ids: dict = field(default_factory=dict)
+    fonts: dict | None = None
 
 
 def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | None) -> dict:
@@ -99,6 +126,8 @@ def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | 
     label = label_3d_for(graphics, name, short_id)
     if label != name:
         out["label"] = label
+    if graphics.label_font:
+        out["label_font"] = graphics.label_font
     if graphics.contours_km:
         out["contours_m"] = [km * 1000.0 for km in graphics.contours_km]
         out["contour_labels"] = graphics.contour_labels is not False
@@ -192,7 +221,8 @@ def _object(marker: MapMarker, model: dict | None, default_mast_height_m: float,
 def build_scene(inputs: SceneInputs) -> dict:
     """The scene message: the SUT first, then every emitter marker with an
     id, the routes with at least two points, the imagery folders, the
-    layer toggles and the trail length."""
+    layer toggles, the trail length and the label fonts (font files and
+    pixel sizes) and outline."""
     objects = [{"id": "sut", "kind": "sut", "name": inputs.sut_name, "lat": None, "lon": None, "alt_m": None,
                 "mast_height_m": 0.0, "facing_deg": 0.0, "range_m": None, "model": inputs.sut_model,
                 "editable": False, "body_masks": list(inputs.body_masks.get("sut", [])),
@@ -204,6 +234,11 @@ def build_scene(inputs: SceneInputs) -> dict:
                                       inputs.body_masks),
                             **graphics_fields(marker.graphics, marker.name, inputs.short_ids.get(marker.id))})
             graphics_by_owner[str(marker.id)] = marker.graphics
+    if inputs.layers.get("contours") is False:
+        # Global Attributes > Contours off: no object sends its contour rings.
+        for obj in objects:
+            for key in ("contours_m", "contour_labels", "contour_ticks"):
+                obj.pop(key, None)
     routes = []
     for owner, points in inputs.routes:
         graphics = graphics_by_owner.get(owner)
@@ -219,7 +254,7 @@ def build_scene(inputs: SceneInputs) -> dict:
         routes.append(route)
     return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
             "labels_dir": inputs.labels_dir, "layers": dict(inputs.layers),
-            "trail_seconds": float(inputs.trail_seconds)}
+            "trail_seconds": float(inputs.trail_seconds), **scene_fonts(inputs.fonts)}
 
 
 def build_state(inputs: StateInputs) -> dict:
