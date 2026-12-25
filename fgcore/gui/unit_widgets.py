@@ -15,8 +15,10 @@ shapes and a units switch never changes a stored number.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QLabel, QWidget
+import math
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QLabel, QTableWidgetItem, QWidget
 
 from fgcore import units as u
 
@@ -102,16 +104,23 @@ def unit_label(text: str, quantity: str) -> QLabel:
 
 
 class UnitColumn:
-    """One numeric table column for quantity, stored in stored_in: text()
-    writes a stored number as the shown number (no unit; "" for None),
-    parse() reads a typed cell back as a stored number (ValueError if it
-    isn't a number), header() is "title (unit)"."""
+    """One numeric table column for quantity, stored in stored_in
+    (route tables). header() is "title (unit)" (plus per, e.g. "/s").
+    text() writes a stored number as the shown number (no unit; "" for
+    None); parse() reads a typed number back as a stored one.
 
-    def __init__(self, title: str, quantity: str, stored_in: str, places: int | None = None) -> None:
-        self.title, self.quantity, self.stored_in, self.places = title, quantity, stored_in, places
+    Cells made by item() remember the exact stored number, the text shown
+    and the units it was shown in, so value() gives the stored number back
+    unrounded while the text is untouched, reads a typed edit in the units
+    the user saw, and rerender() re-shows a cell in new units without ever
+    rounding the stored number."""
+
+    def __init__(self, title: str, quantity: str, stored_in: str, places: int | None = None,
+                 per: str = "") -> None:
+        self.title, self.quantity, self.stored_in, self.places, self.per = title, quantity, stored_in, places, per
 
     def header(self) -> str:
-        return f"{self.title} ({u.unit_of(self.quantity)})"
+        return f"{self.title} ({u.unit_of(self.quantity)}{self.per})"
 
     def text(self, stored: float | None) -> str:
         if stored is None:
@@ -120,8 +129,47 @@ class UnitColumn:
         places = u.decimals(unit) if self.places is None else self.places
         return f"{u.to_display(stored, self.quantity, self.stored_in):.{places}f}"
 
-    def parse(self, text: str) -> float:
-        return u.from_display(float(text), self.quantity, self.stored_in)
+    def parse(self, text: str, units: u.Units | None = None) -> float:
+        return u.from_display(float(text), self.quantity, self.stored_in, units)
+
+    def item(self, stored: float | None) -> QTableWidgetItem:
+        """A new cell showing stored in the current units."""
+        item = QTableWidgetItem()
+        self._show(item, stored)
+        return item
+
+    def value(self, item: QTableWidgetItem | None) -> float | None:
+        """The cell's stored number: None when blank, NaN when the typed
+        text isn't a number (validation reports NaN)."""
+        if item is None:
+            return None
+        text = item.text().strip()
+        memo = item.data(_CELL_ROLE)
+        if memo is not None and text == memo[1]:
+            return memo[0]
+        if not text:
+            return None
+        try:
+            return self.parse(text, memo[2] if memo is not None else None)
+        except ValueError:
+            return math.nan
+
+    def rerender(self, item: QTableWidgetItem | None) -> None:
+        """Re-shows the cell's stored number in the current units (callers
+        block their itemChanged handling around it)."""
+        if item is not None:
+            value = self.value(item)
+            if value is None or math.isfinite(value):
+                self._show(item, value)
+
+    def _show(self, item: QTableWidgetItem, stored: float | None) -> None:
+        text = self.text(stored)
+        item.setText(text)
+        item.setData(_CELL_ROLE, (stored, text, u.current()))
+
+
+# The item data role UnitColumn cells keep (stored, shown text, units) in.
+_CELL_ROLE = Qt.UserRole + 41
 
 
 # The Units page's combo labels, by choice value.

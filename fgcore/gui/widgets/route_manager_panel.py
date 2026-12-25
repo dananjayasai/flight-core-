@@ -46,7 +46,15 @@ from fgcore.autopilot.controller import (
     ROUTE_MANAGER_NEXT_WP_ID_PATH,
     ROUTE_MANAGER_TOTAL_DISTANCE_PATH,
 )
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn, unit_label
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
+from fgcore.units import unit_of
+
+# FlightGear's route manager works in kt, ft and nm; these show and read its
+# numbers in the scenario's units (group D). FlightGear still gets kt/ft.
+_CRUISE_SPEED = UnitColumn("Speed", "speed", "kt")
+_CRUISE_ALTITUDE = UnitColumn("Altitude", "altitude", "ft")
+_WAYPOINT_DIST = UnitColumn("Dist", "distance", "nmi", 1)
 from fgcore.mapping.airports import load_major_airports
 
 _WP_ROW_RE = re.compile(r"/autopilot/route-manager/route/wp\[(\d+)\]/(id|dist|eta)")
@@ -155,15 +163,13 @@ class RouteManagerPanel(QWidget):
         # -- cruise -------------------------------------------------------------
 
         self._cruise_speed = QLineEdit()
-        self._cruise_speed.setPlaceholderText("kt")
         self._cruise_altitude = QLineEdit()
-        self._cruise_altitude.setPlaceholderText("ft")
         cruise_set_btn = QPushButton("Set")
         cruise_set_btn.clicked.connect(self._on_cruise_set)
         cruise_row = QHBoxLayout()
-        cruise_row.addWidget(QLabel("Speed (kt):"))
+        cruise_row.addWidget(unit_label("Speed", "speed"))
         cruise_row.addWidget(self._cruise_speed)
-        cruise_row.addWidget(QLabel("Altitude (ft):"))
+        cruise_row.addWidget(unit_label("Altitude", "altitude"))
         cruise_row.addWidget(self._cruise_altitude)
         cruise_row.addWidget(cruise_set_btn)
         # Shown under the cruise row when Set finds a value that isn't a
@@ -253,7 +259,10 @@ class RouteManagerPanel(QWidget):
         waypoint_entry_row.addWidget(clear_btn)
 
         self._waypoint_table = QTableWidget(0, 3)
-        self._waypoint_table.setHorizontalHeaderLabels(["#", "Waypoint", "Dist (nm)"])
+        # The last cruise speed/altitude FlightGear reported (kt, ft), re-shown on a units switch.
+        self._cruise_from_fg: dict[QLineEdit, float] = {}
+        self._on_units_changed()
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._waypoint_table.verticalHeader().setVisible(False)
         self._waypoint_table.setEditTriggers(QTableWidget.NoEditTriggers)
         header = self._waypoint_table.horizontalHeader()
@@ -305,14 +314,27 @@ class RouteManagerPanel(QWidget):
         if icao is not None:
             self.destination_set_requested.emit(icao, "")
 
+    def _on_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: placeholders, the Dist header and
+        cells, and the cruise fields (from FlightGear's last values) re-shown."""
+        self._cruise_speed.setPlaceholderText(unit_of("speed"))
+        self._cruise_altitude.setPlaceholderText(unit_of("altitude"))
+        self._waypoint_table.setHorizontalHeaderLabels(["#", "Waypoint", _WAYPOINT_DIST.header()])
+        for row in range(self._waypoint_table.rowCount()):
+            _WAYPOINT_DIST.rerender(self._waypoint_table.item(row, 2))
+        for edit, column in ((self._cruise_speed, _CRUISE_SPEED), (self._cruise_altitude, _CRUISE_ALTITUDE)):
+            if edit in self._cruise_from_fg:
+                edit.setText(column.text(self._cruise_from_fg[edit]))
+
     def _on_cruise_set(self) -> None:
-        """Cruise Set: sends the speed and altitude (an empty field counts
-        as 0). A field that isn't a number gets a red border and the
-        message under the cruise row instead, and nothing is sent."""
+        """Cruise Set: sends the speed and altitude, typed in the scenario's
+        units, as kt and ft (an empty field counts as 0). A field that
+        isn't a number gets a red border and the message under the cruise
+        row instead, and nothing is sent."""
         values = []
-        for edit in (self._cruise_speed, self._cruise_altitude):
+        for edit, column in ((self._cruise_speed, _CRUISE_SPEED), (self._cruise_altitude, _CRUISE_ALTITUDE)):
             try:
-                values.append(float(edit.text().strip() or 0))
+                values.append(column.parse(edit.text().strip() or "0"))
             except ValueError:
                 values.append(None)
         message = "Speed and altitude must be numbers." if None in values else None
@@ -392,12 +414,23 @@ class RouteManagerPanel(QWidget):
             self._destination_runway.setText(value)
             return True
         if path == ROUTE_MANAGER_CRUISE_SPEED_PATH:
-            self._cruise_speed.setText(value)
+            self._show_cruise(self._cruise_speed, _CRUISE_SPEED, value)
             return True
         if path == ROUTE_MANAGER_CRUISE_ALTITUDE_PATH:
-            self._cruise_altitude.setText(value)
+            self._show_cruise(self._cruise_altitude, _CRUISE_ALTITUDE, value)
             return True
         return False
+
+    def _show_cruise(self, edit: QLineEdit, column: UnitColumn, value: str) -> None:
+        """Shows FlightGear's cruise value (kt or ft) in the scenario's
+        units; text that isn't a number is shown as it came."""
+        try:
+            self._cruise_from_fg[edit] = float(value)
+        except ValueError:
+            self._cruise_from_fg.pop(edit, None)
+            edit.setText(value)
+            return
+        edit.setText(column.text(self._cruise_from_fg[edit]))
 
     def _set_waypoint_cell(self, row_index: int, field: str, value: str) -> None:
         if not value.strip():
@@ -406,9 +439,14 @@ class RouteManagerPanel(QWidget):
             new_row = self._waypoint_table.rowCount()
             self._waypoint_table.insertRow(new_row)
             self._waypoint_table.setItem(new_row, 0, QTableWidgetItem(str(new_row + 1)))
-        col = {"id": 1, "dist": 2}.get(field)
-        if col is not None:
-            self._waypoint_table.setItem(row_index, col, QTableWidgetItem(value))
+        if field == "id":
+            self._waypoint_table.setItem(row_index, 1, QTableWidgetItem(value))
+        elif field == "dist":
+            try:
+                item = _WAYPOINT_DIST.item(float(value))  # FlightGear gives nm
+            except ValueError:
+                item = QTableWidgetItem(value)
+            self._waypoint_table.setItem(row_index, 2, item)
 
     def clear_waypoint_table(self) -> None:
         self._waypoint_table.setRowCount(0)

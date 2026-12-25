@@ -9,17 +9,18 @@ climb/descent/speed change via Altitude Hold/Speed Hold
 (MainWindow._set_active_target).
 """
 
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QVBoxLayout
+
+from fgcore.gui.unit_widgets import UnitSpin, unit_label
 
 DEFAULT_WAYPOINT_ALTITUDE_FT = 3000.0
 DEFAULT_WAYPOINT_SPEED_KT = 80.0
 
 
-def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubleSpinBox:
-    s = QDoubleSpinBox()
-    s.setRange(minimum, maximum)
-    s.setDecimals(decimals)
-    s.setValue(value)
+def _spin(quantity: str, stored_in: str, maximum: float, value: float) -> UnitSpin:
+    """A box shown in the scenario's units, holding value (in stored_in)."""
+    s = UnitSpin(quantity, stored_in, 0.0, maximum)
+    s.set_value_stored(value)
     return s
 
 
@@ -34,15 +35,16 @@ class WaypointTargetDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f'Add Waypoint "{waypoint_name}"')
         self.altitude_spin = _spin(
-            0.0, 60000.0, 0, current_altitude_ft if current_altitude_ft is not None else DEFAULT_WAYPOINT_ALTITUDE_FT
+            "altitude", "ft", 60000.0,
+            current_altitude_ft if current_altitude_ft is not None else DEFAULT_WAYPOINT_ALTITUDE_FT,
         )
         self.speed_spin = _spin(
-            0.0, 2000.0, 0, current_speed_kt if current_speed_kt is not None else DEFAULT_WAYPOINT_SPEED_KT
+            "speed", "kt", 2000.0, current_speed_kt if current_speed_kt is not None else DEFAULT_WAYPOINT_SPEED_KT
         )
 
         form = QFormLayout()
-        form.addRow("Altitude to fly (ft):", self.altitude_spin)
-        form.addRow("Speed to fly (kt):", self.speed_spin)
+        form.addRow(unit_label("Altitude to fly", "altitude"), self.altitude_spin)
+        form.addRow(unit_label("Speed to fly", "speed"), self.speed_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -53,7 +55,7 @@ class WaypointTargetDialog(QDialog):
         layout.addWidget(buttons)
 
     def altitude_ft(self) -> float:
-        return self.altitude_spin.value()
+        return self.altitude_spin.value_stored()
 
     def speed_kt(self) -> float:
-        return self.speed_spin.value()
+        return self.speed_spin.value_stored()

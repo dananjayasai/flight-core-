@@ -14,6 +14,8 @@ package, for offscreen testability.
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QVBoxLayout
 
+from fgcore.gui.unit_widgets import UnitSpin, unit_label
+
 DEFAULT_START_ALTITUDE_FT = 5000.0
 DEFAULT_START_HEADING_DEG = 0.0
 DEFAULT_START_SPEED_KT = 150.0
@@ -32,14 +34,17 @@ class SimulationStartDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Move SUT Here")
 
-        self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_START_ALTITUDE_FT)
+        # Altitude and speed are shown in the scenario's units (kept in ft, kt).
+        self.altitude_spin = UnitSpin("altitude", "ft", 0.0, 60000.0)
+        self.altitude_spin.set_value_stored(DEFAULT_START_ALTITUDE_FT)
         self.heading_spin = _spin(0.0, 359.9, 1, DEFAULT_START_HEADING_DEG)
-        self.speed_spin = _spin(0.0, 2000.0, 0, DEFAULT_START_SPEED_KT)
+        self.speed_spin = UnitSpin("speed", "kt", 0.0, 2000.0)
+        self.speed_spin.set_value_stored(DEFAULT_START_SPEED_KT)
 
         form = QFormLayout()
-        form.addRow("Altitude (ft):", self.altitude_spin)
+        form.addRow(unit_label("Altitude", "altitude"), self.altitude_spin)
         form.addRow("Heading (deg):", self.heading_spin)
-        form.addRow("Speed (kt):", self.speed_spin)
+        form.addRow(unit_label("Speed", "speed"), self.speed_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -50,10 +55,10 @@ class SimulationStartDialog(QDialog):
         layout.addWidget(buttons)
 
     def altitude_ft(self) -> float:
-        return self.altitude_spin.value()
+        return self.altitude_spin.value_stored()
 
     def heading_deg(self) -> float:
         return self.heading_spin.value()
 
     def speed_kt(self) -> float:
-        return self.speed_spin.value()
+        return self.speed_spin.value_stored()

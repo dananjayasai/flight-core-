@@ -43,13 +43,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn, UnitSpin, unit_label
 from fgcore.gui.widgets.table_utils import set_cell
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import bank_to_turn_radius_km, format_cycle_duration
 
+# The live table's numeric columns shown in the scenario's units (group D),
+# by column index; the header strings below are replaced by their titles.
+_LIVE_UNIT_COLUMNS = {
+    3: UnitColumn("Altitude", "altitude", "ft"),
+    5: UnitColumn("Diameter", "distance", "km", 2),
+    6: UnitColumn("Length", "distance", "km", 2),
+    8: UnitColumn("Speed", "speed", "kt"),
+    10: UnitColumn("Distance to Next", "distance", "km", 2),
+    12: UnitColumn("Turn Radius", "distance", "km", 3),
+}
 _LIVE_COLUMNS = (
-    "Name", "Pattern", "Center", "Altitude (ft)", "Dimensions", "Diameter (km)", "Length (km)",
-    "Orientation (deg)", "Speed (kt)", "Waypoint", "Distance to Next (km)", "Bank (deg)", "Turn Radius (km)",
+    "Name", "Pattern", "Center", "Altitude", "Dimensions", "Diameter", "Length",
+    "Orientation (deg)", "Speed", "Waypoint", "Distance to Next", "Bank (deg)", "Turn Radius",
     # Cycle timing - see MainWindow._on_airborne_emitter_tick's own
     # pattern_cycle_status call for where this is actually computed.
     "Cycle", "Status", "Elapsed", "Last Duration", "Completed Cycles",
@@ -122,17 +133,37 @@ def _spin(minimum: float, maximum: float, decimals: int, value: float) -> QDoubl
     return s
 
 
-def _dimension_fields_for(kind: str, values: dict[str, float] | None = None) -> list[tuple[str, str, QDoubleSpinBox]]:
+def _unit_spin(quantity: str, stored_in: str, maximum: float, value: float, minimum: float = 0.0) -> UnitSpin:
+    """A box shown in the scenario's units holding value (in stored_in)."""
+    s = UnitSpin(quantity, stored_in, minimum, maximum)
+    s.set_value_stored(value)
+    return s
+
+
+def _stored(spin) -> float:
+    """A field's value in its stored unit (km for the UnitSpin distance
+    fields, the plain number for degrees and counts)."""
+    return spin.value_stored() if isinstance(spin, UnitSpin) else spin.value()
+
+
+def _dimension_fields_for(kind: str, values: dict[str, float] | None = None) -> list[tuple[str, object, QDoubleSpinBox]]:
     """Builds (key, label, spinbox) triples for kind from DIMENSION_FIELD_
     SPECS, pre-filled from `values` (falling back to DEFAULT_PATTERN_
     DIMENSIONS[kind] for any key values doesn't cover) - shared field
-    construction for _PatternCard and MapPatternParamsDialog."""
+    construction for _PatternCard and MapPatternParamsDialog. The km
+    fields are UnitSpins in the scenario's distance unit, with a label
+    that follows it; read them with _stored()."""
     values = values or {}
     defaults = DEFAULT_PATTERN_DIMENSIONS[kind]
-    return [
-        (key, label, _spin(mn, mx, dec, values.get(key, defaults[key])))
-        for key, label, mn, mx, dec in DIMENSION_FIELD_SPECS[kind]
-    ]
+    fields = []
+    for key, label, mn, mx, dec in DIMENSION_FIELD_SPECS[kind]:
+        value = values.get(key, defaults[key])
+        if key.endswith("_km"):
+            fields.append((key, unit_label(label.replace(" (km):", ""), "distance"),
+                           _unit_spin("distance", "km", mx, value, mn)))
+        else:
+            fields.append((key, label, _spin(mn, mx, dec, value)))
+    return fields
 
 
 class _PatternCard(QGroupBox):
@@ -159,8 +190,8 @@ class _PatternCard(QGroupBox):
         use_aircraft_btn.setToolTip("Fill the center from the main aircraft's current position, if connected.")
         use_aircraft_btn.clicked.connect(self._request_aircraft_position)
 
-        self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_PATTERN_ALTITUDE_FT)
-        self.speed_spin = _spin(0.0, 2000.0, 0, DEFAULT_PATTERN_SPEED_KT)
+        self.altitude_spin = _unit_spin("altitude", "ft", 60000.0, DEFAULT_PATTERN_ALTITUDE_FT)
+        self.speed_spin = _unit_spin("speed", "kt", 2000.0, DEFAULT_PATTERN_SPEED_KT)
         self.repeat_spin = QSpinBox()
         self.repeat_spin.setRange(0, 1)
         self.repeat_spin.setValue(1)
@@ -172,10 +203,10 @@ class _PatternCard(QGroupBox):
         center_row.addWidget(self.center_lon_spin)
         center_row.addWidget(use_aircraft_btn)
         form.addRow("Center lat/lon (deg):", center_row)
-        form.addRow("Height / altitude (ft):", self.altitude_spin)
+        form.addRow(unit_label("Height / altitude", "altitude"), self.altitude_spin)
         for _key, label, spin in dimension_fields:
             form.addRow(label, spin)
-        form.addRow("Speed (kt):", self.speed_spin)
+        form.addRow(unit_label("Speed", "speed"), self.speed_spin)
         # Not added to the form at all for a kind that doesn't end where it
         # started (see NON_REPEATABLE_PATTERN_KINDS) - its value is set to
         # 0 and _collect_params reports "repeat": False regardless.
@@ -222,12 +253,12 @@ class _PatternCard(QGroupBox):
         params = {
             "center_lat": self.center_lat_spin.value(),
             "center_lon": self.center_lon_spin.value(),
-            "altitude_ft": self.altitude_spin.value(),
-            "speed_kt": self.speed_spin.value(),
+            "altitude_ft": self.altitude_spin.value_stored(),
+            "speed_kt": self.speed_spin.value_stored(),
             "repeat": bool(self.repeat_spin.value()) and self._kind not in NON_REPEATABLE_PATTERN_KINDS,
         }
         for key, _label, spin in self._dimension_fields:
-            params[key] = spin.value()
+            params[key] = _stored(spin)
         return self._kind, params
 
 
@@ -273,16 +304,16 @@ class _CustomWaypointsCard(QGroupBox):
         table_buttons_row.addWidget(clear_btn)
         table_buttons_row.addStretch(1)
 
-        self.altitude_spin = _spin(0.0, 60000.0, 0, DEFAULT_PATTERN_ALTITUDE_FT)
-        self.speed_spin = _spin(0.0, 2000.0, 0, DEFAULT_PATTERN_SPEED_KT)
+        self.altitude_spin = _unit_spin("altitude", "ft", 60000.0, DEFAULT_PATTERN_ALTITUDE_FT)
+        self.speed_spin = _unit_spin("speed", "kt", 2000.0, DEFAULT_PATTERN_SPEED_KT)
         self.repeat_spin = QSpinBox()
         self.repeat_spin.setRange(0, 1)
         self.repeat_spin.setValue(1)
         self.repeat_spin.setToolTip("1 = repeat the route indefinitely, 0 = fly it once and stop.")
 
         settings_form = QFormLayout()
-        settings_form.addRow("Height / altitude (ft):", self.altitude_spin)
-        settings_form.addRow("Speed (kt):", self.speed_spin)
+        settings_form.addRow(unit_label("Height / altitude", "altitude"), self.altitude_spin)
+        settings_form.addRow(unit_label("Speed", "speed"), self.speed_spin)
         settings_form.addRow("Repeat:", self.repeat_spin)
 
         start_btn = QPushButton("Start Custom Route Here (New Emitter)")
@@ -338,8 +369,8 @@ class _CustomWaypointsCard(QGroupBox):
             return None
         return {
             "waypoints": waypoints,
-            "altitude_ft": self.altitude_spin.value(),
-            "speed_kt": self.speed_spin.value(),
+            "altitude_ft": self.altitude_spin.value_stored(),
+            "speed_kt": self.speed_spin.value_stored(),
             "repeat": bool(self.repeat_spin.value()),
         }
 
@@ -379,8 +410,8 @@ class MapPatternParamsDialog(QDialog):
         if kind == "s_turn" and "sweep_deg" in initial:
             dimension_initial = {**initial, "sweep_deg": abs(initial["sweep_deg"])}
         self._dimension_fields = _dimension_fields_for(kind, dimension_initial)
-        self.altitude_spin = _spin(0.0, 60000.0, 0, initial.get("altitude_ft", DEFAULT_PATTERN_ALTITUDE_FT))
-        self.speed_spin = _spin(0.0, 2000.0, 0, initial.get("speed_kt", DEFAULT_PATTERN_SPEED_KT))
+        self.altitude_spin = _unit_spin("altitude", "ft", 60000.0, initial.get("altitude_ft", DEFAULT_PATTERN_ALTITUDE_FT))
+        self.speed_spin = _unit_spin("speed", "kt", 2000.0, initial.get("speed_kt", DEFAULT_PATTERN_SPEED_KT))
         self.repeat_checkbox = QCheckBox("Repeat")
         self.repeat_checkbox.setChecked(bool(initial.get("repeat", True)))
         self.repeat_checkbox.setToolTip("Repeat the pattern indefinitely, or fly it once and stop.")
@@ -439,8 +470,8 @@ class MapPatternParamsDialog(QDialog):
         form = QFormLayout()
         for _key, label, spin in self._dimension_fields:
             form.addRow(label, spin)
-        form.addRow("Height / altitude (ft):", self.altitude_spin)
-        form.addRow("Speed (kt):", self.speed_spin)
+        form.addRow(unit_label("Height / altitude", "altitude"), self.altitude_spin)
+        form.addRow(unit_label("Speed", "speed"), self.speed_spin)
         if self._repeat_offered:
             form.addRow("Repeat:", self.repeat_checkbox)
         if self.teleport_checkbox is not None:
@@ -465,13 +496,13 @@ class MapPatternParamsDialog(QDialog):
         For s_turn, sweep_deg's sign is set here from the "Sweep left
         first" checkbox rather than stored as its own key - the spinbox
         itself only ever holds a positive magnitude."""
-        dims = {key: spin.value() for key, _label, spin in self._dimension_fields}
+        dims = {key: _stored(spin) for key, _label, spin in self._dimension_fields}
         if self.sweep_left_first_checkbox is not None:
             dims["sweep_deg"] = -abs(dims["sweep_deg"]) if self.sweep_left_first_checkbox.isChecked() else abs(dims["sweep_deg"])
         return {
             **dims,
-            "altitude_ft": self.altitude_spin.value(),
-            "speed_kt": self.speed_spin.value(),
+            "altitude_ft": self.altitude_spin.value_stored(),
+            "speed_kt": self.speed_spin.value_stored(),
             "repeat": self.repeat_checkbox.isChecked() and self._repeat_offered,
             "teleport": self.teleport_checkbox.isChecked() if self.teleport_checkbox is not None else False,
             "clockwise": self.clockwise_checkbox.isChecked() if self.clockwise_checkbox is not None else True,
@@ -544,7 +575,8 @@ class PatternsPanel(QWidget):
         cards_column.addWidget(self._custom_card)
 
         self._live_table = QTableWidget(0, len(_LIVE_COLUMNS))
-        self._live_table.setHorizontalHeaderLabels(_LIVE_COLUMNS)
+        self._set_live_headers()
+        UNITS_NOTIFIER.changed.connect(self._set_live_headers)
         self._live_table.verticalHeader().setVisible(False)
         self._live_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._live_table.setSelectionMode(QTableWidget.NoSelection)
@@ -648,22 +680,23 @@ class PatternsPanel(QWidget):
             set_cell(self._live_table, row, 0, entry["name"], identity.color_rgb if identity else None)
             set_cell(self._live_table, row, 1, entry["kind_label"])
             set_cell(self._live_table, row, 2, f"{entry['center_lat']:.5f}, {entry['center_lon']:.5f}")
-            set_cell(self._live_table, row, 3, f"{entry['altitude_ft']:.0f}")
+            columns = _LIVE_UNIT_COLUMNS
+            set_cell(self._live_table, row, 3, columns[3].text(entry["altitude_ft"]))
             set_cell(self._live_table, row, 4, entry["dimensions_text"])
             diameter_km = entry.get("diameter_km")
             length_km = entry.get("length_km")
             orientation_deg = entry.get("orientation_deg")
-            set_cell(self._live_table, row, 5, f"{diameter_km:.2f}" if diameter_km is not None else "--")
-            set_cell(self._live_table, row, 6, f"{length_km:.2f}" if length_km is not None else "--")
+            set_cell(self._live_table, row, 5, columns[5].text(diameter_km) if diameter_km is not None else "--")
+            set_cell(self._live_table, row, 6, columns[6].text(length_km) if length_km is not None else "--")
             set_cell(self._live_table, row, 7, f"{orientation_deg:.0f}" if orientation_deg is not None else "--")
-            set_cell(self._live_table, row, 8, f"{entry['speed_kt']:.0f}")
+            set_cell(self._live_table, row, 8, columns[8].text(entry["speed_kt"]))
             set_cell(self._live_table, row, 9, f"{entry['route_index'] + 1} of {entry['route_len']}")
             distance = entry["distance_to_next_km"]
-            set_cell(self._live_table, row, 10, f"{distance:.2f}" if distance is not None else "--")
+            set_cell(self._live_table, row, 10, columns[10].text(distance) if distance is not None else "--")
             bank_deg = entry.get("bank_deg", 0.0)
             set_cell(self._live_table, row, 11, f"{bank_deg:+.0f}" if abs(bank_deg) > 0.05 else "level")
             turn_radius_km = bank_to_turn_radius_km(bank_deg, entry["speed_kt"])
-            set_cell(self._live_table, row, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            set_cell(self._live_table, row, 12, columns[12].text(turn_radius_km) if turn_radius_km is not None else "--")
 
             cycle_status = entry.get("cycle_status")
             if cycle_status is None:
@@ -675,6 +708,13 @@ class PatternsPanel(QWidget):
                 set_cell(self._live_table, row, 15, format_cycle_duration(cycle_status.elapsed_in_cycle_sec))
                 set_cell(self._live_table, row, 16, format_cycle_duration(cycle_status.last_cycle_duration_sec))
                 set_cell(self._live_table, row, 17, str(cycle_status.completed_cycles))
+
+    def _set_live_headers(self, _units=None) -> None:
+        """The live table's titles, the numeric ones with the current units
+        (the cells follow on the next tick)."""
+        self._live_table.setHorizontalHeaderLabels(
+            [_LIVE_UNIT_COLUMNS[i].header() if i in _LIVE_UNIT_COLUMNS else title
+             for i, title in enumerate(_LIVE_COLUMNS)])
 
     def _on_row_double_clicked(self, row: int, _column: int) -> None:
         if row < 0 or row >= len(self._active_patterns):

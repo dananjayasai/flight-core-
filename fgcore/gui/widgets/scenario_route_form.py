@@ -2,7 +2,8 @@
 superpowers/specs/2026-12-23-scenario-route-start-design.md, section 2).
 
 A table of the SUT's route waypoints after the airborne start: latitude,
-longitude, altitude and speed (both may be blank), plus a read-only Climb
+longitude, altitude and speed (both may be blank; shown in the scenario's
+units, group D), plus a read-only Climb
 column showing the climb or descent rate each leg needs (red when steeper
 than MAX_COMFORTABLE_CLIMB_FPM). Rows can be added, removed, reordered,
 typed in, or replaced by clicking points on the 2D Map (Pick on Map).
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.mapping.geo import destination_point_deg, initial_bearing_deg
 from fgcore.mapping.scenario_info import ScenarioInfo
@@ -37,10 +39,27 @@ from fgcore.mapping.scenario_route import (
     leg_climb_rates_fpm,
     route_profile,
 )
+from fgcore.units import fmt
 
 # Table columns.
 COL_LAT, COL_LON, COL_ALT, COL_SPEED, COL_CLIMB = range(5)
-_HEADERS = ("Lat (°)", "Lon (°)", "Altitude (ft)", "Speed (kt)", "Climb (ft/min)")
+# Altitude and speed are shown in the scenario's units (stored ft, kt).
+_ALT_COLUMN = UnitColumn("Altitude", "altitude", "ft")
+_SPEED_COLUMN = UnitColumn("Speed", "speed", "kt")
+# The read-only Climb column of this table and the planned route table.
+CLIMB_COLUMN = UnitColumn("Climb", "climb", "ft/min")
+
+
+def signed_climb_text(climb_fpm: float | None) -> str:
+    """A leg's climb (ft/min) as Climb-column text in the current units,
+    with + for climbing; "" for None."""
+    if climb_fpm is None:
+        return ""
+    return ("+" if climb_fpm >= 0 else "") + CLIMB_COLUMN.text(climb_fpm)
+
+
+def _headers() -> list[str]:
+    return ["Lat (°)", "Lon (°)", _ALT_COLUMN.header(), _SPEED_COLUMN.header(), CLIMB_COLUMN.header()]
 # How far past the last point Add puts a new waypoint.
 _ADD_STEP_KM = 5.0
 _WARNING_BRUSH = QBrush(QColor("#d9534f"))
@@ -75,8 +94,9 @@ class ScenarioRouteForm(QWidget):
         self._start = None
         self._filling = False
 
-        self.table = QTableWidget(0, len(_HEADERS))
-        self.table.setHorizontalHeaderLabels(_HEADERS)
+        self.table = QTableWidget(0, COL_CLIMB + 1)
+        self.table.setHorizontalHeaderLabels(_headers())
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self.table.verticalHeader().setVisible(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -145,7 +165,9 @@ class ScenarioRouteForm(QWidget):
         validation reports; a blank lat or lon is NaN too."""
         waypoints = []
         for row in range(self.table.rowCount()):
-            lat, lon, altitude, speed = (_cell_number(self._text(row, col)) for col in (COL_LAT, COL_LON, COL_ALT, COL_SPEED))
+            lat, lon = (_cell_number(self._text(row, col)) for col in (COL_LAT, COL_LON))
+            altitude = _ALT_COLUMN.value(self.table.item(row, COL_ALT))
+            speed = _SPEED_COLUMN.value(self.table.item(row, COL_SPEED))
             waypoints.append(RouteWaypoint(
                 math.nan if lat is None else lat, math.nan if lon is None else lon, altitude, speed,
             ))
@@ -156,6 +178,19 @@ class ScenarioRouteForm(QWidget):
     def _text(self, row: int, col: int) -> str:
         item = self.table.item(row, col)
         return item.text() if item is not None else ""
+
+    def _on_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: new headers, altitude and speed
+        re-shown (stored numbers unchanged), Climb rewritten."""
+        self.table.setHorizontalHeaderLabels(_headers())
+        self._filling = True
+        try:
+            for row in range(self.table.rowCount()):
+                _ALT_COLUMN.rerender(self.table.item(row, COL_ALT))
+                _SPEED_COLUMN.rerender(self.table.item(row, COL_SPEED))
+        finally:
+            self._filling = False
+        self._refresh_climb()
 
     def _fill_rows(self, rows: list[tuple[float, float, float | None, float | None]]) -> None:
         """Rebuilds the table from (lat, lon, altitude, speed) rows without
@@ -172,11 +207,10 @@ class ScenarioRouteForm(QWidget):
     def _append_row(self, lat: float, lon: float, altitude: float | None, speed: float | None) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
-        for col, text in (
-            (COL_LAT, _format(lat, 5)), (COL_LON, _format(lon, 5)),
-            (COL_ALT, _format(altitude, 0)), (COL_SPEED, _format(speed, 0)),
-        ):
-            self.table.setItem(row, col, QTableWidgetItem(text))
+        self.table.setItem(row, COL_LAT, QTableWidgetItem(_format(lat, 5)))
+        self.table.setItem(row, COL_LON, QTableWidgetItem(_format(lon, 5)))
+        self.table.setItem(row, COL_ALT, _ALT_COLUMN.item(altitude))
+        self.table.setItem(row, COL_SPEED, _SPEED_COLUMN.item(speed))
         climb = QTableWidgetItem("")
         # Read-only: computed from the other columns.
         climb.setFlags(climb.flags() & ~Qt.ItemIsEditable)
@@ -208,11 +242,12 @@ class ScenarioRouteForm(QWidget):
             for row in range(self.table.rowCount()):
                 item = self.table.item(row, COL_CLIMB)
                 if row < len(rates):
-                    item.setText(f"{rates[row]:+.0f}")
+                    item.setText(signed_climb_text(rates[row]))
                     steep = abs(rates[row]) > MAX_COMFORTABLE_CLIMB_FPM
                     item.setForeground(_WARNING_BRUSH if steep else QBrush())
                     item.setToolTip(
-                        f"Steeper than {MAX_COMFORTABLE_CLIMB_FPM:.0f} ft/min: the aircraft may arrive off its altitude"
+                        f"Steeper than {fmt(MAX_COMFORTABLE_CLIMB_FPM, 'climb', 'ft/min')}: "
+                        "the aircraft may arrive off its altitude"
                         if steep else ""
                     )
                 else:
@@ -258,16 +293,13 @@ class ScenarioRouteForm(QWidget):
         target = row + step
         if row < 0 or not 0 <= target < self.table.rowCount():
             return
-        rows = [
-            tuple(self._text(r, c) for c in (COL_LAT, COL_LON, COL_ALT, COL_SPEED))
-            for r in range(self.table.rowCount())
-        ]
-        rows[row], rows[target] = rows[target], rows[row]
+        # Swap the cells themselves, so altitude/speed keep their exact stored numbers.
         self._filling = True
         try:
-            for r, values in enumerate(rows):
-                for c, text in zip((COL_LAT, COL_LON, COL_ALT, COL_SPEED), values):
-                    self.table.item(r, c).setText(text)
+            for c in (COL_LAT, COL_LON, COL_ALT, COL_SPEED):
+                a, b = self.table.takeItem(row, c), self.table.takeItem(target, c)
+                self.table.setItem(row, c, b)
+                self.table.setItem(target, c, a)
         finally:
             self._filling = False
         self.table.selectRow(target)

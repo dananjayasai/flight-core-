@@ -181,6 +181,70 @@ assert graphics_form.contour_list.item(0).text() == "5.00 nmi", graphics_form.co
 assert graphics_form.graphics() == stored_graphics
 apply_units(u.DEFAULT_UNITS)
 
+# 6. Route tables (task 3): converted headers and cells, exact stored values
+# across switches, a typed cell read in the units shown.
+from fgcore.gui.widgets.planned_route_form import COL_ALT, COL_SPEED, PlannedRouteForm  # noqa: E402
+from fgcore.gui.widgets.scenario_route_form import ScenarioRouteForm  # noqa: E402
+from fgcore.mapping.planned_route import PlannedRoute, PlannedWaypoint  # noqa: E402
+from fgcore.mapping.scenario_info import ScenarioInfo, StartPosition  # noqa: E402
+from fgcore.mapping.scenario_route import RouteWaypoint  # noqa: E402
+
+planned = PlannedRoute("waypoints", (PlannedWaypoint(13.0, 77.5, 10000.0, 300.0),
+                                     PlannedWaypoint(13.1, 77.6, 12345.6, 333.3, 4.321, 1.5)))
+route_form = PlannedRouteForm()
+route_form.set_route(planned)
+apply_units(u.Units(altitude="metres", speed="km/h"))
+assert route_form.table.horizontalHeaderItem(COL_ALT).text() == "Altitude (m)"
+assert route_form.table.item(0, COL_ALT).text() == "3048"
+assert route_form.route() == planned, route_form.route()
+route_form.table.item(0, COL_ALT).setText("1000")   # typed in metres
+apply_units(u.DEFAULT_UNITS)
+edited = route_form.route()
+assert abs(edited.waypoints[0].altitude_ft - 1000 / 0.3048) < 1e-6
+assert edited.waypoints[1] == planned.waypoints[1] and edited.waypoints[0].speed_kt == 300.0
+assert route_form.table.item(1, COL_SPEED).text() == "333"
+
+sut_form = ScenarioRouteForm()
+sut_route = (RouteWaypoint(13.0, 77.5, 8000.4, 250.6), RouteWaypoint(13.2, 77.7, None, None))
+sut_form.set_values(ScenarioInfo(name="R", start_position=StartPosition(lat=12.9, lon=77.4, altitude_ft=5000.0,
+                                                                         speed_kt=250.0), route=sut_route))
+apply_units(u.Units(altitude="metres", speed="m/s"))
+assert sut_form.table.horizontalHeaderItem(3).text() == "Speed (m/s)" and sut_form.route() == sut_route
+sut_form.table.selectRow(0)
+sut_form._move_selected(1)
+assert sut_form.route() == (sut_route[1], sut_route[0])
+assert sut_form.table.horizontalHeaderItem(4).text() == "Climb (m/s)"
+apply_units(u.DEFAULT_UNITS)
+
+# Panels and dialogs: shown in the chosen units, handed back in kt/ft/km.
+from fgcore.autopilot.controller import ROUTE_MANAGER_CRUISE_SPEED_PATH  # noqa: E402
+from fgcore.gui.widgets.patterns_panel import MapPatternParamsDialog  # noqa: E402
+from fgcore.gui.widgets.route_manager_panel import RouteManagerPanel  # noqa: E402
+from fgcore.gui.widgets.simulation_start_dialog import SimulationStartDialog  # noqa: E402
+
+metric = u.Units(distance="km", altitude="metres", speed="km/h")
+apply_units(metric)
+pattern_dialog = MapPatternParamsDialog("circle", {"diameter_km": 9.26, "altitude_ft": 10000.0, "speed_kt": 250.0})
+apply_units(u.Units(distance="nmi"))
+dims = pattern_dialog.dimensions()
+assert dims["diameter_km"] == 9.26 and dims["altitude_ft"] == 10000.0 and dims["speed_kt"] == 250.0, dims
+apply_units(metric)
+start_dialog = SimulationStartDialog()
+start_dialog.altitude_spin.setValue(1000.0)  # typed metres
+assert abs(start_dialog.altitude_ft() - 1000 / 0.3048) < 1e-6 and start_dialog.speed_kt() == 150.0
+manager = RouteManagerPanel()
+sent = []
+manager.cruise_set_requested.connect(lambda speed, alt: sent.append((speed, alt)))
+manager.apply_result(ROUTE_MANAGER_CRUISE_SPEED_PATH, "250")
+assert manager._cruise_speed.text() == "463", manager._cruise_speed.text()
+manager.apply_result("/autopilot/route-manager/route/wp[0]/dist", "10")
+assert manager._waypoint_table.item(0, 2).text() == "18.5"
+manager._cruise_altitude.setText("3048")
+manager._on_cruise_set()
+assert abs(sent[-1][0] - 250.0) < 0.2 and abs(sent[-1][1] - 10000.0) < 1e-6, sent
+apply_units(u.DEFAULT_UNITS)
+assert manager._cruise_speed.text() == "250" and manager._waypoint_table.item(0, 2).text() == "18.5"
+
 # MainWindow applies a scenario's units whenever its settings change, and
 # back to the defaults when the scenario closes (temporary database).
 import tempfile  # noqa: E402
