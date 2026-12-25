@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fgcore.gui.unit_widgets import UnitSpin
+
 _COVERAGE_OPTIONS = ("clear", "few", "scattered", "broken", "overcast")
 _CLOUD_LAYER_LABELS = ("Layer 1 (low)", "Layer 2 (mid)", "Layer 3 (high)")
 
@@ -42,6 +44,13 @@ def _spin(minimum: float, maximum: float, decimals: int, value: float, suffix: s
     return s
 
 
+def _unit_spin(quantity: str, stored_in: str, minimum: float, maximum: float, value: float) -> UnitSpin:
+    """A box shown in the scenario's units (whole numbers), holding value in stored_in."""
+    s = UnitSpin(quantity, stored_in, minimum, maximum, decimals=0)
+    s.set_value_stored(value)
+    return s
+
+
 class _CloudLayerRow(QHBoxLayout):
     """One row of the Clouds card - coverage + base altitude + thickness
     for a single layer. Not a QWidget itself (just a layout) since it only
@@ -52,8 +61,9 @@ class _CloudLayerRow(QHBoxLayout):
         super().__init__()
         self.coverage_combo = QComboBox()
         self.coverage_combo.addItems(_COVERAGE_OPTIONS)
-        self.elevation_spin = _spin(0.0, 45000.0, 0, default_elevation_ft, " ft")
-        self.thickness_spin = _spin(0.0, 20000.0, 0, 1000.0, " ft")
+        # Base and thickness are shown in the scenario's altitude unit (kept in ft).
+        self.elevation_spin = _unit_spin("altitude", "ft", 0.0, 45000.0, default_elevation_ft)
+        self.thickness_spin = _unit_spin("altitude", "ft", 0.0, 20000.0, 1000.0)
 
         self.addWidget(QLabel(label))
         self.addWidget(self.coverage_combo, stretch=1)
@@ -63,14 +73,14 @@ class _CloudLayerRow(QHBoxLayout):
         self.addWidget(self.thickness_spin)
 
     def value(self) -> tuple[str, float, float]:
-        return self.coverage_combo.currentText(), self.elevation_spin.value(), self.thickness_spin.value()
+        return self.coverage_combo.currentText(), self.elevation_spin.value_stored(), self.thickness_spin.value_stored()
 
     def set_value(self, coverage: str, elevation_ft: float, thickness_ft: float) -> None:
         index = self.coverage_combo.findText(coverage)
         if index >= 0:
             self.coverage_combo.setCurrentIndex(index)
-        self.elevation_spin.setValue(elevation_ft)
-        self.thickness_spin.setValue(thickness_ft)
+        self.elevation_spin.set_value_stored(elevation_ft)
+        self.thickness_spin.set_value_stored(thickness_ft)
 
 
 class EnvironmentPanel(QWidget):
@@ -154,12 +164,12 @@ class EnvironmentPanel(QWidget):
             time_of_day_layout.addWidget(btn)
 
         # -- Wind --------------------------------------------------------------
-        self.wind_speed_spin = _spin(0.0, 150.0, 0, 8.0, " kt")
+        self.wind_speed_spin = _unit_spin("speed", "kt", 0.0, 150.0, 8.0)  # scenario speed unit, kept in kt
         self.wind_dir_spin = _spin(0.0, 359.0, 0, 270.0, " deg")
         wind_apply_btn = QPushButton("Apply Wind")
         wind_apply_btn.setObjectName("primaryButton")
         wind_apply_btn.clicked.connect(
-            lambda: self.wind_apply_requested.emit(self.wind_speed_spin.value(), self.wind_dir_spin.value())
+            lambda: self.wind_apply_requested.emit(self.wind_speed_spin.value_stored(), self.wind_dir_spin.value())
         )
         wind_form = QFormLayout()
         wind_form.addRow("Speed:", self.wind_speed_spin)
@@ -170,10 +180,10 @@ class EnvironmentPanel(QWidget):
         wind_layout.addWidget(wind_apply_btn)
 
         # -- Visibility ----------------------------------------------------------
-        self.visibility_spin = _spin(50.0, 80000.0, 0, 16000.0, " m")
+        self.visibility_spin = _unit_spin("short", "m", 50.0, 80000.0, 16000.0)  # m or ft, kept in m
         visibility_apply_btn = QPushButton("Apply Visibility")
         visibility_apply_btn.setObjectName("primaryButton")
-        visibility_apply_btn.clicked.connect(lambda: self.visibility_apply_requested.emit(self.visibility_spin.value()))
+        visibility_apply_btn.clicked.connect(lambda: self.visibility_apply_requested.emit(self.visibility_spin.value_stored()))
         visibility_form = QFormLayout()
         visibility_form.addRow("Visibility:", self.visibility_spin)
         visibility_group = QGroupBox("Visibility")
@@ -272,30 +282,30 @@ class EnvironmentPanel(QWidget):
 
     def _on_clear_clouds(self) -> None:
         for row in self._cloud_rows:
-            row.set_value("clear", row.elevation_spin.value(), row.thickness_spin.value())
+            row.set_value("clear", row.elevation_spin.value_stored(), row.thickness_spin.value_stored())
         self.clear_clouds_requested.emit()
 
     def _on_clear_preset(self) -> None:
-        self.wind_speed_spin.setValue(4.0)
+        self.wind_speed_spin.set_value_stored(4.0)
         self.wind_dir_spin.setValue(270.0)
-        self.visibility_spin.setValue(80000.0)
+        self.visibility_spin.set_value_stored(80000.0)
         self.turbulence_spin.setValue(0.0)
         for row in self._cloud_rows:
-            row.set_value("clear", row.elevation_spin.value(), row.thickness_spin.value())
-        self.wind_apply_requested.emit(self.wind_speed_spin.value(), self.wind_dir_spin.value())
-        self.visibility_apply_requested.emit(self.visibility_spin.value())
+            row.set_value("clear", row.elevation_spin.value_stored(), row.thickness_spin.value_stored())
+        self.wind_apply_requested.emit(self.wind_speed_spin.value_stored(), self.wind_dir_spin.value())
+        self.visibility_apply_requested.emit(self.visibility_spin.value_stored())
         self.turbulence_apply_requested.emit(self.turbulence_spin.value())
         self.clear_clouds_requested.emit()
 
     def _on_stormy_preset(self) -> None:
-        self.wind_speed_spin.setValue(35.0)
+        self.wind_speed_spin.set_value_stored(35.0)
         self.wind_dir_spin.setValue(270.0)
-        self.visibility_spin.setValue(1500.0)
+        self.visibility_spin.set_value_stored(1500.0)
         self.turbulence_spin.setValue(0.7)
         self._cloud_rows[0].set_value("overcast", 800.0, 3000.0)
         self._cloud_rows[1].set_value("broken", 6000.0, 2000.0)
-        self._cloud_rows[2].set_value("clear", self._cloud_rows[2].elevation_spin.value(), 1000.0)
-        self.wind_apply_requested.emit(self.wind_speed_spin.value(), self.wind_dir_spin.value())
-        self.visibility_apply_requested.emit(self.visibility_spin.value())
+        self._cloud_rows[2].set_value("clear", self._cloud_rows[2].elevation_spin.value_stored(), 1000.0)
+        self.wind_apply_requested.emit(self.wind_speed_spin.value_stored(), self.wind_dir_spin.value())
+        self.visibility_apply_requested.emit(self.visibility_spin.value_stored())
         self.turbulence_apply_requested.emit(self.turbulence_spin.value())
         self.clouds_apply_requested.emit([row.value() for row in self._cloud_rows])

@@ -53,6 +53,8 @@ from fgcore.comms.report import format_ber, status_text
 from fgcore.los.attachment_detection import REASON_NOT_PAINTED, REASON_TERRAIN
 from fgcore.gui.widgets.table_export import write_table
 from fgcore.gui.widgets.table_utils import set_cell, set_tree_cell
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn, UnitSpin, unit_label
+from fgcore.units import fmt
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
     CrossReading,
@@ -214,6 +216,30 @@ _TABLE_COLUMN_TOOLTIPS = {
     "where it is. \"--\" when no jammer is in its band.",
 }
 _COL_ID, _COL_KIND, _COL_NAME = 0, 1, 2
+_COL_TURN_RADIUS_FT = _TABLE_COLUMNS.index("Turn Radius (ft)")
+# The tree's numeric columns written in the scenario's units (group D), by
+# column index; _TABLE_COLUMNS keeps the original titles as stable keys (the
+# tooltips and _COL_* indexes use them), _tree_headers() shows these.
+_TREE_UNIT_COLUMNS = {
+    _TABLE_COLUMNS.index("Altitude (ft)"): UnitColumn("Altitude", "altitude", "ft"),
+    _TABLE_COLUMNS.index("Speed (kt)"): UnitColumn("Speed", "speed", "kt"),
+    _TABLE_COLUMNS.index("Range (km)"): UnitColumn("Range", "distance", "km", 2),
+    _TABLE_COLUMNS.index("Turn Radius (km)"): UnitColumn("Turn Radius", "distance", "km", 3),
+    _COL_TURN_RADIUS_FT: UnitColumn("Turn Radius", "short", "ft", 0),
+    _TABLE_COLUMNS.index("Burn-through (km)"): UnitColumn("Burn-through", "distance", "km", 1),
+}
+_CROSS_RANGE_COLUMN = UnitColumn("Range", "distance", "km", 2)
+
+
+def _tree_headers() -> list[str]:
+    """The results tree's titles, the numeric ones with the current units."""
+    return [_TREE_UNIT_COLUMNS[i].header() if i in _TREE_UNIT_COLUMNS else title
+            for i, title in enumerate(_TABLE_COLUMNS)]
+
+
+def _unit_text(col: int, value: float | None) -> str:
+    """A results-tree cell for one of _TREE_UNIT_COLUMNS ("--" for None)."""
+    return "--" if value is None else _TREE_UNIT_COLUMNS[col].text(value)
 
 
 def reason_text(reason: str, blocked_at, owner_lat: float | None, owner_lon: float | None) -> str:
@@ -223,7 +249,8 @@ def reason_text(reason: str, blocked_at, owner_lat: float | None, owner_lon: flo
     if reason != REASON_TERRAIN or blocked_at is None or owner_lat is None or owner_lon is None:
         return reason
     distance_km = haversine_distance_km(owner_lat, owner_lon, blocked_at[0], blocked_at[1])
-    return f"{reason} (ridge {distance_km:.1f} km, {blocked_at[2]:.0f} m)"
+    return (f"{reason} (ridge {fmt(distance_km, 'distance', 'km', places=1)}, "
+            f"{fmt(blocked_at[2], 'height', 'm', places=0)})")
 
 
 _COL_DETECTION = _TABLE_COLUMNS.index("Detection %")
@@ -264,8 +291,18 @@ def _yes_no(value: bool | None) -> str:
     return "--" if value is None else ("Yes" if value else "No")
 
 
-_ACTIVE_ROUTES_COLUMNS = ("Name", "Waypoint", "Speed (kt)", "Repeat", "Distance to Next (km)")
-_ROUTE_TABLE_COLUMNS = ("Lat", "Lon", "Altitude (ft)")
+# Speed and distance in the active-routes table, and the altitude in a
+# control dialog's route table, follow the scenario's units (group D).
+_ROUTES_SPEED_COLUMN = UnitColumn("Speed", "speed", "kt")
+_ROUTES_DISTANCE_COLUMN = UnitColumn("Distance to Next", "distance", "km", 2)
+_ROUTE_ALT_COLUMN = UnitColumn("Altitude", "altitude", "ft")
+
+
+def _active_routes_headers() -> list[str]:
+    return ["Name", "Waypoint", _ROUTES_SPEED_COLUMN.header(), "Repeat", _ROUTES_DISTANCE_COLUMN.header()]
+
+
+_ACTIVE_ROUTES_COLUMNS = _active_routes_headers()
 _CROSS_READING_COLUMNS = (
     "A", "B", "Range (km)", "Bearing A->B (deg)", "Bearing B->A (deg)", "AOA from A (deg)", "AOA from B (deg)",
     # Always "--" in this plan - emitter-vs-emitter detection probability
@@ -275,6 +312,21 @@ _CROSS_READING_COLUMNS = (
     "Detection %",
 )
 _CHAIN_LOG_COLUMNS = ("Emitter", "Started", "Ended", "Duration")
+
+
+def _cross_headers() -> list[str]:
+    return [_CROSS_RANGE_COLUMN.header() if i == 2 else title for i, title in enumerate(_CROSS_READING_COLUMNS)]
+
+
+def _unit_spin(quantity: str, stored_in: str, maximum: float, value: float, minimum: float = 0.0) -> UnitSpin:
+    """A box shown in the scenario's units, holding value (in stored_in)."""
+    s = UnitSpin(quantity, stored_in, minimum, maximum)
+    s.set_value_stored(value)
+    return s
+
+
+def _distance_spin(minimum: float, maximum: float, value_km: float) -> UnitSpin:
+    return _unit_spin("distance", "km", maximum, value_km, minimum)
 
 
 class _PatternGeneratorDialog(QDialog):
@@ -303,30 +355,30 @@ class _PatternGeneratorDialog(QDialog):
         self._center_lat_spin = spin(-90.0, 90.0, 6, center_lat)
         self._center_lon_spin = spin(-180.0, 180.0, 6, center_lon)
 
-        self._circle_radius_spin = spin(0.1, 500.0, 2, 5.0)
+        self._circle_radius_spin = _distance_spin(0.1, 500.0, 5.0)
 
         self._racetrack_orientation_spin = spin(0.0, 359.9, 1, 0.0)
-        self._racetrack_length_spin = spin(0.1, 500.0, 2, 10.0)
-        self._racetrack_width_spin = spin(0.1, 200.0, 2, 4.0)
+        self._racetrack_length_spin = _distance_spin(0.1, 500.0, 10.0)
+        self._racetrack_width_spin = _distance_spin(0.1, 200.0, 4.0)
 
         self._figure8_orientation_spin = spin(0.0, 359.9, 1, 0.0)
-        self._figure8_radius_spin = spin(0.1, 200.0, 2, 3.0)
+        self._figure8_radius_spin = _distance_spin(0.1, 200.0, 3.0)
 
         circle_form = QFormLayout()
-        circle_form.addRow("Radius (km):", self._circle_radius_spin)
+        circle_form.addRow(unit_label("Radius", "distance"), self._circle_radius_spin)
         circle_page = QWidget()
         circle_page.setLayout(circle_form)
 
         racetrack_form = QFormLayout()
         racetrack_form.addRow("Orientation (deg):", self._racetrack_orientation_spin)
-        racetrack_form.addRow("Leg length (km):", self._racetrack_length_spin)
-        racetrack_form.addRow("Width (km):", self._racetrack_width_spin)
+        racetrack_form.addRow(unit_label("Leg length", "distance"), self._racetrack_length_spin)
+        racetrack_form.addRow(unit_label("Width", "distance"), self._racetrack_width_spin)
         racetrack_page = QWidget()
         racetrack_page.setLayout(racetrack_form)
 
         figure8_form = QFormLayout()
         figure8_form.addRow("Orientation (deg):", self._figure8_orientation_spin)
-        figure8_form.addRow("Loop radius (km):", self._figure8_radius_spin)
+        figure8_form.addRow(unit_label("Loop radius", "distance"), self._figure8_radius_spin)
         figure8_page = QWidget()
         figure8_page.setLayout(figure8_form)
 
@@ -359,18 +411,18 @@ class _PatternGeneratorDialog(QDialog):
         center_lon = self._center_lon_spin.value()
         kind = self._kind_combo.currentText()
         if kind == "Circle":
-            return generate_circle_waypoints(center_lat, center_lon, self._circle_radius_spin.value())
+            return generate_circle_waypoints(center_lat, center_lon, self._circle_radius_spin.value_stored())
         if kind == "Racetrack":
             return generate_racetrack_waypoints(
                 center_lat, center_lon,
                 self._racetrack_orientation_spin.value(),
-                self._racetrack_length_spin.value(),
-                self._racetrack_width_spin.value(),
+                self._racetrack_length_spin.value_stored(),
+                self._racetrack_width_spin.value_stored(),
             )
         return generate_figure8_waypoints(
             center_lat, center_lon,
             self._figure8_orientation_spin.value(),
-            self._figure8_radius_spin.value(),
+            self._figure8_radius_spin.value_stored(),
         )
 
 
@@ -390,16 +442,9 @@ class WaypointAltitudeSpeedDialog(QDialog):
     def __init__(self, altitude_ft: float, speed_kt: float, parent=None):
         super().__init__(parent)
         self.setWindowTitle("New Waypoint")
-        self.altitude_spin = QDoubleSpinBox()
-        self.altitude_spin.setRange(0.0, 60000.0)
-        self.altitude_spin.setDecimals(0)
-        self.altitude_spin.setValue(altitude_ft)
-        self.altitude_spin.setSuffix(" ft")
-        self.speed_spin = QDoubleSpinBox()
-        self.speed_spin.setRange(0.0, 2000.0)
-        self.speed_spin.setDecimals(0)
-        self.speed_spin.setValue(speed_kt)
-        self.speed_spin.setSuffix(" kt")
+        # Shown in the scenario's units, with the unit as the suffix (kept in ft, kt).
+        self.altitude_spin = _unit_spin("altitude", "ft", 60000.0, altitude_ft)
+        self.speed_spin = _unit_spin("speed", "kt", 2000.0, speed_kt)
 
         form = QFormLayout()
         form.addRow("Altitude for this waypoint:", self.altitude_spin)
@@ -414,7 +459,7 @@ class WaypointAltitudeSpeedDialog(QDialog):
         layout.addWidget(buttons)
 
     def values(self) -> tuple[float, float]:
-        return self.altitude_spin.value(), self.speed_spin.value()
+        return self.altitude_spin.value_stored(), self.speed_spin.value_stored()
 
 
 class AirborneEmitterControlDialog(QDialog):
@@ -453,9 +498,9 @@ class AirborneEmitterControlDialog(QDialog):
 
         self.lat_spin = spin(-90.0, 90.0, 6, lat)
         self.lon_spin = spin(-180.0, 180.0, 6, lon)
-        self.altitude_spin = spin(0.0, 60000.0, 0, altitude_ft)
+        self.altitude_spin = _unit_spin("altitude", "ft", 60000.0, altitude_ft)
         self.heading_spin = spin(0.0, 359.9, 1, heading_deg)
-        self.speed_spin = spin(0.0, 2000.0, 0, speed_kt)
+        self.speed_spin = _unit_spin("speed", "kt", 2000.0, speed_kt)
         apply_manual_btn = QPushButton("Apply Manual Position")
         apply_manual_btn.setToolTip("Speed > 0 moves it continuously along the current heading. Clears any active route.")
         apply_manual_btn.clicked.connect(self._on_apply_manual)
@@ -463,17 +508,18 @@ class AirborneEmitterControlDialog(QDialog):
         manual_form = QFormLayout()
         manual_form.addRow("Latitude (deg):", self.lat_spin)
         manual_form.addRow("Longitude (deg):", self.lon_spin)
-        manual_form.addRow("Altitude (ft):", self.altitude_spin)
+        manual_form.addRow(unit_label("Altitude", "altitude"), self.altitude_spin)
         manual_form.addRow("Heading (deg):", self.heading_spin)
-        manual_form.addRow("Speed (kt):", self.speed_spin)
+        manual_form.addRow(unit_label("Speed", "speed"), self.speed_spin)
         manual_group = QGroupBox("Manual")
         manual_layout = QVBoxLayout(manual_group)
         manual_layout.addLayout(manual_form)
         manual_layout.addWidget(apply_manual_btn)
 
         # -- Route: custom waypoints, or a generated preset pattern ---------
-        self._route_table = QTableWidget(0, len(_ROUTE_TABLE_COLUMNS))
-        self._route_table.setHorizontalHeaderLabels(_ROUTE_TABLE_COLUMNS)
+        self._route_table = QTableWidget(0, 3)
+        self._on_units_changed()
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._route_table.verticalHeader().setVisible(False)
         self._route_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         add_wp_btn = QPushButton("Add Waypoint")
@@ -494,7 +540,7 @@ class AirborneEmitterControlDialog(QDialog):
         route_buttons_row.addWidget(clear_wp_btn)
         route_buttons_row.addWidget(generate_btn)
 
-        self.route_speed_spin = spin(0.0, 2000.0, 0, max(speed_kt, 80.0))
+        self.route_speed_spin = _unit_spin("speed", "kt", 2000.0, max(speed_kt, 80.0))
         self.repeat_checkbox = QCheckBox("Repeat Route")
         self.repeat_checkbox.setChecked(True)
         start_route_btn = QPushButton("Start Route")
@@ -503,7 +549,7 @@ class AirborneEmitterControlDialog(QDialog):
         stop_route_btn.clicked.connect(lambda: self.route_stop_requested.emit(self.marker_id))
 
         route_controls_row = QHBoxLayout()
-        route_controls_row.addWidget(QLabel("Speed (kt):"))
+        route_controls_row.addWidget(unit_label("Speed", "speed"))
         route_controls_row.addWidget(self.route_speed_spin)
         route_controls_row.addWidget(self.repeat_checkbox)
         route_controls_row.addWidget(start_route_btn)
@@ -553,13 +599,13 @@ class AirborneEmitterControlDialog(QDialog):
     def _on_apply_manual(self) -> None:
         self.manual_applied.emit(
             self.marker_id, self.lat_spin.value(), self.lon_spin.value(),
-            self.altitude_spin.value(), self.heading_spin.value(), self.speed_spin.value(),
+            self.altitude_spin.value_stored(), self.heading_spin.value(), self.speed_spin.value_stored(),
         )
 
     # -- route --------------------------------------------------------------------
 
     def _on_add_waypoint(self) -> None:
-        self.add_waypoint_at(self.lat_spin.value(), self.lon_spin.value(), self.altitude_spin.value())
+        self.add_waypoint_at(self.lat_spin.value(), self.lon_spin.value(), self.altitude_spin.value_stored())
 
     def add_waypoint_at(self, lat: float, lon: float, altitude_ft: float | None = None) -> None:
         """Appends one row to the route table - the shared tail end of both
@@ -570,12 +616,18 @@ class AirborneEmitterControlDialog(QDialog):
         dialog's altitude spin box, same as Generate... already does for
         every waypoint of a generated pattern)."""
         if altitude_ft is None:
-            altitude_ft = self.altitude_spin.value()
+            altitude_ft = self.altitude_spin.value_stored()
         row = self._route_table.rowCount()
         self._route_table.insertRow(row)
         self._route_table.setItem(row, 0, QTableWidgetItem(f"{lat:.6f}"))
         self._route_table.setItem(row, 1, QTableWidgetItem(f"{lon:.6f}"))
-        self._route_table.setItem(row, 2, QTableWidgetItem(f"{altitude_ft:.0f}"))
+        self._route_table.setItem(row, 2, _ROUTE_ALT_COLUMN.item(altitude_ft))
+
+    def _on_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: route table header and altitudes re-shown."""
+        self._route_table.setHorizontalHeaderLabels(["Lat", "Lon", _ROUTE_ALT_COLUMN.header()])
+        for row in range(self._route_table.rowCount()):
+            _ROUTE_ALT_COLUMN.rerender(self._route_table.item(row, 2))
 
     def _on_remove_waypoint(self) -> None:
         for index in sorted({idx.row() for idx in self._route_table.selectedIndexes()}, reverse=True):
@@ -598,7 +650,7 @@ class AirborneEmitterControlDialog(QDialog):
             self._route_table.insertRow(row)
             self._route_table.setItem(row, 0, QTableWidgetItem(f"{lat:.6f}"))
             self._route_table.setItem(row, 1, QTableWidgetItem(f"{lon:.6f}"))
-            self._route_table.setItem(row, 2, QTableWidgetItem(f"{self.altitude_spin.value():.0f}"))
+            self._route_table.setItem(row, 2, _ROUTE_ALT_COLUMN.item(self.altitude_spin.value_stored()))
 
     def _on_start_route(self) -> None:
         waypoints = []
@@ -609,7 +661,7 @@ class AirborneEmitterControlDialog(QDialog):
         if not waypoints:
             QMessageBox.warning(self, "Start Route", "Add at least one waypoint, or use Generate... first.")
             return
-        self.route_set.emit(self.marker_id, waypoints, self.repeat_checkbox.isChecked(), self.route_speed_spin.value())
+        self.route_set.emit(self.marker_id, waypoints, self.repeat_checkbox.isChecked(), self.route_speed_spin.value_stored())
         self.route_start_requested.emit(self.marker_id)
 
     # -- live readout -------------------------------------------------------------
@@ -619,17 +671,17 @@ class AirborneEmitterControlDialog(QDialog):
         route_index: int | None, route_len: int, distance_to_next_km: float | None, bank_deg: float = 0.0,
         last_update_rtt_ms: float | None = None, data_age_sec: float | None = None,
     ) -> None:
-        text = f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {altitude_ft:.0f} ft, Hdg {heading_deg:.0f} deg, Speed {speed_kt:.0f} kt"
+        text = (f"Lat {lat:.5f}, Lon {lon:.5f}, Alt {fmt(altitude_ft, 'altitude', 'ft')}, Hdg {heading_deg:.0f} deg, "
+                f"Speed {fmt(speed_kt, 'speed', 'kt')}")
         # Bank/turn radius is only shown while actually turning - a constant
         # "Bank 0" on every straight leg would just be noise.
         turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt)
-        turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt)
         if turn_radius_km is not None:
-            text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{turn_radius_km:.2f} km / {turn_radius_ft:,.0f} ft)"
+            text += f"\nBank {bank_deg:+.0f} deg (turn radius ~{fmt(turn_radius_km, 'distance', 'km')})"
         if route_len:
             text += f"\nWaypoint {(route_index or 0) + 1} of {route_len}"
             if distance_to_next_km is not None:
-                text += f" - {distance_to_next_km:.2f} km to next"
+                text += f" - {fmt(distance_to_next_km, 'distance', 'km')} to next"
         # Real telnet round-trip time this emitter's last position push
         # actually took, plus how long ago that was (both None until the
         # first push - see MainWindow._register_airborne_emitter's own
@@ -828,7 +880,7 @@ class EmittersPanel(QWidget):
         # so an expanded platform stays expanded.
         self._tree = QTreeWidget()
         self._tree.setColumnCount(len(_TABLE_COLUMNS))
-        self._tree.setHeaderLabels(list(_TABLE_COLUMNS))
+        self._tree.setHeaderLabels(_tree_headers())
         for col, label in enumerate(_TABLE_COLUMNS):
             tooltip = _TABLE_COLUMN_TOOLTIPS.get(label)
             if tooltip:
@@ -855,6 +907,7 @@ class EmittersPanel(QWidget):
         active_routes_hint.setObjectName("hoverReadout")
         self._active_routes_table = QTableWidget(0, len(_ACTIVE_ROUTES_COLUMNS))
         self._active_routes_table.setHorizontalHeaderLabels(_ACTIVE_ROUTES_COLUMNS)
+        UNITS_NOTIFIER.changed.connect(self._on_routes_units_changed)
         self._active_routes_table.verticalHeader().setVisible(False)
         self._active_routes_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._active_routes_table.setSelectionMode(QTableWidget.NoSelection)
@@ -882,7 +935,7 @@ class EmittersPanel(QWidget):
         cross_hint.setWordWrap(True)
         cross_hint.setObjectName("hoverReadout")
         self._cross_table = QTableWidget(0, len(_CROSS_READING_COLUMNS))
-        self._cross_table.setHorizontalHeaderLabels(_CROSS_READING_COLUMNS)
+        self._cross_table.setHorizontalHeaderLabels(_cross_headers())
         self._cross_table.verticalHeader().setVisible(False)
         self._cross_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._cross_table.setSelectionMode(QTableWidget.NoSelection)
@@ -1190,10 +1243,10 @@ class EmittersPanel(QWidget):
             set_tree_cell(item, 2, marker.name)
             set_tree_cell(item, 3, f"{marker.lat:.5f}")
             set_tree_cell(item, 4, f"{marker.lon:.5f}")
-            set_tree_cell(item, 5, f"{state['altitude_ft']:.0f}" if state else "--")
+            set_tree_cell(item, 5, _unit_text(5, state["altitude_ft"] if state else None))
             set_tree_cell(item, 6, f"{state['heading_deg']:.0f}" if state else "--")
-            set_tree_cell(item, 7, f"{state['speed_kt']:.0f}" if state else "--")
-            set_tree_cell(item, 8, f"{reading.range_km:.2f}")
+            set_tree_cell(item, 7, _unit_text(7, state["speed_kt"] if state else None))
+            set_tree_cell(item, 8, _unit_text(8, reading.range_km))
             set_tree_cell(item, 9, f"{reading.aoa_deg:+.1f}")
             # Roll/turn radius are first-class columns here (not only in a
             # control dialog's text blob) but are only meaningful for an
@@ -1211,7 +1264,7 @@ class EmittersPanel(QWidget):
             turn_radius_km = bank_to_turn_radius_km(bank_deg, speed_kt) if bank_deg is not None else None
             set_tree_cell(item, 10, f"{bank_deg:+.1f}" if bank_deg is not None else "--")
             set_tree_cell(item, 11, f"{pitch_deg:+.1f}" if pitch_deg is not None else "--")
-            set_tree_cell(item, 12, f"{turn_radius_km:.3f}" if turn_radius_km is not None else "--")
+            set_tree_cell(item, 12, _unit_text(12, turn_radius_km))
             # Real telnet round-trip latency (see
             # MainWindow._on_command_timed) - "--" for a static/marine/
             # ship row (state is None - never goes through telnet at all)
@@ -1235,7 +1288,7 @@ class EmittersPanel(QWidget):
                 pattern_text = "--"
             set_tree_cell(item, 15, pattern_text)
             turn_radius_ft = bank_to_turn_radius_ft(bank_deg, speed_kt) if bank_deg is not None else None
-            set_tree_cell(item, 16, f"{turn_radius_ft:,.0f}" if turn_radius_ft is not None else "--")
+            set_tree_cell(item, _COL_TURN_RADIUS_FT, _unit_text(_COL_TURN_RADIUS_FT, turn_radius_ft))
             marker_id = marker.id
             set_tree_cell(item, _COL_DETECTION, _percent(detection_by_marker_id.get(marker_id)))
             signal_dbm = signal_dbm_by_marker_id.get(marker_id)
@@ -1331,7 +1384,7 @@ class EmittersPanel(QWidget):
             if js is not None:
                 set_tree_cell(child, _COL_JS, f"{js:.1f}")
             if burn is not None:
-                set_tree_cell(child, _COL_BURN_THROUGH, f"{burn:.1f}")
+                set_tree_cell(child, _COL_BURN_THROUGH, _unit_text(_COL_BURN_THROUGH, burn))
             set_tree_cell(child, _COL_DETECTION, _percent(readout.pd if readout else None))
             signal = readout.signal_dbm if readout else None
             set_tree_cell(child, _COL_SIGNAL, f"{signal:.1f}" if signal is not None else "--")
@@ -1581,6 +1634,13 @@ class EmittersPanel(QWidget):
         if marker is not None:
             self._open_control_dialog(marker)
 
+    def _on_routes_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: new headers for the results tree,
+        active routes and cross readings (the cells follow on the next tick)."""
+        self._active_routes_table.setHorizontalHeaderLabels(_active_routes_headers())
+        self._tree.setHeaderLabels(_tree_headers())
+        self._cross_table.setHorizontalHeaderLabels(_cross_headers())
+
     def refresh_active_routes(self, active_routes: list[dict]) -> None:
         """Populates a live, at-a-glance list of every airborne emitter
         currently flying a route (custom waypoints or a generated pattern),
@@ -1601,10 +1661,11 @@ class EmittersPanel(QWidget):
             identity = self._identity_registry.get(entry["marker_id"]) if self._identity_registry is not None else None
             set_cell(self._active_routes_table, row, 0, entry["name"], identity.color_rgb if identity else None)
             set_cell(self._active_routes_table, row, 1, f"{entry['route_index'] + 1} of {entry['route_len']}")
-            set_cell(self._active_routes_table, row, 2, f"{entry['speed_kt']:.0f}")
+            set_cell(self._active_routes_table, row, 2, _ROUTES_SPEED_COLUMN.text(entry["speed_kt"]))
             set_cell(self._active_routes_table, row, 3, "Yes" if entry["repeat"] else "No")
             distance = entry["distance_to_next_km"]
-            set_cell(self._active_routes_table, row, 4, f"{distance:.2f}" if distance is not None else "--")
+            set_cell(self._active_routes_table, row, 4,
+                     _ROUTES_DISTANCE_COLUMN.text(distance) if distance is not None else "--")
 
     def refresh_cross_readings(self, cross_readings: list[CrossReading]) -> None:
         """Populates the Emitter Cross-Reference table - rebuilt by
@@ -1624,7 +1685,7 @@ class EmittersPanel(QWidget):
             identity_b = self._identity_registry.get(reading.marker_b.id) if self._identity_registry is not None else None
             set_cell(self._cross_table, row, 0, reading.marker_a.name, identity_a.color_rgb if identity_a else None)
             set_cell(self._cross_table, row, 1, reading.marker_b.name, identity_b.color_rgb if identity_b else None)
-            set_cell(self._cross_table, row, 2, f"{reading.range_km:.2f}")
+            set_cell(self._cross_table, row, 2, _CROSS_RANGE_COLUMN.text(reading.range_km))
             set_cell(self._cross_table, row, 3, f"{reading.bearing_a_to_b_deg:.1f}")
             set_cell(self._cross_table, row, 4, f"{reading.bearing_b_to_a_deg:.1f}")
             aoa_a = reading.aoa_from_a_deg
@@ -1671,10 +1732,10 @@ class EmittersPanel(QWidget):
             # and the menu selection) - open_control_dialog_for_marker's
             # own marker lookup already no-op'd, nothing more to do.
             return
-        prompt = WaypointAltitudeSpeedDialog(dialog.altitude_spin.value(), dialog.route_speed_spin.value(), self)
+        prompt = WaypointAltitudeSpeedDialog(dialog.altitude_spin.value_stored(), dialog.route_speed_spin.value_stored(), self)
         if prompt.exec() == QDialog.Accepted:
             altitude_ft, speed_kt = prompt.values()
-            dialog.route_speed_spin.setValue(speed_kt)
+            dialog.route_speed_spin.set_value_stored(speed_kt)
             dialog.add_waypoint_at(lat, lon, altitude_ft)
         dialog.raise_()
         dialog.activateWindow()

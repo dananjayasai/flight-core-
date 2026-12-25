@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from fgcore.gui.widgets.add_emitter_dialog import AddEmitterDialog
 from fgcore.gui.widgets.map_view import MapView
+from fgcore.units import fmt_position
 from fgcore.gui.widgets.scenario_options_tree import ScenarioOptionsTree
 from fgcore.mapping.background import MapBackground
 from fgcore.mapping.geotiff_bounds import read_geographic_bounds
@@ -200,7 +201,7 @@ class MapPanel(QWidget):
         self._scenario_options_tree.armed_straight_line_run_changed.connect(self.map_view.set_armed_straight_line_run)
         self.map_view.armed_kind_consumed.connect(self._scenario_options_tree.clear_armed)
 
-        self._hover_label = QLabel("lat --, lon --")
+        self._hover_label = QLabel("--")
         self._hover_label.setObjectName("hoverReadout")
 
         # Basemap layer switcher - three mutually exclusive checkable
@@ -499,10 +500,8 @@ class MapPanel(QWidget):
     # -- map interaction --------------------------------------------------------
 
     def _on_hover(self, lat: float, lon: float) -> None:
-        # 6 decimals (~11cm) matches the precision used everywhere else
-        # coordinates are shown/edited (the Emitters table, route waypoint
-        # editing).
-        self._hover_label.setText(f"lat {lat:.6f}, lon {lon:.6f}")
+        # In the scenario's position format (decimal, DMS or MGRS; group D).
+        self._hover_label.setText(fmt_position(lat, lon))
 
     # -- state sync (called by MainWindow after any add/remove) ------------------
 

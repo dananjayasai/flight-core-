@@ -252,9 +252,10 @@ class AppSettingsStore:
         self._set(_SHOW_RIDGES_KEY, "1" if enabled else "0")
 
     def get_coordinate_format(self) -> str:
-        """How the Position page shows and takes latitude/longitude:
-        "decimal" (the default), "dms" (degrees-minutes-seconds) or "mgrs".
-        One choice for the whole app, remembered between runs."""
+        """The position format ("decimal", the default, "dms" or "mgrs")
+        last chosen on a Position page. Each scenario keeps its own position
+        setting in its units (group D); this is only the starting value for
+        a scenario that has no units saved yet."""
         value = self._get(_COORDINATE_FORMAT_KEY)
         return value if value in ("decimal", "dms", "mgrs") else "decimal"
 

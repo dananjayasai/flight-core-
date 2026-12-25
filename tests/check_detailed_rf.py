@@ -315,7 +315,7 @@ info = ScenarioInfo(name="wet", rf_environment={"rain": True, "rain_rate_mm_h": 
 meta = scenario_meta_dict(info)
 assert meta["rf_environment"] == info.rf_environment and "rf_environment" not in scenario_meta_dict(ScenarioInfo("dry"))
 data = build_scenario_dict("wet", [], None, None, meta)
-assert data["schema_version"] == 8 and validate_scenario_dict(data) == [], validate_scenario_dict(data)
+assert data["schema_version"] >= 8 and validate_scenario_dict(data) == [], validate_scenario_dict(data)
 assert scenario_info_from_dict(data, "x/wet.json").rf_environment == info.rf_environment
 bad = build_scenario_dict("bad", [], None, None, dict(meta, rf_environment={"rain": True, "rain_rate_mm_h": -1}))
 assert any("rain_rate_mm_h" in error for error in validate_scenario_dict(bad)), validate_scenario_dict(bad)

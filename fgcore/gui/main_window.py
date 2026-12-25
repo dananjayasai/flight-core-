@@ -84,6 +84,7 @@ from fgcore.gui.widgets.environment_panel import EnvironmentPanel
 from fgcore.gui.widgets.flightgear_launcher_panel import FlightGearLauncherPanel
 from fgcore.gui.widgets.flightgear_view_container import FlightGearViewContainer
 from fgcore.gui.icons import icon
+from fgcore.gui.unit_widgets import apply_units
 from fgcore.gui.widgets.logging_panel import LoggingPanel
 from fgcore.gui.widgets.new_scenario_dialog import NewScenarioDialog
 from fgcore.gui.widgets.map_panel import MapPanel
@@ -159,6 +160,8 @@ from fgcore.los.mask_builder import MaskBuilder
 from fgcore.los.mask_cache import MaskCache
 from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect
 from fgcore.los.rf_environment import RfEnvironment
+from fgcore.units import Units, fmt, fmt_position
+from fgcore.units import current as current_units
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -697,7 +700,7 @@ def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
     notes = []
     if speed_kt > _UNREALISTIC_SPEED_KT_WARNING_THRESHOLD:
         notes.append(
-            f"{speed_kt:.0f} kt is unusually fast for most aircraft - if this one can't actually reach it, "
+            f"{fmt(speed_kt, 'speed', 'kt')} is unusually fast for most aircraft - if this one can't actually reach it, "
             "the throttle will stay pinned at maximum, which can cause serious ground-handling problems on "
             "takeoff (this app doesn't control rudder/nosewheel steering) - double-check this is intended"
         )
@@ -706,8 +709,9 @@ def _pattern_feasibility_note(segments: list, speed_kt: float) -> str:
         min_achievable_km = min_achievable_turn_radius_km(speed_kt)
         if tightest_km < min_achievable_km:
             notes.append(
-                f"this pattern's tightest turn ({tightest_km:.2f} km radius) is tighter than {speed_kt:.0f} kt "
-                f"can achieve without an unrealistically steep bank (~{min_achievable_km:.2f} km minimum) - "
+                f"this pattern's tightest turn ({fmt(tightest_km, 'distance', 'km')} radius) is tighter than "
+                f"{fmt(speed_kt, 'speed', 'kt')} can achieve without an unrealistically steep bank "
+                f"(~{fmt(min_achievable_km, 'distance', 'km')} minimum) - "
                 "it'll fly the tightest turn it actually can instead"
             )
     if not notes:
@@ -898,6 +902,27 @@ class MainWindow(QMainWindow):
     # Emitted when the Terrain Editor dock opens (True) or closes (False): the map and 3D View show
     # the edit outlines only while it is open.
     terrain_editing_changed = Signal(bool)
+
+    @property
+    def _scenario_info(self) -> ScenarioInfo | None:
+        """The open scenario's settings (None while no scenario is open)."""
+        return self._scenario_info_value
+
+    @_scenario_info.setter
+    def _scenario_info(self, info: ScenarioInfo | None) -> None:
+        """Stores the open scenario's settings and, when they bring other
+        units (opening, closing or a Units page Apply), applies those units
+        everywhere. Every place that sets self._scenario_info goes through
+        here, so none of them has to remember the units."""
+        self._scenario_info_value = info
+        units = Units.from_dict(info.units if info is not None else None)
+        if (info is None or info.units is None) and getattr(self, "_settings_store", None) is not None:
+            # No scenario, or no units saved yet: the app-wide coordinate format is the position default.
+            units = replace(units, position=self._settings_store.get_coordinate_format())
+        if units != current_units():
+            apply_units(units)
+            if getattr(self, "_map_panel", None) is not None:
+                self._refresh_scenario_route_map()  # its waypoint labels carry altitudes
 
     def __init__(
         self, parent=None, flightgear_launcher: FlightGearLauncher | None = None,
@@ -2418,7 +2443,7 @@ class MainWindow(QMainWindow):
             self._navigation_panel.update_live(bearing, distance_km, eta_min, heading_error)
             if distance_km <= _TARGET_ARRIVAL_THRESHOLD_KM and not self._target_arrived_notified:
                 self._target_arrived_notified = True
-                self.statusBar().showMessage(f"Reached {tgt_name} - within {distance_km * 1000:.0f} m", 8000)
+                self.statusBar().showMessage(f"Reached {tgt_name} - within {fmt(distance_km * 1000, 'short', 'm', places=0)}", 8000)
                 if self._waypoint_queue:
                     # More waypoints were added while this one was still
                     # being flown to - advance tracking to the next one in
@@ -2456,7 +2481,7 @@ class MainWindow(QMainWindow):
             self._on_ils_approach_requested(False)
             self._route_manager_panel.set_ils_approach_active(False)
             self.statusBar().showMessage(
-                f"ILS approach disengaged at {sample.altitude_agl_ft:.0f} ft AGL - you have control", 8000
+                f"ILS approach disengaged at {fmt(sample.altitude_agl_ft, 'altitude', 'ft')} AGL - you have control", 8000
             )
 
     def _on_session_started(self, session_id: int, name: str) -> None:
@@ -3600,7 +3625,7 @@ class MainWindow(QMainWindow):
         if enabled:
             self.statusBar().showMessage(
                 f"ILS approach coupled - will hand back control below "
-                f"{ILS_APPROACH_DECISION_HEIGHT_AGL_FT:.0f} ft AGL",
+                f"{fmt(ILS_APPROACH_DECISION_HEIGHT_AGL_FT, 'altitude', 'ft')} AGL",
                 6000,
             )
 
@@ -3705,15 +3730,29 @@ class MainWindow(QMainWindow):
             get_mask=lambda: self._applied_az_el_mask(marker.id),
             get_status=lambda: self._mask_status(marker.id),
             live_override=bool(self._airborne_emitter_state.get(marker.id, {}).get("live_override")),
-            coordinate_format=self._settings_store.get_coordinate_format(),
+            coordinate_format=current_units().position,
         )
         if marker.kind is not MarkerKind.EMITTER_AIRBORNE:
             window.position_form.pick_position_requested.connect(lambda: self._on_pick_position(marker.id))
-            window.position_form.coordinate_format_changed.connect(self._settings_store.set_coordinate_format)
+            window.position_form.coordinate_format_changed.connect(self._on_position_format_chosen)
         if window.planned_route_form is not None:
             window.planned_route_form.pick_on_map_requested.connect(lambda: self._on_pick_planned_route(marker.id, False))
             window.planned_route_form.pattern_pick_requested.connect(lambda: self._on_pick_planned_route(marker.id, True))
         return window
+
+    def _on_position_format_chosen(self, choice: str) -> None:
+        """A Position page's format combo is the scenario's position setting
+        (group D): the choice goes into the scenario's units (marking it
+        modified), which applies it everywhere, and stays the app-wide
+        default for scenarios that have no units yet and while no scenario
+        is open."""
+        self._settings_store.set_coordinate_format(choice)
+        info = self._scenario_info
+        if info is None:
+            self._scenario_info = None  # re-applies the defaults with the new position format
+            return
+        self._scenario_info = replace(info, units={**current_units().to_dict(), "position": choice})
+        self._set_scenario_modified(True)
 
     def _on_pick_planned_route(self, marker_id: int, pattern_centre: bool) -> None:
         """Route page > Pick on Map (pattern_centre False: the route builder,
@@ -6795,7 +6834,7 @@ class MainWindow(QMainWindow):
             lat, lon, dialog.altitude_ft(), dialog.heading_deg(), dialog.speed_kt()
         )
         self.statusBar().showMessage(
-            f"SUT moved to {lat:.5f}, {lon:.5f} - aircraft teleported, no takeoff needed.", 8000
+            f"SUT moved to {fmt_position(lat, lon)} - aircraft teleported, no takeoff needed.", 8000
         )
 
     def _on_pattern_fly_with_sut_requested(self, kind: str, params: dict) -> None:
@@ -7013,9 +7052,9 @@ class MainWindow(QMainWindow):
         # the approved scope) - a fixed point distinct from the
         # aircraft's own live position as it moves around the loop.
         self._map_panel.set_sut_pattern_start(start_lat, start_lon)
-        speed_status = f"Speed Hold {params['speed_kt']:.0f} kt" if engaging_speed_hold else "your own throttle (already flying)"
+        speed_status = f"Speed Hold {fmt(params['speed_kt'], 'speed', 'kt')}" if engaging_speed_hold else "your own throttle (already flying)"
         self._patterns_panel.set_sut_pattern_status(
-            f"Flying {kind_label} with SUT - {dims_text} - Alt {params['altitude_ft']:.0f} ft - "
+            f"Flying {kind_label} with SUT - {dims_text} - Alt {fmt(params['altitude_ft'], 'altitude', 'ft')} - "
             f"{speed_status} - {'looping' if params['repeat'] else 'one pass'}"
         )
         # Feasibility note evaluated against whichever speed will actually
@@ -7375,15 +7414,15 @@ class MainWindow(QMainWindow):
         # the aircraft is from the true curve right now, not just "a
         # pattern is running" with no way to see whether it's tracking
         # well or badly.
-        speed_status = f"Speed Hold {pattern['speed_kt']:.0f} kt" if pattern["speed_hold_engaged"] else "your own throttle"
+        speed_status = f"Speed Hold {fmt(pattern['speed_kt'], 'speed', 'kt')}" if pattern["speed_hold_engaged"] else "your own throttle"
         # The status line says so explicitly during the tangent-intercept
         # capture phase above, instead of using the same "tracking N m off
         # the true curve" wording a smoothly-converging capture and a
         # genuinely bad tracking problem would otherwise share.
         progress_status = (
-            f"joining - intercepting the curve ({cross_track_km * 1000.0:.0f} m out)"
+            f"joining - intercepting the curve ({fmt(cross_track_km * 1000.0, 'short', 'm', places=0)} out)"
             if joining_pattern
-            else f"tracking {cross_track_km * 1000.0:.0f} m off the true curve"
+            else f"tracking {fmt(cross_track_km * 1000.0, 'short', 'm', places=0)} off the true curve"
         )
         # Surfaces laps_completed (accurate pattern timing) in the UI so a
         # repeating pattern's cycle count/duration is visible rather than
@@ -8353,14 +8392,14 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
         self._autopilot.set_wind(speed_kt, from_hdg)
-        self.statusBar().showMessage(f"Wind applied: {speed_kt:.0f} kt from {from_hdg:.0f} deg", 5000)
+        self.statusBar().showMessage(f"Wind applied: {fmt(speed_kt, 'speed', 'kt')} from {from_hdg:.0f} deg", 5000)
 
     def _on_visibility_apply_requested(self, visibility_m: float) -> None:
         if self._autopilot is None:
             self.statusBar().showMessage("Connect to FlightGear first.", 6000)
             return
         self._autopilot.set_visibility(visibility_m)
-        self.statusBar().showMessage(f"Visibility applied: {visibility_m:.0f} m", 5000)
+        self.statusBar().showMessage(f"Visibility applied: {fmt(visibility_m, 'short', 'm', places=0)}", 5000)
 
     def _on_atmosphere_apply_requested(self, temp_c: float, pressure_inhg: float) -> None:
         if self._autopilot is None:
@@ -8982,7 +9021,7 @@ class MainWindow(QMainWindow):
                     self._autopilot.engage_kap140_altitude(altitude_ft)
                     self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", altitude_ft)
                 self.statusBar().showMessage(
-                    f"{name}: flying at {speed_kt:.0f} kt / {altitude_ft:.0f} ft"
+                    f"{name}: flying at {fmt(speed_kt, 'speed', 'kt')} / {fmt(altitude_ft, 'altitude', 'ft')}"
                     if speed_kt is not None and altitude_ft is not None
                     else f"{name}: target altitude/speed set",
                     8000,
@@ -8998,8 +9037,9 @@ class MainWindow(QMainWindow):
                     self._autopilot.engage_kap140_altitude(DEFAULT_PATTERN_ALTITUDE_FT)
                     self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", DEFAULT_PATTERN_ALTITUDE_FT)
                     self.statusBar().showMessage(
-                        f"{name}: also engaging Speed Hold ({DEFAULT_PATTERN_SPEED_KT:.0f} kt) and Altitude Hold "
-                        f"({DEFAULT_PATTERN_ALTITUDE_FT:.0f} ft) to get the stationary aircraft moving",
+                        f"{name}: also engaging Speed Hold ({fmt(DEFAULT_PATTERN_SPEED_KT, 'speed', 'kt')}) and "
+                        f"Altitude Hold ({fmt(DEFAULT_PATTERN_ALTITUDE_FT, 'altitude', 'ft')}) to get the stationary "
+                        "aircraft moving",
                         8000,
                     )
 
@@ -9802,7 +9842,8 @@ class MainWindow(QMainWindow):
         profile = self._scenario_route_profile(info)
         waypoints = []
         for number, (waypoint, (_distance, altitude, _speed)) in enumerate(zip(info.route, profile[1:]), start=1):
-            text = f"{waypoint.altitude_ft:.0f} ft" if waypoint.altitude_ft is not None else f"({altitude:.0f} ft)"
+            text = (fmt(waypoint.altitude_ft, "altitude", "ft") if waypoint.altitude_ft is not None
+                    else f"({fmt(altitude, 'altitude', 'ft')})")
             waypoints.append((waypoint.lat, waypoint.lon, f"{number} - {text}"))
         position = info.start_position
         view.set_scenario_route((position.lat, position.lon), waypoints, self._scenario_start_armed)

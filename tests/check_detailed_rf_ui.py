@@ -215,7 +215,7 @@ def check_rf_environment_page() -> None:
     assert not box.rain_checkbox.isChecked() and not box.rate_spin.isEnabled()
     box.rain_checkbox.setChecked(True)
     box.rate_spin.setValue(8.0)
-    box.top_spin.setValue(3.5)
+    box.top_spin.set_value_stored(3.5)                 # km; the field shows it in the altitude unit
     assert window.apply()
     assert store["info"].rf_environment == {"rain": True, "rain_rate_mm_h": 8.0, "rain_top_km": 3.5}
     box.rate_spin.setValue(40.0)

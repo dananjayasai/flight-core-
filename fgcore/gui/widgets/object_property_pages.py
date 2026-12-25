@@ -29,7 +29,7 @@ from typing import Callable
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from fgcore.gui.widgets.emitter_form import EmitterForm
@@ -37,6 +37,8 @@ from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.gui.widgets.graphics_form import GraphicsBinding, GraphicsForm
 from fgcore.gui.widgets.planned_route_form import PlannedRouteBinding, PlannedRouteForm
 from fgcore.gui.widgets.properties_window import EditBinding, PropertiesWindow, PropertyPage
+from fgcore.gui.unit_widgets import UnitSpin
+from fgcore.units import fmt
 from fgcore.gui.widgets.terrain_widgets import AzElMaskPage, ground_height_lines
 from fgcore.los.engine import AzElMask
 from fgcore.mapping.models import MapMarker, MarkerKind
@@ -57,10 +59,8 @@ class ViewshedForm(QGroupBox):
         for mode, text in (("sut", "SUT altitude"), ("msl", "Fixed height above sea level"),
                            ("agl", "Fixed height above ground")):
             self.mode_combo.addItem(text, mode)
-        self.height_spin = QDoubleSpinBox()
-        self.height_spin.setRange(0.0, 30000.0)
-        self.height_spin.setDecimals(0)
-        self.height_spin.setSuffix(" m")
+        # The viewshed height, a ground-height figure in the scenario's units (stored in m).
+        self.height_spin = UnitSpin("height", "m", 0.0, 30000.0, decimals=0)
         form = QFormLayout(self)
         form.addRow(self.show_check)
         form.addRow("Height:", self.mode_combo)
@@ -81,7 +81,7 @@ class ViewshedForm(QGroupBox):
             w.blockSignals(True)
         self.show_check.setChecked(bool(v["on"]))
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(v["mode"])))
-        self.height_spin.setValue(float(v["height_m"]))
+        self.height_spin.set_value_stored(float(v["height_m"]))
         for w in widgets:
             w.blockSignals(False)
         self._update_enabled()
@@ -89,7 +89,7 @@ class ViewshedForm(QGroupBox):
     def settings(self) -> dict:
         """The form as a marker viewshed dict."""
         return {"on": self.show_check.isChecked(), "mode": self.mode_combo.currentData(),
-                "height_m": self.height_spin.value()}
+                "height_m": self.height_spin.value_stored()}
 
 
 class EmitterBinding(EditBinding):
@@ -214,11 +214,12 @@ def _position_body(form: EmitterForm, get_terrain: Callable[[], object]) -> QWid
         # A Facility at a fixed altitude: the antenna is there, whatever the ground and mast.
         fixed_m = form.marker_fields().get("altitude_msl_m")
         if fixed_m is not None:
-            antenna = f"Antenna height: {fixed_m:.1f} m above sea level (fixed altitude)"
+            antenna = f"Antenna height: {fmt(fixed_m, 'height', 'm', places=1)} above sea level (fixed altitude)"
         ground_label.setText(ground)
         antenna_label.setText(antenna)
 
     form.changed.connect(update)
+    form.units_changed.connect(update)
     update()
     body.ground_label = ground_label
     body.refresh = update  # re-reads the terrain (EmitterBinding.refresh_terrain calls it)

@@ -23,6 +23,7 @@ from datetime import datetime
 from fgcore.attachments.model import RF_FIELD_NAMES, attachment_to_dict, legacy_attachments, validate_attachment_dict
 from fgcore.mapping.models import MarkerKind
 from fgcore.los.rf_environment import rf_environment_errors
+from fgcore.units import units_errors
 from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.planned_route import planned_route_from_dict
@@ -48,9 +49,12 @@ from fgcore.mapping.planned_route import planned_route_from_dict
 # optional meta["rf_environment"] ({"rain", "rain_rate_mm_h",
 # "rain_top_km"}, fgcore/los/rf_environment.py) and the radar / transmitter
 # / receiver / antenna group C keys inside attachments. Versions 1-7 load
-# with no rain and every radar single-pulse, as before.
-SCHEMA_VERSION = 8
-SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8)
+# with no rain and every radar single-pulse, as before. Version 9
+# (scenario-wide settings, group D) adds an optional meta["units"]
+# (fgcore/units.py: distance, altitude, speed, position). Versions 1-8
+# load with today's units.
+SCHEMA_VERSION = 9
+SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9)
 
 # Only the four emitter kinds are ever saveable/loadable as a scenario
 # emitter entry - a waypoint/destination/airport marker is map-only
@@ -433,6 +437,7 @@ def _validate_meta(meta: object) -> list[str]:
                     errors.append(f"meta: start_position '{key}' is not a valid identifier: {value!r}")
     errors.extend(_validate_graphics(meta.get("sut_graphics"), "meta: sut_graphics"))
     errors.extend(f"meta: {key}: {message}" for key, message in rf_environment_errors(meta.get("rf_environment")).items())
+    errors.extend(f"meta: units: {key}: {message}" for key, message in units_errors(meta.get("units")).items())
     # The free-text fields must be strings when present.
     for key in ("description", "sut_aircraft"):
         if key in meta and not isinstance(meta[key], str):

@@ -4,8 +4,9 @@ section 6), and PlannedRouteBinding, which commits it to the marker.
 
 Route type None / Waypoints / Pattern:
 - Waypoints: a table of latitude, longitude, altitude, speed, turn radius
-  and acceleration (all but the position may be blank), plus read-only
-  Climb (ft/min, red when steeper than MAX_COMFORTABLE_CLIMB_FPM) and
+  and acceleration (all but the position may be blank; the numbers in the
+  scenario's units, group D), plus read-only Climb (red when steeper than
+  MAX_COMFORTABLE_CLIMB_FPM) and
   Arrival (mm:ss from Start Scenario) columns worked out by the planned
   route's own timeline; "At the end" (Repeat / Circle over the last
   waypoint / Stop there) and a total line.
@@ -41,7 +42,8 @@ from PySide6.QtWidgets import (
 from fgcore.gui.widgets.attachment_forms import make_spin
 from fgcore.gui.widgets.field_errors import make_error_label
 from fgcore.gui.widgets.properties_window import EditBinding
-from fgcore.gui.widgets.scenario_route_form import _cell_number, _format
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER, UnitColumn
+from fgcore.gui.widgets.scenario_route_form import CLIMB_COLUMN, _cell_number, _format, signed_climb_text
 from fgcore.mapping.geo import destination_point_deg, initial_bearing_deg
 from fgcore.mapping.models import MapMarker
 from fgcore.mapping.planned_route import (
@@ -53,13 +55,24 @@ from fgcore.mapping.planned_route import (
     validate_planned_route,
 )
 from fgcore.mapping.scenario_route import MAX_COMFORTABLE_CLIMB_FPM
+from fgcore.units import fmt
 
 # Table columns.
 COL_LAT, COL_LON, COL_ALT, COL_SPEED, COL_RADIUS, COL_ACCEL, COL_CLIMB, COL_ARRIVAL = range(8)
-_HEADERS = ("Lat (°)", "Lon (°)", "Altitude (ft)", "Speed (kt)", "Turn radius (km)", "Accel (kt/s)",
-            "Climb (ft/min)", "Arrival")
 _ENTERED = (COL_LAT, COL_LON, COL_ALT, COL_SPEED, COL_RADIUS, COL_ACCEL)
-_DECIMALS = {COL_LAT: 5, COL_LON: 5, COL_ALT: 0, COL_SPEED: 0, COL_RADIUS: 2, COL_ACCEL: 1}
+# The numeric columns, shown in the scenario's units (stored ft, kt, km, kt/s).
+_UNIT_COLUMNS = {
+    COL_ALT: UnitColumn("Altitude", "altitude", "ft"),
+    COL_SPEED: UnitColumn("Speed", "speed", "kt"),
+    COL_RADIUS: UnitColumn("Turn radius", "distance", "km", 2),
+    COL_ACCEL: UnitColumn("Accel", "speed", "kt", 1, per="/s"),
+}
+
+
+def _headers() -> list[str]:
+    """The column titles, with the current units."""
+    return ["Lat (°)", "Lon (°)", *(c.header() for c in _UNIT_COLUMNS.values()), CLIMB_COLUMN.header(), "Arrival"]
+
 _ADD_STEP_KM = 10.0  # how far past the last waypoint Add puts a new one
 _DEFAULT_SPEED_KT = 300.0  # waypoint 1's speed when the table had none
 _WARNING_BRUSH = QBrush(QColor("#d9534f"))
@@ -93,12 +106,13 @@ class PlannedRouteForm(QWidget):
         self.type_combo.currentIndexChanged.connect(self._on_type_changed)
 
         # -- waypoints page --
-        self.table = QTableWidget(0, len(_HEADERS))
-        self.table.setHorizontalHeaderLabels(_HEADERS)
+        self.table = QTableWidget(0, COL_ARRIVAL + 1)
+        self.table.setHorizontalHeaderLabels(_headers())
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setMinimumHeight(220)
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self.table.itemChanged.connect(self._on_item_changed)
         self.add_button = QPushButton("Add")
         self.insert_button = QPushButton("Insert")
@@ -287,16 +301,31 @@ class PlannedRouteForm(QWidget):
         return item.text() if item is not None else ""
 
     def _row_waypoint(self, row: int) -> PlannedWaypoint:
-        lat, lon, alt, speed, radius, accel = (_cell_number(self._text(row, col)) for col in _ENTERED)
+        lat, lon = (_cell_number(self._text(row, col)) for col in (COL_LAT, COL_LON))
+        alt, speed, radius, accel = (c.value(self.table.item(row, col)) for col, c in _UNIT_COLUMNS.items())
         return PlannedWaypoint(math.nan if lat is None else lat, math.nan if lon is None else lon,
                                alt, speed, radius, accel)
+
+    def _on_units_changed(self, _units=None) -> None:
+        """The scenario's units changed: new headers, every numeric cell
+        re-shown (stored numbers unchanged), Climb/total/summary rewritten."""
+        self.table.setHorizontalHeaderLabels(_headers())
+        self._filling = True
+        try:
+            for row in range(self.table.rowCount()):
+                for col, column in _UNIT_COLUMNS.items():
+                    column.rerender(self.table.item(row, col))
+        finally:
+            self._filling = False
+        self._refresh_computed()
 
     def _append_row(self, w: PlannedWaypoint, row: int | None = None) -> None:
         row = self.table.rowCount() if row is None else row
         self.table.insertRow(row)
-        values = (w.lat, w.lon, w.altitude_ft, w.speed_kt, w.turn_radius_km, w.accel_kts)
-        for col, value in zip(_ENTERED, values):
-            self.table.setItem(row, col, QTableWidgetItem(_format(value, _DECIMALS[col])))
+        self.table.setItem(row, COL_LAT, QTableWidgetItem(_format(w.lat, 5)))
+        self.table.setItem(row, COL_LON, QTableWidgetItem(_format(w.lon, 5)))
+        for col, value in zip(_UNIT_COLUMNS, (w.altitude_ft, w.speed_kt, w.turn_radius_km, w.accel_kts)):
+            self.table.setItem(row, col, _UNIT_COLUMNS[col].item(value))
         for col in (COL_CLIMB, COL_ARRIVAL):
             item = QTableWidgetItem("")
             item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # worked out, not typed
@@ -391,23 +420,26 @@ class PlannedRouteForm(QWidget):
                 climb_item, arrival_item = self.table.item(row, COL_CLIMB), self.table.item(row, COL_ARRIVAL)
                 climb = timeline.leg_climb_fpm[row] if timeline is not None and route.route_type == "waypoints" else None
                 arrival = timeline.arrival_times_sec[row] if timeline is not None and route.route_type == "waypoints" else None
-                climb_item.setText("" if climb is None else f"{climb:+.0f}")
+                climb_item.setText(signed_climb_text(climb))
                 steep = climb is not None and abs(climb) > MAX_COMFORTABLE_CLIMB_FPM
                 climb_item.setForeground(_WARNING_BRUSH if steep else QBrush())
-                climb_item.setToolTip(f"Steeper than {MAX_COMFORTABLE_CLIMB_FPM:.0f} ft/min" if steep else "")
+                climb_item.setToolTip(f"Steeper than {fmt(MAX_COMFORTABLE_CLIMB_FPM, 'climb', 'ft/min')}"
+                                      if steep else "")
                 arrival_item.setText("" if arrival is None else _mmss(arrival))
             if timeline is not None and route.route_type == "waypoints":
                 lap = "one lap" if route.end_action == "repeat" else "to the last waypoint"
                 self.total_label.setText(
-                    f"{rows} waypoints · {timeline.lap_length_km:.1f} km · {_mmss(timeline.lap_time_sec)} {lap}"
+                    f"{rows} waypoints · {fmt(timeline.lap_length_km, 'distance', 'km', places=1)} · "
+                    f"{_mmss(timeline.lap_time_sec)} {lap}"
                 )
             else:
                 self.total_label.setText(f"{rows} waypoints")
             params = self._pattern_params
             if route is not None and route.route_type == "pattern" and timeline is not None:
                 self.pattern_summary.setText(
-                    f"{params['altitude_ft']:.0f} ft, {params['speed_kt']:.0f} kt, one lap "
-                    f"{timeline.lap_length_km:.1f} km in {_mmss(timeline.lap_time_sec)}"
+                    f"{fmt(params['altitude_ft'], 'altitude', 'ft')}, {fmt(params['speed_kt'], 'speed', 'kt')}, "
+                    f"one lap {fmt(timeline.lap_length_km, 'distance', 'km', places=1)} in "
+                    f"{_mmss(timeline.lap_time_sec)}"
                 )
             else:
                 self.pattern_summary.setText("Set the size, altitude and speed.")

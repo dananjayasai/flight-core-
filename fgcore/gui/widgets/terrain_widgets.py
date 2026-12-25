@@ -21,6 +21,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from fgcore.units import fmt
 from fgcore.los.engine import AzElMask
 
 
@@ -32,11 +33,11 @@ def ground_height_lines(terrain, lat: float, lon: float, mast_height_m: float) -
     does."""
     if terrain is not None and terrain.has_coverage(lat, lon):
         ground_m = terrain.height_m(lat, lon)
-        ground = f"Ground height: {ground_m:.1f} m (terrain)"
+        ground = f"Ground height: {fmt(ground_m, 'height', 'm', places=1)} (terrain)"
     else:
         ground_m = 0.0
-        ground = "Ground height: no terrain data here (sea level, 0 m, is used)"
-    return ground, f"Antenna height: {ground_m + mast_height_m:.1f} m above sea level"
+        ground = f"Ground height: no terrain data here (sea level, {fmt(0.0, 'height', 'm', places=0)}, is used)"
+    return ground, f"Antenna height: {fmt(ground_m + mast_height_m, 'height', 'm', places=1)} above sea level"
 
 
 def mask_summary(mask: AzElMask) -> str:
@@ -48,7 +49,7 @@ def mask_summary(mask: AzElMask) -> str:
     source = "DTED terrain" if mask.has_terrain else "no terrain data at the site: smooth earth"
     return (
         f"Highest: {high_el:.2f}° at azimuth {high_az:.0f}°.  Lowest: {low_el:.2f}° at azimuth {low_az:.0f}°.  "
-        f"Antenna {mask.height_m:.1f} m above sea level, {source}."
+        f"Antenna {fmt(mask.height_m, 'height', 'm', places=1)} above sea level, {source}."
     )
 
 

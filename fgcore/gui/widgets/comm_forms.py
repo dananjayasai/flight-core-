@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
+from fgcore.units import fmt
 from fgcore.attachments.model import (
     BANDWIDTH_AUTO, BANDWIDTH_MANUAL, COMM_COMPLEX, COMM_SIMPLE, MODEL_SECTOR, NOISE_NF, NOISE_TSYS,
     RECEIVER_FIELD_RANGES, RELAY_BENT_PIPE, RELAY_REGENERATIVE, ROLE_COMM, ROLE_ESM, ROLE_JAMMER,
@@ -853,4 +854,5 @@ class ReceiverPerformancePanel(QWidget):
         # chain (several hops) shows "--".
         single_hop = have and hop is not None and len(result.hops) == 1
         self._labels["range"].setText(
-            f"{range_at_zero_margin_km(hop.range_km, result.margin_db):.1f} km" if single_hop else "--")
+            fmt(range_at_zero_margin_km(hop.range_km, result.margin_db), "distance", "km", places=1)
+            if single_hop else "--")

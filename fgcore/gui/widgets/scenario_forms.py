@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from fgcore.gui.unit_widgets import UnitSpin
 from fgcore.gui.widgets.field_errors import make_error_label, set_field_error
 from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.scenario_info import ScenarioInfo, StartPosition
@@ -242,8 +243,11 @@ class StartPositionForm(QWidget):
 
         self.lat_spin = _spin(-90.0, 90.0, 5, " °")
         self.lon_spin = _spin(-180.0, 180.0, 5, " °")
-        self.altitude_spin = _spin(0.0, 60000.0, 0, " ft", DEFAULT_AIRBORNE_ALTITUDE_FT)
-        self.speed_spin = _spin(0.0, 2000.0, 0, " kt", DEFAULT_AIRBORNE_SPEED_KT)
+        # Start altitude and speed follow the scenario's units (stored in ft and kt).
+        self.altitude_spin = UnitSpin("altitude", "ft", 0.0, 60000.0)
+        self.altitude_spin.set_value_stored(DEFAULT_AIRBORNE_ALTITUDE_FT)
+        self.speed_spin = UnitSpin("speed", "kt", 0.0, 2000.0)
+        self.speed_spin.set_value_stored(DEFAULT_AIRBORNE_SPEED_KT)
         self.heading_spin = _spin(0.0, 359.9, 1, " °")
         self._error_labels = {
             key: make_error_label() for key in ("airport", "start_point", "altitude_ft", "speed_kt", "heading_deg")
@@ -388,8 +392,8 @@ class StartPositionForm(QWidget):
                     spin.setValue(value)
                     spin.blockSignals(False)
                 self._airborne_point_edited = True
-                self.altitude_spin.setValue(position.altitude_ft)
-                self.speed_spin.setValue(position.speed_kt)
+                self.altitude_spin.set_value_stored(position.altitude_ft)
+                self.speed_spin.set_value_stored(position.speed_kt)
                 self.heading_spin.setValue(position.heading_deg)
             else:
                 self._airborne_point_edited = False
@@ -410,7 +414,7 @@ class StartPositionForm(QWidget):
         else:
             position = StartPosition(
                 mode="airborne", airport_icao=icao, lat=self.lat_spin.value(), lon=self.lon_spin.value(),
-                altitude_ft=self.altitude_spin.value(), speed_kt=self.speed_spin.value(),
+                altitude_ft=self.altitude_spin.value_stored(), speed_kt=self.speed_spin.value_stored(),
                 heading_deg=self.heading_spin.value(),
             )
         return replace(info, sut_aircraft=self.aircraft_combo.currentText().strip(), start_position=position)

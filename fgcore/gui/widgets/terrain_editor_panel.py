@@ -20,7 +20,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDoub
                                QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QRadioButton,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from fgcore.gui.unit_widgets import UNITS_NOTIFIER
 from fgcore.los import terrain_edits as te
+from fgcore.units import fmt, from_display, to_display, unit_of
+
+# Terrain edit fields that are heights (ground heights in the scenario's units); every other metre field
+# (widths, lengths, radius, blend) is a short distance.
+_HEIGHT_KEYS = frozenset({"height_m", "depth_m", "level_m", "amount_m"})
 from fgcore.los.height_raster import HeightRaster
 
 # Every tool the panel can have active; "select" is the plain pointer (no drawing).
@@ -50,6 +56,8 @@ class TerrainEditorPanel(QWidget):
         super().__init__(parent)
         self._c = controller
         self._terrain_source = terrain_source
+        # A units switch rebuilds the Settings form in the new units.
+        UNITS_NOTIFIER.changed.connect(self._on_units_changed)
         self._tool = "select"
         self._shape = "hill"  # the last shape picked in the Shape menu
         self._values: dict[str, dict] = {t: self._default_values(t) for t in TOOLS if t != "select"}
@@ -469,6 +477,9 @@ class TerrainEditorPanel(QWidget):
         self._import_info[ident] = info
         return info
 
+    def _on_units_changed(self, _units=None) -> None:
+        self._show_settings(force=True)
+
     def _show_settings(self, force: bool = False) -> None:
         """Rebuilds the Settings form for what is selected (an edit, an import, or the active tool's starting
         values), unless it already shows exactly that."""
@@ -518,24 +529,35 @@ class TerrainEditorPanel(QWidget):
             spin.setStyleSheet("")  # a field left red by an earlier refusal is fine again
             spin.setToolTip(spin.property("okTip"))
         if self._width_label is not None:
-            self._width_label.setText(f"Base width: {te.base_width_m(edit):.0f} m")
+            self._width_label.setText(f"Base width: {fmt(te.base_width_m(edit), 'short', 'm')}")
 
     def _spin(self, form: QFormLayout, field: te.Field, value: float, commit) -> QDoubleSpinBox:
         """One number field: a spin box with the field's label, unit and decimals. Its range is wide on
         purpose so a typed out-of-range value reaches commit(value) -> error text or "" and is shown red
         with the message as its tooltip (the allowed range is in the tooltip). Applies on editingFinished."""
+        # A metre field is shown in the scenario's units: heights and levels
+        # as ground heights, widths, lengths, radii and blends as short
+        # distances (m or ft). commit() still gets metres.
+        quantity = None
+        if field.unit == "m":
+            quantity = "height" if field.key in _HEIGHT_KEYS else "short"
+        unit = unit_of(quantity) if quantity else field.unit
+
+        def shown(metres: float) -> float:
+            return to_display(metres, quantity, "m") if quantity else metres
+
         spin = QDoubleSpinBox()
         spin.setRange(-1e9, 1e9)
         spin.setDecimals(field.decimals)
-        spin.setSuffix(f" {field.unit}" if field.unit else "")
-        spin.setValue(value)
-        low = f"above {field.lo:g}" if field.lo_open else f"from {field.lo:g}"
-        spin.setToolTip(f"{field.label}: {low} up to {field.hi:g} {field.unit}".strip())
+        spin.setSuffix(f" {unit}" if unit else "")
+        spin.setValue(shown(value))
+        low = f"above {shown(field.lo):g}" if field.lo_open else f"from {shown(field.lo):g}"
+        spin.setToolTip(f"{field.label}: {low} up to {shown(field.hi):g} {unit}".strip())
         spin.setProperty("okTip", spin.toolTip())
 
         def done() -> None:
-            """Commits the typed value; red + message when refused."""
-            message = commit(spin.value())
+            """Commits the typed value (back in metres); red + message when refused."""
+            message = commit(from_display(spin.value(), quantity, "m") if quantity else spin.value())
             spin.setStyleSheet(_RED if message else "")
             spin.setToolTip(message or spin.property("okTip"))
 
@@ -589,7 +611,7 @@ class TerrainEditorPanel(QWidget):
             button.clicked.connect(lambda: self._flatten(self._stored(edit)))
             form.addRow("", button)
         if kind in _SHAPES and kind != "pad":
-            self._width_label = QLabel(f"Base width: {te.base_width_m(edit):.0f} m")
+            self._width_label = QLabel(f"Base width: {fmt(te.base_width_m(edit), 'short', 'm')}")
             form.addRow("", self._width_label)
 
     def _stored(self, edit: dict) -> dict:
@@ -641,7 +663,7 @@ class TerrainEditorPanel(QWidget):
             form.addRow("Area", line(f"{s:.4f}° to {n:.4f}° N, {w:.4f}° to {e:.4f}° E"))
             form.addRow("Spacing", line(f"{info[2]:.0f} m"))
         form.addRow("Unit", line("metres" if entry["unit"] == "m" else "feet"))
-        form.addRow("Offset", line(f"{entry['offset_m']:g} m"))
+        form.addRow("Offset", line(fmt(entry["offset_m"], "height", "m", places=1)))
 
     def _fill_tool(self, form: QFormLayout) -> None:
         """Starting values of the active drawing tool (kept per tool for the session), or a hint for Select."""
@@ -696,7 +718,7 @@ class TerrainEditorPanel(QWidget):
             label = getattr(self, "_width_label", None)
             if label is not None:
                 edit = {"kind": tool, "lat": 0.0, "lon": 0.0, "points": [[0.0, 0.0], [0.0, 0.0]], **self._values[tool]}
-                label.setText(f"Base width: {te.base_width_m(edit):.0f} m")
+                label.setText(f"Base width: {fmt(te.base_width_m(edit), 'short', 'm')}")
 
     def _set_operation(self, operation: str) -> None:
         """An area or brush tool's operation changed: store it, reset the brush strength to suit it
