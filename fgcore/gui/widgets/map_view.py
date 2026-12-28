@@ -1852,7 +1852,37 @@ class MapView(QWidget):
                 self.armed_kind_consumed.emit()
             return
 
+        self.exec_context_menu(event.globalPos(), lat, lon, marker)
+
+    def exec_context_menu(self, global_pos, lat: float | None, lon: float | None, marker: MapMarker | None,
+                          extra=()) -> None:
+        """Shows the map's right-click menu at global_pos (screen pixels)
+        for the ground point lat/lon and the marker under the click (or
+        None), runs the chosen item, and deletes the menu. The 3D View's
+        right-click uses this too, so both views offer the same items.
+        extra: [(label, callable)] shown first; with lat None only those."""
+        menu, handle = self.build_context_menu(lat, lon, marker, extra)
+        chosen = menu.exec(global_pos)
+        # The menu is a child of this view, so without this every
+        # right-click would leave one more hidden QMenu behind. deleteLater
+        # waits for the event loop, so the chosen action is still alive
+        # while handle runs.
+        menu.deleteLater()
+        handle(chosen)
+
+    def build_context_menu(self, lat: float | None, lon: float | None, marker: MapMarker | None, extra=()):
+        """(menu, handle) for exec_context_menu: the menu with every item
+        that fits the click, and handle(chosen action) that runs one. Kept
+        apart from showing it so checks can look at the items offscreen."""
         menu = QMenu(self)
+        # The caller's own items (the 3D View's Properties..., Look at...)
+        # come first; with no ground point (a click on the sky) they are
+        # the whole menu.
+        extra_actions = {menu.addAction(label): callback for label, callback in extra}
+        if lat is None:
+            return menu, lambda chosen: extra_actions[chosen]() if chosen in extra_actions else None
+        if extra_actions:
+            menu.addSeparator()
 
         # "Move SUT Here..." is offered first and always: it teleports the
         # SUT to the clicked point after the handler asks for altitude,
@@ -1920,44 +1950,45 @@ class MapView(QWidget):
                 action = waypoint_target_menu.addAction(target_name)
                 waypoint_target_actions[action] = target_marker_id
 
-        chosen = menu.exec(event.globalPos())
-        # The menu is a child of this view, so without this every
-        # right-click would leave one more hidden QMenu behind. deleteLater
-        # waits for the event loop, so the chosen action read below is
-        # still alive.
-        menu.deleteLater()
-        if chosen is None:
-            return
-        if chosen is move_sut_action:
-            self.move_sut_requested.emit(lat, lon)
-        elif chosen is remove_action:
-            self.marker_remove_requested.emit(marker.id)
-        elif chosen is stop_emitter_pattern_action:
-            self.emitter_pattern_stop_requested.emit(marker.id)
-        elif chosen is stop_sut_pattern_action:
-            self.sut_pattern_stop_requested.emit()
-        elif chosen is add_waypoint_action:
-            self.waypoint_context_requested.emit(lat, lon)
-        elif chosen in emitter_actions:
-            self.emitter_context_requested.emit(lat, lon, emitter_actions[chosen])
-        elif chosen in pattern_actions:
-            kind, fly_with_sut = pattern_actions[chosen]
-            self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
-        elif chosen in waypoint_target_actions:
-            self.emitter_waypoint_context_requested.emit(waypoint_target_actions[chosen], lat, lon)
-        elif chosen is straight_line_new_emitter_action or chosen is straight_line_fly_sut_action:
-            fly_with_sut = chosen is straight_line_fly_sut_action
-            self.set_armed_straight_line_run(fly_with_sut)
-            self._straight_line_run_first_point = (lat, lon)
-            self.armed_kind_consumed.emit()
-        elif chosen is route_builder_new_emitter_action or chosen is route_builder_fly_sut_action:
-            fly_with_sut = chosen is route_builder_fly_sut_action
-            self.set_armed_route_builder(fly_with_sut)
-            self._route_builder_points = [(lat, lon)]
-            self._invalidate_static()
-            self.armed_kind_consumed.emit()
-        elif standoff_new_emitter_action is not None and (chosen is standoff_new_emitter_action or chosen is standoff_fly_sut_action):
-            self.standoff_orbit_target_requested.emit(marker.id, chosen is standoff_fly_sut_action)
+        def handle(chosen) -> None:
+            """Runs the chosen item (None: the menu was dismissed)."""
+            if chosen is None:
+                return
+            if chosen in extra_actions:
+                extra_actions[chosen]()
+                return
+            if chosen is move_sut_action:
+                self.move_sut_requested.emit(lat, lon)
+            elif chosen is remove_action:
+                self.marker_remove_requested.emit(marker.id)
+            elif chosen is stop_emitter_pattern_action:
+                self.emitter_pattern_stop_requested.emit(marker.id)
+            elif chosen is stop_sut_pattern_action:
+                self.sut_pattern_stop_requested.emit()
+            elif chosen is add_waypoint_action:
+                self.waypoint_context_requested.emit(lat, lon)
+            elif chosen in emitter_actions:
+                self.emitter_context_requested.emit(lat, lon, emitter_actions[chosen])
+            elif chosen in pattern_actions:
+                kind, fly_with_sut = pattern_actions[chosen]
+                self.pattern_context_requested.emit(lat, lon, kind, fly_with_sut)
+            elif chosen in waypoint_target_actions:
+                self.emitter_waypoint_context_requested.emit(waypoint_target_actions[chosen], lat, lon)
+            elif chosen is straight_line_new_emitter_action or chosen is straight_line_fly_sut_action:
+                fly_with_sut = chosen is straight_line_fly_sut_action
+                self.set_armed_straight_line_run(fly_with_sut)
+                self._straight_line_run_first_point = (lat, lon)
+                self.armed_kind_consumed.emit()
+            elif chosen is route_builder_new_emitter_action or chosen is route_builder_fly_sut_action:
+                fly_with_sut = chosen is route_builder_fly_sut_action
+                self.set_armed_route_builder(fly_with_sut)
+                self._route_builder_points = [(lat, lon)]
+                self._invalidate_static()
+                self.armed_kind_consumed.emit()
+            elif standoff_new_emitter_action is not None and (chosen is standoff_new_emitter_action or chosen is standoff_fly_sut_action):
+                self.standoff_orbit_target_requested.emit(marker.id, chosen is standoff_fly_sut_action)
+
+        return menu, handle
 
     # -- painting -------------------------------------------------------------
 

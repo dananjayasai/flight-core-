@@ -593,4 +593,6 @@ def build_sut_properties_window(
     # refreshes the page (reload_if_clean).
     window.scenario_route_form = route_form
     window.scenario_route_binding = route
+    # A start point dragged in the 3D View refreshes the Start Position page the same way.
+    window.start_position_binding = start
     return window

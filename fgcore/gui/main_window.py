@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -162,6 +162,7 @@ from fgcore.los.rcs_presets import RCS_PRESETS, rcs_at_aspect, resolve_rcs
 from fgcore.los.rf_environment import RfEnvironment
 from fgcore.units import Units, fmt, fmt_position
 from fgcore.units import current as current_units
+from fgcore.units import unit_of
 from fgcore.platform_models.emitter_script import PLACED_KIND_KEYS, render_emitter_script
 from fgcore.platform_models.platform_profiles import PLACED_KINDS, PlatformProfileStore
 from fgcore.mapping.airports import load_major_airports
@@ -201,11 +202,12 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
-from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
+from fgcore.mapping.planned_route import (PlannedWaypoint, build_timeline, planned_route_from_dict,
+                                          planned_route_to_dict)
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
-from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict, with_changes
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
-from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
+from fgcore.mapping.scenario_route import RouteWaypoint, profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
@@ -232,7 +234,10 @@ from fgcore.view3d.models import resolve_model, sut_model
 from fgcore.view3d.scene_feed import (KIND_NAMES, TOOL_GESTURES, EditRejected, SceneInputs, StateInputs, SutState,
                                       access_entries, build_masks, build_scene, build_state, build_terrain,
                                       build_terrain_ui, route_points, sut_route_alt_m, validate_edit,
-                                      validate_terrain_gesture, validate_terrain_move)
+                                      validate_route_point, validate_terrain_gesture, validate_terrain_move)
+from fgcore.view3d.edit_ops import (WAYPOINT_ALT_RANGE_FT, antenna_fields, offset_point, offset_route,
+                                    shift_route_altitude)
+from fgcore.view3d.scene_feed import _lat_lon as lat_lon_pair
 from fgcore.view3d.scene_feed import _thin as thin_points
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
@@ -889,6 +894,15 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
                 max_len = max(len(str(cell.value)) for cell in column_cells)
                 ws.column_dimensions[column_cells[0].column_letter].width = max(10, max_len + 2)
     wb.save(str(out_path))
+
+
+def _pass_speed_on(waypoints: list, index: int) -> None:
+    """Deletes waypoints[index] in place. Its speed passes to the next
+    waypoint when that one has none (a blank speed keeps the previous
+    waypoint's), so the legs after it are flown as fast as before."""
+    removed = waypoints.pop(index)
+    if index < len(waypoints) and waypoints[index].speed_kt is None and removed.speed_kt is not None:
+        waypoints[index] = replace(waypoints[index], speed_kt=removed.speed_kt)
 
 
 class MainWindow(QMainWindow):
@@ -4538,6 +4552,8 @@ class MainWindow(QMainWindow):
             trail_seconds=_VIEW3D_TRAIL_SECONDS, default_mast_height_m=_LOS_DEFAULT_MAST_HEIGHT_M,
             sut_graphics=info.sut_graphics if info is not None else None,
             fonts=info.fonts if info is not None else None,
+            route_handles=self._route_handles(),
+            units={"air": unit_of("altitude"), "ground": unit_of("height")},
             short_ids={m.id: identity.label for m in self._emitter_markers
                        if (identity := self._emitter_identity_registry.get(m.id)) is not None},
             # Encoded body masks per owner ("sut" for the SUT); only owners that have one.
@@ -4630,11 +4646,27 @@ class MainWindow(QMainWindow):
         self._on_map_marker_selected(marker_id)
 
     def view3d_edit(self, message: dict) -> None:
-        """An object moved or turned in the 3D View: checked by
-        validate_edit (EditRejected propagates to the controller) and
+        """An object dragged in the 3D View, checked by validate_edit
+        (EditRejected propagates to the controller, which shows why):
+        an aircraft's drag or Shift+drag moves or raises its whole planned
+        path (_move_aircraft_3d / _raise_aircraft_3d); a ground or sea
+        object's move, turn or antenna height change (antenna_fields) is
         applied exactly like the Properties window's Apply."""
         markers = {m.id: m for m in self._emitter_markers if m.id is not None}
         marker_id, fields = validate_edit(message, markers)
+        marker = markers[marker_id]
+        if "offset_m" in fields:
+            self._move_aircraft_3d(marker, *fields["offset_m"])
+            return
+        if "alt_delta_m" in fields and marker.kind is MarkerKind.EMITTER_AIRBORNE:
+            self._raise_aircraft_3d(marker, fields["alt_delta_m"])
+            return
+        if "alt_delta_m" in fields:
+            # The antenna went up or down: its mast height (or fixed
+            # altitude) on the Position page changes by as much.
+            mast = marker.mast_height_agl_m if marker.mast_height_agl_m is not None else _LOS_DEFAULT_MAST_HEIGHT_M
+            fields = antenna_fields(mast, marker.altitude_msl_m, fields["alt_delta_m"],
+                                    sea=marker.kind in (MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP))
         self._apply_marker_fields(marker_id, fields)
         # An open Properties window holds the old position in its form and
         # would write it back on its next Apply. Its form is updated in
@@ -4647,6 +4679,243 @@ class MainWindow(QMainWindow):
             for binding in window.bindings():
                 if hasattr(binding, "update_position"):
                     binding.update_position(updated)
+
+    def _flies_plan(self, marker: MapMarker) -> bool:
+        """True when the aircraft follows its planned route (one is stored
+        and no live command from the Flight Control window overrides it)."""
+        state = self._airborne_emitter_state.get(marker.id)
+        return (marker.planned_route is not None and state is not None
+                and not state.get("live_override"))
+
+    def _move_aircraft_3d(self, marker: MapMarker, north_m: float, east_m: float) -> None:
+        """An aircraft dragged in the 3D View: its planned route (every
+        waypoint, or a pattern's centre) moves by the drag, keeping its
+        shape, and the aircraft carries on along the moved route at the
+        current scenario time. Without a plan its live position moves, as
+        the Flight Control window's Apply would move it."""
+        if self._flies_plan(marker):
+            self._store_planned_route(marker.id, offset_route(marker.planned_route, north_m, east_m))
+            return
+        state = self._airborne_emitter_state.get(marker.id)
+        if state is None:
+            return
+        lat, lon = offset_point(state["lat"], state["lon"], north_m, east_m)
+        self._on_airborne_emitter_edited(marker.id, lat, lon, state.get("target_altitude_ft", state["altitude_ft"]),
+                                         state["heading_deg"], state["speed_kt"])
+
+    def _raise_aircraft_3d(self, marker: MapMarker, delta_m: float) -> None:
+        """An aircraft Shift+dragged in the 3D View: every altitude of its
+        planned route shifts by delta_m (shift_route_altitude); without a
+        plan its live target altitude does, inside the waypoint limits."""
+        state = self._airborne_emitter_state.get(marker.id)
+        if state is None:
+            return
+        delta_ft = delta_m / 0.3048
+        if self._flies_plan(marker):
+            self._store_planned_route(
+                marker.id, shift_route_altitude(marker.planned_route, delta_ft, state["altitude_ft"]))
+            return
+        low, high = WAYPOINT_ALT_RANGE_FT
+        target_ft = min(high, max(low, state.get("target_altitude_ft", state["altitude_ft"]) + delta_ft))
+        self._on_airborne_emitter_edited(marker.id, state["lat"], state["lon"], target_ft,
+                                         state["heading_deg"], state["speed_kt"])
+
+    def _route_handles(self) -> list[tuple[str, list[tuple[float, float, float]]]]:
+        """The route points the 3D View lets the user drag (Edit mode):
+        each aircraft's planned waypoint route while it flies it (a
+        pattern only moves with its aircraft), at the altitudes it passes
+        them; and the SUT's scenario route - its start point first, then
+        its waypoints - at their profile altitudes. validate_route_point
+        numbers them the same way."""
+        handles = []
+        for marker in self._emitter_markers:
+            route = marker.planned_route
+            plan = self._airborne_emitter_state.get(marker.id, {}).get("plan")
+            if (route is None or route.route_type != "waypoints" or plan is None
+                    or not self._flies_plan(marker)):
+                continue
+            times = plan.arrival_times_sec
+            handles.append((str(marker.id), [
+                (w.lat, w.lon, plan.state_at(times[i]).altitude_ft * 0.3048 if i < len(times)
+                 else (w.altitude_ft or 0.0) * 0.3048) for i, w in enumerate(route.waypoints)]))
+        info = self._scenario_info
+        if self._scenario_route_usable(info):
+            start = info.start_position
+            corners = [(start.lat, start.lon)] + [(w.lat, w.lon) for w in info.route]
+            handles.append(("sut", [(lat, lon, altitude_ft * 0.3048) for (lat, lon), (_d, altitude_ft, _s)
+                                    in zip(corners, self._scenario_route_profile(info))]))
+        return handles
+
+    def view3d_route_point(self, message: dict) -> None:
+        """A route handle dragged in the 3D View, checked by
+        validate_route_point (EditRejected propagates to the controller).
+        A plain drag moves the point over the ground, as dragging it on the
+        2D Map does; a Shift+drag sets its altitude. SUT index 0 is the
+        scenario's start point."""
+        counts = {owner: len(points) for owner, points in self._route_handles()}
+        owner, index, fields = validate_route_point(message, counts)
+        alt_ft = None
+        if "alt_m" in fields:
+            alt_ft = min(WAYPOINT_ALT_RANGE_FT[1], max(WAYPOINT_ALT_RANGE_FT[0], fields["alt_m"] / 0.3048))
+        if owner != "sut":
+            marker_id = int(owner)
+            if alt_ft is None:
+                self._on_planned_route_point_moved(marker_id, index, fields["lat"], fields["lon"])
+                return
+            route = self._marker_by_id(marker_id).planned_route
+            waypoints = list(route.waypoints)
+            waypoints[index] = replace(waypoints[index], altitude_ft=round(alt_ft))
+            self._store_planned_route(marker_id, replace(route, waypoints=tuple(waypoints)))
+            return
+        info = self._scenario_info
+        if index == 0:
+            start = info.start_position
+            start = replace(start, altitude_ft=round(alt_ft)) if alt_ft is not None else replace(
+                start, lat=fields["lat"], lon=fields["lon"])
+            self._store_scenario_route(replace(info, start_position=start))
+        elif alt_ft is None:
+            self._on_scenario_route_point_moved(index - 1, fields["lat"], fields["lon"])
+        else:
+            route = list(info.route)
+            route[index - 1] = replace(route[index - 1], altitude_ft=round(alt_ft))
+            self._store_scenario_route(replace(info, route=tuple(route)))
+
+    def view3d_open_properties(self, message: dict) -> None:
+        """An object double-clicked in the 3D View: opens its Properties
+        window (the SUT's for "sut"), like a double-click in the Object
+        Browser. An unknown id is ignored."""
+        object_id = message.get("id")
+        if object_id == "sut":
+            self.open_sut_properties()
+        elif isinstance(object_id, str) and object_id.isdigit() and self._marker_by_id(int(object_id)) is not None:
+            self._on_object_properties_requested(int(object_id))
+
+    def view3d_context(self, message: dict) -> None:
+        """A right-click in the 3D View: shows the 2D Map's own right-click
+        menu at the mouse (MapView.exec_context_menu), for the ground point
+        clicked (none on the sky) and the object under it, with the 3D
+        View's items first: Properties..., Look at and Hide in 3D on an
+        object; Delete Waypoint on a route handle; Insert Waypoint Here on
+        a route leg. Parts of the message that don't check out (an unknown
+        object, a handle that no longer exists) are left out of the menu."""
+        lat, lon = message.get("lat"), message.get("lon")
+        try:
+            lat, lon = lat_lon_pair([lat, lon], "position")
+        except EditRejected:
+            lat = lon = None  # the sky: only the 3D items
+        marker, extra = None, []
+        object_id = message.get("object_id")
+        if object_id == "sut":
+            extra.append(("Properties...", self.open_sut_properties))
+        elif isinstance(object_id, str) and object_id.isdigit():
+            marker = self._marker_by_id(int(object_id))
+            if marker is not None and marker.kind in KIND_NAMES:
+                marker_id = marker.id
+                extra += [("Properties...", lambda: self._on_object_properties_requested(marker_id)),
+                          ("Look at", lambda: self._view3d.look_at(str(marker_id))),
+                          ("Hide in 3D", lambda: self._apply_marker_fields(
+                              marker_id, {"graphics": with_changes(self._marker_by_id(marker_id).graphics,
+                                                                   show_3d=False)}))]
+        counts = {owner: len(points) for owner, points in self._route_handles()}
+
+        def handle_at(part: dict | None, key: str) -> tuple[str, int] | None:
+            """(owner, index) of a route handle or leg the message names, if it exists."""
+            if not isinstance(part, dict):
+                return None
+            owner, index = part.get("owner"), part.get(key)
+            if owner in counts and isinstance(index, int) and not isinstance(index, bool) \
+                    and 0 <= index < counts[owner]:
+                return owner, index
+            return None
+
+        point = handle_at(message.get("route"), "index")
+        if point is not None and point != ("sut", 0):  # the start point can't be deleted
+            extra.append(("Delete Waypoint", lambda: self._delete_route_point(*point)))
+        leg = message.get("leg")
+        leg_at = handle_at(leg, "after")
+        if leg_at is not None:
+            try:
+                leg_lat, leg_lon = lat_lon_pair([leg.get("lat"), leg.get("lon")], "leg")
+                extra.append(("Insert Waypoint Here", lambda: self._insert_route_point(*leg_at, leg_lat, leg_lon)))
+            except EditRejected:
+                pass
+        x, y = message.get("screen_x"), message.get("screen_y")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y)):
+            return
+        if lat is None and not extra:
+            return
+        self._map_panel.map_view.exec_context_menu(QPoint(int(x), int(y)), lat, lon, marker, extra)
+
+    def _delete_route_point(self, owner: str, index: int) -> None:
+        """3D right-click > Delete Waypoint (route_point numbering). An
+        aircraft's waypoint route keeps at least 2 waypoints and the SUT's
+        scenario route at least 1 (clear it on its page); a refused delete
+        says why on the 3D toolbar. A blank speed means "the previous
+        waypoint's", so a deleted waypoint's speed passes to the next one
+        when that has none (waypoint 1 of a planned route must have one).
+        When the SUT route's last waypoint goes, the new last one keeps its
+        flown altitude, since the last waypoint must have one (it is the
+        end altitude)."""
+        if owner != "sut":
+            marker = self._marker_by_id(int(owner))
+            route = marker.planned_route
+            if len(route.waypoints) <= 2:
+                self._view3d.panel.set_status("Not applied: a route needs at least 2 waypoints")
+                return
+            waypoints = list(route.waypoints)
+            _pass_speed_on(waypoints, index)
+            self._store_planned_route(marker.id, replace(route, waypoints=tuple(waypoints)))
+            return
+        info = self._scenario_info
+        if len(info.route) <= 1:
+            self._view3d.panel.set_status("Not applied: clear the route on the Scenario Route page instead")
+            return
+        profile = self._scenario_route_profile(info)
+        route = list(info.route)
+        _pass_speed_on(route, index - 1)
+        if route[-1].altitude_ft is None:
+            # profile[k] is handle k: handle len(route) is the new last waypoint.
+            route[-1] = replace(route[-1], altitude_ft=round(profile[len(route)][1]))
+        self._store_scenario_route(replace(info, route=tuple(route)))
+
+    def _insert_route_point(self, owner: str, after: int, lat: float, lon: float) -> None:
+        """3D right-click on a route leg > Insert Waypoint Here: a new
+        waypoint at lat/lon after handle `after` (route_point numbering),
+        at the average altitude of the leg's two ends when both have one
+        (blank otherwise, so it is filled in between them), with no speed
+        of its own."""
+        lat, lon = round(lat, 6), round(lon, 6)
+        if owner != "sut":
+            marker = self._marker_by_id(int(owner))
+            route = marker.planned_route
+            # The leg after the last waypoint is a repeating route's closing leg back to waypoint 1.
+            nxt = route.waypoints[(after + 1) % len(route.waypoints)]
+            ends = [route.waypoints[after].altitude_ft, nxt.altitude_ft]
+            altitude = round(sum(ends) / 2) if None not in ends else None
+            waypoints = route.waypoints[:after + 1] + (PlannedWaypoint(lat, lon, altitude),) \
+                + route.waypoints[after + 1:]
+            self._store_planned_route(marker.id, replace(route, waypoints=waypoints))
+            return
+        info = self._scenario_info
+        altitudes = [info.start_position.altitude_ft] + [w.altitude_ft for w in info.route]
+        ends = altitudes[after:after + 2]
+        altitude = round(sum(ends) / 2) if len(ends) == 2 and None not in ends else None
+        route = list(info.route)
+        route.insert(after, RouteWaypoint(lat, lon, altitude))
+        self._store_scenario_route(replace(info, route=tuple(route)))
+
+    def _store_scenario_route(self, info: ScenarioInfo) -> None:
+        """Stores a scenario whose start point or route was edited outside
+        its pages (the 3D View): marks it modified, redraws the route and
+        refreshes open Start Position / Scenario Route pages unless they
+        hold unapplied edits."""
+        self._scenario_info = info
+        self._set_scenario_modified(True)
+        self._refresh_scenario_route_map()
+        window = self._properties_windows.window("sut")
+        if window is not None:
+            window.start_position_binding.reload_if_clean()
+            window.scenario_route_binding.reload_if_clean()
 
     def view3d_selected_id(self) -> str | None:
         """The selected emitter's id for Look at selected, or None when
@@ -6759,14 +7028,24 @@ class MainWindow(QMainWindow):
             return
         waypoints = list(route.waypoints)
         waypoints[index] = replace(waypoints[index], lat=lat, lon=lon)
-        moved = replace(route, waypoints=tuple(waypoints))
-        self._marker_store.update_fields(marker_id, planned_route=moved)
+        self._store_planned_route(marker_id, replace(route, waypoints=tuple(waypoints)))
+
+    def _store_planned_route(self, marker_id: int, route) -> None:
+        """Stores an emitter's planned route edited outside its Route page
+        (dragged on the 2D Map or in the 3D View): rebuilds the plan (and
+        the drawing; a running emitter carries on along the new plan at the
+        current scenario time), marks the scenario modified and refreshes
+        an open Route page unless it has unapplied edits."""
+        marker = self._marker_by_id(marker_id)
+        if marker is None:
+            return
+        self._marker_store.update_fields(marker_id, planned_route=route)
         self._rebuild_plan(marker_id)
         self._set_scenario_modified(True)
         window = self._properties_windows.window(("marker", marker_id))
         binding = getattr(window, "planned_route_binding", None) if window is not None else None
         if binding is not None:
-            binding.reload_if_clean(replace(marker, planned_route=moved))
+            binding.reload_if_clean(replace(marker, planned_route=route))
 
     def _on_pattern_start_requested(self, kind: str, params: dict) -> None:
         """A pattern (or custom route) started from the Patterns panel -

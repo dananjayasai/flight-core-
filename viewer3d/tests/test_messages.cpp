@@ -269,6 +269,56 @@ TEST_CASE("outgoing lines use the protocol's names") {
     auto pose = json::parse(fc3d::makeCameraPose(13, 77, 0, 10, -40, 9000));
     CHECK(pose["type"] == "camera_pose");
     CHECK(pose["range_m"] == 9000.0);
+    // Group E.
+    auto sky = json::parse(fc3d::makeContext(10, 20, std::nullopt, std::nullopt, std::nullopt, std::nullopt));
+    CHECK(sky["type"] == "context");
+    CHECK(sky["screen_x"] == 10);
+    CHECK(sky["object_id"].is_null());
+    CHECK(sky["route"].is_null());
+    CHECK(sky["leg"].is_null());
+    CHECK(sky["lat"].is_null());
+    auto full = json::parse(fc3d::makeContext(1, 2, std::string("7"), fc3d::RouteRef{"sut", 2},
+                                              fc3d::LegRef{"5", 1, 12.5, 77.5}, fc3d::LatLon{12.0, 77.0}));
+    CHECK(full["object_id"] == "7");
+    CHECK(full["route"]["owner"] == "sut");
+    CHECK(full["route"]["index"] == 2);
+    CHECK(full["leg"]["after"] == 1);
+    CHECK(full["leg"]["lon"] == 77.5);
+    CHECK(full["lat"] == 12.0);
+    CHECK(json::parse(fc3d::makeOpenProperties("sut"))["type"] == "open_properties");
+    auto offset = json::parse(fc3d::makeEditOffset("5", {12.0, 77.0}, {12.1, 77.2}));
+    CHECK(offset["from"] == json::array({12.0, 77.0}));
+    CHECK(offset["to"][1] == 77.2);
+    CHECK(json::parse(fc3d::makeEditAltDelta("5", -30.0))["alt_delta_m"] == -30.0);
+    auto point = json::parse(fc3d::makeRoutePoint("sut", 0, 12.0, 77.0));
+    CHECK(point["type"] == "route_point");
+    CHECK(point["index"] == 0);
+    CHECK_FALSE(point.contains("alt_m"));
+    auto alt = json::parse(fc3d::makeRoutePointAlt("5", 1, 3048.0));
+    CHECK(alt["alt_m"] == 3048.0);
+    CHECK_FALSE(alt.contains("lat"));
+}
+
+TEST_CASE("group E route handles and units parse; an odd unit keeps the default") {
+    std::string error;
+    auto msg = fc3d::parseLine(
+        R"({"type":"scene","objects":[],"routes":[],"basemap":null,"labels_dir":null,"layers":{"beams":true,)"
+        R"("access":true,"rings":"off","trails":true,"routes":true,"labels":true,"edit":true},"trail_seconds":300,)"
+        R"("route_handles":[{"owner":"sut","points":[{"lat":12,"lon":77,"alt_m":1500},{"lat":12.1,"lon":77,"alt_m":2000}]}],)"
+        R"("units":{"air":"m","ground":"furlong"}})", error);
+    REQUIRE(msg);
+    const auto& scene = std::get<fc3d::SceneMsg>(*msg);
+    REQUIRE(scene.handles.size() == 1);
+    CHECK(scene.handles[0].owner_id == "sut");
+    CHECK(scene.handles[0].points[1].alt_m == 2000.0);
+    CHECK(scene.air_unit == "m");
+    CHECK(scene.ground_unit == "m");
+    auto bad = fc3d::parseLine(
+        R"({"type":"scene","objects":[],"routes":[],"basemap":null,"labels_dir":null,"layers":{"beams":true,)"
+        R"("access":true,"rings":"off","trails":true,"routes":true,"labels":true,"edit":true},"trail_seconds":300,)"
+        R"("route_handles":[{"owner":"sut","points":[{"lat":95,"lon":77,"alt_m":1}]}]})", error);
+    CHECK_FALSE(bad);
+    CHECK(error.find("route_handles[0].points[0]") != std::string::npos);
 }
 
 // A terrain message with the given fields spliced in (imports, tiles and changed JSON text).

@@ -1236,6 +1236,158 @@ void checkEdits(App& app, Report& report, std::vector<std::string>& sent) {
 }
 
 
+// ---- Group E: editing from the 3D View ---------------------------------------------------------------
+
+// The group E checks, on the test scene with the SUT's route sent as route handles (start point and two
+// waypoints) and Edit mode on:
+//   height plane   - the Shift+drag maths: a level ray 10 m above the point gives 10 m; looking straight
+//                    down gives no height;
+//   route handles  - 3 handles, shown; hidden once Edit is off;
+//   route drag     - drag handle 2 right: one route_point line with its new lat/lon;
+//   route height   - Shift+drag handle 2 up: one route_point line with alt_m above its 2600 m;
+//   antenna height - Shift+drag the facility up: one edit line with alt_delta_m above 0;
+//   aircraft drag  - drag the aircraft: one edit line with from and to;
+//   context        - a right click on handle 2 names it, one on the leg between handles 1 and 2 names the
+//                    leg, one on the sky has no ground point; a right drag (camera zoom) sends nothing;
+//   dblclick       - a double-click on the facility asks for its Properties window.
+void checkRouteEdits(App& app, Report& report, std::vector<std::string>& sent) {
+    using GEA = osgGA::GUIEventAdapter;
+    using nlohmann::json;
+    // A mouse event with a button and modifier keys (makeEvent gives a plain left-button one).
+    auto event = [&](GEA::EventType type, double x, double y, int button = GEA::LEFT_MOUSE_BUTTON, int mods = 0) {
+        auto ea = makeEvent(app, type, x, y);
+        ea->setButton(button);
+        ea->setButtonMask(type == GEA::RELEASE ? 0 : button);
+        ea->setModKeyMask(mods);
+        return ea;
+    };
+    // The one line sent, parsed (an empty object unless exactly one was sent).
+    auto only = [&]() { return sent.size() == 1 ? json::parse(sent[0]) : json::object(); };
+    // s with the first from replaced by to.
+    auto replaceOnce = [](std::string s, const std::string& from, const std::string& to) {
+        size_t at = s.find(from);
+        if (at != std::string::npos) s.replace(at, from.size(), to);
+        return s;
+    };
+
+    double height = 0.0;
+    bool level = heightOnUprightPlane(osg::Vec3d(0, -100, 10), osg::Vec3d(0, 1, 0), osg::Vec3d(), osg::Vec3d(0, 0, 1),
+                                      height);
+    bool down = heightOnUprightPlane(osg::Vec3d(0, 0, 100), osg::Vec3d(0, 0, -1), osg::Vec3d(), osg::Vec3d(0, 0, 1),
+                                     height);
+    report.add(level && !down, "height plane", level ? "level ray ok" : "level ray missed");
+
+    const std::string handles =
+        R"("route_handles":[{"owner":"sut","points":[{"lat":13.33,"lon":77.72,"alt_m":2500},)"
+        R"({"lat":13.40,"lon":77.72,"alt_m":2500},{"lat":13.40,"lon":77.65,"alt_m":2600}]}],)"
+        R"("units":{"air":"ft","ground":"m"},"basemap":")";
+    std::string scene = replaceOnce(testSceneJson(app), R"("basemap":")", handles);
+    if (!applyJson(app, scene, report, "route handles")) return;
+    lookAt(app, 13.38, 77.68, 20000.0, -70.0, 2000.0);
+    renderFor(app, 2.0);
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    const RouteHandles& route = app.edit().handles();
+    report.add(route.count() == 3 && route.visible(), "route handles", std::to_string(route.count()) + " handles");
+
+    const osg::Camera* camera = app.viewer().getCamera();
+    RoutePoint p1, p2;
+    osg::Vec3d w1, w2;
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    bool onScreen = route.point({"sut", 1}, p1, w1) && route.point({"sut", 2}, p2, w2) &&
+                    projectToWindow(camera, w1, x1, y1) && projectToWindow(camera, w2, x2, y2);
+
+    sent.clear();
+    feed(app, {event(GEA::PUSH, x2, y2), event(GEA::DRAG, x2 + 20, y2), event(GEA::DRAG, x2 + 40, y2),
+               event(GEA::RELEASE, x2 + 40, y2)});
+    json j = only();
+    bool dragOk = onScreen && j.value("type", "") == "route_point" && j.value("owner", "") == "sut" &&
+                  j.value("index", -1) == 2 && j.contains("lat") && j["lon"].get<double>() > 77.65;
+    report.add(dragOk, "route drag", sent.empty() ? "nothing sent" : sent[0]);
+
+    sent.clear();
+    feed(app, {event(GEA::PUSH, x2, y2, GEA::LEFT_MOUSE_BUTTON, GEA::MODKEY_SHIFT), event(GEA::DRAG, x2, y2 + 20),
+               event(GEA::DRAG, x2, y2 + 40), event(GEA::RELEASE, x2, y2 + 40)});
+    j = only();
+    bool heightOk = onScreen && j.value("type", "") == "route_point" && j.contains("alt_m") &&
+                    j["alt_m"].get<double>() > 2600.0;
+    report.add(heightOk, "route height", sent.empty() ? "nothing sent" : sent[0]);
+
+    sent.clear();
+    feed(app, {event(GEA::PUSH, x2, y2, GEA::RIGHT_MOUSE_BUTTON), event(GEA::RELEASE, x2, y2, GEA::RIGHT_MOUSE_BUTTON)});
+    j = only();
+    bool contextHandle = j.value("type", "") == "context" && j["route"].is_object() &&
+                         j["route"].value("index", -1) == 2 && !j["lat"].is_null();
+    report.add(contextHandle, "context handle", sent.empty() ? "nothing sent" : sent[0]);
+
+    sent.clear();
+    double mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    feed(app, {event(GEA::PUSH, mx, my, GEA::RIGHT_MOUSE_BUTTON), event(GEA::RELEASE, mx, my, GEA::RIGHT_MOUSE_BUTTON)});
+    j = only();
+    bool contextLeg = j.value("type", "") == "context" && j["route"].is_null() && j["leg"].is_object() &&
+                      j["leg"].value("after", -1) == 1;
+    report.add(contextLeg, "context leg", sent.empty() ? "nothing sent" : sent[0]);
+
+    sent.clear();
+    feed(app, {event(GEA::PUSH, mx, my, GEA::RIGHT_MOUSE_BUTTON), event(GEA::DRAG, mx, my + 30, GEA::RIGHT_MOUSE_BUTTON),
+               event(GEA::RELEASE, mx, my + 30, GEA::RIGHT_MOUSE_BUTTON)});
+    report.add(sent.empty(), "context right drag", sent.empty() ? "nothing sent" : sent[0]);
+
+    // The sky: a view tilted up so the top rows show it.
+    double groundAlt = 0.0;
+    terrainHeight(app.mapNode(), 13.3702, 77.6835, groundAlt);
+    lookAt(app, 13.3702, 77.6835, 3000.0, -8.0, groundAlt);
+    renderFor(app, 2.0);
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    const double skyY = camera->getViewport()->height() - 2.0, skyX = camera->getViewport()->width() / 2;
+    sent.clear();
+    feed(app, {event(GEA::PUSH, skyX, skyY, GEA::RIGHT_MOUSE_BUTTON),
+               event(GEA::RELEASE, skyX, skyY, GEA::RIGHT_MOUSE_BUTTON)});
+    j = only();
+    report.add(j.value("type", "") == "context" && j["lat"].is_null() && j["object_id"].is_null(), "context sky",
+               sent.empty() ? "nothing sent" : sent[0]);
+
+    // The facility: Shift+drag up, then a double-click.
+    double fx = 0, fy = 0;
+    bool found = pickPixel(app, "1", fx, fy);
+    sent.clear();
+    feed(app, {event(GEA::PUSH, fx, fy, GEA::LEFT_MOUSE_BUTTON, GEA::MODKEY_SHIFT), event(GEA::DRAG, fx, fy + 20),
+               event(GEA::DRAG, fx, fy + 40), event(GEA::RELEASE, fx, fy + 40)});
+    j = only();
+    bool antennaOk = found && j.value("type", "") == "edit" && j.value("id", "") == "1" && j.contains("alt_delta_m") &&
+                     j["alt_delta_m"].get<double>() > 0.0;
+    report.add(antennaOk, "antenna height", sent.empty() ? "nothing sent" : sent[0]);
+
+    sent.clear();
+    feed(app, {event(GEA::PUSH, fx, fy), event(GEA::RELEASE, fx, fy), event(GEA::DOUBLECLICK, fx, fy),
+               event(GEA::RELEASE, fx, fy)});
+    bool dblOk = found && sent.size() == 2 && sent[0] == makeSelected("1") && sent[1] == makeOpenProperties("1");
+    report.add(dblOk, "dblclick", std::to_string(sent.size()) + " line(s): " + (sent.empty() ? "" : sent.back()));
+
+    // The aircraft: a plain drag moves its path. Looked at from its own 3000 m, so the eye is above it and
+    // the ray past it meets the ground.
+    lookAt(app, 13.406, 77.6835, 3000.0, -60.0, 3000.0);
+    renderFor(app, 2.0);
+    app.updateScene(nowSeconds());
+    app.viewer().frame();
+    osg::Vec3d centre;
+    double ax = 0, ay = 0;
+    bool aircraftOnScreen = app.objects().worldCenter("2", centre) && projectToWindow(camera, centre, ax, ay);
+    sent.clear();
+    feed(app, {event(GEA::PUSH, ax, ay), event(GEA::DRAG, ax + 30, ay), event(GEA::DRAG, ax + 60, ay),
+               event(GEA::RELEASE, ax + 60, ay)});
+    j = only();
+    bool aircraftOk = aircraftOnScreen && j.value("type", "") == "edit" && j.value("id", "") == "2" &&
+                      j.contains("from") && j.contains("to") && j["to"][1].get<double>() > j["from"][1].get<double>();
+    report.add(aircraftOk, "aircraft drag", sent.empty() ? "nothing sent" : sent[0]);
+
+    // Edit off: the handles hide.
+    applyJson(app, replaceOnce(scene, R"("edit":true)", R"("edit":false)"), report, "route handles off");
+    report.add(!route.visible(), "route handles hidden", route.visible() ? "still shown" : "hidden");
+    applyJson(app, testSceneJson(app), report, "scene");  // back to the plain test scene
+}
+
 // ---- E2 task 10: the terrain tools and outlines (spec 7.2, 8.1) -------------------------------------
 
 // An outline as a terrain_ui entry: a closed or open ring of n points of radius radius_m around (lat, lon).
@@ -2291,6 +2443,8 @@ int runSelftest(App& app) {
 
     // E2: the terrain tools and outlines. After the E3 checks on purpose: those read pixels from a 60 km
     // top-down view and showed an all-red terrain (a failure) when a 3 km look-down render ran just before them.
+    // Group E: after the E3 checks for the same reason (it ends on a 3 km look-down render).
+    checkRouteEdits(app, report, sent);
     checkTerrainTools(app, report, sent, image.get());
 
     // E2: the baked edit tiles and imports on the globe, and what they cost.

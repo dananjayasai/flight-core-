@@ -458,13 +458,16 @@ class EmitterForm(QObject):
         finally:
             self._loading = False
 
-    def set_position(self, lat: float, lon: float, facing_deg: float | None) -> None:
-        """Shows a new latitude, longitude and heading without touching any
-        other field or reporting a user change (the same _loading guard
-        set_from_marker uses). Fields the form does not have are skipped.
-        An earlier user edit of these three spins is overwritten on screen,
-        so their keys are dropped from the touched set."""
-        self._touched -= {"lat", "lon", "facing_deg"}
+    def set_position(self, lat: float, lon: float, facing_deg: float | None,
+                     mast_height_m: float | None = None, altitude_msl_m: float | None = None) -> None:
+        """Shows a new latitude, longitude and heading, and the mast height
+        and fixed altitude when given (a 3D Shift+drag), without touching
+        any other field or reporting a user change (the same _loading guard
+        set_from_marker uses). Fields the form does not have are skipped;
+        the fixed altitude is shown only in fixed-altitude mode. An earlier
+        user edit of these spins is overwritten on screen, so their keys
+        are dropped from the touched set."""
+        self._touched -= {"lat", "lon", "facing_deg", "mast_height_agl_m", "altitude_msl_m"}
         self._loading = True
         try:
             if self.lat_spin is not None:
@@ -472,6 +475,10 @@ class EmitterForm(QObject):
                 self.lon_spin.setValue(lon)
             if self.heading_spin is not None:
                 self.heading_spin.setValue(facing_deg or 0.0)
+            if mast_height_m is not None:
+                self.mast_height_spin.set_value_stored(mast_height_m)
+            if altitude_msl_m is not None and self._fixed_altitude():
+                self.altitude_msl_spin.set_value_stored(altitude_msl_m)
             self._refresh_coord_text()
         finally:
             self._loading = False

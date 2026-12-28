@@ -91,6 +91,11 @@ struct SceneMsg {
     Layers layers;
     double trail_seconds = 300;
     LabelFonts fonts;
+    // Group E: the route points the user may drag in Edit mode (owner_id, then the points at their
+    // altitudes above sea level; "sut": its start point, then its waypoints), and the units ("ft" or "m")
+    // a dragged height is shown in: air for flight altitudes, ground for antenna heights.
+    std::vector<Route> handles;
+    std::string air_unit = "ft", ground_unit = "m";
 };
 
 struct MovingPose {
@@ -199,6 +204,24 @@ std::string makeReady(const std::string& token, std::uint64_t hwnd, const std::s
 std::string makeSelected(const std::string& id);
 std::string makeEditPosition(const std::string& id, double lat, double lon);
 std::string makeEditFacing(const std::string& id, double facing_deg);
+// Group E. A route handle: its owner and index (scene handles numbering). A route leg: the owner, the index
+// of the handle the leg starts at, and the point on the leg nearest the click.
+struct RouteRef { std::string owner; int index = 0; };
+struct LegRef { std::string owner; int after = 0; double lat = 0, lon = 0; };
+// A right-click: the screen pixel (for the menu), the object, route handle or leg under it (each JSON null
+// when there is none) and the ground point under it (null over the sky).
+std::string makeContext(int screen_x, int screen_y, const std::optional<std::string>& object_id,
+                        const std::optional<RouteRef>& route, const std::optional<LegRef>& leg,
+                        const std::optional<LatLon>& ground);
+// A double-click on an object: open its Properties window.
+std::string makeOpenProperties(const std::string& id);
+// An aircraft dragged from one ground point to another (its whole planned path moves by as much).
+std::string makeEditOffset(const std::string& id, const LatLon& from, const LatLon& to);
+// A Shift+drag of an object: how far up (negative: down) its antenna or flight path went.
+std::string makeEditAltDelta(const std::string& id, double delta_m);
+// A route handle dragged over the ground, or Shift+dragged to a new altitude above sea level.
+std::string makeRoutePoint(const std::string& owner, int index, double lat, double lon);
+std::string makeRoutePointAlt(const std::string& owner, int index, double alt_m);
 std::string makeKey(const std::string& key);
 // E2 task 10: the terrain tools' messages to FlightCore. tool is "click", "line", "polygon" or "brush";
 // makeTerrainSelect with no id says "nothing selected" (JSON null); key is "Delete", "Undo" or "Redo".

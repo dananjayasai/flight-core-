@@ -3180,27 +3180,60 @@ object, that drag edits the object and does not move the camera.
 
 ### Editing in 3D
 
-Turn on **Edit**. Each facility, marine craft and ship then shows a flat ring
-around it.
+Clicks always work. Drags need **Edit** turned on in the 3D toolbar. With Edit
+on, each facility, marine craft and ship shows a flat ring around it. With
+**Routes** also on, the points of routes you can edit show as dots, each with a
+thin line down to the ground. These are an aircraft's planned waypoint route
+and the SUT's scenario route (its start point first).
 
-- **Move:** drag the object itself. A translucent arrow shows where it will go
-  and its centre follows the pointer over the terrain. Release to place it.
-- **Turn:** drag the ring. The arrow and a degree label show the heading it
-  will face (pointing from the object to the pointer). Release to apply.
-- **Cancel:** press Esc during the drag, or release the mouse over the sky.
-  Nothing changes.
-- The change is saved exactly like pressing Apply in that object's Properties
-  window, and the 2D map, the Object Browser and detection follow at once. If
-  that object's Properties window is open, its latitude, longitude and heading
-  are updated to match, so pressing Apply there later does not undo your
-  move; other fields you had edited but not applied are kept.
-- **Aircraft and the SUT can't be edited** here: they follow their routes and
-  FlightGear.
-- A click without dragging **selects** the object on the map and in the Object
-  Browser (the same as clicking it on the map). This works with Edit off too;
-  the SUT can't be selected this way.
+| Gesture | On | What it does |
+|---|---|---|
+| Click | an object | Selects it on the map and in the Object Browser (not the SUT) |
+| Double-click | an object | Opens its Properties window (the SUT's too) |
+| Right-click | anywhere | Opens the 2D map's right-click menu for that spot, plus the 3D items below |
+| Drag | a facility, ship or marine craft | Moves it over the terrain |
+| Drag | its ring | Turns it to face the pointer |
+| Drag | an aircraft | Moves its whole planned route (or a pattern's centre) by the drag, keeping its shape |
+| Drag | a route dot | Moves that waypoint (or the SUT's start point) over the ground |
+| Shift+drag | a facility, ship or marine craft | Raises or lowers its antenna: the mast height, or the fixed altitude for a facility set to one |
+| Shift+drag | an aircraft | Raises or lowers every altitude of its planned route by the same amount |
+| Shift+drag | a route dot | Sets that point's altitude |
+| Esc, or release over the sky | during a drag | Cancels: nothing changes |
+
+- **While dragging**, a translucent arrow shows where a moved object goes, and
+  a label gives the heading for a turn. For a Shift+drag the label shows the
+  new height, in the scenario's units (Scenario Properties > Basic > Units):
+  flight altitudes for aircraft and route points, "mast" heights for antennas.
+- **The 3D right-click items** come first in the menu:
+  - on an object: **Properties...**, **Look at** (turns the camera to it) and
+    **Hide in 3D** (turns off "Show in 3D" on its 3D Graphics page);
+  - on a route dot: **Delete Waypoint**. An aircraft's route keeps at least
+    2 waypoints and the SUT's route at least 1; clear a whole route on its
+    page. A deleted waypoint's speed passes to the next one if that has none.
+    The SUT's start point can't be deleted;
+  - on a route line between two dots: **Insert Waypoint Here**. It is placed
+    at the average altitude of the two ends (blank when either end is blank)
+    and keeps the previous speed.
+
+  Below them are the 2D map's own items (Move SUT Here..., Add Emitter, Fly
+  Pattern Here, ...), for the ground point you clicked. A right-click on the
+  sky shows only the 3D items. A right-drag still zooms the camera and opens
+  no menu. While a Terrain Editor tool is active the right button belongs to
+  the tool, as on the map.
+- **Aircraft can be edited at any time.** While the scenario runs, an aircraft
+  whose route you move or raise carries on along the changed route at the
+  current scenario time, as after Apply on its Route page. An aircraft under a
+  live Flight Control command shows no route dots until Reset to Start. A
+  drag moves its live position, and a Shift+drag its target altitude.
+- **A pattern** (circle, racetrack, ...) has no dots: it moves only with its
+  aircraft. To edit its points, use Convert to waypoints on its Route page.
+- **Every change** is saved exactly like Apply in that object's Properties
+  window. The 2D map, the Object Browser and detection follow at once, and the
+  scenario is marked modified. An open Properties window shows the new
+  position, heading, mast height or route, unless you have unapplied edits on
+  that page (those are kept).
 - If FlightCore refuses a change, the toolbar's right end shows "Not applied:"
-  and the reason, and the object goes back where it was.
+  and the reason, and the object or point goes back where it was.
 
 ### Window controls
 

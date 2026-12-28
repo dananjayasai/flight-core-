@@ -7,6 +7,80 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-28 (session 129) - Edit from the 3D View (STK "everything editable", group E)
+
+Spec `docs/superpowers/specs/2026-12-26-edit-from-3d-design.md`, plan
+`docs/superpowers/plans/2026-12-28-edit-from-3d.md`. Branch
+`feature/edit-from-3d`.
+
+- **The approach**: the viewer only reports gestures. FlightCore checks each
+  one (`validate_edit`, the new `validate_route_point`) and applies it through
+  the handlers the 2D Map and Properties windows already use. There is no new
+  apply path, so the map, the Object Browser, detection, open Properties
+  windows and the modified flag all follow.
+- **New in FlightCore**:
+  - `fgcore/view3d/edit_ops.py`: pure maths for moving a route by metres,
+    shifting its altitudes and turning a height change into Position page
+    fields;
+  - `MainWindow.view3d_route_point`, `view3d_context` and
+    `view3d_open_properties`;
+  - shared `_store_planned_route` / `_store_scenario_route` helpers. The 2D
+    Map's waypoint drag uses `_store_planned_route` now too;
+  - the scene's new `route_handles` and `units`;
+  - the 2D Map's right-click menu split into `build_context_menu` /
+    `exec_context_menu`, so the 3D View shows the same menu with its own
+    items first.
+- **New in the viewer**:
+  - a route handles layer in `edit.cpp` (screen-sized dots with drop lines,
+    shown in Edit mode with Routes on), picked by projecting the points to the
+    screen;
+  - Shift+drag on an upright plane through the point that faces the camera;
+  - right-click to a `context` message (GetCursorPos for the menu position),
+    with a right-drag still zooming;
+  - double-click to `open_properties`;
+  - a new self-test part with 13 checks, and message unit tests.
+- **Rulings**:
+  1. A ground object's Shift+drag sends `alt_delta_m`, not the absolute
+     antenna altitude in the spec. FlightCore adds it to the stored mast
+     height or fixed altitude. An absolute height measured on the viewer's
+     terrain would make a small drag jump where that terrain differs from
+     FlightCore's elevation grid. Spec and plan updated.
+  2. When a left press hits both an object and a route handle (an aircraft on
+     its waypoint 1 at the start), the object wins: its ray pick is exact. Its
+     waypoint 1 can still be moved on the 2D Map or the Route page.
+  3. A deleted waypoint's speed passes to the next waypoint when that has
+     none. Without this, deleting waypoint 1 of a planned route left it
+     without the speed it needs, and the plan stopped flying. Found by the
+     check.
+  4. Deleting the SUT route's last waypoint gives the new last one its flown
+     altitude, because the last waypoint must have one. The SUT start point
+     can't be deleted. An aircraft route keeps at least 2 waypoints, the SUT
+     route at least 1.
+  5. Inserted waypoints take the average altitude of the leg's ends when both
+     have one (blank otherwise) and no speed of their own. Only legs between
+     consecutive handles are offered (not a repeating route's closing leg).
+  6. An aircraft under a live Flight Control command shows no route handles
+     until Reset to Start. Its drag moves the live position and its Shift+drag
+     the target altitude (`_on_airborne_emitter_edited`). A planned aircraft's
+     marker position is left alone: the plan drives it.
+  7. No right-click menu while a Terrain Editor tool is live (the tool owns
+     the right button, as on the 2D Map).
+  8. The context menu is shown from a `QTimer.singleShot(0)` so its event loop
+     doesn't run inside the link's socket read.
+  9. The self-test part runs after the E3 pixel checks: it ends on a 3 km
+     look-down render, which the existing note says breaks the 60 km viewshed
+     and fence checks. It did, on the first run.
+- **Checks**:
+  - `tests/check_edit_3d.py` (new) covers edit_ops, validation, every
+    MainWindow gesture and the menus;
+  - the full suite (52 checks) passed. 47 passed under load. Four timing and
+    converter checks failed while the viewer was building and passed alone.
+    `check_installer_selfcheck` fails in a worktree as usual;
+  - viewer: SELFTEST_OK, unit tests pass.
+- **Not done**: no live check with a mouse in the real viewer (mine is
+  synthesized events only); undo for 3D edits (spec: none); the installer in
+  `installer/dist` is not rebuilt.
+
 ## 2026-12-25 (session 128) - Scenario fonts, 3D Global Attributes, RF defaults (group D2)
 
 Second half of group D (spec

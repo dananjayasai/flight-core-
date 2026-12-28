@@ -19,6 +19,7 @@ from fgcore.attachments.model import Attachment
 from fgcore.fonts import scene_fonts
 from fgcore.los.attachment_detection import REASON_KIND, AttachmentReadout
 from fgcore.mapping.models import MapMarker, MarkerKind
+from fgcore.view3d.edit_ops import enu_offset
 from fgcore.mapping.object_graphics import ObjectGraphics, effective_show, label_3d_for
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,11 @@ class SceneInputs:
     encoded body masks of that platform's attachments;
     sut_graphics: the SUT's graphics settings (markers carry their own);
     short_ids: marker id -> its short id ("A1"), for label modes that use it;
-    fonts: the scenario's fonts (ScenarioInfo.fonts, None = the defaults)."""
+    fonts: the scenario's fonts (ScenarioInfo.fonts, None = the defaults);
+    route_handles: (owner id, [(lat, lon, alt_m), ...]) per route whose points
+    can be dragged in the 3D View (validate_route_point's numbering);
+    units: {"air", "ground"}, the altitude units ("ft" or "m") the viewer
+    shows while a height is dragged (flight altitudes, antenna heights)."""
     markers: list[MapMarker]
     models: dict[int, dict | None]
     sut_name: str
@@ -108,6 +113,8 @@ class SceneInputs:
     sut_graphics: ObjectGraphics | None = None
     short_ids: dict = field(default_factory=dict)
     fonts: dict | None = None
+    route_handles: list = field(default_factory=list)
+    units: dict = field(default_factory=lambda: {"air": "ft", "ground": "m"})
 
 
 def graphics_fields(graphics: ObjectGraphics | None, name: str, short_id: str | None) -> dict:
@@ -252,7 +259,12 @@ def build_scene(inputs: SceneInputs) -> dict:
         if graphics is not None and graphics.line_width:
             route["width"] = graphics.line_width
         routes.append(route)
-    return {"type": "scene", "objects": objects, "routes": routes, "basemap": inputs.basemap,
+    # Draggable route points (Edit mode): none for an owner hidden in 3D.
+    handles = [{"owner": owner, "points": [{"lat": lat, "lon": lon, "alt_m": alt} for lat, lon, alt in points]}
+               for owner, points in inputs.route_handles
+               if points and effective_show(graphics_by_owner.get(owner), in_3d=True)]
+    return {"type": "scene", "objects": objects, "routes": routes, "route_handles": handles,
+            "units": dict(inputs.units), "basemap": inputs.basemap,
             "labels_dir": inputs.labels_dir, "layers": dict(inputs.layers),
             "trail_seconds": float(inputs.trail_seconds), **scene_fonts(inputs.fonts)}
 
@@ -504,19 +516,40 @@ def _number(message: dict, key: str) -> float:
     return float(value)
 
 
+# The largest altitude change one Shift+drag may ask for (m): far beyond
+# any real edit, small enough that a bad message can't overflow anything.
+MAX_ALT_DELTA_M = 30000.0
+
+
 def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[int, dict]:
-    """(marker id, Properties fields) for an edit message: {"lat", "lon"}
-    or {"facing_deg"} (wrapped to 0..360). Raises EditRejected for an
-    unknown or non-editable object, a bad or missing value, or a position
-    off the Earth."""
+    """(marker id, fields) for an edit message from the viewer.
+    A Facility, Ship or Marine craft sends {"lat", "lon"} (a move) or
+    {"facing_deg"} (wrapped to 0..360); an aircraft sends "from" and "to"
+    (a drag of its whole planned path; fields {"offset_m": (north_m,
+    east_m)}). Either sends "alt_delta_m" for a Shift+drag (fields
+    {"alt_delta_m"}): how far up its antenna or its flight path went. Raises
+    EditRejected for an unknown object, a gesture its kind doesn't take,
+    a bad or missing value, or a position off the Earth."""
     raw_id = message.get("id")
     if not isinstance(raw_id, str) or not raw_id.isdigit():
         raise EditRejected(f"bad object id {raw_id!r}")
     marker = markers_by_id.get(int(raw_id))
     if marker is None:
         raise EditRejected(f"no object {raw_id}")
-    if KIND_NAMES.get(marker.kind) not in EDITABLE_KINDS:
+    kind = KIND_NAMES.get(marker.kind)
+    if kind != "aircraft" and kind not in EDITABLE_KINDS:
         raise EditRejected(f"{marker.name} can't be moved or turned in 3D")
+    if "alt_delta_m" in message:
+        delta = _number(message, "alt_delta_m")
+        if abs(delta) > MAX_ALT_DELTA_M:
+            raise EditRejected(f"alt_delta_m {delta} is more than {MAX_ALT_DELTA_M:.0f} m")
+        return marker.id, {"alt_delta_m": delta}
+    if kind == "aircraft":
+        if "from" in message or "to" in message:
+            from_lat, from_lon = _lat_lon(message.get("from"), "from")
+            to_lat, to_lon = _lat_lon(message.get("to"), "to")
+            return marker.id, {"offset_m": enu_offset(from_lat, from_lon, to_lat, to_lon)}
+        raise EditRejected(f"{marker.name} can only be dragged or Shift+dragged in 3D")
     if "facing_deg" in message:
         return marker.id, {"facing_deg": _number(message, "facing_deg") % 360.0}
     if "lat" in message or "lon" in message:
@@ -527,6 +560,27 @@ def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[i
         # field writes back the same position instead of moving the object and dropping its horizon mask.
         return marker.id, {"lat": round(lat, 6), "lon": round(lon, 6)}
     raise EditRejected("the edit changes nothing")
+
+
+def validate_route_point(message: dict, point_counts: dict[str, int]) -> tuple[str, int, dict]:
+    """(owner, index, fields) for a route_point message: a route handle
+    dragged in the 3D View. owner is "sut" (index 0 = the scenario start
+    point, i >= 1 = route waypoint i) or an aircraft's id (index i = its
+    planned waypoint i); point_counts gives how many handles each owner
+    has. fields is {"lat", "lon"} (rounded to 6 decimals, as the route
+    tables keep them) or {"alt_m"} (a Shift+drag: the point's new altitude
+    above sea level). Raises EditRejected for an owner with no handles, an
+    index out of range, or a bad or missing value."""
+    owner = message.get("owner")
+    if not isinstance(owner, str) or owner not in point_counts:
+        raise EditRejected(f"no editable route for {owner!r}")
+    index = message.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < point_counts[owner]:
+        raise EditRejected(f"route point {index!r} is not one of {point_counts[owner]}")
+    if "alt_m" in message:
+        return owner, index, {"alt_m": _number(message, "alt_m")}
+    lat, lon = _lat_lon([message.get("lat"), message.get("lon")], "position")
+    return owner, index, {"lat": round(lat, 6), "lon": round(lon, 6)}
 
 
 def scene_text(scene: dict) -> str:

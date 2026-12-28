@@ -134,17 +134,21 @@ class EmitterBinding(EditBinding):
             refresh()
 
     def update_position(self, marker: MapMarker) -> None:
-        """The marker was moved or turned elsewhere (the 3D View): shows its
-        new latitude/longitude/facing in the form and in the last-applied
-        copy, keeping every other field, any unapplied edits to them and the
+        """The marker was moved, turned or raised elsewhere (the 3D View):
+        shows its new latitude/longitude/facing/mast/fixed altitude in the
+        form and in the last-applied copy, keeping every other field, any
+        unapplied edits to them and the
         dirty flag as they are. Without this the next Apply would write the
         form's old position back over the 3D edit."""
-        self._form.set_position(marker.lat, marker.lon, marker.facing_deg)
-        self._marker = replace(self._marker, lat=marker.lat, lon=marker.lon, facing_deg=marker.facing_deg)
+        self._form.set_position(marker.lat, marker.lon, marker.facing_deg,
+                                marker.mast_height_agl_m, marker.altitude_msl_m)
+        self._marker = replace(self._marker, lat=marker.lat, lon=marker.lon, facing_deg=marker.facing_deg,
+                               mast_height_agl_m=marker.mast_height_agl_m, altitude_msl_m=marker.altitude_msl_m)
         # The form's new reading of the moved fields becomes their baseline,
         # so an Apply leaves the 3D edit's exact values alone.
         shown = self._form.marker_fields()
-        self._baseline.update({k: shown[k] for k in ("lat", "lon", "facing_deg") if k in shown})
+        self._baseline.update({k: shown[k] for k in ("lat", "lon", "facing_deg", "mast_height_agl_m",
+                                                     "altitude_msl_m") if k in shown})
 
     def validation_errors(self) -> dict[str, str]:
         return self._form.validation_errors()

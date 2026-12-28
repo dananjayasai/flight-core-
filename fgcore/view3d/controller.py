@@ -575,6 +575,11 @@ class View3DController(QObject):
         self.panel.set_status("")
         self.link.send({"type": "camera", **camera})
 
+    def look_at(self, object_id: str) -> None:
+        """Turns the 3D camera to look at one object (the 3D right-click
+        menu's Look at)."""
+        self._send_camera({"mode": "look_at", "id": object_id})
+
     def _look_at_selected(self) -> None:
         """Look at selected: asks the host for the selected emitter's id
         and sends a look_at camera, or tells the user in the toolbar to
@@ -589,8 +594,10 @@ class View3DController(QObject):
 
     def _on_message(self, message: dict) -> None:
         """Acts on one viewer message by its type: selected (select that
-        marker in FlightCore), edit (apply it through the host, show a note
-        if refused, then resend the scene either way), terrain_gesture,
+        marker in FlightCore), context and open_properties (a right-click
+        menu or a Properties window, through the host), edit and
+        route_point (apply it through the host, show a note if refused,
+        then resend the scene either way), terrain_gesture,
         terrain_select, terrain_move and terrain_key (applied through the
         host like the 2D map's terrain tools, with the same note and an
         immediate terrain_ui resend), key (F11/Esc, ignored
@@ -604,9 +611,19 @@ class View3DController(QObject):
             # The SUT has no marker to select (plan ruling 5).
             if isinstance(object_id, str) and object_id.isdigit():
                 self._host.view3d_select(int(object_id))
-        elif kind == "edit":
+        elif kind in ("context", "open_properties"):
+            # A right-click (menu) or double-click (Properties window) in the
+            # 3D View. Run after this message is handled: the menu's own
+            # event loop must not run inside the link's read of the socket.
+            call = self._host.view3d_context if kind == "context" else self._host.view3d_open_properties
+            QTimer.singleShot(0, lambda: call(message))
+        elif kind in ("edit", "route_point"):
+            # An object (edit) or a route handle (route_point) dragged.
             try:
-                self._host.view3d_edit(message)
+                if kind == "edit":
+                    self._host.view3d_edit(message)
+                else:
+                    self._host.view3d_route_point(message)
                 self.panel.set_status("")
             except EditRejected as error:
                 logger.warning("3D View: edit refused: %s", error)
