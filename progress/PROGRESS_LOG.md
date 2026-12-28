@@ -74,12 +74,16 @@ rebuilt from master `68f8ebbd` (version 2026.12.28-68f8ebbd).
   reach data in other DLLs through 32-bit offsets, which only work while
   both DLLs sit within 2 GB of each other. With ASLR each copy of a DLL gets
   its own random address, so whether a copy ran was luck. This could hit an
-  installed copy on another PC too. Fix: `viewer3d/bundle.sh` step 4 packs
-  every bundled DLL top-down below 0x7FF000000000 with MSYS2's `rebase`
-  (`-n` turns ASLR off for them). Checked: the old crashing folder ran
-  three times in a row from a clean environment after the rebase. The
-  bundle step also reads imports with `objdump -p` now; `ldd` loaded each
-  DLL and crashed the same way.
+  installed copy on another PC too. Fix: `viewer3d/bundle.sh` step 4 clears only the HIGH_ENTROPY_VA flag on every
+  bundled DLL (`peflags -d1 -e0`) and keeps ASLR on: 64-bit Windows packs
+  DLLs without that flag into a narrow randomised band, far under 2 GB for
+  these ~350 MB. A first version rebased them to fixed addresses with ASLR
+  off; an automated security review flagged that as giving up an exploit
+  mitigation, so it was replaced. Checked: three clean-environment starts
+  in a row and every DLL still dynamicbase. The crash depends on random
+  placement, so no single run proves it gone. The bundle step reads
+  imports with `objdump -p` now; `ldd` loaded each DLL and crashed the same
+  way.
 - **Engineering deck and data workbook** (user request, for engineers):
   `docs/presentation/` holds the generators, and their README says how to
   rebuild. Outputs: `FlightCore_Engineering_Overview.pptx` (16 slides with

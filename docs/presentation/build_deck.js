@@ -265,9 +265,9 @@ s.addTable([
   ["Viewer hung on exit", "Quit message, then TerminateProcess after 3 s"],
   ["Aircraft drawn standing on its tail", ".ac models are Y-up: rotate 90° to Z-up on load"],
   ["Camera stuck following the SUT", "Pan or double-click now breaks the tether"],
-  ["Fresh install crashed at start (0xC0000409)", "Bundled DLLs rebased into one 2 GB window"],
+  ["Fresh install crashed at start (0xC0000409)", "DLLs' high-entropy flag cleared; ASLR kept on"],
 ], { x: 6.5, y: 1.55, w: 6.2, colW: [2.9, 3.3], fontSize: 13, color: C.text1, border: { type: "solid", pt: 0.5, color: C.background2 }, fill: { color: C.background1 }, valign: "middle", rowH: 0.62, objectName: "3D fixes table" });
-s.addNotes("The last three fixes are from this round (branch fix/3d-model-axes). The start-up crash was a MinGW detail: DLLs reach data in other DLLs through 32-bit offsets, which only work while both sit within 2 GB. With Windows ASLR a fresh copy of the same DLLs could land further apart. The bundle step now rebases every DLL into one packed range below 0x7FF000000000 with ASLR off for them.");
+s.addNotes("The last three fixes are from this round (branch fix/3d-model-axes). The start-up crash was a MinGW detail: DLLs reach data in other DLLs through 32-bit offsets, which only work while both sit within 2 GB. MSYS2 marks its DLLs high-entropy, so Windows may scatter them over a wide range and a fresh copy could land two of them too far apart. The bundle step now clears only that flag: Windows still randomises every DLL (ASLR stays on) but packs them in a narrow band.");
 
 // ---- 11. STK groups ------------------------------------------------------------------
 s = content("Integration");
