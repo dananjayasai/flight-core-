@@ -64,6 +64,9 @@ The first MSYS2 start creates the package keyring from the bundled msys2-keyring
 ## Uninstalling
 Use Windows Settings > Apps. FlightCore's uninstaller keeps your database (flightgear_logs.sqlite3) and the scenarios you saved; delete the folder yourself if you want them gone. The C++ DevKit uninstaller removes everything it installed and anything installed into MSYS2 later, but keeps the home folder (your own files); delete it yourself if you want it gone. The Build Tools themselves are removed separately, under Settings > Apps > "Visual Studio Build Tools 2022".
 
+## Developer copy on a pen drive (run, change and rebuild on another offline PC)
+`.\installer\make_pendrive.ps1 -Drive E:` copies the project (source, git history, database, DTED, the setups and the build cache), the FlightGear folders from installer\local_paths.json and the UXG app onto a pen drive. That's about 22 GB, so use a 32 GB or bigger drive formatted exFAT or NTFS (not FAT32). Add `-SizeOnly` to see the size first. Run it again later and only the changed files are copied. Its START-HERE.md (installer\PENDRIVE.md) gives the steps on the other PC. That PC builds the setups with `.\installer\build_installers.ps1 -Offline`, which downloads nothing.
+
 ## Rebuilding the setups (development PC, with internet)
 1. Copy installer\local_paths.example.json to installer\local_paths.json and set the four folders (DTED, installed FlightGear, FlightGear data, TerraSync). Two more keys are optional and only matter for the Build Tools setup:
    - `vs_layout_dir`: where Microsoft's offline layout is downloaded. Microsoft's bootstrapper rejects layout paths of 80 or more characters, so use a short folder (here `D:/fc-vs-layout`).

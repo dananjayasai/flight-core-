@@ -5,6 +5,7 @@ docs/superpowers/specs/2026-12-15-offline-installers-e0-design.md).
     python installer\\build.py --stage gather       fetch only what is missing
     python installer\\build.py --only flightcore    one setup
     python installer\\build.py --with-msvc          also the MSVC setup
+    python installer\\build.py --offline            no internet: build from installer/cache only
 
 Stages, in order:
   gather   The only stage that uses the internet, and only on this
@@ -15,6 +16,12 @@ Stages, in order:
   stage    Checks every cached file against sources.json, then assembles
            each setup's payload under installer/cache/stage/.
   compile  Runs Inno Setup's compiler; the setups land in installer/dist/.
+
+--offline (a PC with no internet, e.g. one set up from the pen drive copy):
+the gather stage downloads nothing; it only installs Inno Setup from the
+cached installer if it is missing. stage then checks every cached file
+against sources.json as usual, so a missing or changed file still stops
+the build with its name.
 
 installer/build_installers.ps1 is a thin PowerShell wrapper around this
 file. Every failure stops the build with a message naming what failed.
@@ -603,11 +610,18 @@ def main(argv=None) -> int:
     parser.add_argument("--only", choices=("flightcore", "cppdevkit"), default=None,
                         help="build one setup (default: every setup)")
     parser.add_argument("--with-msvc", action="store_true", help="also build the Microsoft Build Tools setup")
+    parser.add_argument("--offline", action="store_true",
+                        help="no internet: skip every download and build only from installer/cache")
     args = parser.parse_args(argv)
     components = {args.only} if args.only else {"flightcore", "cppdevkit"}
     try:
         if args.stage in ("gather", "all"):
-            gather(components, args.with_msvc)
+            if args.offline:
+                # Nothing is fetched: Inno Setup comes from its cached
+                # installer, and stage verifies every other cached file.
+                ensure_inno_setup(sources.load())
+            else:
+                gather(components, args.with_msvc)
         if args.stage in ("stage", "all"):
             stage(components, args.with_msvc)
         if args.stage in ("compile", "all"):
