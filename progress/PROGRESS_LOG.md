@@ -7,6 +7,51 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-29 (session 132) - Live PDW streaming to the UXG, and PDW dumps
+
+Branch `feature/pdw-live` (commits cac716ba..eb3e2dcf). Spec:
+docs/superpowers/specs/2026-12-28-pdw-live-stream-design.md. Plan:
+docs/superpowers/plans/2026-12-29-pdw-live-stream.md (rulings 1-9).
+
+- **New `fgcore/pdw/` package.**
+  - pulses.py: every radar's pulses toward the SUT at its own PRI,
+    merged by time of arrival. Amplitude is the existing link budget plus
+    the antenna's scan and pattern gain (`_gain_toward`). Times are
+    integer picoseconds.
+  - dump.py: UXG binary (RF Studio's `build_file`), CSV or Excel. CSV and
+    Excel cells are guarded against formula injection.
+  - uxg.py: talks to the UXG directly, over SCPI 5025 and the PDW stream
+    on 5033, using RF Studio's own `pdw`, `scpi`, `transport` and
+    `streaming` modules, imported from its folder. It handles late PDWs,
+    clipping, drift checks every 10 s and a lost connection. Stop turns
+    the RF output off, then leaves streaming mode, capped at 3 s.
+  - session.py: ties the generator, the stream and the dump together.
+- **PDW Stream dock** (pdw_stream_panel.py), wired into the LOS tick (the
+  geometry snapshot, once a second) and the 20 Hz emitter tick (the
+  pulses). The scenario speed is locked to 1x while streaming.
+- **Export PDW dump.** It replaces the old one-radar CSV export
+  (`build_power_timeline`, `resample_to_pulses` and `write_pdw_csv` are
+  gone). It covers every radar in one-second windows over a Flight Log
+  session, with terrain line of sight, in any of the three formats.
+- **RF Studio's folder is never written to** (user's instruction): no
+  .pyc files, and it is appended to `sys.path` rather than put first. Its
+  git status stayed clean.
+- **Security review fixes:**
+  - formula injection in the dumps;
+  - a stop that failed open;
+  - an unvalidated drift reply;
+  - one PDW-rate ceiling (750k/s) for streaming, recording and the export,
+    which fails closed on a NaN, zero or negative PRI;
+  - RF Studio loads only from a folder the user confirmed (Enter or
+    Browse);
+  - device text shown as plain text.
+- **Checks:** check_pdw_pulses.py, check_pdw_dump.py,
+  check_pdw_uxg_stream.py (against RF Studio's FakeInstrument; drift
+  0.6 ms), check_pdw_dock.py and check_pdw_uxg_roundtrip.py all pass.
+  MASK_UI_OK, PLANNED_ROUTE_OK and SCENARIO_ROUTE_RUN_OK still pass.
+- **Not done:** the live check on a real N5193A (checklist in
+  HOW_TO_USE.md, "PDW Stream and PDW dumps").
+
 ## 2026-12-29 (session 131) - 3D View lag, pattern zig-zag, pattern teleport
 
 Branch `fix/3d-model-axes` (commits 6a26e0f7, 5901ddd0, 6e2d60ef, 1b7596f7).
