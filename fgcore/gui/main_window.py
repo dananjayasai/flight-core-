@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from openpyxl import Workbook
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -202,11 +202,12 @@ from fgcore.mapping.emitters import (
 from fgcore.mapping.geo import angle_diff_deg, haversine_distance_km, initial_bearing_deg
 from fgcore.mapping.marker_store import MarkerStore
 from fgcore.mapping.models import MapMarker, MarkerKind
-from fgcore.mapping.planned_route import build_timeline, planned_route_from_dict, planned_route_to_dict
+from fgcore.mapping.planned_route import (PlannedWaypoint, build_timeline, planned_route_from_dict,
+                                          planned_route_to_dict)
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
-from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict
+from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict, with_changes
 from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
-from fgcore.mapping.scenario_route import profile_targets, route_profile, validate_route
+from fgcore.mapping.scenario_route import RouteWaypoint, profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
     build_scenario_dict,
@@ -236,6 +237,7 @@ from fgcore.view3d.scene_feed import (KIND_NAMES, TOOL_GESTURES, EditRejected, S
                                       validate_route_point, validate_terrain_gesture, validate_terrain_move)
 from fgcore.view3d.edit_ops import (WAYPOINT_ALT_RANGE_FT, antenna_fields, offset_point, offset_route,
                                     shift_route_altitude)
+from fgcore.view3d.scene_feed import _lat_lon as lat_lon_pair
 from fgcore.view3d.scene_feed import _thin as thin_points
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "flightgear_logs.sqlite3"
@@ -892,6 +894,15 @@ def _write_chain_log_excel(events: list["ChainEvent"], out_path: str, now: float
                 max_len = max(len(str(cell.value)) for cell in column_cells)
                 ws.column_dimensions[column_cells[0].column_letter].width = max(10, max_len + 2)
     wb.save(str(out_path))
+
+
+def _pass_speed_on(waypoints: list, index: int) -> None:
+    """Deletes waypoints[index] in place. Its speed passes to the next
+    waypoint when that one has none (a blank speed keeps the previous
+    waypoint's), so the legs after it are flown as fast as before."""
+    removed = waypoints.pop(index)
+    if index < len(waypoints) and waypoints[index].speed_kt is None and removed.speed_kt is not None:
+        waypoints[index] = replace(waypoints[index], speed_kt=removed.speed_kt)
 
 
 class MainWindow(QMainWindow):
@@ -4769,6 +4780,130 @@ class MainWindow(QMainWindow):
             route = list(info.route)
             route[index - 1] = replace(route[index - 1], altitude_ft=round(alt_ft))
             self._store_scenario_route(replace(info, route=tuple(route)))
+
+    def view3d_open_properties(self, message: dict) -> None:
+        """An object double-clicked in the 3D View: opens its Properties
+        window (the SUT's for "sut"), like a double-click in the Object
+        Browser. An unknown id is ignored."""
+        object_id = message.get("id")
+        if object_id == "sut":
+            self.open_sut_properties()
+        elif isinstance(object_id, str) and object_id.isdigit() and self._marker_by_id(int(object_id)) is not None:
+            self._on_object_properties_requested(int(object_id))
+
+    def view3d_context(self, message: dict) -> None:
+        """A right-click in the 3D View: shows the 2D Map's own right-click
+        menu at the mouse (MapView.exec_context_menu), for the ground point
+        clicked (none on the sky) and the object under it, with the 3D
+        View's items first: Properties..., Look at and Hide in 3D on an
+        object; Delete Waypoint on a route handle; Insert Waypoint Here on
+        a route leg. Parts of the message that don't check out (an unknown
+        object, a handle that no longer exists) are left out of the menu."""
+        lat, lon = message.get("lat"), message.get("lon")
+        try:
+            lat, lon = lat_lon_pair([lat, lon], "position")
+        except EditRejected:
+            lat = lon = None  # the sky: only the 3D items
+        marker, extra = None, []
+        object_id = message.get("object_id")
+        if object_id == "sut":
+            extra.append(("Properties...", self.open_sut_properties))
+        elif isinstance(object_id, str) and object_id.isdigit():
+            marker = self._marker_by_id(int(object_id))
+            if marker is not None and marker.kind in KIND_NAMES:
+                marker_id = marker.id
+                extra += [("Properties...", lambda: self._on_object_properties_requested(marker_id)),
+                          ("Look at", lambda: self._view3d.look_at(str(marker_id))),
+                          ("Hide in 3D", lambda: self._apply_marker_fields(
+                              marker_id, {"graphics": with_changes(self._marker_by_id(marker_id).graphics,
+                                                                   show_3d=False)}))]
+        counts = {owner: len(points) for owner, points in self._route_handles()}
+
+        def handle_at(part: dict | None, key: str) -> tuple[str, int] | None:
+            """(owner, index) of a route handle or leg the message names, if it exists."""
+            if not isinstance(part, dict):
+                return None
+            owner, index = part.get("owner"), part.get(key)
+            if owner in counts and isinstance(index, int) and not isinstance(index, bool) \
+                    and 0 <= index < counts[owner]:
+                return owner, index
+            return None
+
+        point = handle_at(message.get("route"), "index")
+        if point is not None and point != ("sut", 0):  # the start point can't be deleted
+            extra.append(("Delete Waypoint", lambda: self._delete_route_point(*point)))
+        leg = message.get("leg")
+        leg_at = handle_at(leg, "after")
+        if leg_at is not None:
+            try:
+                leg_lat, leg_lon = lat_lon_pair([leg.get("lat"), leg.get("lon")], "leg")
+                extra.append(("Insert Waypoint Here", lambda: self._insert_route_point(*leg_at, leg_lat, leg_lon)))
+            except EditRejected:
+                pass
+        x, y = message.get("screen_x"), message.get("screen_y")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y)):
+            return
+        if lat is None and not extra:
+            return
+        self._map_panel.map_view.exec_context_menu(QPoint(int(x), int(y)), lat, lon, marker, extra)
+
+    def _delete_route_point(self, owner: str, index: int) -> None:
+        """3D right-click > Delete Waypoint (route_point numbering). An
+        aircraft's waypoint route keeps at least 2 waypoints and the SUT's
+        scenario route at least 1 (clear it on its page); a refused delete
+        says why on the 3D toolbar. A blank speed means "the previous
+        waypoint's", so a deleted waypoint's speed passes to the next one
+        when that has none (waypoint 1 of a planned route must have one).
+        When the SUT route's last waypoint goes, the new last one keeps its
+        flown altitude, since the last waypoint must have one (it is the
+        end altitude)."""
+        if owner != "sut":
+            marker = self._marker_by_id(int(owner))
+            route = marker.planned_route
+            if len(route.waypoints) <= 2:
+                self._view3d.panel.set_status("Not applied: a route needs at least 2 waypoints")
+                return
+            waypoints = list(route.waypoints)
+            _pass_speed_on(waypoints, index)
+            self._store_planned_route(marker.id, replace(route, waypoints=tuple(waypoints)))
+            return
+        info = self._scenario_info
+        if len(info.route) <= 1:
+            self._view3d.panel.set_status("Not applied: clear the route on the Scenario Route page instead")
+            return
+        profile = self._scenario_route_profile(info)
+        route = list(info.route)
+        _pass_speed_on(route, index - 1)
+        if route[-1].altitude_ft is None:
+            # profile[k] is handle k: handle len(route) is the new last waypoint.
+            route[-1] = replace(route[-1], altitude_ft=round(profile[len(route)][1]))
+        self._store_scenario_route(replace(info, route=tuple(route)))
+
+    def _insert_route_point(self, owner: str, after: int, lat: float, lon: float) -> None:
+        """3D right-click on a route leg > Insert Waypoint Here: a new
+        waypoint at lat/lon after handle `after` (route_point numbering),
+        at the average altitude of the leg's two ends when both have one
+        (blank otherwise, so it is filled in between them), with no speed
+        of its own."""
+        lat, lon = round(lat, 6), round(lon, 6)
+        if owner != "sut":
+            marker = self._marker_by_id(int(owner))
+            route = marker.planned_route
+            # The leg after the last waypoint is a repeating route's closing leg back to waypoint 1.
+            nxt = route.waypoints[(after + 1) % len(route.waypoints)]
+            ends = [route.waypoints[after].altitude_ft, nxt.altitude_ft]
+            altitude = round(sum(ends) / 2) if None not in ends else None
+            waypoints = route.waypoints[:after + 1] + (PlannedWaypoint(lat, lon, altitude),) \
+                + route.waypoints[after + 1:]
+            self._store_planned_route(marker.id, replace(route, waypoints=waypoints))
+            return
+        info = self._scenario_info
+        altitudes = [info.start_position.altitude_ft] + [w.altitude_ft for w in info.route]
+        ends = altitudes[after:after + 2]
+        altitude = round(sum(ends) / 2) if len(ends) == 2 and None not in ends else None
+        route = list(info.route)
+        route.insert(after, RouteWaypoint(lat, lon, altitude))
+        self._store_scenario_route(replace(info, route=tuple(route)))
 
     def _store_scenario_route(self, info: ScenarioInfo) -> None:
         """Stores a scenario whose start point or route was edited outside

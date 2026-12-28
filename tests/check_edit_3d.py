@@ -177,6 +177,83 @@ main.view3d_edit({"type": "edit", "id": str(sam_id), "antenna_alt_m": 950.0})
 assert main._marker_by_id(sam_id).altitude_msl_m == 950.0 and main._marker_by_id(sam_id).mast_height_agl_m == 42.0
 window.close()
 
+# 4. The 3D right-click menu (the 2D Map's own, with the 3D items first)
+# and double-click Properties. exec_context_menu is replaced so nothing is
+# shown; build_context_menu gives the items it would show.
+shown = []
+main._map_panel.map_view.exec_context_menu = lambda *args: shown.append(args)
+
+
+def menu_for(message):
+    """(texts of the 3D items, texts of every top-level item) for a context message."""
+    shown.clear()
+    main.view3d_context({"type": "context", "screen_x": 10, "screen_y": 20, **message})
+    if not shown:
+        return None
+    _pos, lat, lon, marker, extra = shown[0]
+    menu, _handle = main._map_panel.map_view.build_context_menu(lat, lon, marker, extra)
+    texts = [a.text() for a in menu.actions() if a.text()]
+    menu.deleteLater()
+    return [label for label, _call in extra], texts
+
+
+extra, texts = menu_for({"object_id": str(sam_id), "lat": LAT0, "lon": LON0 + 1.0})
+assert extra == ["Properties...", "Look at", "Hide in 3D"] and texts[:3] == extra, texts
+assert "Move SUT Here..." in texts and 'Remove "SAM"' in texts, texts
+assert menu_for({"object_id": None, "lat": None, "lon": None}) is None, "sky with nothing under it: no menu"
+extra, texts = menu_for({"object_id": "sut", "lat": None, "lon": None})
+assert texts == ["Properties..."], texts
+main._apply_marker_fields(air_id, {"planned_route": route})
+# The no-plan drags above were live commands, which keep it off its plan
+# (and without route handles) until Reset to Start; this is what Reset does.
+main._airborne_emitter_state[air_id]["live_override"] = False
+extra, _ = menu_for({"route": {"owner": str(air_id), "index": 1}, "lat": LAT0, "lon": LON0})
+assert extra == ["Delete Waypoint"], extra
+assert menu_for({"route": {"owner": "sut", "index": 0}, "lat": LAT0, "lon": LON0})[0] == [], "start can't go"
+assert menu_for({"route": {"owner": str(air_id), "index": 7}, "lat": LAT0, "lon": LON0})[0] == [], "stale handle"
+extra, _ = menu_for({"leg": {"owner": str(air_id), "after": 0, "lat": 12.1, "lon": 77.1}, "lat": 12.1, "lon": 77.1})
+assert extra == ["Insert Waypoint Here"], extra
+
+# Running the items.
+dict(shown[0][4])["Insert Waypoint Here"]()
+waypoints = main._marker_by_id(air_id).planned_route.waypoints
+assert len(waypoints) == 4 and (waypoints[1].lat, waypoints[1].lon) == (12.1, 77.1) and waypoints[1].altitude_ft is None
+menu_for({"route": {"owner": str(air_id), "index": 1}, "lat": LAT0, "lon": LON0})
+dict(shown[0][4])["Delete Waypoint"]()
+assert main._marker_by_id(air_id).planned_route == route, "insert then delete gives the route back"
+for _ in range(2):
+    menu_for({"route": {"owner": str(air_id), "index": 0}, "lat": LAT0, "lon": LON0})
+    dict(shown[0][4])["Delete Waypoint"]()
+assert len(main._marker_by_id(air_id).planned_route.waypoints) == 2, "never below 2"
+assert "at least 2" in main._view3d.panel.status_text(), main._view3d.panel.status_text()
+sut_before = len(main._scenario_info.route)
+menu_for({"leg": {"owner": "sut", "after": 0, "lat": 12.05, "lon": 77.05}, "lat": 12.05, "lon": 77.05})
+dict(shown[0][4])["Insert Waypoint Here"]()
+info = main._scenario_info
+assert len(info.route) == sut_before + 1 and info.route[0].lat == 12.05
+assert info.route[0].altitude_ft == round((info.start_position.altitude_ft + info.route[1].altitude_ft) / 2)
+menu_for({"route": {"owner": "sut", "index": len(info.route)}, "lat": LAT0, "lon": LON0})
+dict(shown[0][4])["Delete Waypoint"]()  # the last waypoint: the new last keeps an altitude
+assert len(main._scenario_info.route) == sut_before and main._scenario_info.route[-1].altitude_ft is not None
+menu_for({"object_id": str(sam_id), "lat": LAT0, "lon": LON0 + 1.0})
+dict(shown[0][4])["Hide in 3D"]()
+assert main._marker_by_id(sam_id).graphics.show_3d is False
+sam_entry = next(o for o in main.view3d_scene(dict(DEFAULT_LAYERS))["objects"] if o["id"] == str(sam_id))
+assert sam_entry.get("visible") is False, sam_entry
+main.view3d_open_properties({"type": "open_properties", "id": str(sam_id)})
+assert main._properties_windows.window(("marker", sam_id)) is not None
+main._properties_windows.window(("marker", sam_id)).close()
+main.view3d_open_properties({"type": "open_properties", "id": "999"})  # unknown: ignored
+# The 2D Map's own right-click still goes through the same menu, with no 3D items.
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent  # noqa: E402
+
+shown.clear()
+view = main._map_panel.map_view
+view.resize(400, 300)
+view.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(200, 150), QPoint(700, 500)))
+assert len(shown) == 1 and len(shown[0]) == 4 and shown[0][1] is not None, shown  # no extra items
+
 main._set_scenario_modified(False)
 main.close()
 print("EDIT_3D_OK")
