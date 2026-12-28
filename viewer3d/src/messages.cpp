@@ -182,6 +182,34 @@ SceneMsg parseScene(const json& j) {
         if (width && *width >= 1.0 && *width <= 5.0) route.width = *width;
         scene.routes.push_back(std::move(route));
     }
+    // Group E route handles: optional (an older FlightCore sends none), checked like routes when present.
+    if (j.contains("route_handles") && j["route_handles"].is_array()) {
+        const json& handles = j["route_handles"];
+        for (size_t i = 0; i < handles.size(); ++i) {
+            std::string where = "scene.route_handles[" + std::to_string(i) + "]";
+            Route handle;
+            handle.owner_id = str(handles[i], "owner", where);
+            const json& points = array(handles[i], "points", where);
+            for (size_t k = 0; k < points.size(); ++k) {
+                std::string pw = where + ".points[" + std::to_string(k) + "]";
+                RoutePoint p{num(points[k], "lat", pw), num(points[k], "lon", pw), num(points[k], "alt_m", pw)};
+                checkLatLon(p.lat, p.lon, pw);
+                handle.points.push_back(p);
+            }
+            scene.handles.push_back(std::move(handle));
+        }
+    }
+    // Group E units: lenient, anything but "ft" or "m" keeps the default.
+    if (j.contains("units") && j["units"].is_object()) {
+        const json& units = j["units"];
+        for (auto [key, target] : {std::pair<const char*, std::string*>{"air", &scene.air_unit},
+                                   std::pair<const char*, std::string*>{"ground", &scene.ground_unit}}) {
+            if (units.contains(key) && units[key].is_string() &&
+                (units[key].get<std::string>() == "ft" || units[key].get<std::string>() == "m")) {
+                *target = units[key].get<std::string>();
+            }
+        }
+    }
     scene.basemap = optStr(j, "basemap", "scene");
     scene.labels_dir = optStr(j, "labels_dir", "scene");
     const json& layers = field(j, "layers", "scene");
@@ -516,6 +544,39 @@ std::string makeEditPosition(const std::string& id, double lat, double lon) {
 
 std::string makeEditFacing(const std::string& id, double facing_deg) {
     return json{{"type", "edit"}, {"id", id}, {"facing_deg", facing_deg}}.dump();
+}
+
+std::string makeContext(int screen_x, int screen_y, const std::optional<std::string>& object_id,
+                        const std::optional<RouteRef>& route, const std::optional<LegRef>& leg,
+                        const std::optional<LatLon>& ground) {
+    json j{{"type", "context"}, {"screen_x", screen_x}, {"screen_y", screen_y}};
+    j["object_id"] = object_id ? json(*object_id) : json(nullptr);
+    j["route"] = route ? json{{"owner", route->owner}, {"index", route->index}} : json(nullptr);
+    j["leg"] = leg ? json{{"owner", leg->owner}, {"after", leg->after}, {"lat", leg->lat}, {"lon", leg->lon}}
+                   : json(nullptr);
+    j["lat"] = ground ? json((*ground)[0]) : json(nullptr);
+    j["lon"] = ground ? json((*ground)[1]) : json(nullptr);
+    return j.dump();
+}
+
+std::string makeOpenProperties(const std::string& id) {
+    return json{{"type", "open_properties"}, {"id", id}}.dump();
+}
+
+std::string makeEditOffset(const std::string& id, const LatLon& from, const LatLon& to) {
+    return json{{"type", "edit"}, {"id", id}, {"from", {from[0], from[1]}}, {"to", {to[0], to[1]}}}.dump();
+}
+
+std::string makeEditAltDelta(const std::string& id, double delta_m) {
+    return json{{"type", "edit"}, {"id", id}, {"alt_delta_m", delta_m}}.dump();
+}
+
+std::string makeRoutePoint(const std::string& owner, int index, double lat, double lon) {
+    return json{{"type", "route_point"}, {"owner", owner}, {"index", index}, {"lat", lat}, {"lon", lon}}.dump();
+}
+
+std::string makeRoutePointAlt(const std::string& owner, int index, double alt_m) {
+    return json{{"type", "route_point"}, {"owner", owner}, {"index", index}, {"alt_m", alt_m}}.dump();
 }
 
 std::string makeKey(const std::string& key) { return json{{"type", "key"}, {"key", key}}.dump(); }

@@ -256,6 +256,7 @@ void App::apply(const Incoming& message, double now_s) {
         layers_ = scene->layers;
         objects_->setLabelsVisible(layers_.labels);
         objects_->setHandlesVisible(layers_.edit);
+        edit_->applyScene(*scene);  // group E: route handles and height units
         updateEditEnabled();
         viewshed_->setEnabled(layers_.viewshed);
     } else if (const auto* terrain = std::get_if<TerrainMsg>(&message)) {
