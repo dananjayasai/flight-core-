@@ -52,3 +52,30 @@ TEST_CASE("interpolate crosses the date line the short way") {
     auto p = fc3d::interpolate(pose(0, 179.9, 0, 0), pose(0, -179.9, 0, 0), 0.5);
     CHECK(std::abs(p.lon) == Approx(180.0));
 }
+
+TEST_CASE("Smoother keeps the pair in use when the next sample comes early") {
+    // With two samples only, the early 0.25 s sample pushed out the 0.1 s one
+    // while the drawing time (0.15 s) still needed it: the object jumped.
+    fc3d::Smoother s;
+    s.push(0.0, pose(10.0, 70, 0, 0));
+    s.push(0.1, pose(10.1, 70, 0, 0));
+    s.push(0.2, pose(10.2, 70, 0, 0));
+    s.push(0.25, pose(10.3, 70, 0, 0));
+    CHECK(s.at(0.15)->lat == Approx(10.15));
+    CHECK(s.at(0.225)->lat == Approx(10.25));
+}
+
+TEST_CASE("SenderClock spaces samples by send time, however unevenly they arrive") {
+    fc3d::SenderClock c;
+    // Sent every 0.1 s on FlightCore's clock (1000 s), arriving on this one
+    // (50 s) 5 ms, 60 ms, 5 ms and 30 ms later.
+    double a = c.toLocal(1000.0, 50.005);
+    double b = c.toLocal(1000.1, 50.160);
+    double d = c.toLocal(1000.2, 50.205);
+    double e = c.toLocal(1000.3, 50.330);
+    CHECK(b - a == Approx(0.1).margin(0.002));
+    CHECK(d - b == Approx(0.1).margin(0.002));
+    CHECK(e - d == Approx(0.1).margin(0.002));
+    // A restarted sender clock (send times jump back) is taken afresh.
+    CHECK(c.toLocal(3.0, 51.0) == Approx(51.0));
+}

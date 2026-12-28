@@ -125,7 +125,8 @@ public:
     // objects are placed at once.
     void applyScene(const SceneMsg& scene);
 
-    // Feeds each moving pose to its object's smoother, timed now_s. Ids
+    // Feeds each moving pose to its object's smoother, timed by state.t (FlightCore's send time)
+    // turned into this program's clock with now_s, the arrival time (see SenderClock). Ids
     // that aren't moving objects in the current scene are ignored.
     void applyState(const StateMsg& state, double now_s);
 
@@ -167,6 +168,7 @@ public:
     bool worldCenter(const std::string& id, osg::Vec3d& out) const;
 
 private:
+    SenderClock senderClock_;  // FlightCore's state send times -> this program's clock
     ObjectNode createNode(const SceneObject& info);
     void setModel(ObjectNode& node, const SceneObject& info);
     void placeGround(ObjectNode& node);

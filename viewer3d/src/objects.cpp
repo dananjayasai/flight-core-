@@ -385,12 +385,13 @@ void ObjectSet::applyScene(const SceneMsg& scene) {
     }
 }
 
-// Pushes each known moving pose into its smoother.
+// Pushes each known moving pose into its smoother, timed by when FlightCore sent the state (see SenderClock).
 void ObjectSet::applyState(const StateMsg& state, double now_s) {
+    const double t = senderClock_.toLocal(state.t, now_s);
     for (const MovingPose& m : state.moving) {
         auto it = objects_.find(m.id);
         if (it == objects_.end() || !isMovingKind(it->second.info.kind)) continue;
-        it->second.smoother.push(now_s, Pose{m.lat, m.lon, m.alt_m, m.heading_deg, m.pitch_deg, m.roll_deg});
+        it->second.smoother.push(t, Pose{m.lat, m.lon, m.alt_m, m.heading_deg, m.pitch_deg, m.roll_deg});
     }
 }
 
