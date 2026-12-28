@@ -173,9 +173,8 @@ and moves it there - no takeoff, no taxiing, no manual positioning first.
 Since session 110 this uses FlightGear's own in-air positioning (the same
 as an in-air scenario start), which rebuilds the flight model at the new
 speed and heading and takes a moment; the earlier direct move left the
-aircraft with its old velocity. The "Fly Pattern Here > Main Aircraft
-(SUT)" submenu's "Teleport aircraft to start" checkbox still uses the
-direct move, which its pattern guidance relies on. It still needs
+aircraft with its old velocity. The "Teleport aircraft to start" checkbox on
+pattern starts uses the same in-air positioning (see Patterns). It still needs
 FlightGear connected (this app has no flight physics
 of its own). Works for any kind of scenario afterward: add emitters, start a
 pattern, or just fly manually from that point. It is also the fallback when
@@ -230,6 +229,10 @@ brings the map back to the front).
   running; the tab reads **FlightGear (running)** while it does. If
   FlightGear isn't running, its tab shows a **Launch FlightGear** button;
   launching never switches tabs.
+- FlightGear's drawing rate is capped so it doesn't slow the 3D View
+  (they share the graphics card): 30 frames a second while its tab is
+  showing, 20 while hidden. Its flight model still runs at full rate;
+  only the picture is drawn less often.
 
 **Docks**: Telemetry, Autopilot, Navigation, Patterns, Emitters, RWR Scope
 and Property Tree on the right, Data Logging, Replay and Console at the
@@ -818,7 +821,14 @@ and the FlightGear ghost(s) and returns to live.
     flying/taxiing over to the pattern's own start point and letting
     pursuit guidance capture it, the real aircraft's position,
     altitude, heading, and speed are all set directly the moment the
-    pattern starts. The status bar briefly reads "Teleporting to
+    pattern starts. Since session 131 the checkbox is also on every
+    card in the Patterns dock (all six kinds), and a teleport now
+    **pauses**: FlightGear is moved to the pattern's start point,
+    pointing along the pattern's first leg, at the altitude and speed
+    you set, and waits there paused. The toolbar shows a **Start
+    Pattern** button (Play does the same): press it to unpause, engage
+    Speed/Altitude Hold and start flying the pattern. Stop SUT Pattern
+    while it waits cancels it. The status bar briefly reads "Teleporting to
     *pattern* pattern start..." for up to a few seconds right
     afterward (session 83's own final review found and fixed a real
     bug here: telemetry keeps arriving faster than the teleport

@@ -7,6 +7,49 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-29 (session 131) - 3D View lag, pattern zig-zag, pattern teleport
+
+Branch `fix/3d-model-axes` (commits 6a26e0f7, 5901ddd0, 6e2d60ef, 1b7596f7).
+
+- **3D View lag: FlightGear was drawing uncapped.** It drew 61 frames a
+  second (in a 157x128 window) on the same RTX 3060 as fc3d. Measured
+  frame time for an empty 3D globe: 38 ms with FlightGear uncapped, 6.2 ms
+  with FlightGear capped at 15 Hz. Ruled out: the Qt GUI thread (38.7 ms
+  busy vs 38.3 ms idle) and the wrong GPU (nvidia-smi shows fc3d on the
+  RTX). Fix: FlightGear starts with `/sim/frame-rate-throttle-hz` = 20, and
+  FlightCore sets it to 30 while the FlightGear tab is showing and 20 while
+  it's hidden. The FDM rate isn't affected. Check: check_fg_frame_cap.py.
+- **3D View jumps.** The viewer smoother's render delay (0.1 s) matched the
+  100 ms send interval, it kept only 2 samples, and it timed them by
+  arrival. One late message froze an object and an early one made it
+  jump. Now it uses a 0.15 s delay, keeps 4 samples, and times them by the
+  sender's clock (a min-offset tracker, `SenderClock`). New viewer unit
+  tests are in test_smoothing.cpp.
+- **Pattern zig-zag: a 5th distinct cause of a pattern-tracking complaint.**
+  A read-only telnet trace showed the Jaguar weaving ±20° in heading and
+  ±30° in bank over a ~50 s period, on a 16 km circle at 180 kt. Cause:
+  pure-pursuit aiming (10 s lookahead) fed into the Jaguar's heading hold.
+  That hold is a velocity-form PI with Ti 10 s, and the lagged plant
+  oscillates. Pure pursuit also settles inside the curve. Fix: the bug is
+  now the path's own heading minus atan(offset / lookahead), where the
+  offset is the aircraft's predicted position 5 s ahead (from groundspeed,
+  heading and bank) against the path. A closed-loop simulation through the
+  real guidance code gave these RMS errors, before -> after:
+  - 16 km circle: 268 -> 24 m
+  - 4 km circle: 165 -> 20 m
+  - racetrack: 101 -> 43 m
+  - standoff orbit: 155 -> 17 m
+  - figure-8: 126 -> 58 m
+  Check: check_pattern_tracking.py.
+- **Pattern teleport rework.** All six pattern kinds now have "Teleport
+  aircraft to start". A teleport pauses FlightGear and repositions it in
+  the air (the scenario-start method; the old direct velocity write is
+  ignored in the air) at the start point, facing along the pattern, at
+  the set altitude and speed. The new **Start Pattern** toolbar button
+  (or Play) unpauses it and starts flying. Check: check_pattern_teleport.py.
+- Not done: the map's Straight-Line Run and Multi-Point Route capture
+  still have no teleport option.
+
 ## 2026-12-28 (session 130) - Start at the start point, 3D fixes, smoother sweep, find objects, PDW check
 
 Branch `fix/3d-model-axes`. Also this session: the offline installer was
