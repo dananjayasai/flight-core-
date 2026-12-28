@@ -3101,7 +3101,10 @@ class MainWindow(QMainWindow):
         self._sim_elapsed_clock.set_paused(not playing)
         if self._animation_toolbar.mode() == "live":
             self._animation_toolbar.set_playing(playing)
-        if playing and self._scenario_start_armed:
+        if playing and self._sut_pattern is not None and self._sut_pattern.get("awaiting_start"):
+            # Start Pattern (or Play) after a pattern teleport.
+            self._start_teleported_pattern()
+        elif playing and self._scenario_start_armed:
             # The first play at the start (Start Scenario, Play, or
             # FlightGear reporting it was un-paused) starts the scenario.
             self._scenario_start_armed = False
@@ -7367,7 +7370,14 @@ class MainWindow(QMainWindow):
             or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
         )
         if teleporting:
-            self._autopilot.reposition_aircraft(
+            # Paused first, then placed at the start: position, altitude,
+            # facing along the pattern (its first segment's heading) and
+            # speed, with FlightGear's own in-air reposition (presets +
+            # "reposition", the one the scenario start uses; writing the
+            # velocities directly does not take in the air). It waits
+            # there, paused, until Start Pattern (_start_teleported_pattern).
+            self._set_live_playing(False)
+            self._autopilot.reposition_in_air(
                 start_lat, start_lon, params["altitude_ft"], start_heading_deg, params["speed_kt"],
             )
             # Without this, the map trail still has its pre-teleport
@@ -7384,38 +7394,15 @@ class MainWindow(QMainWindow):
             # purposes) would otherwise still get appended to this trail
             # unconditionally by _on_sample before that flag clears.
             self._map_panel.map_view.clear_trail()
-        if engaging_speed_hold:
-            speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
-            self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
-            # See _engage_fly_to_heading's identical comment; keeps the
-            # Autopilot tab's own controls in sync so its displayed mode
-            # isn't left stale, for the Speed axis.
-            self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", params["speed_kt"])
         self._sut_pattern["speed_hold_engaged"] = engaging_speed_hold
-        # A pattern start must also engage Altitude Hold, not just Heading
-        # Bug + Speed Hold - params["altitude_ft"] is carried around and
-        # shown in the status text below, so it needs to actually be
-        # commanded to the real autopilot too. Without an Altitude axis
-        # mode engaged, nothing commands the elevator, so a ground-started
-        # aircraft would just accelerate along the runway forever instead
-        # of climbing.
-        #
-        # Engaging Altitude Hold to the pattern's own configured
-        # altitude_ft uses the exact same mechanism the Autopilot tab's
-        # own Altitude control already drives (ALTITUDE_MODES["Altitude
-        # Hold"], AutopilotController.set_axis_mode + engage_kap140_
-        # altitude). Engaged unconditionally (like Heading Bug, unlike the
-        # speed-hold gate above): Altitude Hold converges smoothly via
-        # pitch/elevator rather than snapping a throttle target, so there's
-        # no equivalent violent-deceleration stall risk here - a real
-        # aircraft already near the target altitude just holds, one far
-        # below climbs, one far above descends, all through the same
-        # gentle capture logic the Autopilot tab's manual "Altitude Hold"
-        # mode already relies on.
-        altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
-        self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, params["altitude_ft"])
-        self._autopilot.engage_kap140_altitude(params["altitude_ft"])
-        self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", params["altitude_ft"])
+        if teleporting:
+            # Waits paused at the start for Start Pattern, which engages
+            # the holds (see _start_teleported_pattern).
+            self._sut_pattern["awaiting_start"] = True
+            self._animation_toolbar.start_scenario_action().setText("Start Pattern")
+            self._animation_toolbar.set_start_scenario_visible(True)
+        else:
+            self._engage_sut_pattern_holds()
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         # Every SUT pattern gets a start marker, teleported or not (per
         # the approved scope) - a fixed point distinct from the
@@ -7438,6 +7425,63 @@ class MainWindow(QMainWindow):
         # Durable start/stop record (see database.py's pattern_events table
         # docstring); marker_id is None since the SUT itself has no marker.
         self._logger.log_pattern_event(time.time(), None, "SUT (Main Aircraft)", kind_label, dims_text, "started")
+
+    def _engage_sut_pattern_holds(self) -> None:
+        """Engages Speed Hold (when the pattern's speed_hold_engaged says
+        so) and Altitude Hold for the active SUT pattern - at once for an
+        ordinary pattern start, at Start Pattern for a teleported one."""
+        pattern = self._sut_pattern
+        if pattern["speed_hold_engaged"]:
+            speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+            self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, pattern["speed_kt"])
+            # See _engage_fly_to_heading's identical comment; keeps the
+            # Autopilot tab's own controls in sync so its displayed mode
+            # isn't left stale, for the Speed axis.
+            self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", pattern["speed_kt"])
+        # A pattern start must also engage Altitude Hold, not just Heading
+        # Bug + Speed Hold - pattern["pattern_params"]["altitude_ft"] is carried around and
+        # shown in the status text below, so it needs to actually be
+        # commanded to the real autopilot too. Without an Altitude axis
+        # mode engaged, nothing commands the elevator, so a ground-started
+        # aircraft would just accelerate along the runway forever instead
+        # of climbing.
+        #
+        # Engaging Altitude Hold to the pattern's own configured
+        # altitude_ft uses the exact same mechanism the Autopilot tab's
+        # own Altitude control already drives (ALTITUDE_MODES["Altitude
+        # Hold"], AutopilotController.set_axis_mode + engage_kap140_
+        # altitude). Engaged unconditionally (like Heading Bug, unlike the
+        # speed-hold gate above): Altitude Hold converges smoothly via
+        # pitch/elevator rather than snapping a throttle target, so there's
+        # no equivalent violent-deceleration stall risk here - a real
+        # aircraft already near the target altitude just holds, one far
+        # below climbs, one far above descends, all through the same
+        # gentle capture logic the Autopilot tab's manual "Altitude Hold"
+        # mode already relies on.
+        altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+        self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, pattern["pattern_params"]["altitude_ft"])
+        self._autopilot.engage_kap140_altitude(pattern["pattern_params"]["altitude_ft"])
+        self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", pattern["pattern_params"]["altitude_ft"])
+
+    def _start_teleported_pattern(self) -> None:
+        """Start Pattern (the toolbar's Start button after a pattern
+        teleport): engages the holds and lets the guidance steer from the
+        start point. A scenario that was sitting at its start starts its
+        planned emitters too, but not its own SUT route: the pattern is
+        what the SUT flies."""
+        self._sut_pattern["awaiting_start"] = False
+        self._reset_start_button()
+        if self._scenario_start_armed:
+            self._scenario_start_armed = False
+            self._plan_start_sim = self._sim_elapsed_clock.now()
+            self._refresh_scenario_route_map()
+        self._engage_sut_pattern_holds()
+
+    def _reset_start_button(self) -> None:
+        """The toolbar's Start button back to Start Scenario, shown only
+        while a scenario sits at its start."""
+        self._animation_toolbar.start_scenario_action().setText("Start Scenario")
+        self._animation_toolbar.set_start_scenario_visible(self._scenario_start_armed)
 
     def _update_sut_pattern_guidance(self, sample: TelemetrySample) -> None:
         """Called from _on_sample every telemetry sample while
@@ -7543,6 +7587,12 @@ class MainWindow(QMainWindow):
                 # measures a real delta from here, not from the stale
                 # start-point seed nothing has actually reached.
                 pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
+        if pattern.get("awaiting_start"):
+            self._patterns_panel.set_sut_pattern_status(
+                f"{pattern['kind_label']} with SUT - paused at the start, facing along the pattern - "
+                "press Start Pattern to fly it"
+            )
+            return
         pattern["distance_flown_km"] += haversine_distance_km(
             pattern["last_lat"], pattern["last_lon"], sample.latitude_deg, sample.longitude_deg
         )
@@ -7844,7 +7894,10 @@ class MainWindow(QMainWindow):
             time.time(), None, "SUT (Main Aircraft)",
             self._sut_pattern["kind_label"], self._sut_pattern["dims_text"], "stopped",
         )
+        waiting = self._sut_pattern.get("awaiting_start")
         self._sut_pattern = None
+        if waiting:
+            self._reset_start_button()
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
         self._map_panel.clear_sut_pattern_preview()

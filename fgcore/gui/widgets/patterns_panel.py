@@ -167,6 +167,21 @@ def _dimension_fields_for(kind: str, values: dict[str, float] | None = None) -> 
     return fields
 
 
+def _teleport_checkbox(checked: bool = False) -> QCheckBox:
+    """The "Teleport aircraft to start" option every way of flying a pattern
+    or route with the main aircraft offers: FlightCore pauses FlightGear,
+    places the SUT at the start facing along the path at the set altitude
+    and speed, and waits for Start Pattern (MainWindow._on_pattern_fly_with_
+    sut_requested)."""
+    box = QCheckBox("Teleport aircraft to start")
+    box.setChecked(checked)
+    box.setToolTip(
+        "Pause FlightGear and place the aircraft at the start, facing along the path, at this altitude "
+        "and speed. Press Start Pattern on the toolbar to fly it."
+    )
+    return box
+
+
 class _PatternCard(QGroupBox):
     """One pattern kind's always-visible dimension form. dimension_fields is
     an ordered list of (params_key, label, spinbox) specific to this kind -
@@ -216,6 +231,9 @@ class _PatternCard(QGroupBox):
             self.repeat_spin.setEnabled(False)
         else:
             form.addRow("Repeat:", self.repeat_spin)
+        # Only used by Fly With Main Aircraft (a new emitter has no flight dynamics to teleport).
+        self.teleport_checkbox = _teleport_checkbox()
+        form.addRow("", self.teleport_checkbox)
 
         start_btn = QPushButton(f"Start {title} Pattern Here (New Emitter)")
         start_btn.setObjectName("primaryButton")
@@ -257,6 +275,7 @@ class _PatternCard(QGroupBox):
             "altitude_ft": self.altitude_spin.value_stored(),
             "speed_kt": self.speed_spin.value_stored(),
             "repeat": bool(self.repeat_spin.value()) and self._kind not in NON_REPEATABLE_PATTERN_KINDS,
+            "teleport": self.teleport_checkbox.isChecked(),
         }
         for key, _label, spin in self._dimension_fields:
             params[key] = _stored(spin)
@@ -316,6 +335,9 @@ class _CustomWaypointsCard(QGroupBox):
         settings_form.addRow(unit_label("Height / altitude", "altitude"), self.altitude_spin)
         settings_form.addRow(unit_label("Speed", "speed"), self.speed_spin)
         settings_form.addRow("Repeat:", self.repeat_spin)
+        # Only used by Fly With Main Aircraft (a new emitter has no flight dynamics to teleport).
+        self.teleport_checkbox = _teleport_checkbox()
+        settings_form.addRow("", self.teleport_checkbox)
 
         start_btn = QPushButton("Start Custom Route Here (New Emitter)")
         start_btn.setObjectName("primaryButton")
@@ -373,6 +395,7 @@ class _CustomWaypointsCard(QGroupBox):
             "altitude_ft": self.altitude_spin.value_stored(),
             "speed_kt": self.speed_spin.value_stored(),
             "repeat": bool(self.repeat_spin.value()),
+            "teleport": self.teleport_checkbox.isChecked(),
         }
 
     def _on_start_clicked(self) -> None:
@@ -432,14 +455,7 @@ class MapPatternParamsDialog(QDialog):
         # point already says. See docs/superpowers/specs/2026-10-08-sut-
         # pattern-teleport-design.md.
         if fly_with_sut:
-            self.teleport_checkbox = QCheckBox("Teleport aircraft to start")
-            self.teleport_checkbox.setChecked(bool(initial.get("teleport", False)))
-            self.teleport_checkbox.setToolTip(
-                "Instantly place the aircraft at this pattern's own start "
-                "position, altitude, heading, and speed, instead of "
-                "flying over and intercepting it from wherever it "
-                "currently is."
-            )
+            self.teleport_checkbox = _teleport_checkbox(bool(initial.get("teleport", False)))
         else:
             self.teleport_checkbox = None
 
