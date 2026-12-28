@@ -129,7 +129,9 @@ from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
 from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
-from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
+from fgcore.launcher.flightgear_launcher import (
+    FRAME_CAP_HIDDEN_HZ, FRAME_CAP_SHOWN_HZ, FlightGearLauncher, airport_known, discover_aircraft,
+)
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
     antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment, default_jammer,
@@ -1768,6 +1770,8 @@ class MainWindow(QMainWindow):
         self._flightgear_dock.setObjectName("flightgearDock")
         self._flightgear_dock.setFeatures(movable_closable)
         self._flightgear_dock.setWidget(self._flightgear_view_container)
+        # FlightGear's frame cap follows whether its tab is on screen (see _send_fg_frame_cap).
+        self._flightgear_dock.visibilityChanged.connect(lambda _visible: self._send_fg_frame_cap())
         # FlightGear joins the 2D Map's tab group once the 3D View dock is
         # beside the map (see the View3DController setup below): Qt adds a
         # dock split next to a tabbed one as another tab.
@@ -3249,12 +3253,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "FlightGear closed the connection - disconnected. Connect again once FlightGear is running.", 15000)
 
+    def _send_fg_frame_cap(self) -> None:
+        """Caps FlightGear's frame rate at FRAME_CAP_SHOWN_HZ while its tab
+        is on screen and FRAME_CAP_HIDDEN_HZ otherwise, so it leaves the GPU
+        to the 3D View (see the constants' comment in flightgear_launcher).
+        Called when the FlightGear dock is shown or hidden and on every
+        telnet connect; does nothing while not connected."""
+        if self._autopilot is None:
+            return
+        shown = self._flightgear_dock.isVisible() and not self._flightgear_dock.visibleRegion().isEmpty()
+        self._autopilot.set_property("/sim/frame-rate-throttle-hz", FRAME_CAP_SHOWN_HZ if shown else FRAME_CAP_HIDDEN_HZ)
+
     def _on_autopilot_connected(self) -> None:
         logger.info("FlightGear telnet connected")
         self._update_connection_controls(connected=True, telnet_up=True)
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         # FlightGear runs at the speed the toolbar shows.
         self._autopilot.set_sim_speed(self._sim_speed)
+        self._send_fg_frame_cap()
         self._ap_poll_timer.start()
         # Unlimited fuel is the app's default from here on, resent on
         # every connect (not only when the checkbox is toggled): a

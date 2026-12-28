@@ -42,6 +42,18 @@ DEFAULT_START_HEADING_DEG = 270.0
 # FlightGear is loading, before that explicit resize takes over.
 DEFAULT_GEOMETRY = "1600x900"
 
+# FlightGear's frame-rate caps (/sim/frame-rate-throttle-hz). Uncapped it draws
+# as fast as it can (61 fps measured) on the same GPU as the 3D View, which then
+# waits its turn: an empty 3D globe took 38 ms a frame with FlightGear uncapped
+# and 6 ms with it capped at 15 fps. FlightGear's flight model runs at its own
+# fixed rate whatever the frame rate, so the cap does not change how it flies.
+# It does pace FlightGear's telemetry and telnet replies (one round per frame),
+# so the hidden cap stays at 20 fps rather than lower. MainWindow switches
+# between the two as the FlightGear tab is shown or hidden; FlightGear starts
+# with the hidden cap.
+FRAME_CAP_SHOWN_HZ = 30
+FRAME_CAP_HIDDEN_HZ = 20
+
 # QProcess.terminate() asks nicely (WM_CLOSE on Windows); if fgfs.exe hasn't
 # exited on its own after this long, kill() forces it. Checked via a
 # non-blocking QTimer rather than QProcess.waitForFinished(), which would
@@ -186,6 +198,7 @@ def build_launch_args(
         # point (or airport). A scenario start later sets the clock again, also to
         # noon (MainWindow._send_fg_clock).
         "--timeofday=noon",
+        f"--prop:/sim/frame-rate-throttle-hz={FRAME_CAP_HIDDEN_HZ}",
     ]
     if aircraft_dir:
         args.append(f"--fg-aircraft={aircraft_dir}")
