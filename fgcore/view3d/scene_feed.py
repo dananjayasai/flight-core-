@@ -523,12 +523,11 @@ MAX_ALT_DELTA_M = 30000.0
 
 def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[int, dict]:
     """(marker id, fields) for an edit message from the viewer.
-    A Facility, Ship or Marine craft sends {"lat", "lon"} (a move),
-    {"facing_deg"} (wrapped to 0..360) or {"antenna_alt_m"} (a Shift+drag:
-    the antenna's new height above sea level, turned into the Position
-    page's fields by MainWindow). An aircraft sends "from" and "to" (a drag
-    of its whole planned path; fields {"offset_m": (north_m, east_m)}) or
-    "alt_delta_m" (a Shift+drag; fields {"alt_delta_m"}). Raises
+    A Facility, Ship or Marine craft sends {"lat", "lon"} (a move) or
+    {"facing_deg"} (wrapped to 0..360); an aircraft sends "from" and "to"
+    (a drag of its whole planned path; fields {"offset_m": (north_m,
+    east_m)}). Either sends "alt_delta_m" for a Shift+drag (fields
+    {"alt_delta_m"}): how far up its antenna or its flight path went. Raises
     EditRejected for an unknown object, a gesture its kind doesn't take,
     a bad or missing value, or a position off the Earth."""
     raw_id = message.get("id")
@@ -538,23 +537,21 @@ def validate_edit(message: dict, markers_by_id: dict[int, MapMarker]) -> tuple[i
     if marker is None:
         raise EditRejected(f"no object {raw_id}")
     kind = KIND_NAMES.get(marker.kind)
+    if kind != "aircraft" and kind not in EDITABLE_KINDS:
+        raise EditRejected(f"{marker.name} can't be moved or turned in 3D")
+    if "alt_delta_m" in message:
+        delta = _number(message, "alt_delta_m")
+        if abs(delta) > MAX_ALT_DELTA_M:
+            raise EditRejected(f"alt_delta_m {delta} is more than {MAX_ALT_DELTA_M:.0f} m")
+        return marker.id, {"alt_delta_m": delta}
     if kind == "aircraft":
         if "from" in message or "to" in message:
             from_lat, from_lon = _lat_lon(message.get("from"), "from")
             to_lat, to_lon = _lat_lon(message.get("to"), "to")
             return marker.id, {"offset_m": enu_offset(from_lat, from_lon, to_lat, to_lon)}
-        if "alt_delta_m" in message:
-            delta = _number(message, "alt_delta_m")
-            if abs(delta) > MAX_ALT_DELTA_M:
-                raise EditRejected(f"alt_delta_m {delta} is more than {MAX_ALT_DELTA_M:.0f} m")
-            return marker.id, {"alt_delta_m": delta}
         raise EditRejected(f"{marker.name} can only be dragged or Shift+dragged in 3D")
-    if kind not in EDITABLE_KINDS:
-        raise EditRejected(f"{marker.name} can't be moved or turned in 3D")
     if "facing_deg" in message:
         return marker.id, {"facing_deg": _number(message, "facing_deg") % 360.0}
-    if "antenna_alt_m" in message:
-        return marker.id, {"antenna_alt_m": _number(message, "antenna_alt_m")}
     if "lat" in message or "lon" in message:
         lat, lon = _number(message, "lat"), _number(message, "lon")
         if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):

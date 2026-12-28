@@ -82,16 +82,16 @@ def shift_route_altitude(route: PlannedRoute, delta_ft: float, default_ft: float
     return replace(route, waypoints=tuple(shifted))
 
 
-def antenna_fields(antenna_alt_m: float, ground_m: float, sea: bool, fixed_altitude: bool) -> dict:
-    """The Position page field a dragged antenna height sets: the antenna
-    now sits antenna_alt_m above sea level. A ship or marine craft floats
-    at sea level, so its mast height is the whole height. A facility at a
-    fixed altitude takes it as its altitude above sea level; one standing
-    on the terrain gets the mast height that reaches it from ground_m
-    (the terrain height under it). Values are held inside the page's own
-    limits and rounded to its 0.1 m step."""
-    if sea:
-        return {"mast_height_agl_m": round(_clamp(antenna_alt_m, MAST_RANGE_M), 1)}
-    if fixed_altitude:
-        return {"altitude_msl_m": round(_clamp(antenna_alt_m, ALTITUDE_MSL_RANGE_M), 1)}
-    return {"mast_height_agl_m": round(_clamp(antenna_alt_m - ground_m, MAST_RANGE_M), 1)}
+def antenna_fields(mast_m: float, altitude_msl_m: float | None, delta_m: float, sea: bool) -> dict:
+    """The Position page field a Shift+drag of a ground or sea object sets:
+    the antenna went up by delta_m (down when negative). A facility at a
+    fixed altitude (altitude_msl_m set) changes that altitude; anything
+    else (a facility on the terrain, a ship or marine craft, which float at
+    sea level) changes its mast height mast_m. Working from the stored
+    value, not from a height measured in the 3D View, keeps a small drag a
+    small change even where the viewer's terrain differs slightly from
+    FlightCore's. Values are held inside the page's own limits and rounded
+    to its 0.1 m step."""
+    if altitude_msl_m is not None and not sea:
+        return {"altitude_msl_m": round(_clamp(altitude_msl_m + delta_m, ALTITUDE_MSL_RANGE_M), 1)}
+    return {"mast_height_agl_m": round(_clamp(mast_m + delta_m, MAST_RANGE_M), 1)}

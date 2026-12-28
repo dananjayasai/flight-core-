@@ -64,25 +64,25 @@ assert shift_route_altitude(route, -10000.0, 3000.0).waypoints[0].altitude_ft ==
 blank = PlannedRoute("waypoints", (PlannedWaypoint(LAT0, LON0), PlannedWaypoint(*p1)))
 assert [w.altitude_ft for w in shift_route_altitude(blank, 500.0, 3000.0).waypoints] == [3500.0, None]
 assert shift_route_altitude(pattern, 2000.0, 0.0).pattern_params["altitude_ft"] == 8000.0
-assert antenna_fields(950.0, 900.0, sea=False, fixed_altitude=False) == {"mast_height_agl_m": 50.0}
-assert antenna_fields(850.0, 900.0, sea=False, fixed_altitude=False) == {"mast_height_agl_m": 0.0}
-assert antenna_fields(1234.56, 900.0, sea=False, fixed_altitude=True) == {"altitude_msl_m": 1234.6}
-assert antenna_fields(30.0, 0.0, sea=True, fixed_altitude=False) == {"mast_height_agl_m": 30.0}
-assert antenna_fields(900.0, 0.0, sea=True, fixed_altitude=False) == {"mast_height_agl_m": 500.0}
+assert antenna_fields(10.0, None, 40.0, sea=False) == {"mast_height_agl_m": 50.0}
+assert antenna_fields(10.0, None, -40.0, sea=False) == {"mast_height_agl_m": 0.0}, "never below the ground"
+assert antenna_fields(10.0, 1200.0, 34.56, sea=False) == {"altitude_msl_m": 1234.6}
+assert antenna_fields(20.0, None, 10.0, sea=True) == {"mast_height_agl_m": 30.0}
+assert antenna_fields(20.0, None, 900.0, sea=True) == {"mast_height_agl_m": 500.0}
 
 # 2. Validation.
 markers = {1: MapMarker(MarkerKind.EMITTER_STATIC, "SAM", LAT0, LON0, id=1),
            2: MapMarker(MarkerKind.EMITTER_AIRBORNE, "Bandit", LAT0, LON0, id=2),
            3: MapMarker(MarkerKind.WAYPOINT, "W", LAT0, LON0, id=3)}
-assert validate_edit({"id": "1", "antenna_alt_m": 950}, markers) == (1, {"antenna_alt_m": 950.0})
+assert validate_edit({"id": "1", "alt_delta_m": 40}, markers) == (1, {"alt_delta_m": 40.0})
 _, fields = validate_edit({"id": "2", "from": [LAT0, LON0], "to": list(offset_point(LAT0, LON0, 100.0, 0.0))},
                           markers)
 assert abs(fields["offset_m"][0] - 100.0) < 0.01 and abs(fields["offset_m"][1]) < 0.01
 assert validate_edit({"id": "2", "alt_delta_m": -150}, markers) == (2, {"alt_delta_m": -150.0})
 for bad in ({"id": "2", "lat": 1, "lon": 2}, {"id": "2", "alt_delta_m": float("nan")},
             {"id": "2", "alt_delta_m": 1e9}, {"id": "2", "from": [LAT0, LON0], "to": [99, 0]},
-            {"id": "1", "from": [LAT0, LON0], "to": [LAT0, LON0]}, {"id": "3", "antenna_alt_m": 1},
-            {"id": "1", "antenna_alt_m": True}, {"id": "9", "alt_delta_m": 1}):
+            {"id": "1", "from": [LAT0, LON0], "to": [LAT0, LON0]}, {"id": "3", "alt_delta_m": 1},
+            {"id": "1", "alt_delta_m": True}, {"id": "9", "alt_delta_m": 1}):
     assert refused(lambda: validate_edit(bad, markers)), bad
 counts = {"sut": 3, "2": 2}
 assert validate_route_point({"owner": "sut", "index": 0, "lat": 1.23456789, "lon": 2.0}, counts) == \
@@ -163,17 +163,18 @@ alt_before = state.get("target_altitude_ft", state["altitude_ft"])
 main.view3d_edit({"type": "edit", "id": str(air_id), "alt_delta_m": 304.8})
 assert abs(state.get("target_altitude_ft", state["altitude_ft"]) - (alt_before + 1000.0)) < 0.01
 
-# A facility on the terrain (no terrain loaded: ground 0 m) and at a fixed altitude.
+# A facility on the terrain and at a fixed altitude: Shift+drag up 32 m, then 150 m.
 sam_id = main._on_emitter_added(LAT0, LON0 + 1.0, MarkerKind.EMITTER_STATIC, "SAM", 40.0, None,
                                 None, None, None, None, None)
 main._on_object_properties_requested(sam_id)
-main.view3d_edit({"type": "edit", "id": str(sam_id), "antenna_alt_m": 42.0})
+main._apply_marker_fields(sam_id, {"mast_height_agl_m": 10.0})
+main.view3d_edit({"type": "edit", "id": str(sam_id), "alt_delta_m": 32.0})
 assert main._marker_by_id(sam_id).mast_height_agl_m == 42.0
 window = main._properties_windows.window(("marker", sam_id))
 binding = next(b for b in window.bindings() if hasattr(b, "update_position"))
 assert binding._form.marker_fields()["mast_height_agl_m"] == 42.0, "open Position page shows the 3D height"
 main._apply_marker_fields(sam_id, {"altitude_msl_m": 800.0})
-main.view3d_edit({"type": "edit", "id": str(sam_id), "antenna_alt_m": 950.0})
+main.view3d_edit({"type": "edit", "id": str(sam_id), "alt_delta_m": 150.0})
 assert main._marker_by_id(sam_id).altitude_msl_m == 950.0 and main._marker_by_id(sam_id).mast_height_agl_m == 42.0
 window.close()
 

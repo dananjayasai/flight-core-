@@ -87,7 +87,7 @@ These are added to the existing `selected`, `edit` (position or facing), `key`, 
   - `leg` is the nearest route segment within 8 screen pixels, found by projecting the handles. `after` is the index of the point before it; `lat` / `lon` is the point on the leg.
   - `lat` / `lon` is the ground under the pointer (null over the sky).
 - `{"type": "open_properties", "id": str}`: a double-click on an object.
-- `{"type": "edit", "id", "antenna_alt_m": float}`: Shift+drag on a ground object. It carries the antenna's absolute height above sea level.
+- `{"type": "edit", "id", "alt_delta_m": float}` on a ground object: Shift+drag. It carries how far the antenna went up (negative: down); FlightCore adds it to the stored mast height or fixed altitude. (Changed while building: an absolute height measured on the viewer's terrain could make a small drag jump where that terrain differs slightly from FlightCore's elevation grid.)
 - `{"type": "edit", "id", "from": {"lat","lon"}, "to": {"lat","lon"}}`: an aircraft dragged. `from` is where it was grabbed (its pose at the press) and `to` is where it was released.
 - `{"type": "edit", "id", "alt_delta_m": float}`: Shift+drag on an aircraft.
 - `{"type": "route_point", "owner": str, "index": int, "lat", "lon"}` or `{..., "alt_m": float}`: a handle dragged or height-dragged.
@@ -156,7 +156,7 @@ In Edit mode the viewer draws each handle as a small sphere (6 px on screen, in 
   - the height-plane maths;
   - the context message for a handle, a leg and the sky;
   - double-click on an object (open_properties, no fly-to) and on the ground;
-  - Shift+drag sending `antenna_alt_m` / `alt_delta_m` / `route_point` with `alt_m`.
+  - Shift+drag sending `alt_delta_m` / `route_point` with `alt_m`.
 - The full suite before merge. Live checking is the user's.
 
 ## 8. Build order

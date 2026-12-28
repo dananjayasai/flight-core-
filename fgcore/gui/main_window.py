@@ -4650,24 +4650,23 @@ class MainWindow(QMainWindow):
         (EditRejected propagates to the controller, which shows why):
         an aircraft's drag or Shift+drag moves or raises its whole planned
         path (_move_aircraft_3d / _raise_aircraft_3d); a ground or sea
-        object's move, turn or antenna height is applied exactly like the
-        Properties window's Apply."""
+        object's move, turn or antenna height change (antenna_fields) is
+        applied exactly like the Properties window's Apply."""
         markers = {m.id: m for m in self._emitter_markers if m.id is not None}
         marker_id, fields = validate_edit(message, markers)
         marker = markers[marker_id]
         if "offset_m" in fields:
             self._move_aircraft_3d(marker, *fields["offset_m"])
             return
-        if "alt_delta_m" in fields:
+        if "alt_delta_m" in fields and marker.kind is MarkerKind.EMITTER_AIRBORNE:
             self._raise_aircraft_3d(marker, fields["alt_delta_m"])
             return
-        if "antenna_alt_m" in fields:
-            # The antenna's new height above sea level becomes the mast
-            # height (or the fixed altitude) the Position page shows.
-            fields = antenna_fields(
-                fields["antenna_alt_m"], self._ground_height(marker.lat, marker.lon),
-                sea=marker.kind in (MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP),
-                fixed_altitude=marker.altitude_msl_m is not None)
+        if "alt_delta_m" in fields:
+            # The antenna went up or down: its mast height (or fixed
+            # altitude) on the Position page changes by as much.
+            mast = marker.mast_height_agl_m if marker.mast_height_agl_m is not None else _LOS_DEFAULT_MAST_HEIGHT_M
+            fields = antenna_fields(mast, marker.altitude_msl_m, fields["alt_delta_m"],
+                                    sea=marker.kind in (MarkerKind.EMITTER_MARINE, MarkerKind.EMITTER_SHIP))
         self._apply_marker_fields(marker_id, fields)
         # An open Properties window holds the old position in its form and
         # would write it back on its next Apply. Its form is updated in
