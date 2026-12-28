@@ -604,9 +604,13 @@ class View3DController(QObject):
             # The SUT has no marker to select (plan ruling 5).
             if isinstance(object_id, str) and object_id.isdigit():
                 self._host.view3d_select(int(object_id))
-        elif kind == "edit":
+        elif kind in ("edit", "route_point"):
+            # An object (edit) or a route handle (route_point) dragged.
             try:
-                self._host.view3d_edit(message)
+                if kind == "edit":
+                    self._host.view3d_edit(message)
+                else:
+                    self._host.view3d_route_point(message)
                 self.panel.set_status("")
             except EditRejected as error:
                 logger.warning("3D View: edit refused: %s", error)
