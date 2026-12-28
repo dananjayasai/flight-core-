@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import queue
+import re
 import sys
 import threading
 import time
@@ -34,6 +35,9 @@ REQUIRED_NAMES = {
     "streaming": ("tcp_connect", "LAN_PORT"),
 }
 DRIFT_CHECK_S = 10.0     # how often the stream time and the error queue are read
+MAX_DRIFT_S = 1.0        # a clock difference beyond this is a bad reading, not drift
+# The stream time reply: a plain (optionally signed) number of picoseconds.
+_PS_REPLY = re.compile(r"^[+-]?\d{1,20}(\.\d+)?([eE][+-]?\d{1,2})?$")
 STOP_CAP_S = 3.0         # the whole stop never takes longer than this
 
 
@@ -66,17 +70,27 @@ def load_rf_studio(folder: str) -> RfStudio | str:
     if not folder or not (Path(folder) / "uxgapp" / "pdw.py").is_file():
         return f"no RF Studio at {folder or '(no folder set)'}"
     if folder not in sys.path:
-        sys.path.insert(0, folder)
+        # Appended, not inserted first: RF Studio's folder can never shadow
+        # FlightCore's own modules or the standard library.
+        sys.path.append(folder)
     modules = {}
-    for name, names in REQUIRED_NAMES.items():
-        try:
-            module = importlib.import_module(f"uxgapp.{name}")
-        except Exception as exc:  # noqa: BLE001 - any import failure is reported to the user
-            return f"RF Studio at {folder}: can't load uxgapp.{name} ({exc})"
-        missing = next((n for n in names if not hasattr(module, n)), None)
-        if missing:
-            return f"RF Studio at {folder} has no uxgapp.{name}.{missing} (a different RF Studio version?)"
-        modules[name] = module
+    # RF Studio's folder is another project: importing must not write
+    # anything into it, so Python's .pyc cache files are switched off for
+    # these imports (restored afterwards for FlightCore's own modules).
+    writes_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        for name, names in REQUIRED_NAMES.items():
+            try:
+                module = importlib.import_module(f"uxgapp.{name}")
+            except Exception as exc:  # noqa: BLE001 - any import failure is reported to the user
+                return f"RF Studio at {folder}: can't load uxgapp.{name} ({exc})"
+            missing = next((n for n in names if not hasattr(module, n)), None)
+            if missing:
+                return f"RF Studio at {folder} has no uxgapp.{name}.{missing} (a different RF Studio version?)"
+            modules[name] = module
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
     return RfStudio(**modules)
 
 
@@ -186,9 +200,10 @@ class UxgStream:
         if self._scpi is not None:
             try:
                 self._scpi.set_timeout(1.0)
-                self._scpi.write(":STR:STAT OFF")
+                # RF off first (when FlightCore turned it on): the safety step.
                 if self.rf_on:
                     self._scpi.write(":OUTP OFF")
+                self._scpi.write(":STR:STAT OFF")
                 self._scpi.query("*OPC?")
             except Exception:  # noqa: BLE001 - best effort on the way out
                 pass
@@ -263,8 +278,14 @@ class UxgStream:
                     reply = self._scpi.query(":STR:INF:TIME:CPL?")
                     after = time.perf_counter()
                     errors = rf.scpi.drain_errors(self._scpi)
-                uxg_s = int(Decimal(reply.strip().strip('"'))) / PS_PER_S
-                self._drift_s = uxg_s - ((before + after) / 2 - self._t_trig)
+                text = reply.strip().strip('"')
+                if not _PS_REPLY.match(text):
+                    raise ValueError(f"unexpected reply {text[:40]!r}")
+                uxg_s = int(Decimal(text)) / PS_PER_S
+                drift_s = uxg_s - ((before + after) / 2 - self._t_trig)
+                if abs(drift_s) > MAX_DRIFT_S:
+                    raise ValueError(f"clock difference {drift_s:.3f} s is not drift")
+                self._drift_s = drift_s
                 for _tag, error in errors:
                     self._note(error, f"UXG error: {error}")
             except Exception as exc:  # noqa: BLE001 - reported once, streaming continues
@@ -295,5 +316,21 @@ class UxgStream:
                 self._undo()
             finally:
                 self._scpi_lock.release()
+            self._state = "stopped"
+            return
+        # The drift thread still holds the SCPI link (a query hanging): close
+        # that link to free it, then switch the UXG off over a fresh one.
+        try:
+            self._scpi.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._scpi = self.rf.transport.SocketTransport(self.host, self.scpi_port, timeout=1.0, name="uxg-stop")
+        except Exception:  # noqa: BLE001
+            self._scpi = None
+            self._state = "stop_failed"
+            self._note("stop", "Could not reach the UXG to stop it: its RF output may still be on")
+            return
+        self._undo()
         self._state = "stopped"
 

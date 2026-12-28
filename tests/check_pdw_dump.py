@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# RF Studio is another project: write no .pyc files into its folder.
+sys.dont_write_bytecode = True
 
 from fgcore.pdw import dump as dump_module  # noqa: E402
 from fgcore.pdw.dump import PdwDump  # noqa: E402
@@ -37,6 +39,13 @@ with tempfile.TemporaryDirectory() as tmp_name:
     rows = list(csv.reader(path.open(encoding="utf-8")))
     assert rows[0] == ["TOA (us)", "Frequency (MHz)", "PW (us)", "Amp (dBm)", "Emitter"]
     assert float(rows[1][0]) == 1000.0 and float(rows[2][0]) == 1250.0 and rows[2][4] == "Site / Radar B"
+
+    # 1b. A label a spreadsheet would run as a formula is written as text.
+    path_f = tmp / "formula.csv"
+    dump = PdwDump(str(path_f), "csv", T0)
+    dump.append([Pulse(T0, 9400.0, 1.0, -40.0, 1, "=HYPERLINK(\"x\") / Radar")])
+    dump.close()
+    assert list(csv.reader(path_f.open(encoding="utf-8")))[1][4].startswith("'="), "formula defused"
 
     # 2. Excel: past the row limit, a note row and a note in close().
     dump_module.EXCEL_MAX_ROWS = 25
@@ -81,5 +90,34 @@ with tempfile.TemporaryDirectory() as tmp_name:
     assert len(pulses_back) == 40 and pulses_back[0].op == 1
     assert all(abs(b.start - (p.toa_ps - T0) / PS_PER_S) < 1e-12 for b, p in zip(pulses_back, PULSES))
     assert abs(max(p.power_db for p in pulses_back)) < 0.01, "strongest pulse is 0 dB"
+
+    # 6. One session: what it streams to the fake UXG equals what it dumps.
+    from uxgapp.fakeinst import FakeInstrument
+    from uxgapp.profiles import Registry
+
+    from fgcore.pdw.pulses import RadarSource
+    from fgcore.pdw.session import PdwSession
+    from fgcore.pdw.uxg import UxgStream
+
+    inst = FakeInstrument(Registry().fresh("keysight_n5193a"), port=0, stream_port=0)
+    path_s = tmp / "session.csv"
+    session = PdwSession(-90.0, 0.3, UxgStream(rf, inst.host, inst.port, inst.stream_port, lead_s=0.3),
+                         PdwDump(str(path_s), "csv", 0))
+    source = RadarSource(7, "Site / Radar", 5600.0, 1000.0, 2.0, lambda t: -40.0)
+    session.start(10.0)
+    session.dump.t0_ps = session.t0_ps
+    for k in range(6):
+        session.tick([source], 10.0 + 0.05 * k)
+    session.tick([source], 10.25)                # paused: same time, nothing new
+    import time
+    deadline = time.perf_counter() + 3
+    while inst.stream_pdws() < session.dump.count and time.perf_counter() < deadline:
+        time.sleep(0.02)
+    note = session.stop()
+    inst.close()
+    streamed = rf.pdw.decode_many(bytes(inst.stream_rx))
+    dumped = list(csv.reader(path_s.open(encoding="utf-8")))[1:]
+    assert len(streamed) == len(dumped) == 650 and "650 pulses" in note, (len(streamed), len(dumped), note)
+    assert all(abs(s.start - 0.3 - float(d[0]) / 1e6) < 1e-12 for s, d in zip(streamed, dumped))
 
 print("PDW_DUMP_OK")

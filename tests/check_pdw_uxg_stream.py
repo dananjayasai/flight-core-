@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# RF Studio is another project: write no .pyc files into its folder.
+sys.dont_write_bytecode = True
 
 from fgcore.pdw import uxg  # noqa: E402
 from fgcore.pdw.pulses import PS_PER_S, Pulse  # noqa: E402

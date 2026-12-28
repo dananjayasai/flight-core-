@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 
+from fgcore.gui.widgets.table_export import _safe
 from fgcore.pdw.pulses import PS_PER_S
 
 FORMATS = ("uxg", "csv", "xlsx")
@@ -75,9 +76,11 @@ class PdwDump:
 
     def _row(self, pulse) -> list:
         """One CSV/Excel row: TOA since T0 in microseconds (to the ps),
-        frequency, width, received power and the radar's label."""
+        frequency, width, received power and the radar's label. The label
+        is user-typed text, so _safe defuses one that a spreadsheet would
+        read as a formula (it starts with =, +, @ ...)."""
         return [round((pulse.toa_ps - self.t0_ps) / 1e6, 6), pulse.frequency_mhz, pulse.width_us,
-                round(pulse.power_dbm, 2), pulse.label]
+                round(pulse.power_dbm, 2), _safe(pulse.label)]
 
     def append(self, pulses) -> None:
         """Records pulses (in time order). Ignored once the dump has failed."""
