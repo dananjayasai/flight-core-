@@ -147,11 +147,17 @@ from fgcore.attachments import library as attachment_library
 from fgcore.los.attachment_detection import (
     REASON_INVALID, REASON_NO_SIGNATURE, AttachmentReadout, AttachmentResult, EndState, beam_direction, combine_platform,
     effective_body_mask, fov_wedge,
-    is_scanning, radar_eirp_toward_dbm, radar_result, rwr_result, scan_coverage, sensor_detects, target_az_el_range,
+    is_scanning, radar_eirp_toward_dbm, radar_result, radar_rf_value, rwr_result, scan_coverage, sensor_detects,
+    target_az_el_range,
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
 from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
+from fgcore.gui.widgets.pdw_stream_panel import PdwStreamPanel
+from fgcore.pdw.dump import PdwDump
+from fgcore.pdw.pulses import RadarSource, busiest, pdw_rate, radar_source
+from fgcore.pdw.session import PdwSession
+from fgcore.pdw.uxg import UxgError, UxgStream, load_rf_studio, test_connection
 from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
 from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
@@ -1072,6 +1078,14 @@ class MainWindow(QMainWindow):
         self._route_manager_panel = RouteManagerPanel()
         self._emitters_panel = EmittersPanel()
         self._patterns_panel = PatternsPanel()
+        # The PDW Stream dock (fgcore.pdw): its run, the radar sources the
+        # 1 Hz line-of-sight tick rebuilds for it, RF Studio's modules and
+        # the radars whose pulse maths failed (logged once each).
+        self._pdw_stream_panel = PdwStreamPanel()
+        self._pdw_session: PdwSession | None = None
+        self._pdw_sources: list[RadarSource] = []
+        self._rf_studio = None
+        self._pdw_failed_radar_ids: set = set()
         self._environment_panel = EnvironmentPanel()
         self._flightgear_launcher_panel = FlightGearLauncherPanel()
         self._sut_signature_form = SutSignatureForm()
@@ -1840,10 +1854,12 @@ class MainWindow(QMainWindow):
             ("patternsDock", "Patterns", self._patterns_panel, True),
             ("emittersDock", "Emitters", self._emitters_panel, True),
             ("rwrScopeDock", "RWR Scope", self._rwr_scope_panel, False),
+            ("pdwStreamDock", "PDW Stream", self._pdw_stream_panel, True),
             ("propertyTreeDock", "Property Tree", self._property_tree_panel, False),
         ):
             self._add_dock(key, title, widget, right, False, scroll=scroll)
             right_keys.append(key)
+        self._init_pdw_stream()
         self._add_dock("terrainEditorDock", "Terrain Editor", self._terrain_panel, right, False, scroll=True)
         right_keys.append("terrainEditorDock")
         self._docks["terrainEditorDock"].visibilityChanged.connect(self._on_terrain_dock_visibility)
@@ -3143,6 +3159,7 @@ class MainWindow(QMainWindow):
         start; the stop time active again."""
         if self._scenario_info is None:
             return
+        self.stop_pdw_stream()
         self._apply_scenario_start()
         # Spec section 5: Reset to Start clears the Timeline.
         self._timeline_model.clear()
@@ -5018,6 +5035,161 @@ class MainWindow(QMainWindow):
         """_ref_az_el_for a targeted sensor's target_ref."""
         return self._ref_az_el_for(sensor.sensor.target_ref, observer, sut, platforms)
 
+    # ------------------------------------------------------------ PDW stream
+    def _init_pdw_stream(self) -> None:
+        """Fills the PDW Stream dock from the saved settings, loads RF
+        Studio and connects the dock; a 2 Hz timer refreshes its figures."""
+        panel = self._pdw_stream_panel
+        panel.set_rf_studio_folder(self._settings_store.get_rf_studio_folder())
+        panel.load_settings(self._settings_store.get_pdw_stream_settings())
+        self._load_rf_studio()
+        panel.rf_studio_folder_changed.connect(self._on_rf_studio_folder_changed)
+        panel.start_requested.connect(self._on_pdw_start_requested)
+        panel.stop_requested.connect(self.stop_pdw_stream)
+        panel.test_requested.connect(self._on_pdw_test_requested)
+        self._pdw_stats_timer = QTimer(self)
+        self._pdw_stats_timer.setInterval(500)
+        self._pdw_stats_timer.timeout.connect(self._refresh_pdw_stats)
+
+    def _load_rf_studio(self) -> None:
+        """Imports RF Studio from the dock's folder; without it streaming
+        and the UXG binary format are disabled, with the reason."""
+        result = load_rf_studio(self._pdw_stream_panel.rf_studio_folder())
+        self._rf_studio = None if isinstance(result, str) else result
+        self._pdw_stream_panel.set_rf_studio(self._rf_studio is not None, result if isinstance(result, str) else "")
+
+    def _on_rf_studio_folder_changed(self, folder: str) -> None:
+        self._settings_store.set_rf_studio_folder(folder)
+        self._load_rf_studio()
+
+    def _on_pdw_test_requested(self, settings: dict) -> None:
+        """Test connection: shows the UXG's *IDN? and mode, or why not."""
+        try:
+            text = test_connection(self._rf_studio, settings["host"], settings["scpi_port"])
+        except UxgError as exc:
+            text = str(exc)
+        self._pdw_stream_panel.show_status(text)
+
+    def _all_radar_rates(self) -> list[RadarSource]:
+        """Every enabled radar on a placed platform as a RadarSource with no
+        power (only its PRI matters), for the PDW-rate check at Start."""
+        sources = []
+        for marker in self._emitter_markers:
+            for radar in self._attachments_by_owner.get(marker.id, []):
+                if radar.type is AttachmentType.RADAR and radar.enabled:
+                    try:
+                        sources.append(RadarSource(radar.id, f"{marker.name} / {radar.name}", 0.0,
+                                                   radar_rf_value(radar.radar, "pri_us"), 0.0, lambda _t: None))
+                    except (KeyError, TypeError):
+                        continue
+        return sources
+
+    def _on_pdw_start_requested(self, settings: dict) -> None:
+        """Start: checks the scenario, the dump file and the PDW rate (at
+        most the UXG's LAN limit), makes the stream and/or dump and starts
+        them at the current scenario time, then locks the speed to 1x."""
+        panel = self._pdw_stream_panel
+        self._settings_store.set_pdw_stream_settings(settings)
+        streaming = settings["mode"] == "stream" and self._rf_studio is not None
+        if self._scenario_info is None:
+            panel.show_status("Open a scenario first.")
+            return
+        if not streaming and not settings["record"]:
+            panel.show_status("Tick 'Record a dump', or choose Stream to UXG.")
+            return
+        if settings["record"] and not settings["path"]:
+            panel.show_status("Choose the dump file first.")
+            return
+        if streaming and not settings["host"]:
+            panel.show_status("Enter the UXG's host first.")
+            return
+        limit = self._rf_studio.pdw.LAN_PDW_RATE if self._rf_studio is not None else 750e3
+        radars = self._all_radar_rates()
+        if streaming and pdw_rate(radars) > limit:
+            names = ", ".join(f"{label} ({rate:,.0f}/s)" for label, rate in busiest(radars))
+            panel.show_status(f"Refused: {pdw_rate(radars):,.0f} PDW/s is over the UXG's {limit:,.0f}. "
+                              f"Busiest: {names}.")
+            return
+        dump = None
+        if settings["record"]:
+            dump = PdwDump(settings["path"], settings["format"], 0, self._rf_studio)
+            if dump.error:
+                panel.show_status(dump.error)
+                return
+        stream = UxgStream(self._rf_studio, settings["host"], settings["scpi_port"], settings["stream_port"],
+                           settings["lead_ms"] / 1000.0, settings["max_level_dbm"], settings["offset_db"],
+                           settings["rf_on"]) if streaming else None
+        session = PdwSession(settings["sensitivity_dbm"], settings["lead_ms"] / 1000.0, stream, dump)
+        try:
+            session.start(self._sim_elapsed_clock.now())
+        except UxgError as exc:
+            if dump is not None:
+                dump.close()
+            panel.show_status(str(exc))
+            QMessageBox.warning(self, "PDW stream", str(exc))
+            return
+        self._pdw_session = session
+        self._pdw_failed_radar_ids.clear()
+        self._last_los_check_time = 0.0       # the sources are built on the next tick
+        # The UXG plays in real time: the scenario runs at 1x while streaming.
+        if streaming and self._sim_speed != 1:
+            if self._autopilot is not None:
+                self._autopilot.set_sim_speed(1)
+            self._apply_sim_rate(1.0)
+        if streaming:
+            self._animation_toolbar.set_speed_locked("the UXG plays in real time")
+        panel.set_running(True)
+        panel.show_status("Streaming to the UXG" + (" and recording" if dump else "") if streaming else "Recording")
+        self._pdw_stats_timer.start()
+
+    def stop_pdw_stream(self) -> None:
+        """Stops the PDW run, if any: the stream (UXG out of streaming) and
+        the dump (file closed), then unlocks the speed and shows the dump's
+        note. Called by Stop, Reset to Start, closing the scenario and
+        closing FlightCore."""
+        session = self._pdw_session
+        if session is None:
+            return
+        self._pdw_session = None
+        self._pdw_sources = []
+        note = session.stop()
+        self._pdw_stats_timer.stop()
+        self._animation_toolbar.set_speed_locked(None)
+        self._pdw_stream_panel.set_running(False)
+        self._pdw_stream_panel.show_stats(session.stats(), session.radar_table())
+        self._pdw_stream_panel.show_status("Stopped. " + note if note else "Stopped.")
+
+    def _refresh_pdw_stats(self) -> None:
+        """The dock's live figures and per-radar table (2 Hz)."""
+        if self._pdw_session is not None:
+            self._pdw_stream_panel.show_stats(self._pdw_session.stats(), self._pdw_session.radar_table())
+
+    def _build_pdw_sources(self, placed, platforms: dict, sut: EndState, line_of_sight, env,
+                           now_s: float) -> list[RadarSource]:
+        """One RadarSource per enabled radar on a placed platform that has
+        line of sight to the SUT, with this tick's geometry (plan ruling 1).
+        A radar whose pulse maths raises is skipped and logged once."""
+        sources = []
+        for marker, state in placed:
+            radars = [a for a in self._attachments_by_owner.get(marker.id, [])
+                      if a.type is AttachmentType.RADAR and a.enabled]
+            if not radars or not line_of_sight(marker.id, None):
+                continue
+            for radar in radars:
+                try:
+                    antenna = self._antenna_for(radar)
+                    source = radar_source(radar, antenna, f"{marker.name} / {radar.name}", state,
+                                          sut, self._track_az_el(antenna, state, sut, platforms), env)
+                    source.power_at(now_s)      # the maths is tried once here, not inside every window
+                except Exception:
+                    if radar.id not in self._pdw_failed_radar_ids:
+                        self._pdw_failed_radar_ids.add(radar.id)
+                        logger.exception("PDW stream: radar %r (id %s) skipped, its values can't be used",
+                                         radar.name, radar.id)
+                    continue
+                sources.append(source)
+        return sources
+
     def _antenna_for(self, radar: Attachment) -> AntennaSettings | None:
         """The radar's resolved antenna (resolve_antenna over its owner's
         attachments). A link that names no antenna on the owner gives None
@@ -5254,6 +5426,8 @@ class MainWindow(QMainWindow):
             # the ESM receivers and the jammers (C3 spec 2.2, 4.2).
             owners: dict[int | None, EndState] = {None: sut, **platforms}
             line_of_sight = self._owner_line_of_sight(owners, {m.id: m for m, _state in placed}, elevation_grid)
+            if self._pdw_session is not None:
+                self._pdw_sources = self._build_pdw_sources(placed, platforms, sut, line_of_sight, rf_environment, now_s)
             # Communication links and ESM receivers (C3 spec 2.10, 4.6)
             # come first: an owner with an enabled ESM receiver takes its
             # RWR from it in the loop below (esm_heard: owner -> ids of the
@@ -8612,6 +8786,10 @@ class MainWindow(QMainWindow):
         if now - self._last_los_check_time >= _LOS_CHECK_INTERVAL_SEC:
             self._update_los_readings()
             self._last_los_check_time = now
+        # The PDW stream's next pulse window (20 a second; the sources come
+        # from the 1 Hz line-of-sight check above).
+        if self._pdw_session is not None:
+            self._pdw_session.tick(self._pdw_sources, self._sim_elapsed_clock.now())
         # Coverage wedges (a radar's beam, its faint scan coverage and its
         # sweep line) go to the 2D Map on every tick (20 a second), not with
         # the 1 Hz line-of-sight check above: at 1 Hz a radar that scans in
@@ -10487,6 +10665,7 @@ class MainWindow(QMainWindow):
         file, pauses FlightGear and both clocks, hides the stop-time bar
         and hides this window. Used by Close Scenario and by a failed
         File > Open from the workspace."""
+        self.stop_pdw_stream()
         self._clear_scenario_objects()
         self._scenario_info = None
         self._map_panel.map_view.set_sut_graphics(None)
@@ -10554,6 +10733,9 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         logger.info("FlightCore closing")
+        # A running PDW stream is stopped first (capped at 3 s), so the UXG
+        # leaves streaming and its RF goes off.
+        self.stop_pdw_stream()
         self._properties_windows.close_all()
         # The WelcomeWindow that built this window may still be waiting for
         # FlightGear's telnet server to come up (see its

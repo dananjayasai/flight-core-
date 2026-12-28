@@ -40,6 +40,8 @@ class PdwSession:
         self.t0_ps = round(elapsed_s * PS_PER_S)
         self._end_ps = self.t0_ps
         self.generator.reset()
+        if self.dump is not None:
+            self.dump.t0_ps = self.t0_ps
         if self.stream is not None:
             self.stream.start(self.t0_ps)
         self.running = True

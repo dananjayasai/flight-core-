@@ -46,6 +46,10 @@
    - Why: it is simple and exact.
    - Ceiling: about 50k pulses/s of CPU. The 750k/s refusal stays as the spec says, and a ponytail comment marks the ceiling (upgrade path: numpy per window).
 
+5. **The RF Studio folder field lives in the PDW Stream dock, not a Settings dialog.** FlightCore has no general Settings dialog, only Connection Settings. The dock is where the folder is used, and it is still saved as `rf_studio_folder`. The dock's widget is `PdwStreamPanel` (`pdw_stream_panel.py`), like every other dock panel that `_add_dock` wraps.
+   - Cost if wrong: moving one row to a future Settings dialog.
+6. **Nothing is ever written into RF Studio's folder.** FlightCore imports it with `.pyc` writing switched off, and appends it to `sys.path` (not first). This was the user's instruction (2026-12-29: don't change the other project), plus a security review finding.
+
 ---
 
 ### Task 1: Pulse generator

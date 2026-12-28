@@ -105,7 +105,6 @@ with tempfile.TemporaryDirectory() as tmp_name:
                          PdwDump(str(path_s), "csv", 0))
     source = RadarSource(7, "Site / Radar", 5600.0, 1000.0, 2.0, lambda t: -40.0)
     session.start(10.0)
-    session.dump.t0_ps = session.t0_ps
     for k in range(6):
         session.tick([source], 10.0 + 0.05 * k)
     session.tick([source], 10.25)                # paused: same time, nothing new
