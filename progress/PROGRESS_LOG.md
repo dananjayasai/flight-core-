@@ -49,6 +49,21 @@ Branch `fix/3d-model-axes` (commits 6a26e0f7, 5901ddd0, 6e2d60ef, 1b7596f7).
   (or Play) unpauses it and starts flying. Check: check_pattern_teleport.py.
 - Not done: the map's Straight-Line Run and Multi-Point Route capture
   still have no teleport option.
+- Merged to master `419eb65e` and pushed (GitHub main `0a04fe8f3`). The
+  GitHub copy's PowerPoint lost one byte in the mirror step: MSYS `sed -i`
+  dropped a CR inside the binary file. Fixed with a follow-up commit on
+  GitHub. All 385 files changed since the first push were compared, and
+  only that one differed. Future pushes use `sed -b`.
+- **Pen drive developer copy** (branch `feature/pendrive`):
+  `installer\make_pendrive.ps1 -Drive E:` uses robocopy to copy the repo
+  (git history, database, DTED, setups, build cache), the FlightGear
+  folders and the UXG app, about 22 GB. Each folder keeps its path below
+  its drive letter, so copying back to D:\ on the other PC needs no
+  path changes. The script refuses FAT32 (FlightCore-Setup's .bin is
+  ~6 GB) and checks free space with a robocopy dry run. Its guide is
+  installer\PENDRIVE.md. New `build_installers.ps1 -Offline` skips the
+  gather stage's downloads, because pip and pacman are always online
+  otherwise. Checks: check_make_pendrive.py, check_installer_sources.py.
 
 ## 2026-12-28 (session 130) - Start at the start point, 3D fixes, smoother sweep, find objects, PDW check
 

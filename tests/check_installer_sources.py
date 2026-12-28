@@ -89,4 +89,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_name:
     assert sources.entry(data, "vlc")["sha256"] == "fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323", "VLC hash pinned"
     server.shutdown()
 
+# 7. build.py --offline (the pen drive copy's office PC) never downloads:
+# the gather stage only installs Inno Setup from the cache.
+import build  # noqa: E402
+
+calls = []
+build.gather = lambda *a: calls.append("gather")
+build.ensure_inno_setup = lambda data: calls.append("inno")
+assert build.main(["--stage", "gather", "--offline"]) == 0
+assert calls == ["inno"], f"offline gather must not download, got {calls}"
+calls.clear()
+assert build.main(["--stage", "gather"]) == 0
+assert calls == ["gather"], f"online gather runs the downloads, got {calls}"
+
 print("INSTALLER_SOURCES_OK")
