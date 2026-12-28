@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <nlohmann/json.hpp>
+#include <osg/ComputeBoundsVisitor>
 #include <osg/Image>
 #include <osgGA/GUIEventAdapter>
 #include <osgDB/WriteFile>
@@ -26,6 +27,7 @@
 #include <spdlog/spdlog.h>
 
 #include "app.h"
+#include "camera.h"
 #include "earth.h"
 #include "edit.h"
 #include "messages.h"
@@ -202,16 +204,28 @@ void flyTestScene(App& app, Report& report, double seconds) {
 }
 
 // The objects check: three objects, the facility's model really loaded
-// (not the marker), and both moving objects placed.
+// (not the marker) and standing upright, and both moving objects placed.
+// Upright: the ground radar .ac is 10 m tall along AC3D's up axis (y) and
+// 4 m deep along AC z, so once turned to FlightGear's Z-up frame (acToModel)
+// its box in the model frame is about 10 m along z and 4 m along y. Lying on
+// its side (the turn missing) it would be 4 m along z and 10 m along y.
 void checkObjects(App& app, Report& report) {
     const ObjectNode* facility = app.objects().find("1");
     const ObjectNode* sut = app.objects().find("sut");
     const ObjectNode* aircraft = app.objects().find("2");
-    bool passed = app.objects().all().size() == 3 && facility && !facility->markerOnly && sut && sut->placed &&
-                  aircraft && aircraft->placed && aircraft->markerOnly;
-    char detail[128];
-    std::snprintf(detail, sizeof detail, "%zu objects, facility model %s, moving placed %s",
-                  app.objects().all().size(), facility && !facility->markerOnly ? "loaded" : "MISSING",
+    double zSpan = 0.0, ySpan = 0.0;
+    if (facility && !facility->markerOnly) {
+        osg::ComputeBoundsVisitor bounds;
+        facility->offsets->accept(bounds);  // the identity <offsets> node above the model
+        zSpan = bounds.getBoundingBox().zMax() - bounds.getBoundingBox().zMin();
+        ySpan = bounds.getBoundingBox().yMax() - bounds.getBoundingBox().yMin();
+    }
+    const bool upright = zSpan > 9.0 && ySpan < 5.0;
+    bool passed = app.objects().all().size() == 3 && facility && !facility->markerOnly && upright && sut &&
+                  sut->placed && aircraft && aircraft->placed && aircraft->markerOnly;
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "%zu objects, facility model %s (%.1f m tall, %.1f m deep), moving placed %s",
+                  app.objects().all().size(), facility && !facility->markerOnly ? "loaded" : "MISSING", zSpan, ySpan,
                   sut && sut->placed && aircraft && aircraft->placed ? "yes" : "no");
     report.add(passed, "objects", detail);
 }
@@ -2350,6 +2364,36 @@ void timeTerrainLayers(App& app, Report& report) {
 
 }  // namespace
 
+// Follow SUT, then a left drag across the middle of the window: the drag is a
+// pan, which ends the tether (App's break-tether actions), so the camera is
+// free again. Before, a tethered camera stayed tethered and could only zoom.
+// The events go straight to the EarthManipulator (feed() only reaches
+// FlightCore's own handlers), with a FRAME event and a drawn frame after each.
+void checkFollowBreak(App& app, Report& report) {
+    using GEA = osgGA::GUIEventAdapter;
+    CameraMsg follow;
+    follow.mode = "follow_sut";
+    app.cameraControl().apply(follow, app.objects());
+    renderFor(app, 1.5);
+    const bool tethered = app.manipulator()->isTethering();
+    const osg::Viewport* vp = app.viewer().getCamera()->getViewport();
+    const double x = vp->width() / 2, y = vp->height() / 2;
+    for (double dx : {0.0, 30.0, 60.0, 90.0, 120.0}) {
+        auto ea = makeEvent(app, dx == 0.0 ? GEA::PUSH : GEA::DRAG, x + dx, y);
+        app.manipulator()->handle(*ea, app.viewer());
+        auto frame = makeEvent(app, GEA::FRAME, x + dx, y);
+        app.manipulator()->handle(*frame, app.viewer());
+        app.viewer().frame();
+    }
+    auto release = makeEvent(app, GEA::RELEASE, x + 120, y);
+    app.manipulator()->handle(*release, app.viewer());
+    app.viewer().frame();
+    const bool freed = !app.manipulator()->isTethering();
+    report.add(tethered && freed, "follow_break",
+               !tethered ? "follow_sut did not tether (no SUT placed?)"
+                         : freed ? "a pan ended Follow SUT" : "still tethered after a pan");
+}
+
 // The background model read (ObjectSet::setAsyncModels, the interactive viewer's mode): a facility whose
 // model is not cached yet draws its marker straight after the scene and gets the model once the read is
 // done, with frames drawn meanwhile; a missing model file ends its read as a marker. The radar model is
@@ -2451,6 +2495,9 @@ int runSelftest(App& app) {
     checkWindowRead(app, report);
     checkTerrainEdits(app, report, image.get());
     timeTerrainLayers(app, report);
+
+    // Follow SUT ends with a pan (before the model and performance scenes replace the objects).
+    checkFollowBreak(app, report);
 
     // The interactive viewer's background model read (the performance scene below replaces its objects).
     checkAsyncModels(app, report);

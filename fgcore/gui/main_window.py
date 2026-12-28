@@ -129,7 +129,9 @@ from fgcore.gui.widgets.telemetry_panel import TelemetryPanel
 from fgcore.gui.widgets.timeline_view import TimelinePanel, ViewRow
 from fgcore.timeline_model import TimelineModel
 from fgcore.gui.widgets.waypoint_target_dialog import WaypointTargetDialog
-from fgcore.launcher.flightgear_launcher import FlightGearLauncher, airport_known, discover_aircraft
+from fgcore.launcher.flightgear_launcher import (
+    FRAME_CAP_HIDDEN_HZ, FRAME_CAP_SHOWN_HZ, FlightGearLauncher, airport_known, discover_aircraft,
+)
 from fgcore.attachments.model import (
     POINT_FIXED, POINT_TARGETED, SCAN_FIXED, SCAN_TRACK, AntennaSettings, Attachment, AttachmentType, TARGET_SUT, antenna_from_dict,
     antenna_to_dict, attachment_from_dict, attachment_to_dict, default_antenna, default_attachment, default_jammer,
@@ -169,6 +171,7 @@ from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
+    destination_point_deg,
     RecordedSample,
     advance_airborne_position,
     circle_flight_path,
@@ -206,7 +209,7 @@ from fgcore.mapping.planned_route import (PlannedWaypoint, build_timeline, plann
                                           planned_route_to_dict)
 from fgcore.mapping.planned_route import flyable as planned_route_flyable
 from fgcore.mapping.object_graphics import graphics_from_dict, graphics_to_dict, with_changes
-from fgcore.mapping.scenario_info import ScenarioInfo, format_utc, scenario_info_from_dict, scenario_meta_dict
+from fgcore.mapping.scenario_info import ScenarioInfo, StartPosition, format_utc, scenario_info_from_dict, scenario_meta_dict
 from fgcore.mapping.scenario_route import RouteWaypoint, profile_targets, route_profile, validate_route
 from fgcore.scenario_clock import SPEED_STEPS, ScenarioClock, SimElapsedClock, next_speed, parse_fg_gmt
 from fgcore.mapping.scenario import (
@@ -557,7 +560,44 @@ _SUT_PATTERN_SAFE_AGL_FT = 100.0
 # small fraction of its own radius) unaffected.
 _SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG = 25.0
 
+# How many seconds ahead the pattern guidance predicts the aircraft's own
+# position before aiming at the lookahead point. A real autopilot's heading
+# hold answers a new heading bug seconds late (the Jaguar's banks about 5 s
+# after the bug moves: a PI heading stage, then a slow roll stage), so a bug
+# aimed from where the aircraft IS arrives when it is already somewhere else;
+# each correction overshoots and the aircraft weaves either side of the curve
+# (measured live on a 16 km circle: +-20 deg of heading, +-30 deg of bank,
+# a weave every 50 s). Aiming from where it WILL be, along its current
+# heading and turn, cancels most of that lag (see _predicted_position).
+_SUT_PATTERN_PREDICT_SEC = 5.0
+
 logger = logging.getLogger(__name__)
+
+
+def _predicted_position(sample: TelemetrySample, seconds: float) -> tuple[float, float]:
+    """Where the aircraft will be after `seconds` if it keeps its current
+    groundspeed, heading and bank: the turn rate is g * tan(bank) / speed
+    (a level, coordinated turn), and the arc is approximated by one straight
+    step along the heading it has halfway through. seconds <= 0 or a speed
+    under 1 kt gives the sample's own position."""
+    speed_ms = sample.groundspeed_kt * 0.514444  # 1 kt = 0.514444 m/s
+    if seconds <= 0.0 or speed_ms < 0.5:
+        return sample.latitude_deg, sample.longitude_deg
+    turn_rate_deg_s = math.degrees(9.81 * math.tan(math.radians(sample.roll_deg)) / speed_ms)
+    mid_heading = sample.heading_deg + turn_rate_deg_s * seconds / 2.0
+    return destination_point_deg(sample.latitude_deg, sample.longitude_deg, mid_heading, speed_ms * seconds / 1000.0)
+
+
+def _signed_offset_km(path_lat: float, path_lon: float, path_heading_deg: float, lat: float, lon: float) -> float:
+    """How far (lat, lon) lies to the right (+) or left (-) of a path
+    passing through (path_lat, path_lon) on path_heading_deg: the distance
+    between the two points times the sine of the angle between the path's
+    heading and the bearing to (lat, lon)."""
+    distance_km = haversine_distance_km(path_lat, path_lon, lat, lon)
+    if distance_km == 0.0:
+        return 0.0
+    angle = math.radians(initial_bearing_deg(path_lat, path_lon, lat, lon) - path_heading_deg)
+    return distance_km * math.sin(angle)
 
 
 def _tightest_arc_radius_km(segments: list) -> float | None:
@@ -1768,6 +1808,8 @@ class MainWindow(QMainWindow):
         self._flightgear_dock.setObjectName("flightgearDock")
         self._flightgear_dock.setFeatures(movable_closable)
         self._flightgear_dock.setWidget(self._flightgear_view_container)
+        # FlightGear's frame cap follows whether its tab is on screen (see _send_fg_frame_cap).
+        self._flightgear_dock.visibilityChanged.connect(lambda _visible: self._send_fg_frame_cap())
         # FlightGear joins the 2D Map's tab group once the 3D View dock is
         # beside the map (see the View3DController setup below): Qt adds a
         # dock split next to a tabbed one as another tab.
@@ -3059,7 +3101,10 @@ class MainWindow(QMainWindow):
         self._sim_elapsed_clock.set_paused(not playing)
         if self._animation_toolbar.mode() == "live":
             self._animation_toolbar.set_playing(playing)
-        if playing and self._scenario_start_armed:
+        if playing and self._sut_pattern is not None and self._sut_pattern.get("awaiting_start"):
+            # Start Pattern (or Play) after a pattern teleport.
+            self._start_teleported_pattern()
+        elif playing and self._scenario_start_armed:
             # The first play at the start (Start Scenario, Play, or
             # FlightGear reporting it was un-paused) starts the scenario.
             self._scenario_start_armed = False
@@ -3249,12 +3294,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "FlightGear closed the connection - disconnected. Connect again once FlightGear is running.", 15000)
 
+    def _send_fg_frame_cap(self) -> None:
+        """Caps FlightGear's frame rate at FRAME_CAP_SHOWN_HZ while its tab
+        is on screen and FRAME_CAP_HIDDEN_HZ otherwise, so it leaves the GPU
+        to the 3D View (see the constants' comment in flightgear_launcher).
+        Called when the FlightGear dock is shown or hidden and on every
+        telnet connect; does nothing while not connected."""
+        if self._autopilot is None:
+            return
+        shown = self._flightgear_dock.isVisible() and not self._flightgear_dock.visibleRegion().isEmpty()
+        self._autopilot.set_property("/sim/frame-rate-throttle-hz", FRAME_CAP_SHOWN_HZ if shown else FRAME_CAP_HIDDEN_HZ)
+
     def _on_autopilot_connected(self) -> None:
         logger.info("FlightGear telnet connected")
         self._update_connection_controls(connected=True, telnet_up=True)
         self.statusBar().showMessage("Autopilot telnet connected", 5000)
         # FlightGear runs at the speed the toolbar shows.
         self._autopilot.set_sim_speed(self._sim_speed)
+        self._send_fg_frame_cap()
         self._ap_poll_timer.start()
         # Unlimited fuel is the app's default from here on, resent on
         # every connect (not only when the checkbox is toggled): a
@@ -3917,16 +3974,26 @@ class MainWindow(QMainWindow):
         self._on_marker_remove_requested(object_id)
 
     def _on_object_zoom_to_requested(self, object_id: int) -> None:
-        """Zoom To: centres the map on the object (showing the Map tab if
-        the FlightGear tab is up)."""
+        """Zoom To (and double-click in the Object Browser): finds the object.
+        Centres the 2D Map on it (showing the Map tab if the FlightGear tab
+        is up), flashes rings round it there, and when the 3D View is open
+        turns its camera to look at it. The SUT goes where FlightGear last
+        reported it (nothing to find before its first telemetry)."""
         if not self._map_panel.isVisible():
             self.set_workspace_layout("map")
+        view = self._map_panel.map_view
         if object_id == SUT_OBJECT_ID:
-            self._map_panel.map_view.center_on_aircraft()
+            position, view3d_id = self._last_aircraft_position, "sut"
+        else:
+            marker = self._marker_by_id(object_id) if object_id >= 1 else None
+            position = (marker.lat, marker.lon) if marker is not None else None
+            view3d_id = str(object_id)
+        if position is None:
             return
-        marker = self._marker_by_id(object_id) if object_id >= 1 else None
-        if marker is not None:
-            self._map_panel.map_view.center_on(marker.lat, marker.lon)
+        view.center_on(*position)
+        view.flash_at(*position)
+        if self._view3d.is_open:
+            self._view3d.look_at(view3d_id)
 
     def _on_point_added(self, lat: float, lon: float, name: str) -> int | None:
         """A waypoint placed via the map's right-click "Add Waypoint Here"
@@ -5146,10 +5213,6 @@ class MainWindow(QMainWindow):
         observer whenever one side of a pair is fixed; airborne-vs-
         airborne uses the straight-line terrain check since neither side
         is a fixed facility a mask would suit."""
-        # Coverage wedges are pure geometry and need no terrain (plan
-        # ruling 19), so they are pushed to the map before the elevation
-        # grid check below can return.
-        self._map_panel.map_view.set_coverage_wedges(self._coverage_wedges())
         elevation_grid = self._get_elevation_grid()
         if elevation_grid is None:
             return
@@ -7307,7 +7370,14 @@ class MainWindow(QMainWindow):
             or current_groundspeed_kt < _SUT_PATTERN_STATIONARY_SPEED_KT
         )
         if teleporting:
-            self._autopilot.reposition_aircraft(
+            # Paused first, then placed at the start: position, altitude,
+            # facing along the pattern (its first segment's heading) and
+            # speed, with FlightGear's own in-air reposition (presets +
+            # "reposition", the one the scenario start uses; writing the
+            # velocities directly does not take in the air). It waits
+            # there, paused, until Start Pattern (_start_teleported_pattern).
+            self._set_live_playing(False)
+            self._autopilot.reposition_in_air(
                 start_lat, start_lon, params["altitude_ft"], start_heading_deg, params["speed_kt"],
             )
             # Without this, the map trail still has its pre-teleport
@@ -7324,38 +7394,15 @@ class MainWindow(QMainWindow):
             # purposes) would otherwise still get appended to this trail
             # unconditionally by _on_sample before that flag clears.
             self._map_panel.map_view.clear_trail()
-        if engaging_speed_hold:
-            speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
-            self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, params["speed_kt"])
-            # See _engage_fly_to_heading's identical comment; keeps the
-            # Autopilot tab's own controls in sync so its displayed mode
-            # isn't left stale, for the Speed axis.
-            self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", params["speed_kt"])
         self._sut_pattern["speed_hold_engaged"] = engaging_speed_hold
-        # A pattern start must also engage Altitude Hold, not just Heading
-        # Bug + Speed Hold - params["altitude_ft"] is carried around and
-        # shown in the status text below, so it needs to actually be
-        # commanded to the real autopilot too. Without an Altitude axis
-        # mode engaged, nothing commands the elevator, so a ground-started
-        # aircraft would just accelerate along the runway forever instead
-        # of climbing.
-        #
-        # Engaging Altitude Hold to the pattern's own configured
-        # altitude_ft uses the exact same mechanism the Autopilot tab's
-        # own Altitude control already drives (ALTITUDE_MODES["Altitude
-        # Hold"], AutopilotController.set_axis_mode + engage_kap140_
-        # altitude). Engaged unconditionally (like Heading Bug, unlike the
-        # speed-hold gate above): Altitude Hold converges smoothly via
-        # pitch/elevator rather than snapping a throttle target, so there's
-        # no equivalent violent-deceleration stall risk here - a real
-        # aircraft already near the target altitude just holds, one far
-        # below climbs, one far above descends, all through the same
-        # gentle capture logic the Autopilot tab's manual "Altitude Hold"
-        # mode already relies on.
-        altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
-        self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, params["altitude_ft"])
-        self._autopilot.engage_kap140_altitude(params["altitude_ft"])
-        self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", params["altitude_ft"])
+        if teleporting:
+            # Waits paused at the start for Start Pattern, which engages
+            # the holds (see _start_teleported_pattern).
+            self._sut_pattern["awaiting_start"] = True
+            self._animation_toolbar.start_scenario_action().setText("Start Pattern")
+            self._animation_toolbar.set_start_scenario_visible(True)
+        else:
+            self._engage_sut_pattern_holds()
         self._map_panel.set_sut_pattern_preview(sample_flight_path(start_lat, start_lon, start_heading_deg, segments))
         # Every SUT pattern gets a start marker, teleported or not (per
         # the approved scope) - a fixed point distinct from the
@@ -7378,6 +7425,63 @@ class MainWindow(QMainWindow):
         # Durable start/stop record (see database.py's pattern_events table
         # docstring); marker_id is None since the SUT itself has no marker.
         self._logger.log_pattern_event(time.time(), None, "SUT (Main Aircraft)", kind_label, dims_text, "started")
+
+    def _engage_sut_pattern_holds(self) -> None:
+        """Engages Speed Hold (when the pattern's speed_hold_engaged says
+        so) and Altitude Hold for the active SUT pattern - at once for an
+        ordinary pattern start, at Start Pattern for a teleported one."""
+        pattern = self._sut_pattern
+        if pattern["speed_hold_engaged"]:
+            speed_mode_value, speed_target_path = SPEED_MODES["Speed (Throttle)"]
+            self._autopilot.set_axis_mode(SPEED_LOCK_PATH, speed_mode_value, speed_target_path, pattern["speed_kt"])
+            # See _engage_fly_to_heading's identical comment; keeps the
+            # Autopilot tab's own controls in sync so its displayed mode
+            # isn't left stale, for the Speed axis.
+            self._autopilot_panel.set_mode_selection(SPEED_LOCK_PATH, "Speed (Throttle)", pattern["speed_kt"])
+        # A pattern start must also engage Altitude Hold, not just Heading
+        # Bug + Speed Hold - pattern["pattern_params"]["altitude_ft"] is carried around and
+        # shown in the status text below, so it needs to actually be
+        # commanded to the real autopilot too. Without an Altitude axis
+        # mode engaged, nothing commands the elevator, so a ground-started
+        # aircraft would just accelerate along the runway forever instead
+        # of climbing.
+        #
+        # Engaging Altitude Hold to the pattern's own configured
+        # altitude_ft uses the exact same mechanism the Autopilot tab's
+        # own Altitude control already drives (ALTITUDE_MODES["Altitude
+        # Hold"], AutopilotController.set_axis_mode + engage_kap140_
+        # altitude). Engaged unconditionally (like Heading Bug, unlike the
+        # speed-hold gate above): Altitude Hold converges smoothly via
+        # pitch/elevator rather than snapping a throttle target, so there's
+        # no equivalent violent-deceleration stall risk here - a real
+        # aircraft already near the target altitude just holds, one far
+        # below climbs, one far above descends, all through the same
+        # gentle capture logic the Autopilot tab's manual "Altitude Hold"
+        # mode already relies on.
+        altitude_mode_value, altitude_target_path = ALTITUDE_MODES["Altitude Hold"]
+        self._autopilot.set_axis_mode(ALTITUDE_LOCK_PATH, altitude_mode_value, altitude_target_path, pattern["pattern_params"]["altitude_ft"])
+        self._autopilot.engage_kap140_altitude(pattern["pattern_params"]["altitude_ft"])
+        self._autopilot_panel.set_mode_selection(ALTITUDE_LOCK_PATH, "Altitude Hold", pattern["pattern_params"]["altitude_ft"])
+
+    def _start_teleported_pattern(self) -> None:
+        """Start Pattern (the toolbar's Start button after a pattern
+        teleport): engages the holds and lets the guidance steer from the
+        start point. A scenario that was sitting at its start starts its
+        planned emitters too, but not its own SUT route: the pattern is
+        what the SUT flies."""
+        self._sut_pattern["awaiting_start"] = False
+        self._reset_start_button()
+        if self._scenario_start_armed:
+            self._scenario_start_armed = False
+            self._plan_start_sim = self._sim_elapsed_clock.now()
+            self._refresh_scenario_route_map()
+        self._engage_sut_pattern_holds()
+
+    def _reset_start_button(self) -> None:
+        """The toolbar's Start button back to Start Scenario, shown only
+        while a scenario sits at its start."""
+        self._animation_toolbar.start_scenario_action().setText("Start Scenario")
+        self._animation_toolbar.set_start_scenario_visible(self._scenario_start_armed)
 
     def _update_sut_pattern_guidance(self, sample: TelemetrySample) -> None:
         """Called from _on_sample every telemetry sample while
@@ -7483,6 +7587,12 @@ class MainWindow(QMainWindow):
                 # measures a real delta from here, not from the stale
                 # start-point seed nothing has actually reached.
                 pattern["last_lat"], pattern["last_lon"] = sample.latitude_deg, sample.longitude_deg
+        if pattern.get("awaiting_start"):
+            self._patterns_panel.set_sut_pattern_status(
+                f"{pattern['kind_label']} with SUT - paused at the start, facing along the pattern - "
+                "press Start Pattern to fly it"
+            )
+            return
         pattern["distance_flown_km"] += haversine_distance_km(
             pattern["last_lat"], pattern["last_lon"], sample.latitude_deg, sample.longitude_deg
         )
@@ -7584,12 +7694,32 @@ class MainWindow(QMainWindow):
                 tightest_radius_km * math.radians(_SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG), _SUT_PATTERN_LOOKAHEAD_KM
             )
             lookahead_km = min(lookahead_km, max_lookahead_km)
+        # The lookahead point (shown on the map as the active target).
         lookahead_elapsed_sec = (total_progress_km + lookahead_km) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
         )
-        bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
+        # The heading bug: the path's own direction where the aircraft is
+        # (_hdg0, from the progress lookup above), turned toward the path by
+        # how far off it the aircraft WILL be in _SUT_PATTERN_PREDICT_SEC
+        # (its predicted position measured against the path point that far
+        # ahead), atan(offset / lookahead). Aiming straight at the lookahead
+        # point instead weaves on an aircraft whose heading hold answers
+        # late (see _SUT_PATTERN_PREDICT_SEC), and settles inside every
+        # curve: the aircraft's own heading hold stops turning once the aim
+        # point is dead ahead, which on a curve is a chord, not the curve.
+        # Here the bug equals the path's direction exactly when the
+        # predicted offset is zero, so the aircraft settles ON the curve.
+        predicted_km = real_speed_kmh * _SUT_PATTERN_PREDICT_SEC / 3600.0
+        ahead_lat, ahead_lon, ahead_heading, _i, _f = position_at_elapsed_time(
+            pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
+            pattern["segments"], pattern["speed_kt"], (total_progress_km + predicted_km) / speed_kmh * 3600.0,
+            pattern["repeat"],
+        )
+        predicted_lat, predicted_lon = _predicted_position(sample, _SUT_PATTERN_PREDICT_SEC)
+        offset_km = _signed_offset_km(ahead_lat, ahead_lon, ahead_heading, predicted_lat, predicted_lon)
+        bearing = (_hdg0 - math.degrees(math.atan2(offset_km, lookahead_km))) % 360.0
         # The nearest-point+lookahead aim point above, while itself smooth
         # and non-oscillating, can still demand an unnecessarily large
         # initial turn when starting far from the curve - its aim point is
@@ -7764,7 +7894,10 @@ class MainWindow(QMainWindow):
             time.time(), None, "SUT (Main Aircraft)",
             self._sut_pattern["kind_label"], self._sut_pattern["dims_text"], "stopped",
         )
+        waiting = self._sut_pattern.get("awaiting_start")
         self._sut_pattern = None
+        if waiting:
+            self._reset_start_button()
         self._map_panel.map_view.clear_active_target()
         self._navigation_panel.clear()
         self._map_panel.clear_sut_pattern_preview()
@@ -8479,6 +8612,12 @@ class MainWindow(QMainWindow):
         if now - self._last_los_check_time >= _LOS_CHECK_INTERVAL_SEC:
             self._update_los_readings()
             self._last_los_check_time = now
+        # Coverage wedges (a radar's beam, its faint scan coverage and its
+        # sweep line) go to the 2D Map on every tick (20 a second), not with
+        # the 1 Hz line-of-sight check above: at 1 Hz a radar that scans in
+        # 6 s jumped 60 degrees at a time. They are pure geometry with no
+        # terrain sampling (plan ruling 19), so this rate is cheap.
+        self._map_panel.map_view.set_coverage_wedges(self._coverage_wedges())
         # _refresh_markers() reloads every marker from MarkerStore and
         # invalidates MapView's cached static layer (background/graticule/
         # markers, all baked into one QPixmap - see map_view.py's own
@@ -9114,7 +9253,8 @@ class MainWindow(QMainWindow):
         fgfs_path = self._flightgear_launcher_panel.fgfs_path()
         fg_root = self._flightgear_launcher_panel.fg_root_path()
         terrasync_dir = self._flightgear_launcher_panel.terrasync_dir_path()
-        airport = self._flightgear_launcher_panel.airport() or self._settings_store.get_default_airport()
+        location = self._launch_location()
+        airport = location["airport"]
         aircraft = self._flightgear_launcher_panel.aircraft()
         aircraft_dir = self._flightgear_launcher_panel.custom_aircraft_dir()
         if not fgfs_path or not fg_root:
@@ -9133,8 +9273,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Launch FlightGear", f"FG_ROOT data folder not found at:\n{fg_root}")
             return
         # FlightGear silently starts at KSFO for an airport code it doesn't
-        # know (its 2024.1 database has no VOBL, for one), so ask first.
-        if airport_known(fg_root, airport) is False:
+        # know (its 2024.1 database has no VOBL, for one), so ask first. An
+        # in-air start point names no airport.
+        if airport and airport_known(fg_root, airport) is False:
             answer = QMessageBox.question(
                 self, "Launch FlightGear",
                 f"FlightGear's airport database has no airport '{airport}', so FlightGear would start at "
@@ -9159,6 +9300,7 @@ class MainWindow(QMainWindow):
         self._launched_aircraft_id = aircraft
         self._flightgear_launcher.launch(
             fgfs_path, fg_root, airport, terrasync_dir, DEFAULT_SETTINGS, aircraft, aircraft_dir,
+            **{key: value for key, value in location.items() if key != "airport"},
             emitter_chase_view_config_path=chase_view_config_path,
             auto_start_engine=auto_start_engine,
             emitter_feed_enabled=self._settings_store.get_emitter_feed_enabled(),
@@ -10014,14 +10156,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Scenario opened from {path}", 5000)
         return True
 
-    def start_quick_fly(self) -> None:
+    def start_quick_fly(self, start: StartPosition | None = None) -> None:
         """Quick Fly (Live Mode): an unnamed, unsaved scenario with only the
-        SUT, and FlightGear unfrozen at once, like Live Mode before."""
+        SUT, and FlightGear unfrozen at once, like Live Mode before. start
+        (the Quick Fly box's in-air start point) is where the SUT starts: a
+        FlightGear launched after this starts there (_launch_location), and
+        an already-connected one is moved there now. None keeps the SUT
+        where it is."""
         self._clear_scenario_objects()
         now = datetime.now(timezone.utc).replace(microsecond=0)
         self._scenario_info = ScenarioInfo(
             name="Untitled", folder=str(SCENARIOS_DIR), start_utc=now, stop_utc=now + timedelta(hours=2),
+            start_position=start if start is not None else StartPosition(),
         )
+        if start is not None:
+            self._map_panel.map_view.center_on(start.lat, start.lon)
+            if self._autopilot is not None:
+                self._autopilot.reposition_in_air(start.lat, start.lon, start.altitude_ft, start.heading_deg,
+                                                  start.speed_kt)
         self._scenario_path = None
         self._scenario_start_pending = False
         self._set_scenario_modified(False)
@@ -10093,13 +10245,8 @@ class MainWindow(QMainWindow):
         if position.mode == "runway" and position.airport_icao:
             self._autopilot.reposition_to_airport(position.airport_icao, position.runway)
         elif position.lat is not None and position.lon is not None:
-            # With a route the SUT starts pointed at waypoint 1.
-            heading_deg = position.heading_deg
-            if self._scenario_route_usable(info):
-                first = info.route[0]
-                heading_deg = initial_bearing_deg(position.lat, position.lon, first.lat, first.lon)
             self._autopilot.reposition_in_air(
-                position.lat, position.lon, position.altitude_ft, heading_deg, position.speed_kt,
+                position.lat, position.lon, position.altitude_ft, self._start_heading_deg(info), position.speed_kt,
             )
         # FlightGear always starts at local noon; the scenario clock keeps
         # the scenario's start time (see _send_fg_clock).
@@ -10120,6 +10267,32 @@ class MainWindow(QMainWindow):
             self._marker_store.update_fields(marker_id, **fields)
             self._refresh_markers()
             self._rebuild_plan(marker_id)
+
+    def _start_heading_deg(self, info: ScenarioInfo) -> float:
+        """The heading an in-air start faces: towards waypoint 1 when the
+        scenario has a route to fly, else the start position's own heading."""
+        position = info.start_position
+        if self._scenario_route_usable(info):
+            first = info.route[0]
+            return initial_bearing_deg(position.lat, position.lon, first.lat, first.lon)
+        return position.heading_deg
+
+    def _launch_location(self) -> dict:
+        """Where the next FlightGear launch starts, as launch() keyword
+        arguments. An open scenario with an in-air start: its start point
+        (start_point), altitude, speed and heading, so FlightGear never loads
+        at an airport first. A runway start: its airport and runway, on the
+        ground (altitude and speed 0). No scenario (or neither filled in):
+        the launcher panel's airport, else the default airport, with the
+        launcher's default altitude, speed and heading."""
+        info = self._scenario_info
+        position = info.start_position if info is not None else None
+        if position is not None and position.mode == "airborne" and position.lat is not None and position.lon is not None:
+            return {"airport": "", "start_point": (position.lat, position.lon), "altitude_ft": position.altitude_ft,
+                    "vc_kt": position.speed_kt, "heading_deg": self._start_heading_deg(info)}
+        if position is not None and position.mode == "runway" and position.airport_icao:
+            return {"airport": position.airport_icao, "runway": position.runway, "altitude_ft": 0.0, "vc_kt": 0.0}
+        return {"airport": self._flightgear_launcher_panel.airport() or self._settings_store.get_default_airport()}
 
     @staticmethod
     def _scenario_route_usable(info: ScenarioInfo | None) -> bool:

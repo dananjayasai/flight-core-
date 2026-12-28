@@ -1,6 +1,9 @@
 // See smoothing.h.
 #include "smoothing.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "geometry.h"
 
 namespace fc3d {
@@ -23,24 +26,34 @@ Pose interpolate(const Pose& a, const Pose& b, double f) {
     return p;
 }
 
-// Shifts newer to older and stores the new sample; resets the history on a non-increasing time.
-void Smoother::push(double time_s, const Pose& pose) {
-    if (newer_ && time_s <= newer_->t) {
-        older_.reset();
-        newer_ = Sample{time_s, pose};
-        return;
+// The smallest arrival-minus-send seen, creeping up; restarted on a jump.
+double SenderClock::toLocal(double sender_t, double now_s) {
+    double d = now_s - sender_t;
+    if (!offset_ || std::abs(d - *offset_) > kJump) {
+        offset_ = d;
+    } else {
+        offset_ = std::min(*offset_ + kCreep, d);
     }
-    older_ = newer_;
-    newer_ = Sample{time_s, pose};
+    return sender_t + *offset_;
 }
 
-// Clamps to the ends and linearly interpolates between the two stored samples.
+// Appends the sample (dropping the oldest past kSamples); restarts the history on a non-increasing time.
+void Smoother::push(double time_s, const Pose& pose) {
+    if (!samples_.empty() && time_s <= samples_.back().t) samples_.clear();
+    samples_.push_back(Sample{time_s, pose});
+    if (samples_.size() > kSamples) samples_.pop_front();
+}
+
+// Clamps to the ends and linearly interpolates between the two samples around time_s.
 std::optional<Pose> Smoother::at(double time_s) const {
-    if (!newer_) return std::nullopt;
-    if (!older_ || time_s >= newer_->t) return newer_->pose;
-    if (time_s <= older_->t) return older_->pose;
-    double f = (time_s - older_->t) / (newer_->t - older_->t);
-    return interpolate(older_->pose, newer_->pose, f);
+    if (samples_.empty()) return std::nullopt;
+    if (time_s <= samples_.front().t) return samples_.front().pose;
+    for (size_t i = 1; i < samples_.size(); ++i) {
+        const Sample& a = samples_[i - 1];
+        const Sample& b = samples_[i];
+        if (time_s < b.t) return interpolate(a.pose, b.pose, (time_s - a.t) / (b.t - a.t));
+    }
+    return samples_.back().pose;
 }
 
 }  // namespace fc3d

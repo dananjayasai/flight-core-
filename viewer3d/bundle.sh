@@ -4,8 +4,12 @@
 #      (image readers, the .ac model reader, every osgEarth plugin) into
 #      bin/osgPlugins-<version>;
 #   2. copies every UCRT64 DLL that fc3d.exe or those plugins depend on,
-#      found with ldd (only DLLs under /ucrt64/bin; Windows' own DLLs are
-#      already on every PC);
+#      read from each file's import table with objdump -p (only DLLs found
+#      in /ucrt64/bin; Windows' own DLLs are already on every PC). objdump
+#      reads the file without running it; ldd, used before, loads each DLL
+#      into a process and since 2026-12-28 crashed on several osgEarth
+#      plugins ("Mingw-w64 runtime failure: 32 bit pseudo relocation ...
+#      out of range"), which stopped the bundle half done;
 #   3. copies GDAL's and PROJ's data folders into bin/share, which
 #      App::configureOffline points GDAL_DATA and PROJ_DATA at.
 # Usage: bundle.sh <bin folder>
@@ -33,8 +37,10 @@ while true; do
     before=$(find "$bin" -maxdepth 1 -name "*.dll" | wc -l)
     for f in "$bin/fc3d.exe" "$bin"/*.dll "$bin/$plugin_dir_name"/*.dll; do
         [ -f "$f" ] || continue
-        ldd "$f" | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
-            [ -f "$bin/$(basename "$dll")" ] || cp "$dll" "$bin/"
+        # "DLL Name: foo.dll" lines are the DLLs this file imports.
+        objdump -p "$f" | awk '/DLL Name:/ {print $3}' | while read -r name; do
+            [ -f "/ucrt64/bin/$name" ] || continue  # a Windows DLL
+            [ -f "$bin/$name" ] || cp "/ucrt64/bin/$name" "$bin/"
         done
     done
     after=$(find "$bin" -maxdepth 1 -name "*.dll" | wc -l)
@@ -45,4 +51,17 @@ done
 rm -rf "$bin/share/gdal" "$bin/share/proj"
 cp -r /ucrt64/share/gdal "$bin/share/gdal"
 cp -r /ucrt64/share/proj "$bin/share/proj"
+
+# 4. Keep every bundled DLL within 2 GB of the others, with ASLR still on.
+# MinGW DLLs reach data in other DLLs through 32-bit offsets ("pseudo
+# relocations"), which only work while the two DLLs sit within 2 GB of each
+# other. MSYS2 marks its DLLs HIGH_ENTROPY_VA, so 64-bit Windows may place
+# each one anywhere in a very wide range; a fresh bin folder then crashed at
+# start with "32 bit pseudo relocation ... out of range" (exit 0xC0000409)
+# while another copy of the same files ran. peflags clears only that flag
+# (-e0) and keeps DYNAMICBASE (-d1): Windows still randomises every DLL, but
+# packs DLLs without the flag into a narrow band, far smaller than 2 GB for
+# these ~350 MB. -d1 also restores ASLR on DLLs an earlier bundle had
+# rebased to fixed addresses. The .exe files are left alone.
+find "$bin" -iname "*.dll" -print0 | xargs -0 peflags -d1 -e0 > /dev/null
 echo "bundled $(find "$bin" -maxdepth 1 -name "*.dll" | wc -l) DLLs and $(ls "$bin/$plugin_dir_name" | wc -l) plugins"

@@ -9,7 +9,9 @@ from datetime import datetime
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QGroupBox, QLabel, QVBoxLayout
 
-from fgcore.gui.widgets.scenario_forms import AirportChoice, ScenarioBasicForm, StartPositionForm
+from fgcore.gui.widgets.scenario_forms import (
+    DEFAULT_AIRBORNE_ALTITUDE_FT, DEFAULT_AIRBORNE_SPEED_KT, AirportChoice, ScenarioBasicForm, StartPositionForm,
+)
 from fgcore.mapping.scenario_info import (
     ScenarioInfo, StartPosition, default_start_utc, default_stop_utc, validate_scenario_info,
 )
@@ -37,9 +39,12 @@ class NewScenarioDialog(QDialog):
         self._base_info = ScenarioInfo(
             name=_unused_default_name(default_folder), folder=default_folder, start_utc=start, stop_utc=default_stop_utc(start),
             sut_aircraft=default_aircraft,
+            # New scenarios start in the air over the default airport, at the
+            # form's in-air defaults; "On a runway" stays a choice.
             start_position=StartPosition(
-                mode="runway", airport_icao=default_airport_icao,
+                mode="airborne", airport_icao=default_airport_icao,
                 lat=airport.lat if airport is not None else None, lon=airport.lon if airport is not None else None,
+                altitude_ft=DEFAULT_AIRBORNE_ALTITUDE_FT, speed_kt=DEFAULT_AIRBORNE_SPEED_KT,
             ),
         )
         self.basic_form = ScenarioBasicForm(show_folder=True)

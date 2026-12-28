@@ -53,6 +53,14 @@ Mat3 bodyToEnu(double heading_deg, double pitch_deg, double roll_deg);
 // form: rotZ(heading) * rotX(roll) * rotY(pitch).
 Mat3 modelOffsets(double heading_deg, double pitch_deg, double roll_deg);
 
+// AC3D model files are Y-up; FlightGear's model frame is Z-up (x aft,
+// y right, z up). SimGear turns every .ac file it loads with this
+// rotation (its AC3D model-processing policy in ModelRegistry.cxx):
+// AC (x, y, z) -> (x, -z, y), which is rotX(90). OSG's own .ac reader
+// does not, so the viewer applies it itself; without it an aircraft
+// lies on its side with its wings pointing straight up.
+Mat3 acToModel();
+
 // deg folded into [0, 360).
 double wrap360(double deg);
 

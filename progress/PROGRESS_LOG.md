@@ -7,6 +7,140 @@ Link" through session 9; renamed to FlightCore in session 10.)
 
 ---
 
+## 2026-12-29 (session 131) - 3D View lag, pattern zig-zag, pattern teleport
+
+Branch `fix/3d-model-axes` (commits 6a26e0f7, 5901ddd0, 6e2d60ef, 1b7596f7).
+
+- **3D View lag: FlightGear was drawing uncapped.** It drew 61 frames a
+  second (in a 157x128 window) on the same RTX 3060 as fc3d. Measured
+  frame time for an empty 3D globe: 38 ms with FlightGear uncapped, 6.2 ms
+  with FlightGear capped at 15 Hz. Ruled out: the Qt GUI thread (38.7 ms
+  busy vs 38.3 ms idle) and the wrong GPU (nvidia-smi shows fc3d on the
+  RTX). Fix: FlightGear starts with `/sim/frame-rate-throttle-hz` = 20, and
+  FlightCore sets it to 30 while the FlightGear tab is showing and 20 while
+  it's hidden. The FDM rate isn't affected. Check: check_fg_frame_cap.py.
+- **3D View jumps.** The viewer smoother's render delay (0.1 s) matched the
+  100 ms send interval, it kept only 2 samples, and it timed them by
+  arrival. One late message froze an object and an early one made it
+  jump. Now it uses a 0.15 s delay, keeps 4 samples, and times them by the
+  sender's clock (a min-offset tracker, `SenderClock`). New viewer unit
+  tests are in test_smoothing.cpp.
+- **Pattern zig-zag: a 5th distinct cause of a pattern-tracking complaint.**
+  A read-only telnet trace showed the Jaguar weaving ±20° in heading and
+  ±30° in bank over a ~50 s period, on a 16 km circle at 180 kt. Cause:
+  pure-pursuit aiming (10 s lookahead) fed into the Jaguar's heading hold.
+  That hold is a velocity-form PI with Ti 10 s, and the lagged plant
+  oscillates. Pure pursuit also settles inside the curve. Fix: the bug is
+  now the path's own heading minus atan(offset / lookahead), where the
+  offset is the aircraft's predicted position 5 s ahead (from groundspeed,
+  heading and bank) against the path. A closed-loop simulation through the
+  real guidance code gave these RMS errors, before -> after:
+  - 16 km circle: 268 -> 24 m
+  - 4 km circle: 165 -> 20 m
+  - racetrack: 101 -> 43 m
+  - standoff orbit: 155 -> 17 m
+  - figure-8: 126 -> 58 m
+  Check: check_pattern_tracking.py.
+- **Pattern teleport rework.** All six pattern kinds now have "Teleport
+  aircraft to start". A teleport pauses FlightGear and repositions it in
+  the air (the scenario-start method; the old direct velocity write is
+  ignored in the air) at the start point, facing along the pattern, at
+  the set altitude and speed. The new **Start Pattern** toolbar button
+  (or Play) unpauses it and starts flying. Check: check_pattern_teleport.py.
+- Not done: the map's Straight-Line Run and Multi-Point Route capture
+  still have no teleport option.
+
+## 2026-12-28 (session 130) - Start at the start point, 3D fixes, smoother sweep, find objects, PDW check
+
+Branch `fix/3d-model-axes`. Also this session: the offline installer was
+rebuilt from master `68f8ebbd` (version 2026.12.28-68f8ebbd).
+
+- **3D aircraft lay on their side ("stuck vertically")** - real bug, every
+  `.ac` model. AC3D files are Y-up and SimGear turns each one upright as it
+  loads it (its AC3D model-processing policy); OSG's own `.ac` reader does
+  not, and the viewer used it as it came. Measured: the c172p's 11.3 m
+  wingspan came out along the vertical axis. New `acToModel()` (rotX(90),
+  geometry.cpp), applied in `ObjectSet::finishModel` to every `.ac` file;
+  it also stands up the ground radar, ship and marine models. Unit test,
+  plus the self-test's objects part now checks the ground radar is 10 m tall
+  and 4 m deep once loaded.
+- **3D camera only zoomed** - Follow SUT tethers the camera, a tethered
+  camera cannot pan, and nothing ended the tether (the user's viewer log
+  showed `camera: follow_sut` three times). A pan (left drag) or a go-to
+  (double-click) now breaks the tether (osgEarth break-tether actions); new
+  self-test part `follow_break`.
+- **"No terrain in 3D"** - not a bug: the DTED on disk covers 74-79 E,
+  11-19 N and the user's SUT was at 19.3 N, 73.0 E, just outside it, so the
+  ground there is flat imagery. More DTED can be imported from local files.
+- **Viewer build: DLL bundling crashed** - `bundle.sh` used `ldd`, which
+  loads each DLL in a process; since today it crashed on several osgEarth
+  plugins ("32 bit pseudo relocation ... out of range"), leaving the bundle
+  half done. It now reads each file's import table with `objdump -p`, which
+  never runs the file. The bundled DLL set matches the working viewer's
+  (three extra DLLs in the main checkout's bin are leftovers nothing
+  imports).
+- **2D radar sweep smoother** - the coverage wedges (beam, scan coverage,
+  sweep line) were only sent with the 1 Hz line-of-sight check, so a 6 s
+  scan jumped 60 degrees at a time. They now go on every 50 ms emitter tick
+  (pure geometry, no terrain sampling). `tests/check_sweep_rate.py` (fails
+  on the old code: 0 pushes in 10 ticks).
+- **FlightGear starts at the scenario's start point** (user request: "not
+  from an airport"). The Welcome window only probes for a running
+  FlightGear at startup; with none, it launches FlightGear at the scenario
+  hand-off (`_launch_on_hand_off`), with `--lat/--lon/--altitude/--vc/
+  --heading` (`build_launch_args(start_point=...)`) for an in-air start, or
+  `--airport/--runway` on the ground for a runway start
+  (`MainWindow._launch_location`). New scenarios default to an in-air
+  start. Quick Fly asks for its start point in a small box
+  (`quick_fly_dialog.py`), remembered in the settings (`quick_fly_start`).
+- **Finding objects** (user request): double-click an object's Object
+  Browser row (or Zoom To) centres the 2D Map, pulses yellow rings there
+  (`MapView.flash_at`) and, with the 3D View open, looks at it there.
+  `tests/check_start_point_launch.py` covers the launch, Welcome flow, Quick
+  Fly box, double-click and flash.
+- **PDW export vs the UXG app** (Jaitra RF Studio, `D:\Project jaitra\UXG
+  app - Copy`): `tests/check_pdw_uxg_roundtrip.py` writes a FlightCore PDW
+  CSV, imports it with the UXG app's own `pdw_import.import_file` (all four
+  columns mapped by themselves, no warnings), builds the binary PDW file with
+  its `pdw.build_file` (no issues) and parses it back (2001 pulses). The UXG
+  app is only imported, never changed; the check skips without it.
+- Rulings:
+  - Object Browser double-click now finds the object instead of opening
+    Properties (Properties... stays on the right-click menu and Alt+Enter);
+    the Scenario and SUT Route rows still open Properties.
+  - The in-air default speed is the form's existing 250 kt, not a new value.
+  - A runway start launches with altitude and speed 0 (on the runway).
+- **Viewer start-up crash in a fresh bin folder** (found while testing this
+  round): a newly bundled `viewer3d/bin` crashed at once with "Mingw-w64
+  runtime failure: 32 bit pseudo relocation ... out of range" (exit
+  0xC0000409), while the main checkout's byte-identical DLLs ran. MinGW DLLs
+  reach data in other DLLs through 32-bit offsets, which only work while
+  both DLLs sit within 2 GB of each other. With ASLR each copy of a DLL gets
+  its own random address, so whether a copy ran was luck. This could hit an
+  installed copy on another PC too. Fix: `viewer3d/bundle.sh` step 4 clears only the HIGH_ENTROPY_VA flag on every
+  bundled DLL (`peflags -d1 -e0`) and keeps ASLR on: 64-bit Windows packs
+  DLLs without that flag into a narrow randomised band, far under 2 GB for
+  these ~350 MB. A first version rebased them to fixed addresses with ASLR
+  off; an automated security review flagged that as giving up an exploit
+  mitigation, so it was replaced. Checked: three clean-environment starts
+  in a row and every DLL still dynamicbase. The crash depends on random
+  placement, so no single run proves it gone. The bundle step reads
+  imports with `objdump -p` now; `ldd` loaded each DLL and crashed the same
+  way.
+- **Engineering deck and data workbook** (user request, for engineers):
+  `docs/presentation/` holds the generators, and their README says how to
+  rebuild. Outputs: `FlightCore_Engineering_Overview.pptx` (16 slides with
+  speaker notes, rendered and checked slide by slide through PowerPoint) and
+  `FlightCore_Data.xlsx` (features, tech stack, every module, every check
+  with its result, presets, and a "Sample PDW" sheet). RF Studio's own
+  `import_file(..., sheet="Sample PDW")` reads that sheet: 20,000 pulses, all
+  four columns mapped, no warnings. pptxgenjs was installed with npm in a
+  scratch folder on the development PC only (user-approved), not in the app.
+- Not verified live: none of this was tried against a real FlightGear launch
+  or with a real mouse in the 3D View.
+
+---
+
 ## 2026-12-28 (session 129) - Edit from the 3D View (STK "everything editable", group E)
 
 Spec `docs/superpowers/specs/2026-12-26-edit-from-3d-design.md`, plan

@@ -48,15 +48,17 @@ and a progress bar. It closes by itself when the Welcome window appears;
 clicking it just hides it early.
 
 FlightCore then opens on a **Welcome** window instead of the workspace. It
-checks whether FlightGear is already running, starts it if not, and offers
-these buttons:
+checks whether FlightGear is already running (and connects if so), and
+offers these buttons. If FlightGear isn't running, it starts once you pick a
+scenario, **at that scenario's start point** (see below):
 
 - **Create a Scenario...** opens the New Scenario wizard: name,
   description, folder, start and stop time (UTC), SUT aircraft, and the
-  start position - either **on a runway** at an airport (an optional runway
+  start position - **in the air** at a point with altitude, speed and
+  heading (the default for a new scenario: over the default airport at
+  3000 ft and 250 kt), or **on a runway** at an airport (an optional runway
   field; blank lets FlightGear pick the active runway, and the aircraft
-  faces down that runway) or **in the air** at a point with altitude,
-  speed and heading. An in-air start uses FlightGear's own in-air
+  faces down that runway). An in-air start uses FlightGear's own in-air
   positioning, so the aircraft starts flying at that speed (since session
   110; before, an in-air start from the ground could dive into the
   ground). The autopilot is not engaged: the aircraft flies hands-off
@@ -67,19 +69,29 @@ these buttons:
   `.json` scenario files, including files saved before this update (their
   emitters and SUT settings load; the period and start position take
   defaults).
-- **Quick Fly (Live Mode)** starts an unsaved scenario and unpauses
-  FlightGear straight away, like the old Live Mode: no stop time, nothing to
-  set up, fly and add emitters as you go.
+- **Quick Fly (Live Mode)** first asks where to start: latitude, longitude,
+  altitude, speed and heading (press **Fly**). The box remembers what you
+  entered for next time; the first time it is filled with the map centre at
+  3000 ft and 250 kt. It then starts an unsaved scenario there and unpauses
+  FlightGear straight away, like the old Live Mode: no stop time, fly and
+  add emitters as you go.
 - **How to Use FlightCore** opens this file. **Exit** quits.
 
-- **FlightGear starts on its own.** As soon as the window opens it
-  checks whether FlightGear is **already running** (something answering
-  on the telnet port, e.g. one you started with
+- **FlightGear starts on its own, at the start point.** As soon as the
+  window opens it checks whether FlightGear is **already running**
+  (something answering on the telnet port, e.g. one you started with
   `Launch-FlightGear-India.ps1`). If so, it connects to that one instead
-  of starting a second copy. Otherwise it launches FlightGear with the
-  settings from Scenario Properties > FlightGear (fgfs.exe, FG_ROOT,
-  TerraSync folder, airport, aircraft, chase view, Auto Start Engine(s),
-  emitter feed).
+  of starting a second copy, and moves the aircraft to the scenario's start
+  point when you open one. Otherwise FlightGear is launched when you
+  create, open or Quick Fly a scenario, **directly at its start point**: an
+  in-air start begins in the air at the start point's position, altitude,
+  speed and heading (towards waypoint 1 when the scenario has a route), so
+  FlightGear never loads at an airport first; a runway start begins on
+  that airport's runway. The rest comes from Scenario Properties >
+  FlightGear (fgfs.exe, FG_ROOT, TerraSync folder, the scenario's SUT
+  aircraft, chase view, Auto Start Engine(s), emitter feed). The
+  FlightGear tab's own **Launch** button also starts at the open
+  scenario's start point.
 - **Waiting for FlightGear to finish loading.** "FlightGear: Running"
   only means the program has started. FlightGear can take a minute or
   more to load before it can be controlled, so the status line says
@@ -161,9 +173,8 @@ and moves it there - no takeoff, no taxiing, no manual positioning first.
 Since session 110 this uses FlightGear's own in-air positioning (the same
 as an in-air scenario start), which rebuilds the flight model at the new
 speed and heading and takes a moment; the earlier direct move left the
-aircraft with its old velocity. The "Fly Pattern Here > Main Aircraft
-(SUT)" submenu's "Teleport aircraft to start" checkbox still uses the
-direct move, which its pattern guidance relies on. It still needs
+aircraft with its old velocity. The "Teleport aircraft to start" checkbox on
+pattern starts uses the same in-air positioning (see Patterns). It still needs
 FlightGear connected (this app has no flight physics
 of its own). Works for any kind of scenario afterward: add emitters, start a
 pattern, or just fly manually from that point. It is also the fallback when
@@ -218,6 +229,10 @@ brings the map back to the front).
   running; the tab reads **FlightGear (running)** while it does. If
   FlightGear isn't running, its tab shows a **Launch FlightGear** button;
   launching never switches tabs.
+- FlightGear's drawing rate is capped so it doesn't slow the 3D View
+  (they share the graphics card): 30 frames a second while its tab is
+  showing, 20 while hidden. Its flight model still runs at full rate;
+  only the picture is drawn less often.
 
 **Docks**: Telemetry, Autopilot, Navigation, Patterns, Emitters, RWR Scope
 and Property Tree on the right, Data Logging, Replay and Console at the
@@ -246,6 +261,12 @@ marker has on the map.
 highlighted on the map; click a marker on the map and its row is selected.
 Clicking empty map keeps the current selection (every pan starts with a
 click on empty map).
+
+**Finding an object: double-click its row** (or right-click > **Zoom To**).
+The 2D Map centres on it and yellow rings pulse round it for a couple of
+seconds, so it stands out among many emitters; when the 3D View is open its
+camera turns to look at it too. (Double-clicking the Scenario row or the
+SUT's Route row still opens their Properties.)
 
 **Right-click** a row for **Properties...**, **Rename...**, **Delete**,
 **Zoom To** and (for aircraft) **Follow in 3D**. Shortcuts: **F2** renames,
@@ -800,7 +821,14 @@ and the FlightGear ghost(s) and returns to live.
     flying/taxiing over to the pattern's own start point and letting
     pursuit guidance capture it, the real aircraft's position,
     altitude, heading, and speed are all set directly the moment the
-    pattern starts. The status bar briefly reads "Teleporting to
+    pattern starts. Since session 131 the checkbox is also on every
+    card in the Patterns dock (all six kinds), and a teleport now
+    **pauses**: FlightGear is moved to the pattern's start point,
+    pointing along the pattern's first leg, at the altitude and speed
+    you set, and waits there paused. The toolbar shows a **Start
+    Pattern** button (Play does the same): press it to unpause, engage
+    Speed/Altitude Hold and start flying the pattern. Stop SUT Pattern
+    while it waits cancels it. The status bar briefly reads "Teleporting to
     *pattern* pattern start..." for up to a few seconds right
     afterward (session 83's own final review found and fixed a real
     bug here: telemetry keeps arriving faster than the teleport
@@ -2440,7 +2468,9 @@ Fixed, Rotating, Sector scan and Track, on the Antenna form:
   azimuth beamwidth, pointing where the beam points now (it turns live for a
   rotating radar).
 - A **scanning** radar also draws a **faint coverage area** (the whole circle,
-  or the sector) and a **sweep line**.
+  or the sector) and a **sweep line**. The beam and sweep line move 20
+  times a second, so a scan turns smoothly (before 2026-12-28 they jumped
+  once a second).
 - **View > Show Sensor Coverage** switches all of these on and off (as for
   sensors). All-round antennas (isotropic, dipole) draw nothing.
 
@@ -3155,7 +3185,7 @@ Left to right:
   airborne emitter's pattern).
 - **Labels** - each object's name.
 - **Edit** - lets you move and turn ground and sea emitters (see below).
-- **Follow SUT** - flies the camera to about 3 km behind the SUT (and above it, looking down 20 degrees along the SUT's heading) and keeps it there: the camera follows the SUT's position and swings round as the SUT turns its heading, but ignores the SUT's pitch and roll.
+- **Follow SUT** - flies the camera to about 3 km behind the SUT (and above it, looking down 20 degrees along the SUT's heading) and keeps it there: the camera follows the SUT's position and swings round as the SUT turns its heading, but ignores the SUT's pitch and roll. While following, zoom and rotate keep following; **a left-drag (pan) or a double-click ends Follow SUT** and the camera is free again.
 - **Look at selected** - turns the camera to the object selected on the map or
   in the Object Browser. With nothing selected the toolbar tells you to select one.
 - **Pop out / Dock** - moves the 3D View to its own window, or back.

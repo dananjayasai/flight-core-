@@ -188,6 +188,13 @@ bool App::init(std::string& error) {
     setImagery(mapNode_.get(), basemap, "");
 
     manipulator_ = new osgEarth::Util::EarthManipulator();
+    // Follow SUT tethers the camera to the aircraft, and a tethered camera
+    // cannot pan, so before this only zoom (and rotate) worked until the
+    // viewer restarted. A pan (left drag) or a go-to (double-click) now ends
+    // the tether and the camera is free again; rotate and zoom keep following.
+    using EM = osgEarth::Util::EarthManipulator;
+    manipulator_->getSettings()->getBreakTetherActions().push_back(EM::ACTION_PAN);
+    manipulator_->getSettings()->getBreakTetherActions().push_back(EM::ACTION_GOTO);
     viewer_.setCameraManipulator(manipulator_.get());
     osgEarth::Viewpoint home;
     home.focalPoint() = osgEarth::GeoPoint(mapNode_->getMapSRS()->getGeographicSRS(), 76.5, 13.0, 0.0,
