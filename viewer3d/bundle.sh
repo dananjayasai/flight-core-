@@ -51,4 +51,17 @@ done
 rm -rf "$bin/share/gdal" "$bin/share/proj"
 cp -r /ucrt64/share/gdal "$bin/share/gdal"
 cp -r /ucrt64/share/proj "$bin/share/proj"
+
+# 4. Pack every bundled DLL into one 2 GB window at fixed addresses.
+# MinGW DLLs reach data in other DLLs through 32-bit offsets ("pseudo
+# relocations"), which only work while the two DLLs sit within 2 GB of each
+# other. With Windows ASLR each DLL copy gets its own random address, so a
+# fresh bin folder could crash at start with "32 bit pseudo relocation ...
+# out of range" (exit 0xC0000409) while another copy of the same files ran.
+# MSYS2's rebase gives each DLL its own slot below 0x7FF000000000, packed
+# top-down (all ~350 MB of them), and -n turns ASLR off for them, so they
+# always load there. The .exe files are left alone.
+find "$bin" -iname "*.dll" > "$bin/.rebase_list"
+rebase -b 0x7FF000000000 -d -n -T "$bin/.rebase_list" > /dev/null
+rm -f "$bin/.rebase_list"
 echo "bundled $(find "$bin" -maxdepth 1 -name "*.dll" | wc -l) DLLs and $(ls "$bin/$plugin_dir_name" | wc -l) plugins"

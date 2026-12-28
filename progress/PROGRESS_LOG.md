@@ -67,6 +67,28 @@ rebuilt from master `68f8ebbd` (version 2026.12.28-68f8ebbd).
     the Scenario and SUT Route rows still open Properties.
   - The in-air default speed is the form's existing 250 kt, not a new value.
   - A runway start launches with altitude and speed 0 (on the runway).
+- **Viewer start-up crash in a fresh bin folder** (found while testing this
+  round): a newly bundled `viewer3d/bin` crashed at once with "Mingw-w64
+  runtime failure: 32 bit pseudo relocation ... out of range" (exit
+  0xC0000409), while the main checkout's byte-identical DLLs ran. MinGW DLLs
+  reach data in other DLLs through 32-bit offsets, which only work while
+  both DLLs sit within 2 GB of each other. With ASLR each copy of a DLL gets
+  its own random address, so whether a copy ran was luck. This could hit an
+  installed copy on another PC too. Fix: `viewer3d/bundle.sh` step 4 packs
+  every bundled DLL top-down below 0x7FF000000000 with MSYS2's `rebase`
+  (`-n` turns ASLR off for them). Checked: the old crashing folder ran
+  three times in a row from a clean environment after the rebase. The
+  bundle step also reads imports with `objdump -p` now; `ldd` loaded each
+  DLL and crashed the same way.
+- **Engineering deck and data workbook** (user request, for engineers):
+  `docs/presentation/` holds the generators, and their README says how to
+  rebuild. Outputs: `FlightCore_Engineering_Overview.pptx` (16 slides with
+  speaker notes, rendered and checked slide by slide through PowerPoint) and
+  `FlightCore_Data.xlsx` (features, tech stack, every module, every check
+  with its result, presets, and a "Sample PDW" sheet). RF Studio's own
+  `import_file(..., sheet="Sample PDW")` reads that sheet: 20,000 pulses, all
+  four columns mapped, no warnings. pptxgenjs was installed with npm in a
+  scratch folder on the development PC only (user-approved), not in the app.
 - Not verified live: none of this was tried against a real FlightGear launch
   or with a real mouse in the 3D View.
 
