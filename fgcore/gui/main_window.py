@@ -171,6 +171,7 @@ from fgcore.mapping.airports import load_major_airports
 from fgcore.mapping.background import MapBackground, MapBackgroundStore
 from fgcore.mapping.emitter_identity import EmitterIdentityRegistry
 from fgcore.mapping.emitters import (
+    destination_point_deg,
     RecordedSample,
     advance_airborne_position,
     circle_flight_path,
@@ -559,7 +560,44 @@ _SUT_PATTERN_SAFE_AGL_FT = 100.0
 # small fraction of its own radius) unaffected.
 _SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG = 25.0
 
+# How many seconds ahead the pattern guidance predicts the aircraft's own
+# position before aiming at the lookahead point. A real autopilot's heading
+# hold answers a new heading bug seconds late (the Jaguar's banks about 5 s
+# after the bug moves: a PI heading stage, then a slow roll stage), so a bug
+# aimed from where the aircraft IS arrives when it is already somewhere else;
+# each correction overshoots and the aircraft weaves either side of the curve
+# (measured live on a 16 km circle: +-20 deg of heading, +-30 deg of bank,
+# a weave every 50 s). Aiming from where it WILL be, along its current
+# heading and turn, cancels most of that lag (see _predicted_position).
+_SUT_PATTERN_PREDICT_SEC = 5.0
+
 logger = logging.getLogger(__name__)
+
+
+def _predicted_position(sample: TelemetrySample, seconds: float) -> tuple[float, float]:
+    """Where the aircraft will be after `seconds` if it keeps its current
+    groundspeed, heading and bank: the turn rate is g * tan(bank) / speed
+    (a level, coordinated turn), and the arc is approximated by one straight
+    step along the heading it has halfway through. seconds <= 0 or a speed
+    under 1 kt gives the sample's own position."""
+    speed_ms = sample.groundspeed_kt * 0.514444  # 1 kt = 0.514444 m/s
+    if seconds <= 0.0 or speed_ms < 0.5:
+        return sample.latitude_deg, sample.longitude_deg
+    turn_rate_deg_s = math.degrees(9.81 * math.tan(math.radians(sample.roll_deg)) / speed_ms)
+    mid_heading = sample.heading_deg + turn_rate_deg_s * seconds / 2.0
+    return destination_point_deg(sample.latitude_deg, sample.longitude_deg, mid_heading, speed_ms * seconds / 1000.0)
+
+
+def _signed_offset_km(path_lat: float, path_lon: float, path_heading_deg: float, lat: float, lon: float) -> float:
+    """How far (lat, lon) lies to the right (+) or left (-) of a path
+    passing through (path_lat, path_lon) on path_heading_deg: the distance
+    between the two points times the sine of the angle between the path's
+    heading and the bearing to (lat, lon)."""
+    distance_km = haversine_distance_km(path_lat, path_lon, lat, lon)
+    if distance_km == 0.0:
+        return 0.0
+    angle = math.radians(initial_bearing_deg(path_lat, path_lon, lat, lon) - path_heading_deg)
+    return distance_km * math.sin(angle)
 
 
 def _tightest_arc_radius_km(segments: list) -> float | None:
@@ -7606,12 +7644,32 @@ class MainWindow(QMainWindow):
                 tightest_radius_km * math.radians(_SUT_PATTERN_MAX_LOOKAHEAD_ARC_DEG), _SUT_PATTERN_LOOKAHEAD_KM
             )
             lookahead_km = min(lookahead_km, max_lookahead_km)
+        # The lookahead point (shown on the map as the active target).
         lookahead_elapsed_sec = (total_progress_km + lookahead_km) / speed_kmh * 3600.0
         lookahead_lat, lookahead_lon, _hdg, _idx, _fin = position_at_elapsed_time(
             pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
             pattern["segments"], pattern["speed_kt"], lookahead_elapsed_sec, pattern["repeat"],
         )
-        bearing = initial_bearing_deg(sample.latitude_deg, sample.longitude_deg, lookahead_lat, lookahead_lon)
+        # The heading bug: the path's own direction where the aircraft is
+        # (_hdg0, from the progress lookup above), turned toward the path by
+        # how far off it the aircraft WILL be in _SUT_PATTERN_PREDICT_SEC
+        # (its predicted position measured against the path point that far
+        # ahead), atan(offset / lookahead). Aiming straight at the lookahead
+        # point instead weaves on an aircraft whose heading hold answers
+        # late (see _SUT_PATTERN_PREDICT_SEC), and settles inside every
+        # curve: the aircraft's own heading hold stops turning once the aim
+        # point is dead ahead, which on a curve is a chord, not the curve.
+        # Here the bug equals the path's direction exactly when the
+        # predicted offset is zero, so the aircraft settles ON the curve.
+        predicted_km = real_speed_kmh * _SUT_PATTERN_PREDICT_SEC / 3600.0
+        ahead_lat, ahead_lon, ahead_heading, _i, _f = position_at_elapsed_time(
+            pattern["start_lat"], pattern["start_lon"], pattern["start_heading_deg"],
+            pattern["segments"], pattern["speed_kt"], (total_progress_km + predicted_km) / speed_kmh * 3600.0,
+            pattern["repeat"],
+        )
+        predicted_lat, predicted_lon = _predicted_position(sample, _SUT_PATTERN_PREDICT_SEC)
+        offset_km = _signed_offset_km(ahead_lat, ahead_lon, ahead_heading, predicted_lat, predicted_lon)
+        bearing = (_hdg0 - math.degrees(math.atan2(offset_km, lookahead_km))) % 360.0
         # The nearest-point+lookahead aim point above, while itself smooth
         # and non-oscillating, can still demand an unnecessarily large
         # initial turn when starting far from the curve - its aim point is
