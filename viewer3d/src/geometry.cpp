@@ -66,6 +66,9 @@ Mat3 modelOffsets(double heading_deg, double pitch_deg, double roll_deg) {
     return rotZ(heading_deg) * rotX(roll_deg) * rotY(pitch_deg);
 }
 
+// A right-handed quarter turn about x takes AC's up (y) to z and AC's z to -y.
+Mat3 acToModel() { return rotX(90.0); }
+
 // fmod into (-360, 360) then shifts negatives up by 360.
 double wrap360(double deg) {
     double d = std::fmod(deg, 360.0);

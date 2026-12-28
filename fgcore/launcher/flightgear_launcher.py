@@ -124,6 +124,8 @@ def build_launch_args(
     auto_start_engine: bool = False,
     emitter_feed_enabled: bool = False,
     offline_scenery: bool = False,
+    start_point: tuple[float, float] | None = None,
+    runway: str = "",
 ) -> list[str]:
     """Builds fgfs.exe's argument list - a pure function of its inputs, so
     it's directly testable without ever spawning a real process. Mirrors
@@ -133,7 +135,8 @@ def build_launch_args(
     airborne-start flags. No --launcher flag is ever added (never was) -
     per window_embed.py's docstring, that's what makes FlightGear skip its
     own separate Qt launcher screen and go straight to the one render
-    window we actually want to find, given --airport is always supplied.
+    window we actually want to find, given a start location (--airport, or
+    --lat/--lon for start_point) is always supplied.
 
     aircraft is omitted (not defaulted to c172p here) when blank, so
     FlightGear falls back to its own last-used-aircraft behavior exactly as
@@ -153,14 +156,24 @@ def build_launch_args(
     TerraSync folder to the scenery path with --fg-scenery= so the tiles
     already downloaded there (Tools > Terrain > Download Region Scenery)
     still load. Without it, FlightGear keeps retrying the scenery server
-    when there's no network."""
+    when there's no network.
+
+    start_point (lat, lon) starts FlightGear there, in the air at
+    altitude_ft, vc_kt and heading_deg (a scenario's in-air start point),
+    with --lat/--lon in place of --airport: FlightGear never loads at an
+    airport first. Without it FlightGear starts at airport, on runway when
+    one is given (blank lets FlightGear pick the active runway)."""
+    if start_point is not None:
+        location_args = [f"--lat={start_point[0]}", f"--lon={start_point[1]}"]
+    else:
+        location_args = [f"--airport={airport}"] + ([f"--runway={runway}"] if runway else [])
     if offline_scenery:
         scenery_args = ["--disable-terrasync"] + ([f"--fg-scenery={terrasync_dir}"] if terrasync_dir else [])
     else:
         scenery_args = ["--enable-terrasync", f"--terrasync-dir={terrasync_dir}"]
     args = [
         f"--fg-root={fg_root}",
-        f"--airport={airport}",
+        *location_args,
         *scenery_args,
         f"--generic=socket,out,{connection.telemetry_rate_hz},{connection.fg_host},"
         f"{connection.telemetry_udp_port},udp,telemetry",
@@ -170,7 +183,7 @@ def build_launch_args(
         f"--heading={heading_deg}",
         f"--geometry={geometry}",
         # FlightGear always starts in daylight: local noon at the start
-        # airport. A scenario start later sets the clock again, also to
+        # point (or airport). A scenario start later sets the clock again, also to
         # noon (MainWindow._send_fg_clock).
         "--timeofday=noon",
     ]
@@ -256,7 +269,11 @@ class FlightGearLauncher(QObject):
         auto_start_engine: bool = False,
         emitter_feed_enabled: bool = False,
         offline_scenery: bool = False,
+        start_point: tuple[float, float] | None = None,
+        runway: str = "",
     ) -> None:
+        """Starts fgfs.exe with build_launch_args' arguments (see there for
+        start_point and runway). Does nothing while it is already running."""
         if self.is_running:
             return
         args = build_launch_args(
@@ -265,6 +282,8 @@ class FlightGearLauncher(QObject):
             auto_start_engine=auto_start_engine,
             emitter_feed_enabled=emitter_feed_enabled,
             offline_scenery=offline_scenery,
+            start_point=start_point,
+            runway=runway,
         )
         self.status_changed.emit("Starting")
         self._process.start(fgfs_path, args)

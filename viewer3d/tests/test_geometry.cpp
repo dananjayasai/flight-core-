@@ -104,6 +104,13 @@ TEST_CASE("modelOffsets matches SimGear: pitch, then roll, then heading, all rig
     checkVec(fc3d::modelOffsets(0, 90, 90).apply({0, 1, 0}), {0, 0, 1});
 }
 
+TEST_CASE("acToModel turns AC3D's Y-up into FlightGear's Z-up, as SimGear's loader does") {
+    // AC3D files are Y-up (a c172p .ac has its 11.3 m wingspan along AC z).
+    checkVec(fc3d::acToModel().apply({0, 1, 0}), {0, 0, 1});   // AC up -> FlightGear up
+    checkVec(fc3d::acToModel().apply({0, 0, 1}), {0, -1, 0});  // AC z -> FlightGear left
+    checkVec(fc3d::acToModel().apply({1, 0, 0}), {1, 0, 0});   // x (aft) unchanged
+}
+
 // True when triangle tri of the mesh has its right-hand normal pointing away
 // from the interior point (so the face is wound outward).
 static bool outward(const fc3d::Mesh& m, size_t tri, const Vec3& interior) {

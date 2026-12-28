@@ -2,6 +2,7 @@
 #include "objects.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 
@@ -200,12 +201,28 @@ osg::ref_ptr<osg::Node> ObjectSet::loadModel(const SceneObject& info, bool& mark
     return makeMarker(objectColour(info));
 }
 
+// True when path names an AC3D file (".ac", any letter case).
+static bool endsWithAc(const std::string& path) {
+    if (path.size() < 3) return false;
+    std::string ext = path.substr(path.size() - 3);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+    return ext == ".ac";
+}
+
 void ObjectSet::finishModel(const std::string& path, osg::ref_ptr<osg::Node> node) {
     if (node) {
         // Turns the model's fixed-function state (textures, materials)
         // into osgEarth shaders so it draws and is lit like the terrain.
         // A few milliseconds even for the Jaguar, so it stays on the main thread.
         osgEarth::Registry::shaderGenerator().run(node.get());
+        // An .ac file is Y-up: wrap it in the turn SimGear gives it on load,
+        // so it stands upright in FlightGear's model frame before the XML
+        // <offsets> (set on the parent in setModel) are applied.
+        if (endsWithAc(path)) {
+            osg::ref_ptr<osg::MatrixTransform> upright = new osg::MatrixTransform(toOsg(acToModel()));
+            upright->addChild(node.get());
+            node = upright;
+        }
         modelCache_[path] = node;
         spdlog::info("model loaded: {}", path);
     } else if (warnedModels_.insert(path).second) {

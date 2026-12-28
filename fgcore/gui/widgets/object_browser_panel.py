@@ -358,7 +358,15 @@ class ObjectBrowserPanel(QWidget):
         if kind == _ROW_ATTACHMENT:
             self.attachment_properties_requested.emit(item.data(0, _ROLE_ATTACHMENT_ID))
         elif kind != _ROW_GROUP:
-            self.properties_requested.emit(item.data(0, _ROLE_OBJECT_ID))
+            # An object (the SUT or a marker): find it (centre the 2D Map,
+            # point the 3D View, flash it). The scenario and SUT Route rows
+            # have no one place to go, so they open their Properties as
+            # before; any object's Properties... is on its right-click menu.
+            object_id = item.data(0, _ROLE_OBJECT_ID)
+            if object_id == SUT_OBJECT_ID or object_id >= 1:
+                self.zoom_to_requested.emit(object_id)
+            else:
+                self.properties_requested.emit(object_id)
 
     def _context_menu_for(self, item: QTreeWidgetItem | None) -> QMenu | None:
         """The right-click menu for a row:

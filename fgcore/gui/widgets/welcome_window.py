@@ -4,14 +4,18 @@ Live/Simulation mode chooser.
 
 It owns the app's one FlightGearLauncher and one AppSettingsStore and
 builds the one MainWindow (hidden), so there is a single FlightGear
-process and a single settings connection. It also auto-launches FlightGear
-in the background, runs the telnet readiness probe (see "When FlightGear
+process and a single settings connection. At startup it only checks
+whether FlightGear is already running (and connects if so); otherwise it
+launches FlightGear once a scenario is chosen, at that scenario's start
+point (in the air, or on its runway), so FlightGear never loads at an
+airport first. It runs the telnet readiness probe (see "When FlightGear
 is ready" below) and shows a FlightGear status line.
 
 Buttons: Create a Scenario (New Scenario wizard), Open a Scenario (file
 picker on scenarios/), Recent scenarios (last 8; a missing file is
 greyed out and removed when clicked), Quick Fly (Live Mode: an unsaved
-scenario with only the SUT, FlightGear unfrozen at once), How to Use
+scenario with only the SUT, started at the point the Quick Fly box asks
+for, FlightGear unfrozen at once), How to Use
 (progress/HOW_TO_USE.md in the default viewer) and Exit. Every scenario
 choice hands off to MainWindow and hides this window. MainWindow's File >
 Close Scenario shows it again (show_welcome).
@@ -49,6 +53,7 @@ from PySide6.QtWidgets import (
 from fgcore.config import DEFAULT_SETTINGS
 from fgcore.gui.icons import icon
 from fgcore.gui.main_window import DB_PATH, SCENARIOS_DIR, MainWindow
+from fgcore.gui.widgets.quick_fly_dialog import QuickFlyDialog
 from fgcore.launcher.flightgear_launcher import FlightGearLauncher
 from fgcore.mapping.scenario_info import ScenarioInfo
 from fgcore.settings_store import DEFAULT_FG_HOME_GUESS, AppSettingsStore, fg_home_problem
@@ -95,6 +100,10 @@ class WelcomeWindow(QWidget):
         # MainWindow.auto_connect() itself once this is set; before that,
         # _on_flightgear_ready does it.
         self._flightgear_settled = False
+        # True once the startup probe found no FlightGear running: the next
+        # scenario choice (_hand_off) launches it, at that scenario's start
+        # point (MainWindow._launch_location), instead of at an airport now.
+        self._launch_on_hand_off = False
         # True only during the one startup probe that decides whether
         # FlightGear is already running (skip launching) or not (launch).
         self._checking_for_running_flightgear = False
@@ -316,21 +325,33 @@ class WelcomeWindow(QWidget):
         self._open_path(path)
 
     def _on_quick_fly_clicked(self) -> None:
-        self._main_window.start_quick_fly()
+        """Quick Fly: asks where to start (pre-filled with last time's start
+        point, else the map centre), saves it for next time and starts there."""
+        lat, lon = self._main_window._map_panel.map_view.center_latlon()
+        dialog = QuickFlyDialog(self._settings_store.get_quick_fly_start(), lat, lon, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._settings_store.set_quick_fly_start(dialog.start_dict())
+        self._main_window.start_quick_fly(dialog.start_position())
         self._hand_off()
 
     def _on_help_clicked(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(HOW_TO_USE_PATH)))
 
     def _hand_off(self) -> None:
-        """Shows the workspace and hides this window. Connects to
-        FlightGear now if the readiness wait already finished; while it is
-        still running, its own _on_flightgear_ready connects."""
+        """Shows the workspace and hides this window. With no FlightGear
+        running yet (_launch_on_hand_off), launches it now, at the chosen
+        scenario's start point, and waits for it to be ready. Otherwise
+        connects to FlightGear now if the readiness wait already finished;
+        while it is still running, its own _on_flightgear_ready connects."""
         logger.info("Welcome hand-off (FlightGear readiness settled: %s)", self._flightgear_settled)
         self._main_window.show()
-        if self._flightgear_settled:
-            self._main_window.auto_connect()
         self.hide()
+        if self._launch_on_hand_off:
+            self._launch_on_hand_off = False
+            self._launch_flightgear_via_main_window()
+        elif self._flightgear_settled:
+            self._main_window.auto_connect()
 
     # -- FlightGear auto-launch, readiness wait, pause --
 
@@ -453,7 +474,13 @@ class WelcomeWindow(QWidget):
                 # spawn a second fgfs.exe, just connect to this one.
                 self._status_label.setText("FlightGear is already running - connecting to it...")
                 self._on_flightgear_ready()
+            elif self.isVisible():
+                # Not running: FlightGear starts with the scenario, at its
+                # start point, rather than at an airport now.
+                self._launch_on_hand_off = True
+                self._status_label.setText("FlightGear starts when you open a scenario, at its start point.")
             else:
+                # A scenario was already chosen while this probe ran.
                 self._launch_flightgear_via_main_window()
             return
         if answering and self._readiness_timer.isActive():

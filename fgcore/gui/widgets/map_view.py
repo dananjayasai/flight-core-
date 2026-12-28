@@ -15,6 +15,7 @@ Mouse wheel zooms toward the cursor; left-drag pans.
 """
 
 import math
+import time
 from collections import deque
 from dataclasses import dataclass
 from itertools import chain, islice
@@ -40,6 +41,10 @@ _SENSOR_WEDGE_RGB = (90, 200, 255)
 _WEDGE_FILL_ALPHA = 45
 _WEDGE_FAINT_FILL_ALPHA = round(_WEDGE_FILL_ALPHA / 3)
 _SWEEP_LINE_ALPHA = 220
+# The "find it" flash (MapView.flash_at): how long it shows, and how long
+# one ring takes to grow out from the point.
+_FLASH_SEC = 2.5
+_FLASH_CYCLE_SEC = 0.8
 _WEDGE_EDGE_ALPHA = 150
 
 
@@ -537,6 +542,12 @@ class MapView(QWidget):
         # instead of a single one.
         self._emitter_trails: dict[int, _DecimatedTrail] = {}
         self._aircraft_pos: tuple[float, float] | None = None
+        # The "find it" flash (flash_at): (lat, lon, time.monotonic() it
+        # started), or None. _flash_timer repaints it until _FLASH_SEC ends.
+        self._flash: tuple[float, float, float] | None = None
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setInterval(30)
+        self._flash_timer.timeout.connect(self._on_flash_tick)
         self._aircraft_heading = 0.0
         self._has_aircraft = False
         self._show_aircraft_trail = True
@@ -857,6 +868,45 @@ class MapView(QWidget):
         painter.drawEllipse(center, 14.0, 14.0)
         painter.restore()
 
+    def flash_at(self, lat: float, lon: float) -> None:
+        """Shows where lat/lon is with rings that grow out from it and fade,
+        for _FLASH_SEC (the Object Browser's double-click / Zoom To), so an
+        object is easy to spot among many."""
+        self._flash = (lat, lon, time.monotonic())
+        self._flash_timer.start()
+        self.update()
+
+    def _on_flash_tick(self) -> None:
+        """Repaints the flash each 30 ms; stops and clears it once it has run
+        for _FLASH_SEC."""
+        if self._flash is None or time.monotonic() - self._flash[2] > _FLASH_SEC:
+            self._flash = None
+            self._flash_timer.stop()
+        self.update()
+
+    def _paint_flash(self, painter: QPainter) -> None:
+        """Three yellow rings, a third of a cycle apart, each growing from
+        10 px to 60 px across the point once every _FLASH_CYCLE_SEC and
+        fading as it grows; the whole flash fades out over _FLASH_SEC."""
+        if self._flash is None:
+            return
+        lat, lon, started = self._flash
+        age = time.monotonic() - started
+        if age > _FLASH_SEC:
+            return
+        center = self._to_pixel(lat, lon)
+        painter.save()
+        painter.setBrush(Qt.NoBrush)
+        for ring in range(3):
+            phase = (age / _FLASH_CYCLE_SEC + ring / 3.0) % 1.0
+            alpha = int(255 * (1.0 - phase) * (1.0 - age / _FLASH_SEC))
+            pen = QPen(QColor(255, 214, 10, alpha))
+            pen.setWidthF(3.0)
+            painter.setPen(pen)
+            radius = 10.0 + 50.0 * phase
+            painter.drawEllipse(center, radius, radius)
+        painter.restore()
+
     def set_reference_markers(self, markers: list[MapMarker]) -> None:
         """Always-present, non-removable markers (e.g. bulk-loaded major
         airports) - see the field comment on self._reference_markers for
@@ -954,8 +1004,8 @@ class MapView(QWidget):
                                                  in self._emitter_pattern_previews.items()}
 
     def set_coverage_wedges(self, wedges: list[CoverageWedge]) -> None:
-        """Replaces the wedges (MainWindow sends them every line-of-sight
-        tick, so a spinning sensor's wedge turns). Drawn on top of the
+        """Replaces the wedges (MainWindow sends them on every 50 ms emitter
+        tick, so a scanning radar's sweep line turns smoothly). Drawn on top of the
         cached static layer, so no static rebuild is needed."""
         self._coverage_wedges = wedges
         self.update()
@@ -2035,6 +2085,7 @@ class MapView(QWidget):
         self._paint_scenario_route(painter)
         self._paint_planned_routes(painter)
         self._paint_selection(painter)
+        self._paint_flash(painter)
         self.terrain_overlay.paint(painter)
         self._paint_scale_bar(painter)
         self._paint_compass(painter)

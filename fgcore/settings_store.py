@@ -85,6 +85,7 @@ _OFFLINE_SCENERY_KEY = "offline_scenery_enabled"
 _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
+_QUICK_FLY_START_KEY = "quick_fly_start"
 _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 _RECENT_SCENARIOS_KEY = "recent_scenarios"
 _WORKSPACE_STATE_KEY = "workspace_state"
@@ -292,6 +293,15 @@ class AppSettingsStore:
 
     def set_sut_rcs_overrides(self, overrides: dict | None) -> None:
         self._set(_SUT_RCS_OVERRIDES_KEY, json.dumps(overrides) if overrides is not None else "")
+
+    def get_quick_fly_start(self) -> dict | None:
+        """The start point Quick Fly last used: {"lat", "lon", "altitude_ft",
+        "speed_kt", "heading_deg"}, or None before the first Quick Fly."""
+        raw = self._get(_QUICK_FLY_START_KEY)
+        return json.loads(raw) if raw else None
+
+    def set_quick_fly_start(self, start: dict) -> None:
+        self._set(_QUICK_FLY_START_KEY, json.dumps(start))
 
     def get_rwr_scope_range_km(self) -> float:
         """Max range (km) the RWR Scope window's radar-style display
