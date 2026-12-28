@@ -8,7 +8,8 @@ spec 2.4, 2.5, 4):
   tick runs;
 - streaming (to RF Studio's fake UXG) locks the speed to 1x and Stop
   unlocks it; Reset to Start and closing the scenario stop the run;
-- Start is refused over the UXG's PDW rate, naming the busiest radar.
+- Start (streaming or recording) is refused over the UXG's PDW rate,
+  naming the busiest radar; RF Studio loads only from a confirmed folder.
 
     python tests/check_pdw_dock.py ["<RF Studio folder>"]
 
@@ -64,6 +65,8 @@ assert panel._mode_stream.isEnabled() and panel._format.model().item(FORMATS.ind
 
 # 2. MainWindow: sources from line of sight, Record only into a CSV.
 main = mw.MainWindow(db_path=db)
+# No folder saved yet: RF Studio is suggested but not imported until confirmed.
+assert main._rf_studio is None and "Confirm" in main._pdw_stream_panel._rf_studio_label.text()
 main._scenario_info = ScenarioInfo(name="pdw", folder=tmp.name)
 rf = {"transmit_power_dbm": 80.0, "antenna_gain_dbi": 30.0, "frequency_mhz": 9400.0, "pulse_width_us": 1.0,
       "pri_us": 1000.0, "receiver_bandwidth_mhz": 1.0, "noise_figure_db": 3.0, "system_losses_db": 2.0}
@@ -101,6 +104,8 @@ main._rf_studio = type("Rf", (), {"pdw": type("P", (), {"LAN_PDW_RATE": 1500.0})
 main._on_pdw_start_requested({**settings, "mode": "stream", "host": "127.0.0.1"})
 assert main._pdw_session is None and "Refused" in main._pdw_stream_panel._status.text()
 assert "Site / Radar" in main._pdw_stream_panel._status.text()
+main._on_pdw_start_requested(settings)     # recording has the same ceiling
+assert main._pdw_session is None and "Refused" in main._pdw_stream_panel._status.text()
 
 # 4. Streaming to the fake UXG locks the speed; Stop unlocks; closing the scenario stops.
 rf_studio = mw.load_rf_studio(FOLDER)

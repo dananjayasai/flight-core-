@@ -5,7 +5,7 @@ runs the stream (fgcore.pdw.session) when start_requested fires.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -45,6 +45,7 @@ class PdwStreamPanel(QWidget):
         browse_folder = QPushButton("Browse...")
         browse_folder.clicked.connect(self._browse_folder)
         self._rf_studio_label = QLabel()
+        self._rf_studio_label.setTextFormat(Qt.PlainText)   # import errors shown as typed, never as HTML
         self._rf_studio_label.setWordWrap(True)
         folder_row = QHBoxLayout()
         folder_row.addWidget(self._folder_edit, 1)
@@ -113,8 +114,10 @@ class PdwStreamPanel(QWidget):
 
         # Live figures and the per-radar table.
         self._status = QLabel("Idle")
+        self._status.setTextFormat(Qt.PlainText)   # the UXG's replies shown as typed, never as HTML
         self._status.setWordWrap(True)
         self._figures = QLabel()
+        self._figures.setTextFormat(Qt.PlainText)
         self._figures.setWordWrap(True)
         self._table = QTableWidget(0, 3)
         self._table.setHorizontalHeaderLabels(["Radar", "Pulses/s", "Last amplitude"])

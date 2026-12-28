@@ -127,6 +127,12 @@ class PulseGenerator:
         return pulses
 
 
+# The most PDWs per second a run may ask for: the UXG's LAN limit (RF
+# Studio's LAN_PDW_RATE). Streaming, recording and the session export all
+# refuse more, so no caller can start an unbounded pulse loop.
+MAX_PDW_RATE = 750e3
+
+
 def pdw_rate(sources: list[RadarSource]) -> float:
     """PDWs per second all sources would send if every pulse were heard:
     the sum of 1/PRI."""

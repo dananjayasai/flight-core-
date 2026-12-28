@@ -322,10 +322,9 @@ class AppSettingsStore:
 
     def get_rf_studio_folder(self) -> str:
         """Jaitra RF Studio's folder (the UXG app), whose modules the PDW
-        stream imports: the saved one, else the copy beside the project
-        folder when there is one, else ""."""
-        from fgcore.pdw.uxg import default_rf_studio_folder
-        return self._get(_RF_STUDIO_FOLDER_KEY) or default_rf_studio_folder()
+        stream imports, as the user chose it; "" until they have. Code is
+        only ever imported from a folder the user picked, never a guess."""
+        return self._get(_RF_STUDIO_FOLDER_KEY) or ""
 
     def set_rf_studio_folder(self, folder: str) -> None:
         self._set(_RF_STUDIO_FOLDER_KEY, folder)

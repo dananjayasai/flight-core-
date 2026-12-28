@@ -155,9 +155,9 @@ from fgcore.los.coverage import CoverageTracker
 from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
 from fgcore.gui.widgets.pdw_stream_panel import PdwStreamPanel
 from fgcore.pdw.dump import PdwDump
-from fgcore.pdw.pulses import RadarSource, busiest, pdw_rate, radar_source
+from fgcore.pdw.pulses import MAX_PDW_RATE, RadarSource, busiest, pdw_rate, radar_source
 from fgcore.pdw.session import PdwSession
-from fgcore.pdw.uxg import UxgError, UxgStream, load_rf_studio, test_connection
+from fgcore.pdw.uxg import UxgError, UxgStream, default_rf_studio_folder, load_rf_studio, test_connection
 from fgcore.los.eoir_presets import EOIR_SIGNATURE_PRESETS
 from fgcore.gui.widgets.scenery_download_dialog import SceneryDownloadDialog
 from fgcore.los.dted import DEFAULT_DTED_FOLDER, TerrainLibrary, import_dted_files, level_name
@@ -5040,9 +5040,16 @@ class MainWindow(QMainWindow):
         """Fills the PDW Stream dock from the saved settings, loads RF
         Studio and connects the dock; a 2 Hz timer refreshes its figures."""
         panel = self._pdw_stream_panel
-        panel.set_rf_studio_folder(self._settings_store.get_rf_studio_folder())
+        saved = self._settings_store.get_rf_studio_folder()
         panel.load_settings(self._settings_store.get_pdw_stream_settings())
-        self._load_rf_studio()
+        if saved:
+            panel.set_rf_studio_folder(saved)
+            self._load_rf_studio()
+        else:
+            # Never import code from a guessed folder: the copy beside the
+            # project is only suggested, and loads once the user confirms it.
+            panel.set_rf_studio_folder(default_rf_studio_folder())
+            panel.set_rf_studio(False, "Confirm RF Studio's folder: press Enter in the folder box, or Browse...")
         panel.rf_studio_folder_changed.connect(self._on_rf_studio_folder_changed)
         panel.start_requested.connect(self._on_pdw_start_requested)
         panel.stop_requested.connect(self.stop_pdw_stream)
@@ -5084,6 +5091,11 @@ class MainWindow(QMainWindow):
                         continue
         return sources
 
+    def _pdw_rate_limit(self) -> float:
+        """The PDW/s ceiling for any run: RF Studio's LAN limit when it is
+        loaded, else the same 750k built in (MAX_PDW_RATE)."""
+        return self._rf_studio.pdw.LAN_PDW_RATE if self._rf_studio is not None else MAX_PDW_RATE
+
     def _on_pdw_start_requested(self, settings: dict) -> None:
         """Start: checks the scenario, the dump file and the PDW rate (at
         most the UXG's LAN limit), makes the stream and/or dump and starts
@@ -5103,9 +5115,9 @@ class MainWindow(QMainWindow):
         if streaming and not settings["host"]:
             panel.show_status("Enter the UXG's host first.")
             return
-        limit = self._rf_studio.pdw.LAN_PDW_RATE if self._rf_studio is not None else 750e3
+        limit = self._pdw_rate_limit()
         radars = self._all_radar_rates()
-        if streaming and pdw_rate(radars) > limit:
+        if pdw_rate(radars) > limit:
             names = ", ".join(f"{label} ({rate:,.0f}/s)" for label, rate in busiest(radars))
             panel.show_status(f"Refused: {pdw_rate(radars):,.0f} PDW/s is over the UXG's {limit:,.0f}. "
                               f"Busiest: {names}.")
@@ -5126,7 +5138,9 @@ class MainWindow(QMainWindow):
             if dump is not None:
                 dump.close()
             panel.show_status(str(exc))
-            QMessageBox.warning(self, "PDW stream", str(exc))
+            box = QMessageBox(QMessageBox.Warning, "PDW stream", str(exc), parent=self)
+            box.setTextFormat(Qt.PlainText)   # the UXG's error text is shown as typed, never as HTML
+            box.exec()
             return
         self._pdw_session = session
         self._pdw_failed_radar_ids.clear()
@@ -5428,6 +5442,13 @@ class MainWindow(QMainWindow):
             line_of_sight = self._owner_line_of_sight(owners, {m.id: m for m, _state in placed}, elevation_grid)
             if self._pdw_session is not None:
                 self._pdw_sources = self._build_pdw_sources(placed, platforms, sut, line_of_sight, rf_environment, now_s)
+                # A radar edited mid-run (a shorter PRI) can push the rate
+                # over the limit checked at Start: stop rather than loop.
+                if pdw_rate(self._pdw_sources) > self._pdw_rate_limit():
+                    self.stop_pdw_stream()
+                    self._pdw_stream_panel.show_status(
+                        f"Stopped: the radars now ask for {pdw_rate(self._pdw_sources):,.0f} PDW/s, "
+                        f"over the limit of {self._pdw_rate_limit():,.0f}.")
             # Communication links and ESM receivers (C3 spec 2.10, 4.6)
             # come first: an owner with an enabled ESM receiver takes its
             # RWR from it in the loop below (esm_heard: owner -> ids of the
