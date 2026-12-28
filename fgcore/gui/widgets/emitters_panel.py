@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QInputDialog,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -47,7 +46,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.attachments.model import ROLE_ESM, Attachment, AttachmentType
 from fgcore.comms.report import format_ber, status_text
 from fgcore.los.attachment_detection import REASON_NOT_PAINTED, REASON_TERRAIN
@@ -722,7 +720,7 @@ class EmittersPanel(QWidget):
     # (this panel opens the QFileDialog itself, matching LoggingPanel's
     # own export convention) - MainWindow does the actual writing.
     chain_log_export_requested = Signal(str)
-    pdw_export_requested = Signal(int, int, int, str)  # marker_id, attachment_id, session_id, save_path
+    pdw_export_requested = Signal()  # Export PDW dump...: the main window opens the dialog
     attachment_properties_requested = Signal(int)  # attachment id
     link_budget_requested = Signal(int)  # a receiver's attachment id
 
@@ -733,7 +731,6 @@ class EmittersPanel(QWidget):
         self._platform_items: dict[int, QTreeWidgetItem] = {}
         self._attachments_by_owner: dict = {}
         self._link_tick = None
-        self._available_sessions: list[tuple[int, str]] = []
         self._airborne_state: dict[int, dict] = {}
         self._active_routes: list[dict] = []
         # marker_id -> the currently-open AirborneEmitterControlDialog for
@@ -1058,13 +1055,6 @@ class EmittersPanel(QWidget):
         e.g. "Covered by: E1, E3", "GAP - no coverage", or
         "-- (not started)"."""
         self._chain_readout_label.setText(text)
-
-    def set_available_sessions(self, sessions: list[tuple[int, str]]) -> None:
-        """MainWindow calls this the same places it already refreshes
-        ReplayPanel/LoggingPanel's own session combos (_refresh_sessions)
-        - one query serves all three, same as the existing two already
-        share it."""
-        self._available_sessions = sessions
 
     def set_chain_log(self, events: list[ChainEvent], now: float) -> None:
         """events is MainWindow's ChainTracker.all_events (closed history
@@ -1475,16 +1465,6 @@ class EmittersPanel(QWidget):
         marker_id = item.data(0, _ROLE_MARKER_ID)
         return next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
 
-    def _rf_radars(self, marker_id: int, attachment_id: int | None = None) -> list[Attachment]:
-        """The radars with real RF values on one platform (only
-        attachment_id's radar when given): the ones a PDW list can be built
-        from."""
-        return [
-            a for a in self._attachments_by_owner.get(marker_id, [])
-            if a.type is AttachmentType.RADAR and a.radar.rf is not None
-            and (attachment_id is None or a.id == attachment_id)
-        ]
-
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         """A Receiver row asks for its Link Budget, any other attachment row
         for that attachment's Properties; an airborne emitter's row opens
@@ -1501,11 +1481,10 @@ class EmittersPanel(QWidget):
             self._open_control_dialog(marker)
 
     def _on_tree_context_menu(self, pos) -> None:
-        """Right-click menu. A platform row: Export PDW list... from any of
-        its real-RF radars. An attachment row: Export PDW list... (a radar
-        with real RF values only) and Properties.... A greyed-out export
-        says why in its tooltip. An attachment row (the SUT's included):
-        Properties..., and Link Budget... for a Receiver."""
+        """Right-click menu. Any platform or attachment row: Export PDW
+        dump... (every radar in the scenario, from a Flight Log session).
+        An attachment row (the SUT's included): Properties..., and Link
+        Budget... for a Receiver."""
         item = self._tree.itemAt(pos)
         if item is None:
             return
@@ -1516,52 +1495,17 @@ class EmittersPanel(QWidget):
             return
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        export_action = None
-        radars = []
-        if marker is not None:
-            radars = self._rf_radars(marker.id, attachment_id)
-            export_action = menu.addAction("Export PDW list...")
-            export_action.setEnabled(bool(radars))
-            if not radars:
-                export_action.setToolTip(
-                    "No radar here uses real RF values - turn on \"Use real RF values\" in the radar's Properties first."
-                )
+        export_action = menu.addAction("Export PDW dump...") if marker is not None else None
         properties_action = menu.addAction("Properties...") if attachment_id is not None else None
         link_budget_action = menu.addAction("Link Budget...") if self._is_receiver(attachment_id) else None
         chosen = menu.exec(self._tree.viewport().mapToGlobal(pos))
         menu.deleteLater()
         if export_action is not None and chosen is export_action:
-            self._open_pdw_export_dialog(marker, radars)
+            self.pdw_export_requested.emit()
         elif properties_action is not None and chosen is properties_action:
             self.attachment_properties_requested.emit(attachment_id)
         elif link_budget_action is not None and chosen is link_budget_action:
             self.link_budget_requested.emit(attachment_id)
-
-    def _open_pdw_export_dialog(self, marker: MapMarker, radars: list[Attachment]) -> None:
-        """Asks which radar when there is more than one (spec 2.4), then the
-        session and file, and emits pdw_export_requested for that radar."""
-        radar = radars[0]
-        if len(radars) > 1:
-            # The choices are the radars' names. When two radars share a
-            # name, every choice is numbered instead ("1: Radar", "2:
-            # Radar"), so each label is unique; the chosen label's position
-            # then picks the radar by index, never the first radar that
-            # merely has the same name.
-            labels = [a.name for a in radars]
-            if len(set(labels)) < len(labels):
-                labels = [f"{index}: {name}" for index, name in enumerate(labels, start=1)]
-            label, ok = QInputDialog.getItem(self, "Export PDW list", f"Radar on {marker.name}:", labels, 0, False)
-            if not ok:
-                return
-            radar = radars[labels.index(label)]
-        dialog = ExportPdwDialog(f"{marker.name} - {radar.name}", self._available_sessions, self)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        session_id = dialog.selected_session_id()
-        save_path = dialog.selected_save_path()
-        if session_id is None or save_path is None:
-            return
-        self.pdw_export_requested.emit(marker.id, radar.id, session_id, save_path)
 
     def _open_control_dialog(self, marker: MapMarker) -> None:
         """Opens marker's live control dialog, or raises it if already
@@ -1611,17 +1555,6 @@ class EmittersPanel(QWidget):
     def has_marker(self, marker_id: int) -> bool:
         """True when marker_id is one of the emitters this panel lists."""
         return any(reading.marker.id == marker_id for reading in self._readings)
-
-    def open_pdw_export_dialog_for_marker(self, marker_id: int) -> bool:
-        """Analysis > Export PDW for one platform. Returns False (and opens
-        nothing) when this panel doesn't list it or it has no radar with
-        real RF values."""
-        marker = next((reading.marker for reading in self._readings if reading.marker.id == marker_id), None)
-        radars = self._rf_radars(marker_id)
-        if marker is None or not radars:
-            return False
-        self._open_pdw_export_dialog(marker, radars)
-        return True
 
     def open_control_dialog_for_marker(self, marker_id: int) -> None:
         """Public entry point for opening/raising marker_id's live control

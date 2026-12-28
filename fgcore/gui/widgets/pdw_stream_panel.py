@@ -41,7 +41,9 @@ class PdwStreamPanel(QWidget):
         # RF Studio: its modules build and send the PDWs.
         self._folder_edit = QLineEdit()
         self._folder_edit.setPlaceholderText("Jaitra RF Studio folder (the UXG app)")
-        self._folder_edit.editingFinished.connect(lambda: self.rf_studio_folder_changed.emit(self.rf_studio_folder()))
+        # Only Enter (or Browse...) loads RF Studio from the typed folder:
+        # leaving the box is not taken as confirming a suggested folder.
+        self._folder_edit.returnPressed.connect(lambda: self.rf_studio_folder_changed.emit(self.rf_studio_folder()))
         browse_folder = QPushButton("Browse...")
         browse_folder.clicked.connect(self._browse_folder)
         self._rf_studio_label = QLabel()

@@ -10,6 +10,8 @@ over any run length. Qt-free.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 from typing import Callable
 
@@ -114,6 +116,8 @@ class PulseGenerator:
         # ponytail: one Python call per pulse, fine to ~50k pulses/s; a
         # numpy evaluation per window is the upgrade if radars get busier.
         for source in sources:
+            if not math.isfinite(_rate(source.pri_us)):
+                continue            # unusable PRI: the rate checks refuse these; never loop on one
             pri_ps = max(1, round(source.pri_us * 1e6))
             next_ps = max(self._next_ps.get(source.key, t0_ps), t0_ps)
             while next_ps < t1_ps:
@@ -133,14 +137,25 @@ class PulseGenerator:
 MAX_PDW_RATE = 750e3
 
 
+def _rate(pri_us) -> float:
+    """One source's PDWs per second, 1/PRI. A PRI that isn't a positive
+    finite number counts as infinite, so every rate check refuses it
+    (fails closed) instead of letting NaN or a negative slip past."""
+    try:
+        pri = float(pri_us)
+    except (TypeError, ValueError):
+        return math.inf
+    return 1e6 / pri if pri > 0 and math.isfinite(pri) else math.inf
+
+
 def pdw_rate(sources: list[RadarSource]) -> float:
     """PDWs per second all sources would send if every pulse were heard:
-    the sum of 1/PRI."""
-    return sum(1e6 / source.pri_us for source in sources)
+    the sum of 1/PRI (infinite if any PRI is unusable)."""
+    return sum(_rate(source.pri_us) for source in sources)
 
 
 def busiest(sources: list[RadarSource], n: int = 3) -> list[tuple[str, float]]:
     """The n sources with the most PDWs per second, as (label, PDW/s),
     busiest first, for the refusal message at Start."""
-    rates = sorted(((source.label, 1e6 / source.pri_us) for source in sources), key=lambda item: -item[1])
+    rates = sorted(((source.label, _rate(source.pri_us)) for source in sources), key=lambda item: -item[1])
     return rates[:n]

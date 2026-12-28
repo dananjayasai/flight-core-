@@ -152,7 +152,8 @@ from fgcore.los.attachment_detection import (
 )
 from fgcore.los.chains import ChainEvent, ChainTracker
 from fgcore.los.coverage import CoverageTracker
-from fgcore.pdw_export import build_power_timeline, resample_to_pulses, write_pdw_csv
+from fgcore.pdw_export import export_session_pdws
+from fgcore.gui.widgets.export_pdw_dialog import ExportPdwDialog
 from fgcore.gui.widgets.pdw_stream_panel import PdwStreamPanel
 from fgcore.pdw.dump import PdwDump
 from fgcore.pdw.pulses import MAX_PDW_RATE, RadarSource, busiest, pdw_rate, radar_source
@@ -2032,7 +2033,7 @@ class MainWindow(QMainWindow):
         )
         analysis.addAction("Chains").triggered.connect(lambda: self._show_dock("emittersDock"))
         analysis.addAction("Flight Log Sessions...").triggered.connect(self._on_manage_sessions_requested)
-        analysis.addAction("Export PDW...").triggered.connect(self._on_export_pdw_action)
+        analysis.addAction("Export PDW dump...").triggered.connect(self._on_pdw_export_requested)
 
         scenario_menu = self._menus["scenario"]
         scenario_menu.addAction(icon("scenario"), "Scenario Properties...").triggered.connect(
@@ -2178,16 +2179,6 @@ class MainWindow(QMainWindow):
         )
         if dialog.exec() == QDialog.Accepted and self._telemetry_receiver is None:
             self._connection_settings = dialog.settings()
-
-    def _on_export_pdw_action(self) -> None:
-        """Analysis > Export PDW for the platform selected in the Object
-        Browser (asks which radar when it has more than one)."""
-        marker_id = self._object_browser_panel.selected_marker_id()
-        if marker_id is None or not self._emitters_panel.open_pdw_export_dialog_for_marker(marker_id):
-            self.statusBar().showMessage(
-                "Select a platform with a radar that uses real RF values in the Object Browser to export its PDW.",
-                6000,
-            )
 
     def _on_help_how_to_use(self) -> None:
         """Help > How to Use FlightCore: opens progress/HOW_TO_USE.md in the
@@ -2590,7 +2581,7 @@ class MainWindow(QMainWindow):
         if not self._db_path.exists():
             self._logging_panel.set_sessions([])
             self._replay_panel.set_sessions([])
-            self._emitters_panel.set_available_sessions([])
+            self._log_sessions = []
             return
         conn = database.connect(self._db_path)
         try:
@@ -2601,10 +2592,10 @@ class MainWindow(QMainWindow):
         self._logging_panel.set_sessions(labeled)
         # Same session list feeds Replay's own picker - one query serves
         # both rather than each panel re-fetching the same rows
-        # independently. As of the PDW export feature, the Emitters panel's
-        # own "Export PDW list..." row action reuses it too.
+        # independently. Export PDW dump... offers the same list
+        # (_log_sessions).
         self._replay_panel.set_sessions(labeled)
-        self._emitters_panel.set_available_sessions(labeled)
+        self._log_sessions = labeled
 
     def _on_manage_sessions_requested(self) -> None:
         dialog = self._build_manage_sessions_dialog()
@@ -5356,36 +5347,82 @@ class MainWindow(QMainWindow):
             link_tick=self._link_tick,
         )
 
-    def _on_pdw_export_requested(self, marker_id: int, attachment_id: int, session_id: int, save_path: str) -> None:
-        """Builds and writes a PDW CSV for one radar (attachment_id) on
-        marker_id from session_id's recorded SUT/emitter positions - see
-        docs/superpowers/specs/2026-11-12-pdw-export-design.md. The radar's
-        own real RF values drive the power timeline and pulse train.
-        Read-only against the log database."""
-        attachment = next((a for a in self._attachments_by_owner.get(marker_id, []) if a.id == attachment_id), None)
-        if attachment is None or attachment.radar is None or attachment.radar.rf is None:
-            self.statusBar().showMessage("Can't export: that radar has no real RF values set.", 8000)
+    def _on_pdw_export_requested(self) -> None:
+        """Export PDW dump... (PDW live-stream spec 2.6), from the Emitters
+        panel's right-click menu or Analysis: asks for a Flight Log session
+        and a format, then rebuilds that session's pulses from its logged
+        positions for every enabled radar in the scenario
+        (export_session_pdws), behind a cancellable progress bar. The PDW
+        Stream dock's sensitivity applies. Read-only against the log."""
+        uxg_reason = "" if self._rf_studio is not None else "Needs RF Studio: set its folder in the PDW Stream dock."
+        dialog = ExportPdwDialog(self._log_sessions, uxg_reason, self)
+        accepted = dialog.exec() == QDialog.Accepted
+        session_id, path, fmt = dialog.selected_session_id(), dialog.selected_save_path(), dialog.selected_format()
+        dialog.deleteLater()
+        if not accepted or session_id is None or path is None:
             return
-        rf = attachment.radar.rf
+        radars = [(marker.id, radar, self._antenna_for(radar), f"{marker.name} / {radar.name}")
+                  for marker in self._emitter_markers
+                  for radar in self._attachments_by_owner.get(marker.id, [])
+                  if radar.type is AttachmentType.RADAR and radar.enabled]
+        rates = self._all_radar_rates()
+        elevation_grid = self._get_elevation_grid()
+        if not radars:
+            message = "No enabled radar in the scenario to export."
+        elif pdw_rate(rates) > self._pdw_rate_limit():
+            message = (f"Not exported: the radars ask for {pdw_rate(rates):,.0f} PDW/s, over the limit of "
+                       f"{self._pdw_rate_limit():,.0f}.")
+        elif elevation_grid is None:
+            message = "Not exported: the terrain isn't loaded yet, so line of sight can't be checked."
+        else:
+            message = ""
+        if message:
+            self.statusBar().showMessage(message, 8000)
+            return
+
+        def line_of_sight(tx: EndState, sut: EndState) -> bool:
+            # The straight-line terrain check for every pair and second.
+            return check_access_straight_line(tx.lat, tx.lon, tx.height_m, sut.lat, sut.lon, sut.height_m,
+                                              elevation_grid).visible
+
         conn = database.connect(self._db_path)
         try:
             sut_rows = database.fetch_session_samples(conn, session_id)
-            all_emitter_rows = database.fetch_session_emitter_samples(conn, session_id)
+            emitter_rows = database.fetch_session_emitter_samples(conn, session_id)
         finally:
             conn.close()
-        emitter_rows = [row for row in all_emitter_rows if row["marker_id"] == marker_id]
-        timeline = build_power_timeline(
-            sut_rows, emitter_rows,
-            rf["transmit_power_dbm"], rf["antenna_gain_dbi"], rf["frequency_mhz"], rf["system_losses_db"],
-        )
-        pulses = resample_to_pulses(timeline, rf["pri_us"])
-        if not pulses:
-            self.statusBar().showMessage(
-                f"Can't export: session #{session_id} has fewer than 2 logged positions for this emitter.", 8000,
-            )
+        dump = PdwDump(path, fmt, 0, self._rf_studio)
+        if dump.error:
+            self.statusBar().showMessage(dump.error, 8000)
             return
-        write_pdw_csv(save_path, pulses, rf["frequency_mhz"], rf["pulse_width_us"])
-        self.statusBar().showMessage(f"Exported {len(pulses):,} PDWs to {save_path}", 8000)
+        progress = QProgressDialog("Building the PDW dump...", "Cancel", 0, 1, self)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(500)
+
+        def step(done_s: int, total_s: int) -> bool:
+            # One call per session second: move the bar, keep the window
+            # responsive, and stop when Cancel is pressed.
+            progress.setMaximum(total_s)
+            progress.setValue(done_s)
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        try:
+            export_session_pdws(sut_rows, emitter_rows, radars, line_of_sight, self._rf_environment(), dump,
+                                self._settings_store.get_pdw_stream_settings()["sensitivity_dbm"],
+                                track_for=self._track_az_el, progress=step)
+            failed = False
+        except Exception:
+            logger.exception("PDW dump of session %s failed", session_id)
+            failed = True
+        cancelled = progress.wasCanceled()
+        progress.close()
+        note = dump.close()
+        if failed:
+            note = "PDW dump failed (a radar's values can't be used; see the log). " + note
+        elif cancelled:
+            note = "Cancelled: " + note
+        self.statusBar().showMessage(note, 10000)
 
     def _update_los_readings(self) -> None:
         """Line-of-sight (fgcore.los.engine), throttled to

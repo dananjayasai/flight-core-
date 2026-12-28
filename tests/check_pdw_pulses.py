@@ -100,5 +100,9 @@ assert back[0].toa_ps == 2 * MS + 5
 srcs = [source(1, 1000.0), source(2, 10.0), source(3, 250.0), source(4, 2000.0)]
 assert math.isclose(pdw_rate(srcs), 1000 + 100_000 + 4000 + 500)
 assert busiest(srcs, 2) == [("R2", 100_000.0), ("R3", 4000.0)]
+# An unusable PRI (NaN, negative, zero) fails closed: infinite rate, no pulses.
+for bad in (float("nan"), -5.0, 0.0):
+    assert pdw_rate([source(9, bad)]) == math.inf
+    assert PulseGenerator(-200.0).window([source(9, bad)], 0, PS_PER_S) == []
 
 print("PDW_PULSES_OK")

@@ -1,89 +1,104 @@
-"""Builds a PDW-compatible CSV (importable into Jaitra RF Studio's PDW
-Studio - see docs/superpowers/specs/2026-11-12-pdw-export-design.md) from
-a recorded Flight Log session: one chosen emitter's real transmit
-parameters (from its MapMarker, see docs/superpowers/plans/2026-11-11-
-dbm-radar-link-budget.md) plus that session's already-logged SUT/emitter
-positions over time, resampled from the ~1Hz logging rate up to the
-emitter's own real PRI.
+"""PDW dump of a recorded Flight Log session (PDW live-stream spec 2.6):
+the same pulses a live run would have made, built afterwards from the
+session's logged positions.
+
+How it works: the session's elapsed time is cut into one-second windows.
+For each second the SUT's and every emitter's logged sample nearest that
+moment give the geometry (the log is ~1 Hz). Every radar whose platform
+has terrain line of sight to the SUT becomes a RadarSource
+(fgcore.pdw.pulses.radar_source: link budget plus the antenna's scan and
+pattern gain), and one PulseGenerator makes that second's pulses, which
+go to a PdwDump (UXG binary, CSV or Excel). Times of arrival count from 0
+at the session's first SUT sample.
 """
-import csv
-import math
 
-from fgcore.los.detection import received_power_dbm_one_way
-from fgcore.mapping.geo import haversine_distance_km
+import bisect
 
+from fgcore.los.attachment_detection import EndState
+from fgcore.pdw.pulses import PS_PER_S, PulseGenerator, radar_source
 
-def _slant_range_km(lat1: float, lon1: float, alt1_m: float, lat2: float, lon2: float, alt2_m: float) -> float:
-    horizontal_km = haversine_distance_km(lat1, lon1, lat2, lon2)
-    vertical_km = abs(alt1_m - alt2_m) / 1000.0
-    return math.hypot(horizontal_km, vertical_km)
-
-
-def build_power_timeline(
-    sut_rows: list, emitter_rows: list,
-    transmit_power_dbm: float, antenna_gain_dbi: float, frequency_mhz: float, system_losses_db: float,
-) -> list[tuple[float, float]]:
-    """Returns [(wall_time, received_power_dbm), ...] - one point per
-    emitter_rows entry (each matched to the SUT row with the CLOSEST
-    wall_time - a nearest-neighbor match, not interpolated; the SUT's own
-    position between logged ticks isn't recorded, so this is the best
-    available match), in time order. Empty if either input is empty.
-    sut_rows are sqlite3.Row from fgcore.flightlog.database.
-    fetch_session_samples (columns: wall_time, latitude_deg,
-    longitude_deg, altitude_ft, ...). emitter_rows are sqlite3.Row from
-    fetch_session_emitter_samples, already filtered by the caller to one
-    marker_id (columns: wall_time, lat, lon, altitude_ft, ...)."""
-    if not sut_rows or not emitter_rows:
-        return []
-    timeline = []
-    for erow in emitter_rows:
-        srow = min(sut_rows, key=lambda s: abs(s["wall_time"] - erow["wall_time"]))
-        range_km = _slant_range_km(
-            erow["lat"], erow["lon"], (erow["altitude_ft"] or 0.0) * 0.3048,
-            srow["latitude_deg"], srow["longitude_deg"], (srow["altitude_ft"] or 0.0) * 0.3048,
-        )
-        power_dbm = received_power_dbm_one_way(
-            transmit_power_dbm, antenna_gain_dbi, frequency_mhz, range_km, system_losses_db,
-        )
-        timeline.append((erow["wall_time"], power_dbm))
-    return timeline
+FT_TO_M = 0.3048
+# An emitter sample further than this from the second being built is not
+# used (the emitter wasn't logged then: added later, or deleted).
+MAX_SAMPLE_GAP_S = 2.0
 
 
-def resample_to_pulses(timeline: list[tuple[float, float]], pri_us: float) -> list[tuple[float, float]]:
-    """Expands a coarse (wall_time, power_dbm) timeline into individual
-    pulses spaced pri_us microseconds apart, linearly interpolating power
-    between the two surrounding timeline points for each pulse's exact
-    moment. Returns [(toa_us, power_dbm), ...] with toa_us relative to
-    the timeline's own first point (0 at the first pulse). A timeline
-    with fewer than 2 points (nothing to interpolate between) returns an
-    empty list rather than guessing."""
-    if len(timeline) < 2:
-        return []
-    t0 = timeline[0][0]
-    t_end = timeline[-1][0]
-    pri_s = pri_us / 1e6
-    pulses = []
-    t = t0
-    idx = 0
-    while t <= t_end:
-        while idx < len(timeline) - 2 and timeline[idx + 1][0] < t:
-            idx += 1
-        (ta, pa), (tb, pb) = timeline[idx], timeline[idx + 1]
-        frac = 0.0 if tb == ta else (t - ta) / (tb - ta)
-        frac = max(0.0, min(1.0, frac))
-        power = pa + frac * (pb - pa)
-        pulses.append(((t - t0) * 1e6, power))
-        t += pri_s
-    return pulses
+def _nearest(rows: list, times: list[float], t: float):
+    """The row whose time is nearest t (times sorted, same order as rows),
+    and how far it is from t in seconds."""
+    i = bisect.bisect_left(times, t)
+    best = min((j for j in (i - 1, i) if 0 <= j < len(rows)), key=lambda j: abs(times[j] - t))
+    return rows[best], abs(times[best] - t)
 
 
-def write_pdw_csv(path: str, pulses: list[tuple[float, float]], frequency_mhz: float, pulse_width_us: float) -> None:
-    """Writes the CSV Jaitra RF Studio's pdw_import.py reads: TOA (us),
-    Frequency (MHz), PW (us), Amp (dBm) - header text matches that
-    module's own README-quoted examples exactly, so its alias matching
-    needs no manual column-mapping confirmation on import."""
-    with open(path, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["TOA (us)", "Frequency (MHz)", "PW (us)", "Amp (dBm)"])
-        for toa_us, power_dbm in pulses:
-            writer.writerow([f"{toa_us:.3f}", frequency_mhz, pulse_width_us, f"{power_dbm:.2f}"])
+def _sut_state(row) -> EndState:
+    """The SUT's EndState from a telemetry_samples row."""
+    return EndState(row["latitude_deg"], row["longitude_deg"], (row["altitude_ft"] or 0.0) * FT_TO_M,
+                    row["heading_deg"], True)
+
+
+def _emitter_state(row) -> EndState:
+    """An emitter's EndState from an emitter_samples row: an aircraft keeps
+    its heading, pitch and bank; a ground or sea platform's logged heading
+    is its facing."""
+    airborne = row["kind"] == "emitter_airborne"
+    heading = row["heading_deg"]
+    return EndState(row["lat"], row["lon"], (row["altitude_ft"] or 0.0) * FT_TO_M,
+                    heading if airborne else None, airborne,
+                    facing_deg=None if airborne else heading,
+                    pitch_deg=(row["pitch_deg"] or 0.0) if airborne else 0.0,
+                    roll_deg=(row["bank_deg"] or 0.0) if airborne else 0.0)
+
+
+def export_session_pdws(sut_rows: list, emitter_rows: list, radars: list, line_of_sight, env, dump,
+                        sensitivity_dbm: float, track_for=None, progress=None) -> int:
+    """Writes the session's pulses into dump and returns how many.
+
+    sut_rows / emitter_rows: fgcore.flightlog.database fetch_session_samples /
+    fetch_session_emitter_samples rows. radars: (marker_id, radar Attachment,
+    antenna or None, label) for every radar to include. line_of_sight(tx,
+    sut) -> bool: terrain check between two EndStates. env: the RF
+    environment (rain). track_for(antenna, tx, sut, platforms) -> (az, el)
+    or None: a tracking antenna's pointing (None = no tracking antennas).
+    progress(done_s, total_s) -> bool: called before each second; False
+    stops the export early (what was written so far stays). The export also
+    stops if the dump hits a disk error (dump.error says why)."""
+    if not sut_rows:
+        return 0
+    sut_times = [row["wall_time"] for row in sut_rows]
+    by_marker: dict = {}
+    for row in sorted(emitter_rows, key=lambda r: r["wall_time"]):
+        by_marker.setdefault(row["marker_id"], []).append(row)
+    marker_times = {marker_id: [row["wall_time"] for row in rows] for marker_id, rows in by_marker.items()}
+    start = sut_times[0]
+    total = int(sut_times[-1] - start) + 1
+    generator = PulseGenerator(sensitivity_dbm)
+    written = 0
+    for second in range(total):
+        if progress is not None and not progress(second, total):
+            break
+        t = start + second
+        sut = _sut_state(_nearest(sut_rows, sut_times, t)[0])
+        platforms = {}
+        for marker_id, rows in by_marker.items():
+            row, gap = _nearest(rows, marker_times[marker_id], t)
+            if gap <= MAX_SAMPLE_GAP_S:
+                platforms[marker_id] = _emitter_state(row)
+        visible: dict = {}          # marker id -> line of sight this second (once per platform)
+        sources = []
+        for marker_id, radar, antenna, label in radars:
+            tx = platforms.get(marker_id)
+            if tx is None:
+                continue
+            if marker_id not in visible:
+                visible[marker_id] = line_of_sight(tx, sut)
+            if not visible[marker_id]:
+                continue
+            track = track_for(antenna, tx, sut, platforms) if track_for is not None else None
+            sources.append(radar_source(radar, antenna, label, tx, sut, track, env))
+        pulses = generator.window(sources, second * PS_PER_S, (second + 1) * PS_PER_S)
+        dump.append(pulses)
+        written += len(pulses)
+        if dump.error:
+            break
+    return written

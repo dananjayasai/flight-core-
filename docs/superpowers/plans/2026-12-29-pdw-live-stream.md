@@ -49,6 +49,9 @@
 5. **The RF Studio folder field lives in the PDW Stream dock, not a Settings dialog.** FlightCore has no general Settings dialog, only Connection Settings. The dock is where the folder is used, and it is still saved as `rf_studio_folder`. The dock's widget is `PdwStreamPanel` (`pdw_stream_panel.py`), like every other dock panel that `_add_dock` wraps.
    - Cost if wrong: moving one row to a future Settings dialog.
 6. **Nothing is ever written into RF Studio's folder.** FlightCore imports it with `.pyc` writing switched off, and appends it to `sys.path` (not first). This was the user's instruction (2026-12-29: don't change the other project), plus a security review finding.
+7. **One PDW-rate ceiling, failing closed.** Streaming, recording and the session export all refuse more than 750k PDW/s (`MAX_PDW_RATE`, or RF Studio's `LAN_PDW_RATE`), and a run stops if a radar edited mid-run goes over it. A PRI that is NaN, zero or negative counts as an infinite rate and the generator skips it. Source: security review. If wrong: a legitimately busy recording would be refused; raise the recording ceiling separately.
+8. **RF Studio loads only from a folder the user confirmed.** The copy beside the project is only suggested in the box. It loads on Enter or Browse..., not when focus leaves the box. Source: security review. If wrong: one extra Enter press on a new PC.
+9. **Export PDW dump is owned by MainWindow.** The Emitters panel's right-click entry and Analysis > Export PDW dump... both open one dialog (session + format). Every enabled radar is included, not only real-RF ones, the same set as the live stream. Line of sight is the straight-line terrain check for every pair, including ground sites (live uses their Az-El mask). An emitter sample more than 2 s from the second being built is not used (`MAX_SAMPLE_GAP_S`). If wrong: a ground site's export could differ slightly from the live run at the edge of its mask.
 
 ---
 

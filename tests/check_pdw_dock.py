@@ -99,6 +99,37 @@ rows = list(csv.reader(csv_path.open(encoding="utf-8")))[1:]
 assert rows and all(r[4] == "Site / Radar" for r in rows), len(rows)
 assert abs(float(rows[1][0]) - float(rows[0][0]) - 1000.0) < 1e-6, "one PRI apart"
 
+# 2b. Export PDW dump...: the chosen session's pulses, every radar, into the chosen file.
+class FakeDialog:
+    def __init__(self, sessions, uxg_reason, parent):
+        assert uxg_reason, "UXG binary is disabled without RF Studio"
+    def exec(self):
+        return mw.QDialog.Accepted
+    def selected_session_id(self):
+        return 7
+    def selected_save_path(self):
+        return str(Path(tmp.name) / "session.csv")
+    def selected_format(self):
+        return "csv"
+    def deleteLater(self):
+        pass
+
+
+mw.ExportPdwDialog = FakeDialog
+mw.database.fetch_session_samples = lambda _conn, sid: [
+    {"wall_time": 50.0 + k, "latitude_deg": 13.2, "longitude_deg": 77.6, "altitude_ft": 3000.0, "heading_deg": 0.0}
+    for k in range(2)]
+mw.database.fetch_session_emitter_samples = lambda _conn, sid: [
+    {"wall_time": 50.0 + k, "marker_id": 41, "kind": "emitter_static", "lat": 12.9, "lon": 77.6,
+     "altitude_ft": 900.0, "heading_deg": 0.0, "pitch_deg": None, "bank_deg": None} for k in range(2)]
+main._get_elevation_grid = lambda: object()
+mw.check_access_straight_line = lambda *args: type("Reading", (), {"visible": True})()
+main._settings_store.set_pdw_stream_settings({**store.get_pdw_stream_settings(), "sensitivity_dbm": -200.0})
+main._on_pdw_export_requested()
+rows = list(csv.reader((Path(tmp.name) / "session.csv").open(encoding="utf-8")))[1:]
+assert len(rows) == 2000 and {r[4] for r in rows} == {"Site / Radar"}, (len(rows), main.statusBar().currentMessage())
+assert "2,000 pulses" in main.statusBar().currentMessage(), main.statusBar().currentMessage()
+
 # 3. Start refused over the UXG's rate, naming the busiest radar.
 main._rf_studio = type("Rf", (), {"pdw": type("P", (), {"LAN_PDW_RATE": 1500.0})})()
 main._on_pdw_start_requested({**settings, "mode": "stream", "host": "127.0.0.1"})
