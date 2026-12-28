@@ -86,6 +86,14 @@ _SUT_RCS_PRESET_ID_KEY = "sut_rcs_preset_id"
 _SUT_EOIR_SIGNATURE_PRESET_ID_KEY = "sut_eoir_signature_preset_id"
 _SUT_RCS_OVERRIDES_KEY = "sut_rcs_overrides"
 _QUICK_FLY_START_KEY = "quick_fly_start"
+_PDW_STREAM_KEY = "pdw_stream"
+_RF_STUDIO_FOLDER_KEY = "rf_studio_folder"
+# The PDW Stream dock's settings before the user changes any (spec 2.4).
+PDW_STREAM_DEFAULTS = {
+    "host": "", "scpi_port": 5025, "stream_port": 5033, "lead_ms": 300, "max_level_dbm": 0.0,
+    "offset_db": 0.0, "rf_on": False, "sensitivity_dbm": -70.0, "record": False, "format": "csv",
+    "path": "", "mode": "stream",
+}
 _RWR_SCOPE_RANGE_KM_KEY = "rwr_scope_range_km"
 _RECENT_SCENARIOS_KEY = "recent_scenarios"
 _WORKSPACE_STATE_KEY = "workspace_state"
@@ -302,6 +310,24 @@ class AppSettingsStore:
 
     def set_quick_fly_start(self, start: dict) -> None:
         self._set(_QUICK_FLY_START_KEY, json.dumps(start))
+
+    def get_pdw_stream_settings(self) -> dict:
+        """The PDW Stream dock's settings: PDW_STREAM_DEFAULTS with whatever
+        the user saved on top (keys a newer version added keep defaults)."""
+        raw = self._get(_PDW_STREAM_KEY)
+        return {**PDW_STREAM_DEFAULTS, **(json.loads(raw) if raw else {})}
+
+    def set_pdw_stream_settings(self, settings: dict) -> None:
+        self._set(_PDW_STREAM_KEY, json.dumps(settings))
+
+    def get_rf_studio_folder(self) -> str:
+        """Jaitra RF Studio's folder (the UXG app), whose modules the PDW
+        stream imports, as the user chose it; "" until they have. Code is
+        only ever imported from a folder the user picked, never a guess."""
+        return self._get(_RF_STUDIO_FOLDER_KEY) or ""
+
+    def set_rf_studio_folder(self, folder: str) -> None:
+        self._set(_RF_STUDIO_FOLDER_KEY, folder)
 
     def get_rwr_scope_range_km(self) -> float:
         """Max range (km) the RWR Scope window's radar-style display

@@ -197,7 +197,7 @@ side in the middle, a Timeline along the bottom and a status bar.
 - **Insert**: Insert Object... (Ctrl+I) and one entry per object type.
 - **Scenario**: Scenario Properties..., SUT Properties..., Reset to Start.
 - **Analysis**: Coverage Figures of Merit, Chains (both open the Emitters
-  dock), Flight Log Sessions..., Export PDW...
+  dock), Flight Log Sessions..., Export PDW dump...
 - **Tools**: Connection Settings..., FlightGear Settings..., Install Emitter
   Control Script, Platform Library..., Stop FlightGear, Property Tree,
   Console.
@@ -1474,27 +1474,9 @@ actual-trail line styles.
     abstract 150 km the preset's spec-sheet number implies. This is
     expected and documented (not a bug): real radars rarely make a
     reliable detection off one single pulse.
-  - **Export PDW list...** (right-click a row, session 107): only enabled
-    for an emitter with **Enable real-RF parameters** checked (greyed out
-    with an explanatory tooltip otherwise - it needs real Pt/frequency/
-    PRI/pulse width to export, which a legacy abstract-range emitter
-    doesn't have). Picks a previously recorded Flight Log session, then a
-    save path, and writes a CSV of individual pulses - importable
-    straight into **Jaitra RF Studio**'s PDW Studio (the user's own
-    hardware-control app for a real Keysight N5193A signal generator),
-    for streaming to real RF hardware. Power is recomputed from that
-    session's own real recorded SUT/emitter positions at every moment
-    (via a one-way free-space link budget - a genuinely different
-    physics model from Detection %'s monostatic equation, since a PDW
-    represents a pulse directly intercepted, not reflected), resampled
-    up from the ~1Hz logging rate to the emitter's own real PRI - so a
-    short session can still produce many thousands of CSV rows. That's
-    expected (real PRI rates are sub-millisecond), not a bug. Two known
-    simplifications, documented rather than silently assumed away: the
-    exported power only accounts for free-space path loss by range - no
-    terrain line-of-sight gating during replay - and the SUT's own
-    receive-antenna gain is a fixed 0 dBi (no setting for it exists
-    anywhere in this app yet).
+  - **Export PDW dump...** (right-click a row): writes the pulses of a
+    recorded Flight Log session for every radar in the scenario. See
+    "PDW Stream and PDW dumps" below.
   - **SUT platform** (session 108): one combo, just before **Radar
     profile** on the same launcher row, that sets the SUT's **Radar
     profile**, **Transmit profile** and **IR/Visual signature** (all
@@ -2320,10 +2302,99 @@ them out. The live Detection % includes them.
 - The **SUT Signature** page no longer has a radar choice. The SUT's radars are
   now its attachments, under **SUT Properties > Attachments**.
 
-### PDW export
+### PDW Stream and PDW dumps
 
-- **Analysis > Export PDW...** asks which radar to use when the platform has
-  more than one radar with real RF values.
+FlightCore turns the scenario's radar pulses, as the SUT would receive
+them, into PDWs (pulse descriptor words). It can send them live to a
+Keysight N5193A UXG, record them to a file, or both. It uses the PDW code
+of **Jaitra RF Studio** (the UXG app). That code is only imported: nothing
+is written into RF Studio's folder.
+
+What each pulse holds:
+- Time of arrival: every radar fires at its own PRI. All radars are
+  merged by time.
+- Frequency and pulse width: from the radar's RF values, or its preset.
+- Amplitude: the radar's transmit power plus its antenna's gain toward
+  the SUT at that instant, minus path loss and rain, plus the radar's
+  extra gains and losses. A scanning radar is heard in bursts as its
+  beam sweeps past.
+- Pulses weaker than **SUT sensitivity** are left out.
+- A radar with no line of sight to the SUT sends nothing.
+
+**The PDW Stream dock** (View > PDW Stream):
+- **RF Studio folder**: the UXG app's folder. On a new PC the copy beside
+  the FlightCore folder is suggested. Press **Enter** in the box, or use
+  **Browse...**, to load it. Until it loads, **Stream to UXG** and the UXG
+  binary format are greyed out, with the reason; CSV and Excel still
+  work.
+- **Target**: the UXG's **Host**, **SCPI port** (5025) and **Stream port**
+  (5033). **Test connection** shows the UXG's identity and mode.
+- **Signal**:
+  - **Lead time**: how long after its scenario time each pulse plays, so
+    it reaches the UXG in time (300 ms default).
+  - **UXG max level**: the output level of the strongest PDW (0 dB).
+    Stronger pulses are clipped to it.
+  - **Level offset**: added to every pulse's received power.
+  - **Turn the UXG's RF output on**: off by default.
+  - **SUT sensitivity**: the weakest pulse kept (-70 dBm default).
+- **Record**: tick **Record a dump**, then choose the **Format** (UXG
+  binary .pdw, CSV or Excel) and the **File**.
+- **Stream to UXG** or **Record only**, then **Start**. **Stop** ends the
+  run. **Reset to Start**, closing the scenario and closing FlightCore
+  also stop it.
+
+While running:
+- The scenario runs at 1x while streaming (the UXG plays in real time),
+  and the speed buttons say why.
+- The dock shows the state, PDWs sent, PDW/s, the time margin, and late,
+  clipped and drift figures. It also shows the UXG's error queue (checked
+  every 10 s) and a table of each radar's pulses in the last second and
+  its last amplitude.
+- If the connection is lost, the state turns "lost". The scenario and the
+  dump carry on, and **Start** begins a new stream.
+- Start is refused when all radars together would need more than 750,000
+  PDWs a second (the UXG's LAN limit). The message names the busiest
+  radars. A run stops if a radar edited mid-run goes over that limit.
+- An Excel dump stops at Excel's row limit and says how many pulses were
+  left out.
+- Only one program may use the UXG's stream port at a time. Close RF
+  Studio's stream first ("The UXG's stream port is in use").
+
+**Export PDW dump...** (Analysis menu, or right-click a row in the
+Emitters dock):
+1. Pick a recorded Flight Log session and a format.
+2. Choose the file.
+
+FlightCore rebuilds that session's pulses for every enabled radar in the
+current scenario, a second at a time:
+- Positions come from the logged samples.
+- Line of sight is the terrain check between each radar and the SUT.
+- The PDW Stream dock's **SUT sensitivity** applies.
+
+Times count from 0 at the session's start. A progress bar shows the
+export's progress, and **Cancel** keeps what was written so far. The CSV
+and Excel files have the columns RF Studio's importer reads by itself: TOA
+(us), Frequency (MHz), PW (us), Amp (dBm), plus an **Emitter** column.
+
+Known limits:
+- Each radar's PRI and frequency are constant: no stagger, jitter, PRF
+  switching, agility or chirp.
+- The SUT receiver is all-round (0 dBi) with matched polarization.
+- Live geometry and line of sight are refreshed once a second.
+- Clutter and multipath are not in the PDWs.
+
+**Live hardware checklist (real N5193A, not yet run):**
+1. Enter the UXG's address in the dock, then press **Test connection**:
+   its identity shows.
+2. Open a scenario with two radars that see the SUT. Choose **Stream to
+   UXG**, leave RF output off, and press **Start**. The state goes to
+   streaming, the sent count climbs, and late stays 0.
+3. Check that the UXG's error queue stays empty for a minute.
+4. Tick RF output on, with the UXG connected to a receiver or analyser.
+   Pulses show at both radars' frequencies, in bursts for a scanning
+   radar.
+5. Press **Stop**: the UXG leaves streaming mode and its RF output turns
+   off.
 
 ## Antennas and antenna patterns
 

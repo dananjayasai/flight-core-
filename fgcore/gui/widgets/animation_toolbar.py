@@ -128,6 +128,12 @@ class AnimationToolbar(QToolBar):
     def start_scenario_action(self) -> QAction:
         return self._start_scenario_action
 
+    def set_speed_locked(self, reason: str | None) -> None:
+        """Locks Slower/Faster with reason as their tooltip (the PDW stream
+        needs real time), or unlocks them with None."""
+        self._speed_lock_reason = reason
+        self._apply_mode()
+
     def set_live_enabled(self, enabled: bool) -> None:
         self._live_enabled = enabled
         self._apply_mode()
@@ -138,6 +144,11 @@ class AnimationToolbar(QToolBar):
         for action in (self._reset_action, self._play_pause_action, self._slower_action, self._faster_action):
             action.setEnabled(live_ok)
             action.setToolTip(action.text() if live_ok else f"{action.text()} - connect to FlightGear first")
+        reason = getattr(self, "_speed_lock_reason", None)
+        if reason and not replay:
+            for action in (self._slower_action, self._faster_action):
+                action.setEnabled(False)
+                action.setToolTip(f"{action.text()} - {reason}")
         for action in (self._step_back_action, self._reverse_action, self._step_forward_action):
             action.setEnabled(replay)
             action.setToolTip(action.text() if replay else f"{action.text()} - replay only")
